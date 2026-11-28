@@ -390,8 +390,12 @@ function rmTargetsSafe(
       const absolute = resolveWord(dest, null, roots);
       if (absolute === "unsupported")
         return { safe: false, reason: "construct_unsupported" };
+      // V-3627: with an empty TMPDIR, `cd $TMPDIR` is a bare `cd` into
+      // $HOME. Landing on the TMPDIR root itself leaves the cwd unknown.
+      const landed = (r: { path: string }): Cwd =>
+        r.path === TMPDIR_ROOT ? "unknown" : { at: r.path };
       if (absolute !== "unknown_cwd") {
-        add(absolute === "outside" ? "outside" : { at: absolute.path });
+        add(absolute === "outside" ? "outside" : landed(absolute));
         continue;
       }
       for (const base of [...cwds]) {
@@ -403,7 +407,7 @@ function rmTargetsSafe(
         const r = resolveWord(dest, base.at, roots);
         if (r === "unsupported")
           return { safe: false, reason: "construct_unsupported" };
-        add(typeof r === "object" ? { at: r.path } : "outside");
+        add(typeof r === "object" ? landed(r) : "outside");
       }
       continue;
     }

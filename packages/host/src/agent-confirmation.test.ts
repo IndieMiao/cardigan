@@ -194,7 +194,7 @@ describe("safety", () => {
     ["cd $TMPDIR/x; cd ../..; rm -f y/*", "relative_target_unknown_cwd"],
     ["cd; rm -f x/*", "relative_target_unknown_cwd"],
     ["export TMPDIR=/; rm -rf $TMPDIR/*", "construct_unsupported"],
-    ["cd $TMPDIR; rm -f x/* /home/agent/*", "target_outside_run"],
+    ["cd $TMPDIR/a; rm -f x/* /home/agent/*", "target_outside_run"],
     ["find $TMPDIR -name x | xargs rm -f", "construct_unsupported"],
     ["X=1 rm -f $TMPDIR/*", "construct_unsupported"],
     ["rm -f $TMPDIR/x/*; \\rm -rf /home/agent/x", "target_outside_run"],
@@ -242,6 +242,13 @@ describe("safety", () => {
     ["rm -rf $TMPDIR/home/agent", "tmpdir_top_level_unverified"],
     ["rm -rf $TMPDIR/Users/x", "tmpdir_top_level_unverified"],
     ["rm -rf $TMPDIR/etc/*", "tmpdir_top_level_unverified"],
+    // V-3627: with an empty TMPDIR, `cd $TMPDIR` goes to $HOME.
+    ["cd $TMPDIR && rm -rf worktrees/x/*", "relative_target_unknown_cwd"],
+    ["cd $TMPDIR; rm -rf worktrees/x/*", "relative_target_unknown_cwd"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable as shown on screen.
+    ["cd ${TMPDIR} && rm -rf .cache/x/*", "relative_target_unknown_cwd"],
+    ["cd $TMPDIR/ && rm -rf Documents/x/*", "relative_target_unknown_cwd"],
+    ["cd $TMPDIR/x && cd .. && rm -rf y/*", "relative_target_unknown_cwd"],
     [
       "rm -rf /var/tmp/cardigan-997/A-790.R-6924.1183579/*",
       "tmpdir_top_level_unverified",
