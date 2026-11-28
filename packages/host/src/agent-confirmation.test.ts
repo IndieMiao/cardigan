@@ -233,6 +233,19 @@ describe("safety", () => {
       "worktree_top_level_wildcard",
     ],
     ["rm -rf *", "worktree_top_level_wildcard"],
+    // V-3625: $TMPDIR may be empty if the private TMPDIR was never set up.
+    ["rm -rf $TMPDIR/*", "tmpdir_top_level_unverified"],
+    ["rm -rf $TMPDIR/.*", "tmpdir_top_level_unverified"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable as shown on screen.
+    ["rm -rf ${TMPDIR}/*", "tmpdir_top_level_unverified"],
+    ["rm -rf $TMPDIR/home", "tmpdir_top_level_unverified"],
+    ["rm -rf $TMPDIR/home/agent", "tmpdir_top_level_unverified"],
+    ["rm -rf $TMPDIR/Users/x", "tmpdir_top_level_unverified"],
+    ["rm -rf $TMPDIR/etc/*", "tmpdir_top_level_unverified"],
+    [
+      "rm -rf /var/tmp/cardigan-997/A-790.R-6924.1183579/*",
+      "tmpdir_top_level_unverified",
+    ],
     ["rm -f $TMPDIR/*/x", "construct_unsupported"],
   ])("unsafe: %s", (command, reason) => {
     expect(judge([command])).toEqual({ safe: false, reason });
@@ -262,6 +275,18 @@ describe("safety", () => {
     expect(
       confirmationSafety(found as never, { ...roots, session_run: "R-7000" }),
     ).toEqual({ safe: false, reason: "target_outside_run" });
+  });
+  test("V-3625: a wildcard in $TMPDIR reached by cd is refused too", () => {
+    const found = agentConfirmation(dangerous(["cd $TMPDIR && rm -rf *"]));
+    expect(
+      confirmationSafety(found as never, { ...roots, worktree: null }),
+    ).toEqual({ safe: false, reason: "relative_target_unknown_cwd" });
+    const only = agentConfirmation(
+      dangerous(["rm -f $TMPDIR/a/x; cd $TMPDIR && rm -rf ./*"]),
+    );
+    expect(confirmationSafety(only as never, roots)).toMatchObject({
+      safe: false,
+    });
   });
   test("without a worktree a relative target cannot be judged", () => {
     const found = agentConfirmation(dangerous(["rm -f enc/*"]));

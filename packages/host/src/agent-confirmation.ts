@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { posix } from "node:path";
 import { startupPrompt } from "./launch-prompts.js";
 import { redactLaunchText } from "./launch-redaction.js";
@@ -218,6 +219,7 @@ export type ConfirmationUnsafe =
   | "target_outside_run"
   | "relative_target_unknown_cwd"
   | "worktree_top_level_wildcard"
+  | "tmpdir_top_level_unverified"
   | "folder_not_worktree";
 
 /** C-656 session entries: `<base>/cardigan-<uid>/<Assignment>.<Run>.<pid>`. */
@@ -297,6 +299,43 @@ const relativeEscapes = (word: string) => {
   );
 };
 const GLOB = /[*?[]/u;
+/**
+ * V-3625: the host cannot verify that the session's private TMPDIR was set
+ * up (C-656 starts the CLI anyway when it fails, and TMPDIR may then be empty
+ * or inherited). `$TMPDIR/<first>` must stay harmless even if `$TMPDIR` is
+ * empty: `<first>` may not be a wildcard or name a well-known top-level
+ * directory of Linux or macOS, nor one that exists at this host's root.
+ */
+const SYSTEM_TOP = new Set(
+  [
+    ...["bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32"],
+    ...["lost+found", "media", "mnt", "nix", "opt", "proc", "root", "run"],
+    ...["sbin", "snap", "srv", "sys", "tmp", "usr", "var", "data", "workspace"],
+    ...["applications", "library", "system", "users", "volumes", "private"],
+    ...["cores", "network", "opt", "efi", "swap.img", "swapfile"],
+  ].map((n) => n.toLowerCase()),
+);
+let hostTop: ReadonlySet<string> | undefined;
+const hostRootNames = () => {
+  if (!hostTop)
+    try {
+      hostTop = new Set(readdirSync("/").map((n) => n.toLowerCase()));
+    } catch {
+      hostTop = new Set();
+    }
+  return hostTop;
+};
+/** Under a TMPDIR root (symbolic or the literal session entry). */
+const tmpdirTopUnverified = (path: string, root: string) => {
+  if (root === "" || !path.startsWith(`${root}/`)) return false;
+  const first = path.slice(root.length + 1).split("/")[0] ?? "";
+  // A wildcard directly in the session entry or TMPDIR clears it all.
+  if (GLOB.test(first) || first === "" || first === "." || first === "..")
+    return true;
+  if (root !== TMPDIR_ROOT) return false;
+  const name = first.toLowerCase();
+  return SYSTEM_TOP.has(name) || hostRootNames().has(name);
+};
 /** A wildcard directly in the worktree root would clear the whole checkout. */
 const worktreeTop = (path: string, roots: ConfirmationRoots) =>
   !!roots.worktree &&
@@ -417,6 +456,12 @@ function rmTargetsSafe(
         )
       )
         return { safe: false, reason: "worktree_top_level_wildcard" };
+      if (
+        verdicts.some(
+          (r) => typeof r === "object" && tmpdirTopUnverified(r.path, r.root),
+        )
+      )
+        return { safe: false, reason: "tmpdir_top_level_unverified" };
       targets++;
     }
   }
@@ -486,6 +531,8 @@ export function confirmationRefusalText(reason: string) {
         relative_target_unknown_cwd:
           "rm 用了相对路径，且命令里没有先 cd 到本 Run 的临时目录或工作区，判定不了",
         folder_not_worktree: "要信任的目录不是该指派的工作区",
+        tmpdir_top_level_unverified:
+          "rm 的目标在 $TMPDIR 顶层（通配符或常见系统目录名）；会话私有临时目录若没建成，$TMPDIR 可能为空，命令会落到根目录，不代按",
         worktree_top_level_wildcard:
           "rm 用通配符删工作区顶层（可能清空整个工作区，含未提交改动），不代按",
         no_confirmation: "屏幕上没有识别到确认框",
