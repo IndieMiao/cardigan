@@ -1,5 +1,13 @@
 import { describe, expect, test } from "vitest";
 import {
+  DANGEROUS_RM,
+  IDLE,
+  MANUAL_IDLE,
+  TRUST_NO,
+  TRUST_YES,
+  WRAPPED_RM,
+} from "./__fixtures__/claude-confirmation-screens.js";
+import {
   agentConfirmation,
   confirmationSafety,
   confirmationView,
@@ -161,11 +169,15 @@ describe("safety", () => {
       "cd /srv/cardigan-agent/worktrees/sensen-godot/A-790 && rm -f build/*.tmp",
     ],
     ["rm -f /srv/cardigan-agent/worktrees/sensen-godot/A-790/out/*"],
+    // Claude Code keeps its Bash cwd inside the project (the worktree).
+    ["rm -f enc/*"],
+    ["cd build && rm -rf out/*"],
   ])("safe: %s", (command) => {
     expect(judge([command])).toEqual({ safe: true });
   });
   test.each([
-    ["rm -f enc/*", "relative_target_unknown_cwd"],
+    ["rm -f ../enc/*", "target_outside_run"],
+    ["rm -rf .", "target_outside_run"],
     ["rm -rf /*", "target_outside_run"],
     ["rm -rf $TMPDIR", "target_outside_run"],
     ["rm -rf $TMPDIR/../*", "target_outside_run"],
@@ -177,7 +189,11 @@ describe("safety", () => {
       "rm -f /srv/cardigan-agent/worktrees/sensen-godot/A-7900/*",
       "target_outside_run",
     ],
-    ["cd /etc; rm -f *", "relative_target_unknown_cwd"],
+    // A cd may fail and leave the previous cwd; one outside is enough.
+    ["cd /etc; rm -f *", "target_outside_run"],
+    ["cd $TMPDIR/x; cd ../..; rm -f y/*", "relative_target_unknown_cwd"],
+    ["cd; rm -f x/*", "relative_target_unknown_cwd"],
+    ["export TMPDIR=/; rm -rf $TMPDIR/*", "construct_unsupported"],
     ["cd $TMPDIR; rm -f * /home/agent/*", "target_outside_run"],
     ["find $TMPDIR -name x | xargs rm -f", "construct_unsupported"],
     ["X=1 rm -f $TMPDIR/*", "construct_unsupported"],
@@ -191,12 +207,18 @@ describe("safety", () => {
         "rm -rf /var/tmp/cardigan-997/A-790.R-1.2/tmp/",
         "../../../../etc",
       ]),
-    ).toEqual({ safe: false, reason: "relative_target_unknown_cwd" });
+    ).toEqual({ safe: false, reason: "target_outside_run" });
     expect(judge(["rm -f $TMPDIR/a/*", "/"])).toMatchObject({ safe: false });
     expect(judge(["rm -f $TMPDIR/w858/cr…"])).toEqual({
       safe: false,
       reason: "command_unreadable",
     });
+  });
+  test("without a worktree a relative target cannot be judged", () => {
+    const found = agentConfirmation(dangerous(["rm -f enc/*"]));
+    expect(
+      confirmationSafety(found as never, { ...roots, worktree: null }),
+    ).toEqual({ safe: false, reason: "relative_target_unknown_cwd" });
   });
   test("the highlighted option must be Yes", () => {
     expect(judge(["rm -f $TMPDIR/x/*"], 2)).toEqual({
@@ -240,5 +262,75 @@ describe("safety", () => {
       safe: false,
       reason: "selection_not_yes",
     });
+  });
+});
+
+describe("Claude Code 2.1.330 screens", () => {
+  const fixtureRoots = {
+    assignment_id: "A-1",
+    worktree: "/worker/worktrees/fixture/A-1",
+  };
+  test("Dangerous rm: the command between the dashed rules, Yes highlighted, safe", () => {
+    const found = agentConfirmation(DANGEROUS_RM);
+    expect(found).toMatchObject({
+      kind: "dangerous_rm",
+      raw: "cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*",
+      delimited: true,
+      selected: "1. Yes",
+      selected_yes: true,
+    });
+    expect(confirmationSafety(found as never, fixtureRoots)).toEqual({
+      safe: true,
+    });
+    const view = confirmationView(DANGEROUS_RM, found as never);
+    expect(view.command).toBe("cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*");
+    expect(view.excerpt.at(-1)).toBe("Esc to cancel · Tab to amend");
+  });
+  test("a wrapped command keeps every row and is judged as one command", () => {
+    const found = agentConfirmation(WRAPPED_RM);
+    expect(found?.rows).toEqual([
+      "cd $TMPDIR/w858/frames-from-the-recording-of-the-long-session; mkdir -p crops thumbnails; rm -f",
+      "crops/* thumbnails/*; ffmpeg -hide_banner -loglevel error -i input.mp4 -vf fps=1",
+      "crops/frame-%04d.png",
+    ]);
+    expect(confirmationSafety(found as never, fixtureRoots)).toEqual({
+      safe: true,
+    });
+    // The same frame around a target outside the Run is refused.
+    const outside = agentConfirmation(
+      WRAPPED_RM.replace(
+        "│ crops/* thumbnails/*;",
+        "│ /home/agent/* thumbnails/*;",
+      ),
+    );
+    expect(confirmationSafety(outside as never, fixtureRoots)).toEqual({
+      safe: false,
+      reason: "target_outside_run",
+    });
+  });
+  test("trust folder: only with Yes highlighted for the own worktree", () => {
+    const no = agentConfirmation(TRUST_NO);
+    expect(no).toMatchObject({
+      kind: "trust_folder",
+      raw: "/worker/worktrees/fixture/A-1",
+      selected: "No, exit",
+      selected_yes: false,
+    });
+    expect(confirmationSafety(no as never, fixtureRoots)).toEqual({
+      safe: false,
+      reason: "selection_not_yes",
+    });
+    const yes = agentConfirmation(TRUST_YES);
+    expect(yes).toMatchObject({ kind: "trust_folder", selected_yes: true });
+    expect(confirmationSafety(yes as never, fixtureRoots)).toEqual({
+      safe: true,
+    });
+  });
+  test("idle editors are no confirmation", () => {
+    expect(agentConfirmation(IDLE)).toBeUndefined();
+    expect(agentConfirmation(MANUAL_IDLE)).toBeUndefined();
+  });
+  test("an answered dialog left above an editor is no confirmation", () => {
+    expect(agentConfirmation(`${DANGEROUS_RM}\n${IDLE}`)).toBeUndefined();
   });
 });

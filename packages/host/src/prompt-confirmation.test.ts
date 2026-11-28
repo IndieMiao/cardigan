@@ -7,6 +7,7 @@ import {
   human,
   run,
 } from "../../domain/src/commands/test-fixtures.js";
+import { DANGEROUS_RM } from "./__fixtures__/claude-confirmation-screens.js";
 import {
   confirmSessionPrompt,
   observePrompt,
@@ -115,14 +116,14 @@ test("C-852: diagnostics name the confirmation kind and command; idle editors ar
     safe: true,
   });
   const unsafe = await observePrompt(
-    runtime([dialog("rm -f enc/*")]).r,
+    runtime([dialog("rm -f ../enc/*")]).r,
     project,
     a,
   );
   expect(unsafe).toMatchObject({
     confirmation: { kind: "dangerous_rm" },
     safe: false,
-    unsafe_reason: "relative_target_unknown_cwd",
+    unsafe_reason: "target_outside_run",
   });
   expect(await observePrompt(runtime([idle]).r, project, a)).toEqual({
     confirmation: null,
@@ -189,7 +190,7 @@ test("C-852: a safe Dangerous rm is answered with Enter after a fresh read, and 
 
 test("C-852: unsafe or unclear prompts are refused, recorded and never pressed", async () => {
   for (const [screen, reason] of [
-    [dialog("rm -f enc/*"), "relative_target_unknown_cwd"],
+    [dialog("rm -f ../enc/*"), "target_outside_run"],
     [dialog("rm -rf /home/agent/*"), "target_outside_run"],
     [dialog("rm -f $TMPDIR/x/*", 2), "selection_not_yes"],
     [
@@ -271,4 +272,19 @@ test("C-852: no confirmation, no Run or another session is refused without an ev
     ),
   ).toEqual({ outcome: "refused", reason: "session_changed" });
   expect(events()).toEqual([]);
+});
+
+test("C-852: the captured Claude Code 2.1.330 Dangerous rm screen is answered", async () => {
+  const a = seed();
+  const { r, pressed } = runtime([DANGEROUS_RM, DANGEROUS_RM]);
+  expect(
+    await confirmSessionPrompt(store, project, a, r, clock, request),
+  ).toMatchObject({
+    outcome: "confirmed",
+    confirmation: {
+      kind: "dangerous_rm",
+      command: "cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*",
+    },
+  });
+  expect(pressed).toEqual([DANGEROUS_RM]);
 });

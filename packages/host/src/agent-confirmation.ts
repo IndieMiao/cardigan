@@ -22,6 +22,12 @@ export interface AgentConfirmation {
   readonly raw: string | null;
   /** Each displayed command row, unredacted, for the wrap-safe check. */
   readonly rows: readonly string[];
+  /**
+   * True when the command sits between Claude Code's dashed rules (2.1.3xx:
+   * description above, command between `╌` rules), so `rows` is exactly the
+   * command. False for a layout where a description row may follow it.
+   */
+  readonly delimited: boolean;
   /** The highlighted option, as shown. */
   readonly selected: string | null;
   /** True when the highlighted option is the affirmative answer. */
@@ -42,13 +48,18 @@ const COMMAND_CHARS = 1000;
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal ANSI styling before matching fixed UI markers.
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
-/** Strip box borders Claude Code may draw around a dialog. */
+/** Strip box borders Claude Code may draw around a dialog (never ASCII `|`). */
 const unbox = (line: string) =>
   line
-    .replace(/^\s*[│┃|]\s?/u, "")
-    .replace(/\s?[│┃|]\s*$/u, "")
+    .replace(/^\s*[│┃]\s?/u, "")
+    .replace(/\s?[│┃]\s*$/u, "")
     .trim();
 const isRule = (line: string) => /^[─━╭╮╰╯\s]+$/u.test(line) && line !== "";
+/** Claude Code 2.1.3xx frames the command with dashed rules. */
+const DASHED = /^╌+$/u;
+/** Rows Claude Code may draw under its menu (key hints), never an editor. */
+const MENU_FOOTER =
+  /^(?:esc to cancel|enter to confirm|tab to amend|press enter)/iu;
 const SELECT = /^[❯›>]\s*/u;
 
 function lines(screen: string) {
@@ -82,23 +93,39 @@ export function agentConfirmation(
   const ask = rows.findLastIndex((l) => /^do you want to proceed\?$/iu.test(l));
   if (ask >= 0) {
     const menu = rows.slice(ask + 1);
+    const no = menu.findIndex((l) => /^(?:[❯›>]\s*)?[23]\.\s*no\b/iu.test(l));
     if (
       menu.some((l) => /^(?:[❯›>]\s*)?1\.\s*yes\b/iu.test(l)) &&
-      menu.some((l) => /^(?:[❯›>]\s*)?[23]\.\s*no\b/iu.test(l))
+      no >= 0 &&
+      // The menu is the bottom of the screen: only key hints may follow.
+      menu.slice(no + 1).every((l) => MENU_FOOTER.test(l))
     ) {
       const before = rows.slice(0, ask);
       const header = before.findLastIndex((l) =>
         /^(?:bash command|bash)$/iu.test(l),
       );
-      const dangerous = before.findLastIndex((l) =>
+      const block = header >= 0 ? before.slice(header + 1) : [];
+      const dangerous = block.some((l) =>
         /^dangerous rm operation\b/iu.test(l),
       );
-      const end = dangerous > header ? dangerous : before.length;
-      const shown = header >= 0 ? before.slice(header + 1, end) : [];
+      const dashes = block.flatMap((l, i) => (DASHED.test(l) ? [i] : []));
+      const [open, close] = dashes;
+      const delimited = open !== undefined && close !== undefined;
+      const shown = delimited
+        ? block.slice(open + 1, close)
+        : block
+            .slice(
+              0,
+              dangerous
+                ? block.findIndex((l) => /^dangerous rm operation\b/iu.test(l))
+                : block.length,
+            )
+            .filter((l) => !DASHED.test(l));
       return {
-        kind: dangerous > header ? "dangerous_rm" : "command_permission",
+        kind: dangerous ? "dangerous_rm" : "command_permission",
         raw: shown.length ? shown.join("\n") : null,
         rows: shown,
+        delimited,
         ...option(menu),
       };
     }
@@ -120,6 +147,7 @@ export function agentConfirmation(
         kind: "codex_command",
         raw: shown.length ? shown.join("\n") : null,
         rows: shown,
+        delimited: false,
         ...option(rest.slice(first)),
       };
     }
@@ -134,6 +162,7 @@ export function agentConfirmation(
       kind: "trust_folder",
       raw: path,
       rows: path ? [path] : [],
+      delimited: false,
       selected: picked.selected,
       selected_yes:
         !!picked.selected && /^(?:\d\.\s*)?yes\b/iu.test(picked.selected),
@@ -231,7 +260,24 @@ function resolveWord(
 
 const SEPARATORS = /;|&&|\|\||\||&|\n/u;
 const UNSUPPORTED =
-  /\$\(|`|<\(|>\(|[(){}]|\b(?:eval|sudo|xargs|exec|source|alias)\b|^\.\s/u;
+  /\$\(|`|<\(|>\(|[(){}]|\bTMPDIR\s*=|\b(?:eval|sudo|xargs|exec|source|alias|pushd|popd|export|unset|builtin|command|env|shopt|function)\b|^\.\s/u;
+
+/**
+ * Where a command segment may run. Claude Code resets a Bash cwd that left
+ * its project back to the project (the worktree), so a session in a worktree
+ * starts `within` it at an unknown depth. A `cd` may fail and leave the
+ * previous directory (`;`), so every cd only adds a possibility.
+ */
+type Cwd =
+  | { readonly at: string }
+  | { readonly within: string }
+  | "unknown"
+  | "outside";
+
+const relativeEscapes = (word: string) => {
+  const n = posix.normalize(word);
+  return n === "." || n === ".." || n.startsWith("../");
+};
 
 /**
  * Whether every rm in `command` deletes only below the Run's own roots.
@@ -245,11 +291,17 @@ function rmTargetsSafe(
   const text = command.replace(/\$\{TMPDIR\}/gu, "$$TMPDIR");
   if (UNSUPPORTED.test(text))
     return { safe: false, reason: "construct_unsupported" };
-  let cwd: string | null = null;
+  let cwds: Cwd[] = [
+    roots.worktree ? { within: posix.normalize(roots.worktree) } : "unknown",
+  ];
+  const add = (next: Cwd) => {
+    if (!cwds.some((c) => JSON.stringify(c) === JSON.stringify(next)))
+      cwds = [...cwds, next];
+  };
   let targets = 0;
   for (const segment of text.split(SEPARATORS)) {
     const words = segment.trim().split(/\s+/u).filter(Boolean);
-    // Redirections and environment prefixes are not interpreted.
+    // Environment prefixes are not interpreted.
     if (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]))
       return { safe: false, reason: "construct_unsupported" };
     const program = words[0]?.split("/").at(-1);
@@ -258,12 +310,31 @@ function rmTargetsSafe(
       return { safe: false, reason: "construct_unsupported" };
     if (program === "cd") {
       const dest = words[1];
-      if (!dest || words.length > 2) {
-        cwd = null;
+      if (!dest || words.length > 2 || dest.startsWith("-")) {
+        add("unknown");
         continue;
       }
-      const r = resolveWord(dest, cwd, roots);
-      cwd = typeof r === "object" ? r.path : null;
+      if (/[*?[\]]/u.test(dest))
+        return { safe: false, reason: "construct_unsupported" };
+      const absolute = resolveWord(dest, null, roots);
+      if (absolute === "unsupported")
+        return { safe: false, reason: "construct_unsupported" };
+      if (absolute !== "unknown_cwd") {
+        add(absolute === "outside" ? "outside" : { at: absolute.path });
+        continue;
+      }
+      for (const base of [...cwds]) {
+        if (typeof base === "string") continue;
+        if ("within" in base) {
+          if (relativeEscapes(dest) || dest.split("/").includes(".."))
+            add("unknown");
+          continue;
+        }
+        const r = resolveWord(dest, base.at, roots);
+        if (r === "unsupported")
+          return { safe: false, reason: "construct_unsupported" };
+        add(typeof r === "object" ? { at: r.path } : "outside");
+      }
       continue;
     }
     if (program !== "rm" && program !== "rmdir") continue;
@@ -276,13 +347,31 @@ function rmTargetsSafe(
       if (options && word.startsWith("-")) continue;
       if (/[<>]/u.test(word))
         return { safe: false, reason: "construct_unsupported" };
-      const r = resolveWord(word, cwd, roots);
-      if (r === "unknown_cwd")
-        return { safe: false, reason: "relative_target_unknown_cwd" };
-      if (r === "unsupported")
+      const absolute = resolveWord(word, null, roots);
+      if (absolute === "unsupported")
         return { safe: false, reason: "construct_unsupported" };
-      if (r === "outside" || r.path === r.root)
-        return { safe: false, reason: "target_outside_run" };
+      const verdicts =
+        absolute !== "unknown_cwd"
+          ? [absolute]
+          : cwds.map((base) =>
+              base === "unknown"
+                ? "unknown_cwd"
+                : base === "outside"
+                  ? "outside"
+                  : "within" in base
+                    ? relativeEscapes(word) || word.split("/").includes("..")
+                      ? "outside"
+                      : "inside"
+                    : resolveWord(word, base.at, roots),
+            );
+      for (const r of verdicts) {
+        if (r === "unknown_cwd")
+          return { safe: false, reason: "relative_target_unknown_cwd" };
+        if (r === "unsupported")
+          return { safe: false, reason: "construct_unsupported" };
+        if (r === "outside" || (r !== "inside" && r.path === r.root))
+          return { safe: false, reason: "target_outside_run" };
+      }
       targets++;
     }
   }
@@ -318,10 +407,12 @@ export function confirmationSafety(
   // A truncated row hides part of the command.
   if (found.rows.some((r) => r.endsWith("…") || r.endsWith("...")))
     return { safe: false, reason: "command_unreadable" };
-  // Claude Code prints the tool's description under the command. A last
-  // row with no shell syntax at all is taken as that description.
+  // Without the dashed frame, a description may be printed under the
+  // command. A last row with no shell syntax at all is taken as that row.
   const rows =
-    found.rows.length > 1 && DESCRIPTION.test(found.rows.at(-1) ?? "")
+    !found.delimited &&
+    found.rows.length > 1 &&
+    DESCRIPTION.test(found.rows.at(-1) ?? "")
       ? found.rows.slice(0, -1)
       : found.rows;
   for (const reading of [rows.join(" "), rows.join("")]) {
