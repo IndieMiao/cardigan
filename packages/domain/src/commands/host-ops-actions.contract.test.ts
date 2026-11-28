@@ -10,6 +10,7 @@ import { CommandDraft, type CommandState } from "./core.js";
 import { requestDeploymentAction } from "./deployment.js";
 import {
   beginHostOpsAction,
+  checkHostOpsAccess,
   finishHostOpsAction,
   hostOpsExitConfirmation,
   hostOpsReadDiagnostics,
@@ -404,6 +405,26 @@ test("C-111: abort_dispatch and pause_standing_assignment reject every assignmen
   );
   expect(hostOpsReadDiagnostics(s, caller).ok).toBe(true);
   expect(hostOpsReadDiagnostics(s, actor(4, "pm")).ok).toBe(false);
+});
+
+test("C-852: host_ops_confirm_prompt is a host_ops tool only the host operator holding it may call", () => {
+  const s = base();
+  expect(HOST_OPS_ROLE_TOOLS).toContain("host_ops_confirm_prompt");
+  expect(checkHostOpsAccess(s, caller, "host_ops_confirm_prompt").ok).toBe(
+    true,
+  );
+  for (const a of [
+    {
+      ...caller,
+      allowed_tools: HOST_OPS_ROLE_TOOLS.filter(
+        (t) => t !== "host_ops_confirm_prompt",
+      ),
+    },
+    actor(4, "pm"),
+    actor(1),
+    { ...caller, project_id: "other" },
+  ])
+    expect(checkHostOpsAccess(s, a, "host_ops_confirm_prompt").ok).toBe(false);
 });
 
 test.each(["host_ops_cancel_run", "host_ops_restart_standing_pm"] as const)(

@@ -205,6 +205,8 @@ test("C-137: diagnostics stay within P2a-10 categories and omit Needs You decisi
       "merge_stalls",
       "patrol_runs",
       "paused",
+      // C-852: quiet sessions stopped at an Agent CLI confirmation.
+      "prompt_confirmations",
       "queued",
       "runs",
       "sessions",
