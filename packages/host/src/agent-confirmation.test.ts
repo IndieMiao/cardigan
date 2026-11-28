@@ -197,6 +197,10 @@ describe("safety", () => {
     ["cd $TMPDIR; rm -f * /home/agent/*", "target_outside_run"],
     ["find $TMPDIR -name x | xargs rm -f", "construct_unsupported"],
     ["X=1 rm -f $TMPDIR/*", "construct_unsupported"],
+    ["rm -f $TMPDIR/x/*; \\rm -rf /home/agent/x", "target_outside_run"],
+    ['rm -f $TMPDIR/x/*; "rm" -rf /home/agent/x', "target_outside_run"],
+    ["rm -f $TMPDIR/x/*; /bin/rm -rf /home/agent/x", "target_outside_run"],
+    ["rm -f $TMPDIR/x/*; nice rm -rf /home/agent/x", "construct_unsupported"],
     ["rm -f $TMPDIR/*/x", "construct_unsupported"],
   ])("unsafe: %s", (command, reason) => {
     expect(judge([command])).toEqual({ safe: false, reason });

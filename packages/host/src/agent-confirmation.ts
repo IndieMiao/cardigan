@@ -304,9 +304,15 @@ function rmTargetsSafe(
     // Environment prefixes are not interpreted.
     if (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]))
       return { safe: false, reason: "construct_unsupported" };
-    const program = words[0]?.split("/").at(-1);
+    // `\rm`, `"rm"` and `/bin/rm` all run rm.
+    const name = (w: string) =>
+      w
+        .replace(/['"\\]/gu, "")
+        .split("/")
+        .at(-1);
+    const program = words[0] && name(words[0]);
     if (!program) continue;
-    if (words.slice(1).some((w) => w.split("/").at(-1) === "rm"))
+    if (words.slice(1).some((w) => ["rm", "rmdir"].includes(name(w) ?? "")))
       return { safe: false, reason: "construct_unsupported" };
     if (program === "cd") {
       const dest = words[1];
