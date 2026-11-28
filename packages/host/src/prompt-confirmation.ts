@@ -55,6 +55,7 @@ function roots(a: Assignment) {
   return {
     assignment_id: a.id,
     worktree: a.worktree_path ?? a.runtime_ref?.worktree_path ?? null,
+    session_run: a.runtime_ref?.launch_generation?.run_id ?? null,
   };
 }
 

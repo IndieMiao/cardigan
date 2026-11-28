@@ -152,11 +152,17 @@ export function agentConfirmation(
       };
     }
   }
-  if (startupPrompt(rows) === "trust_folder") {
+  const trustOption =
+    /^(?:[❯›>]\s*)?(?:\d\.\s*)?(?:no, exit|yes, i trust this folder)$/iu;
+  const lastOption = rows.findLastIndex((l) => trustOption.test(l));
+  if (
+    startupPrompt(rows) === "trust_folder" &&
+    lastOption >= 0 &&
+    // The menu is the bottom of the screen: only key hints may follow.
+    rows.slice(lastOption + 1).every((l) => MENU_FOOTER.test(l))
+  ) {
     const path = rows.findLast((l) => l.startsWith("/")) ?? null;
-    const menu = rows.filter((l) =>
-      /(?:no, exit|yes, i trust|trust)/iu.test(l),
-    );
+    const menu = rows.filter((l) => trustOption.test(l));
     const picked = option(menu);
     return {
       kind: "trust_folder",
@@ -195,6 +201,8 @@ export function confirmationView(
 export interface ConfirmationRoots {
   readonly assignment_id: string;
   readonly worktree: string | null;
+  /** The Run that launched the session: its private TMPDIR is keyed by it. */
+  readonly session_run?: string | null;
 }
 
 export type ConfirmationSafety =
@@ -209,16 +217,21 @@ export type ConfirmationUnsafe =
   | "no_rm_target"
   | "target_outside_run"
   | "relative_target_unknown_cwd"
+  | "worktree_top_level_wildcard"
   | "folder_not_worktree";
 
 /** C-656 session entries: `<base>/cardigan-<uid>/<Assignment>.<Run>.<pid>`. */
-const SESSION_TMP = (assignment: string) =>
-  /^A-[1-9]\d{0,15}$/u.test(assignment)
+const SESSION_TMP = (assignment: string, run?: string | null) =>
+  /^A-[1-9]\d{0,15}$/u.test(assignment) &&
+  (!run || /^R-[1-9]\d{0,15}$/u.test(run))
     ? new RegExp(
-        `^(?:/private)?/var/tmp/cardigan-\\d{1,10}/${assignment}\\.R-[1-9]\\d{0,15}\\.[1-9]\\d{0,9}(?=/|$)`,
+        `^(?:/private)?/var/tmp/cardigan-\\d{1,10}/${assignment}\\.${run ? run : "R-[1-9]\\d{0,15}"}\\.[1-9]\\d{0,9}(?=/|$)`,
         "u",
       )
     : /(?!)/u;
+/** `rm -rf dir/` removes dir itself: compare paths without trailing `/`. */
+const bare = (path: string) =>
+  path.length > 1 ? path.replace(/\/+$/u, "") : path;
 /** Symbolic root for `$TMPDIR`; NUL never appears in a screen word. */
 const TMPDIR_ROOT = "/\u0000TMPDIR";
 
@@ -243,24 +256,24 @@ function resolveWord(
   if (parts.slice(0, -1).some((p) => /[*?[\]{}]/u.test(p)))
     return "unsupported";
   let path: string;
-  if (w.startsWith("/")) path = posix.normalize(w);
+  if (w.startsWith("/")) path = bare(posix.normalize(w));
   else if (cwd === null) return "unknown_cwd";
-  else path = posix.normalize(posix.join(cwd, w));
-  const tmp = SESSION_TMP(roots.assignment_id).exec(path)?.[0];
+  else path = bare(posix.normalize(posix.join(cwd, w)));
+  const tmp = SESSION_TMP(roots.assignment_id, roots.session_run).exec(
+    path,
+  )?.[0];
   const candidates = [
     TMPDIR_ROOT,
     ...(tmp ? [tmp] : []),
-    ...(roots.worktree ? [posix.normalize(roots.worktree)] : []),
+    ...(roots.worktree ? [bare(posix.normalize(roots.worktree))] : []),
   ];
-  const root = candidates.find(
-    (r) => path === r || path.startsWith(`${r.replace(/\/$/u, "")}/`),
-  );
+  const root = candidates.find((r) => path === r || path.startsWith(`${r}/`));
   return root ? { path, root } : "outside";
 }
 
 const SEPARATORS = /;|&&|\|\||\||&|\n/u;
 const UNSUPPORTED =
-  /\$\(|`|<\(|>\(|[(){}]|\bTMPDIR\s*=|\b(?:eval|sudo|xargs|exec|source|alias|pushd|popd|export|unset|builtin|command|env|shopt|function)\b|^\.\s/u;
+  /\$\(|\$['"]|`|<\(|>\(|[(){}]|(?<![$\w])TMPDIR\b|\b(?:eval|sudo|xargs|exec|source|alias|pushd|popd|export|unset|builtin|command|env|shopt|function)\b|^\.\s/u;
 
 /**
  * Where a command segment may run. Claude Code resets a Bash cwd that left
@@ -275,9 +288,20 @@ type Cwd =
   | "outside";
 
 const relativeEscapes = (word: string) => {
-  const n = posix.normalize(word);
-  return n === "." || n === ".." || n.startsWith("../");
+  const n = bare(posix.normalize(word));
+  return (
+    n === "." ||
+    n === ".." ||
+    n.startsWith("../") ||
+    word.split("/").includes("..")
+  );
 };
+const GLOB = /[*?[]/u;
+/** A wildcard directly in the worktree root would clear the whole checkout. */
+const worktreeTop = (path: string, roots: ConfirmationRoots) =>
+  !!roots.worktree &&
+  posix.dirname(path) === bare(posix.normalize(roots.worktree)) &&
+  GLOB.test(posix.basename(path));
 
 /**
  * Whether every rm in `command` deletes only below the Run's own roots.
@@ -305,11 +329,13 @@ function rmTargetsSafe(
     if (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]))
       return { safe: false, reason: "construct_unsupported" };
     // `\rm`, `"rm"` and `/bin/rm` all run rm.
+    // macOS file systems are case-insensitive: `RM` runs rm there.
     const name = (w: string) =>
       w
         .replace(/['"\\]/gu, "")
         .split("/")
-        .at(-1);
+        .at(-1)
+        ?.toLowerCase();
     const program = words[0] && name(words[0]);
     if (!program) continue;
     if (words.slice(1).some((w) => ["rm", "rmdir"].includes(name(w) ?? "")))
@@ -332,8 +358,7 @@ function rmTargetsSafe(
       for (const base of [...cwds]) {
         if (typeof base === "string") continue;
         if ("within" in base) {
-          if (relativeEscapes(dest) || dest.split("/").includes(".."))
-            add("unknown");
+          if (relativeEscapes(dest)) add("unknown");
           continue;
         }
         const r = resolveWord(dest, base.at, roots);
@@ -365,19 +390,33 @@ function rmTargetsSafe(
                 : base === "outside"
                   ? "outside"
                   : "within" in base
-                    ? relativeEscapes(word) || word.split("/").includes("..")
+                    ? relativeEscapes(word)
                       ? "outside"
-                      : "inside"
+                      : base.within ===
+                            bare(posix.normalize(roots.worktree ?? "")) &&
+                          !bare(posix.normalize(word)).includes("/") &&
+                          GLOB.test(word)
+                        ? "top_wildcard"
+                        : "inside"
                     : resolveWord(word, base.at, roots),
             );
+      // Outside or unjudgeable first, then the worktree-top wildcard.
       for (const r of verdicts) {
         if (r === "unknown_cwd")
           return { safe: false, reason: "relative_target_unknown_cwd" };
         if (r === "unsupported")
           return { safe: false, reason: "construct_unsupported" };
-        if (r === "outside" || (r !== "inside" && r.path === r.root))
+        if (r === "outside" || (typeof r === "object" && r.path === r.root))
           return { safe: false, reason: "target_outside_run" };
       }
+      if (
+        verdicts.some(
+          (r) =>
+            r === "top_wildcard" ||
+            (typeof r === "object" && worktreeTop(r.path, roots)),
+        )
+      )
+        return { safe: false, reason: "worktree_top_level_wildcard" };
       targets++;
     }
   }
@@ -447,6 +486,8 @@ export function confirmationRefusalText(reason: string) {
         relative_target_unknown_cwd:
           "rm 用了相对路径，且命令里没有先 cd 到本 Run 的临时目录或工作区，判定不了",
         folder_not_worktree: "要信任的目录不是该指派的工作区",
+        worktree_top_level_wildcard:
+          "rm 用通配符删工作区顶层（可能清空整个工作区，含未提交改动），不代按",
         no_confirmation: "屏幕上没有识别到确认框",
         screen_unreadable: "读不到该会话的终端屏幕",
         screen_changed: "按键前确认框已变化，没有发送按键",

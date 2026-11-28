@@ -194,13 +194,45 @@ describe("safety", () => {
     ["cd $TMPDIR/x; cd ../..; rm -f y/*", "relative_target_unknown_cwd"],
     ["cd; rm -f x/*", "relative_target_unknown_cwd"],
     ["export TMPDIR=/; rm -rf $TMPDIR/*", "construct_unsupported"],
-    ["cd $TMPDIR; rm -f * /home/agent/*", "target_outside_run"],
+    ["cd $TMPDIR; rm -f x/* /home/agent/*", "target_outside_run"],
     ["find $TMPDIR -name x | xargs rm -f", "construct_unsupported"],
     ["X=1 rm -f $TMPDIR/*", "construct_unsupported"],
     ["rm -f $TMPDIR/x/*; \\rm -rf /home/agent/x", "target_outside_run"],
     ['rm -f $TMPDIR/x/*; "rm" -rf /home/agent/x', "target_outside_run"],
     ["rm -f $TMPDIR/x/*; /bin/rm -rf /home/agent/x", "target_outside_run"],
     ["rm -f $TMPDIR/x/*; nice rm -rf /home/agent/x", "construct_unsupported"],
+    // V-3623: a trailing slash names the root itself (`rm -rf dir/` removes dir).
+    [
+      "rm -rf /srv/cardigan-agent/worktrees/sensen-godot/A-790/",
+      "target_outside_run",
+    ],
+    [
+      "rm -rf /srv/cardigan-agent/worktrees/sensen-godot/A-790/./",
+      "target_outside_run",
+    ],
+    [
+      "rm -rf /srv/cardigan-agent/worktrees/sensen-godot/A-790/ /srv/cardigan-agent/worktrees/sensen-godot/A-790/x/*",
+      "target_outside_run",
+    ],
+    ["rm -rf $TMPDIR/", "target_outside_run"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable as shown on screen.
+    ["rm -rf ${TMPDIR}/ $TMPDIR/a/*", "target_outside_run"],
+    [
+      "rm -rf /var/tmp/cardigan-997/A-790.R-6924.1183579/ x",
+      "target_outside_run",
+    ],
+    ["cd $TMPDIR/x; rm -rf ./", "target_outside_run"],
+    ["rm -rf ./", "target_outside_run"],
+    // V-3622 / V-3623 suggestions.
+    ["rm -f $TMPDIR/x; $'rm' -rf /etc", "construct_unsupported"],
+    ["rm -f $TMPDIR/x; RM -rf /etc", "target_outside_run"],
+    ["printf -v TMPDIR %s /home; rm -rf $TMPDIR/*", "construct_unsupported"],
+    ["read TMPDIR < /tmp/x; rm -rf $TMPDIR/*", "construct_unsupported"],
+    [
+      "rm -rf /srv/cardigan-agent/worktrees/sensen-godot/A-790/*",
+      "worktree_top_level_wildcard",
+    ],
+    ["rm -rf *", "worktree_top_level_wildcard"],
     ["rm -f $TMPDIR/*/x", "construct_unsupported"],
   ])("unsafe: %s", (command, reason) => {
     expect(judge([command])).toEqual({ safe: false, reason });
@@ -217,6 +249,19 @@ describe("safety", () => {
       safe: false,
       reason: "command_unreadable",
     });
+  });
+  test("only the session's own launch Run TMPDIR counts when it is known", () => {
+    const found = agentConfirmation(
+      dangerous([
+        "rm -f /var/tmp/cardigan-997/A-790.R-6924.1183579/tmp/w858/*",
+      ]),
+    );
+    expect(
+      confirmationSafety(found as never, { ...roots, session_run: "R-6924" }),
+    ).toEqual({ safe: true });
+    expect(
+      confirmationSafety(found as never, { ...roots, session_run: "R-7000" }),
+    ).toEqual({ safe: false, reason: "target_outside_run" });
   });
   test("without a worktree a relative target cannot be judged", () => {
     const found = agentConfirmation(dangerous(["rm -f enc/*"]));
@@ -336,5 +381,7 @@ describe("Claude Code 2.1.330 screens", () => {
   });
   test("an answered dialog left above an editor is no confirmation", () => {
     expect(agentConfirmation(`${DANGEROUS_RM}\n${IDLE}`)).toBeUndefined();
+    // V-3622: trust-dialog text in the conversation above an editor is none.
+    expect(agentConfirmation(`${TRUST_YES}\n${IDLE}`)).toBeUndefined();
   });
 });
