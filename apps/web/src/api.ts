@@ -370,6 +370,12 @@ export interface PrimaryReplacementInput {
   readonly reason: string;
 }
 
+/** C-853: retire a superseded work item. */
+export interface WorkItemCancellationInput {
+  readonly reason: string;
+  readonly replaced_by_work_item_id?: string;
+}
+
 export interface MachineRequirements {
   readonly os?: string;
   readonly arch?: string;
@@ -2820,6 +2826,13 @@ export interface CardiganClient {
     input: PrimaryReplacementInput,
     idempotencyKey: string,
   ): Promise<void>;
+  /** C-853: cancel a work item that is no longer needed. */
+  cancelWorkItem(
+    projectId: string,
+    workItemId: string,
+    input: WorkItemCancellationInput,
+    idempotencyKey: string,
+  ): Promise<void>;
   preferences(projectId: string): Promise<PreferencesView>;
   setPreferences(
     projectId: string,
@@ -4179,6 +4192,19 @@ export class HttpCardiganClient implements CardiganClient {
     await this.write(
       projectId,
       `work-items/${encodeURIComponent(workItemId)}/replace-primary`,
+      input,
+      idempotencyKey,
+    );
+  }
+  async cancelWorkItem(
+    projectId: string,
+    workItemId: string,
+    input: WorkItemCancellationInput,
+    idempotencyKey: string,
+  ): Promise<void> {
+    await this.write(
+      projectId,
+      `work-items/${encodeURIComponent(workItemId)}/cancel`,
       input,
       idempotencyKey,
     );

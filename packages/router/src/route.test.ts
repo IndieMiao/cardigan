@@ -726,6 +726,30 @@ test("C-851 changed dependencies that are all met wake the producer; unmet ones 
   expect(route("in_progress").notifications).toEqual([]);
 });
 
+test("C-853 a cancelled dependency wakes dependents whose remaining dependencies are met", () => {
+  const route = (dependency: "accepted" | "in_progress") =>
+    routeEvent({
+      event: event("work_item_cancelled", {
+        work_item_id: "W-3",
+        dependents: ["W-2"],
+      }),
+      snapshot: snapshot({
+        work_items: [
+          workItem("W-1", { status: dependency }),
+          workItem("W-2", {
+            depends_on: ["W-1"],
+            status: "todo",
+            assignment_id: "A-2",
+          }),
+          workItem("W-3", { status: "cancelled" }),
+        ],
+      }),
+    });
+  expect(rules(route("accepted"))).toEqual(["C-853/dependency cancelled"]);
+  expect(recipients(route("accepted"))).toEqual(["assignment:A-2"]);
+  expect(route("in_progress").notifications).toEqual([]);
+});
+
 test.each([
   "valid",
   "self",

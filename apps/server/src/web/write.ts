@@ -265,6 +265,12 @@ const primaryReplacement = z
     reason: text,
   })
   .strict();
+const workItemCancellation = z
+  .object({
+    reason: text,
+    replaced_by_work_item_id: id("work_item").optional(),
+  })
+  .strict();
 const cardSensitive = z.object({ sensitive: z.boolean() }).strict();
 const decision = z.object({
   option: text,
@@ -1135,6 +1141,43 @@ export async function serveWrite(
       200,
       run(context, (s, a, ports) =>
         replacePrimaryWorkItem(s, a, { work_item_id, ...input }, ports),
+      ),
+    );
+    return true;
+  }
+  // C-853: the human retires a superseded work item.
+  const cancelledWorkItem = /^\/work-items\/(W-[0-9]+)\/cancel$/.exec(rest);
+  if (cancelledWorkItem) {
+    if (c.req.method !== "POST") methodNotAllowed(["POST"]);
+    c.authorize();
+    const input = parsed(workItemCancellation, await readJsonBody(c.req));
+    const work_item_id = parsed(id("work_item"), cancelledWorkItem[1]);
+    const key = parsed(
+      text,
+      c.req.headers["idempotency-key"],
+      "工作项写入需要 Idempotency-Key",
+    );
+    const context: CommandContext = {
+      ...c,
+      idempotency: { key, request: { rest, input } },
+    };
+    sendJson(
+      c.res,
+      200,
+      run(context, (s, a, ports) =>
+        updateWorkItem(
+          s,
+          a,
+          {
+            work_item_id,
+            status: "cancelled",
+            reason: input.reason,
+            ...(input.replaced_by_work_item_id === undefined
+              ? {}
+              : { replaced_by_work_item_id: input.replaced_by_work_item_id }),
+          },
+          ports,
+        ),
       ),
     );
     return true;

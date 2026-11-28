@@ -49,6 +49,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   pre_merge_check_office_prompted: "提醒 PM Office 核对合并前核对项",
   work_item_created: "创建了工作项",
   work_item_updated: "更新了工作项",
+  work_item_cancelled: "取消了工作项",
   work_item_assigned: "指派了工作项",
   system_assignment_deferred: "自动指派需要处理",
   system_wait_reminded: "提醒处理等待事项",

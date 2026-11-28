@@ -108,6 +108,9 @@ const USAGE = [
   "用法：",
   "  cardigan work-item create <C-n> --title <标题> --role <角色> --kind produce|verify [--required on|off] [--acceptance <标准>] [--target <W-n>] [--requirements <JSON>]",
   "  cardigan work-item update <W-n> [--requirements <JSON>] [--start-point <完整SHA|分支|none>] [--depends-on W-1,W-2（none 清空）] | work-item show <W-n>",
+  "  cardigan work-item cancel <W-n> --reason <理由> [--replaced-by <W-新>] [--project <p>]",
+  "    仅人或常驻 PM Ops：取消不再需要的工作项（无当前交付、无在跑或排队的 Run、非模板主产出、非已通过的验证项），释放其指派；取消后不再挡合并。",
+  "    --replaced-by 标记取代它的同卡同类工作项，依赖它的工作项改为依赖新项；不写则直接去掉这条依赖。",
   "  cardigan work-item replace-primary <W-旧> --with <W-新> --reason <理由> [--project <p>]",
   "    仅人或常驻 PM Ops：把卡片模板的主产出槽位从派错的旧项转给同卡另一个未取消的产出项。",
   "    旧项的 Assignment 须已释放、Run 已结束；旧项取消，新项成为必需的主产出并可提交完成申请。",
@@ -748,6 +751,57 @@ function jsonFlag(flags: Args["flags"], name: string): unknown {
   }
 }
 
+/** C-853: retire a superseded work item so it stops holding the merge. */
+async function workItemCancel(
+  args: readonly string[],
+  io: CliIo,
+): Promise<number> {
+  const { flags, positionals } = parseArgs(args, []);
+  const allowed = ["project", "data-dir", "reason", "replaced-by"];
+  if (
+    positionals.length !== 1 ||
+    Object.keys(flags).some((key) => !allowed.includes(key))
+  )
+    throw new CliError("工作项参数不合法", EXIT.usage, [USAGE]);
+  const itemId = parseWorkItem(positionals[0]);
+  const reason = required(flags, "reason");
+  const replacement =
+    flags["replaced-by"] === undefined
+      ? undefined
+      : parseWorkItem(required(flags, "replaced-by"));
+  const store = await openPlacementStore(io, flags);
+  try {
+    const project_id = resolveProject(store, io, optional(flags, "project"));
+    const identity = resolveCommandIdentity(io, project_id, store);
+    const item = runCommand(store, {
+      operation: "取消工作项",
+      target: itemId,
+      project_id,
+      ...identity,
+      reduce: (s, a, p) =>
+        updateWorkItem(
+          s,
+          a,
+          {
+            work_item_id: itemId,
+            status: "cancelled",
+            reason,
+            ...(replacement === undefined
+              ? {}
+              : { replaced_by_work_item_id: replacement }),
+          },
+          p,
+        ),
+    });
+    io.stdout(
+      `已取消 ${item.id}${replacement ? `（由 ${replacement} 取代）` : ""}`,
+    );
+    return EXIT.ok;
+  } finally {
+    store.close();
+  }
+}
+
 /** C-778: hand a template's primary slot from a mis-assigned producer to another. */
 async function workItemReplacePrimary(
   args: readonly string[],
@@ -808,9 +862,10 @@ async function workItemCommand(
     return EXIT.ok;
   }
   if (action === "replace-primary") return workItemReplacePrimary(rest, io);
+  if (action === "cancel") return workItemCancel(rest, io);
   if (!["create", "update", "show"].includes(action ?? ""))
     throw new CliError(
-      "用法：cardigan work-item create|update|show|replace-primary",
+      "用法：cardigan work-item create|update|show|cancel|replace-primary",
       EXIT.usage,
     );
   const { flags, positionals } = parseArgs(rest, []);
