@@ -111,6 +111,8 @@ export const toolNames = [
   "host_ops_stop_assignment",
   // C-773: reinspect or abandon a stuck author precheck.
   "host_ops_recheck_precheck",
+  // C-852: answer a safe Agent CLI confirmation (Enter only) with an audit event.
+  "host_ops_confirm_prompt",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 export type RoleWorktree = "none" | "write" | "readonly";

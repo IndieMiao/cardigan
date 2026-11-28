@@ -21,7 +21,8 @@ export interface HostOpsToolOptions {
         | HostOpsExecutionTool
         | "host_ops_recheck_merge"
         | "host_ops_recheck_precheck"
-        | "host_ops_stop_assignment",
+        | "host_ops_stop_assignment"
+        | "host_ops_confirm_prompt",
       params: {
         target_id: string;
         attempt_id?: string;
@@ -112,6 +113,22 @@ export function hostOpsTools(options: HostOpsToolOptions = {}) {
       }),
       handler: (p, c) =>
         host().execute(c, "host_ops_stop_assignment", {
+          target_id: p.assignment_id,
+          reason: p.reason,
+          idempotency_key: p.idempotency_key,
+        }),
+    }),
+    defineTool({
+      name: "host_ops_confirm_prompt",
+      description:
+        "Answer the confirmation a work-item session's Agent CLI is stopped at, only when the host judges it safe: a Claude Code dangerous-rm prompt whose every rm target is inside the Run's private TMPDIR or worktree, or folder trust for the Assignment's own worktree, with Yes highlighted. The host re-reads the screen right before pressing Enter (no other key) and records the kind, redacted command and screen excerpt on the card. Anything else is refused with the reason; hand it to PM.",
+      input: z.object({
+        assignment_id: id("assignment"),
+        reason,
+        idempotency_key,
+      }),
+      handler: (p, c) =>
+        host().execute(c, "host_ops_confirm_prompt", {
           target_id: p.assignment_id,
           reason: p.reason,
           idempotency_key: p.idempotency_key,

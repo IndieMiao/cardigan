@@ -85,6 +85,7 @@ import {
   writeContextSamples,
 } from "@cardigan/store";
 import { listUnregisteredEmulators } from "./adb-slots.js";
+import { confirmationRefusalText } from "./agent-confirmation.js";
 import { readAttention } from "./attention.js";
 import {
   notifyAutomaticContextResult,
@@ -106,6 +107,11 @@ import { idleScarceSessions } from "./idle-scarce-sessions.js";
 import { releaseExitedAgent } from "./idle-session-retirement.js";
 import { stopIdleSession } from "./idle-session-stop.js";
 import { recordRunLaunchEvidence } from "./launch-evidence.js";
+import {
+  confirmSessionPrompt,
+  observePrompt,
+  promptScanTargets,
+} from "./prompt-confirmation.js";
 import {
   incidentIdentity,
   settlementIdentityHolds,
@@ -160,7 +166,12 @@ interface Options {
   upstreamMonitor?: UpstreamHealthMonitor;
   store: Store;
   runtime: Runtime &
-    Partial<Pick<HerdrRuntime, "diagnostics" | "interaction">> & {
+    Partial<
+      Pick<
+        HerdrRuntime,
+        "diagnostics" | "interaction" | "agentScreen" | "pressAgentEnter"
+      >
+    > & {
       executionForRef?: ResolveActivityExecution;
     };
   snapshot: (
@@ -481,11 +492,18 @@ export class HostOpsService {
         "stale_target",
         "Worker binding changed during inspection",
       );
+    // C-852: a confirmation the CLI is stopped at, read from the bound
+    // terminal through hc (local and remote alike).
+    const prompt =
+      current && (harness === "claude-code" || harness === "codex")
+        ? await observePrompt(this.options.runtime, project, assignment)
+        : undefined;
     return {
       machine_id: assignment.machine_id,
       assignment_id: assignment.id,
       run_id: run?.id ?? null,
       ...result,
+      ...(prompt ? { confirmation: promptView(prompt) } : {}),
     };
   }
   private async read(context: ToolContext, project?: string) {
@@ -506,10 +524,11 @@ export class HostOpsService {
       ),
     );
     const observationStarted = performance.now();
-    const [sessions, deployment, stalls] = await Promise.all([
+    const [sessions, deployment, stalls, prompts] = await Promise.all([
       this.sessions(actor.project_id),
       readDeploymentDiagnostics(this.options.store, actor.project_id),
       this.stallPatrol.diagnostics(actor.project_id),
+      this.promptConfirmations(actor.project_id),
     ]);
     const activity = await this.observeUpstream(
       actor.project_id,
@@ -556,6 +575,8 @@ export class HostOpsService {
       return {
         ...attention,
         dispatch_stalls: stalls,
+        // C-852: sessions without MCP activity stopped at a confirmation.
+        prompt_confirmations: prompts,
         // C-759: idle sessions holding a scarce resource (emulator etc.).
         idle_scarce_sessions: idleScarceSessions(
           tx,
@@ -693,6 +714,10 @@ export class HostOpsService {
     if (tool === "host_ops_stop_assignment") {
       const stopped = await this.stopIdle(context, project, p);
       return unwrap(store.runIdempotent(invocation, () => stopped)).value;
+    }
+    if (tool === "host_ops_confirm_prompt") {
+      const confirmed = await this.confirmPrompt(context, project, p);
+      return unwrap(store.runIdempotent(invocation, () => confirmed)).value;
     }
     // C-759: a queued Run that never started holds no terminal. Cancel it
     // directly, even while a previous turn's session is still live; the
@@ -977,6 +1002,76 @@ export class HostOpsService {
     } finally {
       await unlock();
     }
+  }
+  /**
+   * C-852: managed sessions without MCP activity whose CLI shows a
+   * confirmation, with its kind, redacted command and whether the host would
+   * answer it (`host_ops_confirm_prompt`). Unreadable screens are listed too.
+   */
+  private async promptConfirmations(project: ProjectId) {
+    const targets = this.options.store.uow.read((tx) =>
+      promptScanTargets(loadCommandState(tx, project), this.clock.now()),
+    );
+    const rows = await Promise.all(
+      targets.map(async (a) => {
+        const seen = await observePrompt(this.options.runtime, project, a);
+        return seen.confirmation || "unavailable" in seen
+          ? { assignment_id: a.id, ...promptView(seen) }
+          : undefined;
+      }),
+    );
+    return rows.filter((r) => r !== undefined);
+  }
+  /** C-852: answer a safe confirmation; refusals name why and go to PM. */
+  private async confirmPrompt(
+    context: ToolContext,
+    project: ProjectId,
+    p: { target_id: string; reason?: string },
+  ) {
+    const { store } = this.options;
+    const actor = context.identity.actor;
+    const reason = p.reason?.trim();
+    if (!reason) throw new ToolError("validation_failed", "reason is required");
+    const a = store.uow.read((tx) => {
+      const state = loadCommandState(tx, project);
+      unwrap(checkHostOpsAccess(state, actor, "host_ops_confirm_prompt"));
+      return state.assignments.find((v) => v.id === p.target_id);
+    });
+    if (!a || actor.kind !== "assignment")
+      throw new ToolError("not_found", "Assignment not found");
+    const outcome = await confirmSessionPrompt(
+      store,
+      project,
+      a,
+      this.options.runtime,
+      this.clock,
+      { requested_by: actor.assignment_id, reason },
+    );
+    context.revalidateToken?.();
+    if (outcome.outcome === "refused")
+      throw new ToolError(
+        "illegal_transition",
+        `未代按确认：${confirmationRefusalText(outcome.reason)}。请把确认框类型、命令原文和原因写到该卡并提及 PM 处理。`,
+        {
+          reason: outcome.reason,
+          ...(outcome.confirmation
+            ? {
+                kind: outcome.confirmation.kind,
+                command: outcome.confirmation.command,
+                excerpt: [...outcome.confirmation.excerpt],
+              }
+            : {}),
+        },
+      );
+    return {
+      assignment_id: a.id,
+      run_id: outcome.run_id,
+      result: "prompt_confirmed" as const,
+      kind: outcome.confirmation.kind,
+      command: outcome.confirmation.command,
+      message:
+        "已按 Enter 确认该会话停住的确认框，事件和屏幕摘录已记在卡上；请稍后用诊断核对会话恢复活动。",
+    };
   }
   /**
    * C-759: managed stop of a work-item session whose previous turn ended and
@@ -2765,7 +2860,8 @@ type HostOpsToolName =
   | HostOpsExecutionTool
   | "host_ops_recheck_merge"
   | "host_ops_recheck_precheck"
-  | "host_ops_stop_assignment";
+  | "host_ops_stop_assignment"
+  | "host_ops_confirm_prompt";
 
 /**
  * C-838: hc reports no activity (`unknown`) and the bound CLI does not show
@@ -2865,5 +2961,31 @@ export function exitConfirmationText(
       `4. 确认后把本事项标记为完成：server 会结束旧 Run ${run}、作废它的 Token、清理运行目录凭据，再按原动作重建。无法确认已退出时不要标记完成，在时间线说明情况；动作会继续等待，不会重建。`,
     ].join("\n"),
     why_human: `终端记录在 server 当前没有接入的运行时上，server 不能查询或结束它；在人确认之前，旧 Run 不会结束、Token 不会作废。`,
+  };
+}
+
+/** C-852: diagnostics shape of one observed screen. */
+function promptView(seen: Awaited<ReturnType<typeof observePrompt>>) {
+  if (!seen.confirmation)
+    return {
+      stopped_at_confirmation: false,
+      ...("unavailable" in seen && seen.unavailable
+        ? { unavailable: seen.unavailable }
+        : {}),
+    };
+  return {
+    stopped_at_confirmation: true,
+    kind: seen.confirmation.kind,
+    command: seen.confirmation.command,
+    selected: seen.confirmation.selected,
+    excerpt: seen.confirmation.excerpt,
+    confirmable: seen.safe,
+    ...(seen.safe
+      ? {}
+      : {
+          not_confirmable_reason: confirmationRefusalText(
+            seen.unsafe_reason ?? "",
+          ),
+        }),
   };
 }

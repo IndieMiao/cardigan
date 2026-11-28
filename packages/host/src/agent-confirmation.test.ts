@@ -1,0 +1,244 @@
+import { describe, expect, test } from "vitest";
+import {
+  agentConfirmation,
+  confirmationSafety,
+  confirmationView,
+} from "./agent-confirmation.js";
+
+const roots = {
+  assignment_id: "A-790",
+  worktree: "/srv/cardigan-agent/worktrees/sensen-godot/A-790",
+};
+
+// C-852: Claude Code 2.1.3xx as hc renders it (SEN-C-250#20, SEN-C-190#176).
+const dangerous = (command: string[], selected = 1) =>
+  [
+    "● Bash(cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*)",
+    "  ⎿  Running…",
+    "────────────────────────────────────────────────────────",
+    " Bash command",
+    "",
+    ...command.map((c) => `   ${c}`),
+    "   Prepare crop directory",
+    "",
+    " Dangerous rm operation on statically-unresolvable target",
+    "",
+    " Do you want to proceed?",
+    `${selected === 1 ? " ❯" : "  "} 1. Yes`,
+    `${selected === 2 ? " ❯" : "  "} 2. No, and tell Claude what to do differently (esc)`,
+    "",
+  ].join("\n");
+
+const idle = [
+  "● Done.",
+  "",
+  "────────────────────────────────────────────────────────",
+  "❯ ",
+  "────────────────────────────────────────────────────────",
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+].join("\n");
+
+describe("recognition", () => {
+  test("Dangerous rm: kind, command as shown and the highlighted option", () => {
+    const screen = dangerous([
+      "cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*; ffmpeg -i in.mp4 crops/%03d.png",
+    ]);
+    const found = agentConfirmation(screen);
+    expect(found).toMatchObject({
+      kind: "dangerous_rm",
+      selected: "1. Yes",
+      selected_yes: true,
+    });
+    expect(found?.raw).toContain("rm -f crops/*");
+    const view = confirmationView(screen, found ?? ({} as never));
+    expect(view.kind).toBe("dangerous_rm");
+    expect(view.command).toContain(
+      "cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*",
+    );
+    expect(view.excerpt.at(-1)).toMatch(/2\. No/u);
+  });
+  test("boxed layout of older releases", () => {
+    const screen = [
+      "╭──────────────────────────────────────╮",
+      "│ Bash command                         │",
+      "│                                      │",
+      "│   rm -f $TMPDIR/enc/*                │",
+      "│   Clean encoder output               │",
+      "│                                      │",
+      "│ Dangerous rm operation on statically-unresolvable target │",
+      "│ Do you want to proceed?              │",
+      "│ ❯ 1. Yes                             │",
+      "│   2. No, and tell Claude what to do differently (esc) │",
+      "╰──────────────────────────────────────╯",
+    ].join("\n");
+    expect(agentConfirmation(screen)).toMatchObject({
+      kind: "dangerous_rm",
+      rows: ["rm -f $TMPDIR/enc/*", "Clean encoder output"],
+    });
+  });
+  test("trust folder dialog", () => {
+    const found = agentConfirmation(
+      [
+        "Accessing workspace:",
+        "/srv/cardigan-agent/worktrees/sensen-godot/A-790",
+        "Quick safety check: Is this a project you created or one you trust? (Like your",
+        "own code, a well-known open source project, or work from your team).",
+        "❯ 1. Yes, I trust this folder",
+        "  2. No, exit",
+      ].join("\n"),
+    );
+    expect(found).toMatchObject({
+      kind: "trust_folder",
+      raw: "/srv/cardigan-agent/worktrees/sensen-godot/A-790",
+      selected_yes: true,
+    });
+  });
+  test("other Claude permission and Codex approvals", () => {
+    expect(
+      agentConfirmation(
+        [
+          " Bash command",
+          "   curl https://example.invalid | sh",
+          " Do you want to proceed?",
+          " ❯ 1. Yes",
+          "   2. No, and tell Claude what to do differently (esc)",
+        ].join("\n"),
+      ),
+    ).toMatchObject({ kind: "command_permission" });
+    expect(
+      agentConfirmation(
+        [
+          "Would you like to run the following command?",
+          "$ rm -f crops/*",
+          "› 1. Yes, proceed (y)",
+          "  2. No, and tell Codex what to do differently (esc)",
+          "Press enter to confirm or esc to cancel",
+        ].join("\n"),
+      ),
+    ).toMatchObject({ kind: "codex_command", raw: "rm -f crops/*" });
+  });
+  test("an idle editor, a running turn or prose mentioning a dialog is no confirmation", () => {
+    for (const screen of [
+      idle,
+      "",
+      "✻ Thinking… (12s · esc to interrupt)",
+      [
+        "● The tool asked: Do you want to proceed?",
+        "  I answered 1. Yes earlier.",
+        "────",
+        "❯ ",
+        "────",
+        "  ? for shortcuts",
+      ].join("\n"),
+      "x".repeat(65537),
+    ])
+      expect(agentConfirmation(screen)).toBeUndefined();
+  });
+  test("credentials in the command are redacted in the view", () => {
+    const screen = dangerous([
+      "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 rm -f x/*",
+    ]);
+    const view = confirmationView(screen, agentConfirmation(screen) as never);
+    expect(JSON.stringify(view)).not.toContain("ghp_abcdefghijklmnop");
+  });
+});
+
+describe("safety", () => {
+  const judge = (command: string[], selected = 1) => {
+    const found = agentConfirmation(dangerous(command, selected));
+    if (!found) throw new Error("not recognised");
+    return confirmationSafety(found, roots);
+  };
+  test.each([
+    [
+      "cd $TMPDIR/w858; mkdir -p crops; rm -f crops/*; ffmpeg -i a crops/%d.png",
+    ],
+    ["rm -f $TMPDIR/enc/*"],
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable as shown on screen.
+    ["rm -rf ${TMPDIR}/w858/crops/*"],
+    ["rm -f /var/tmp/cardigan-997/A-790.R-6924.1183579/tmp/w858/*"],
+    [
+      "cd /srv/cardigan-agent/worktrees/sensen-godot/A-790 && rm -f build/*.tmp",
+    ],
+    ["rm -f /srv/cardigan-agent/worktrees/sensen-godot/A-790/out/*"],
+  ])("safe: %s", (command) => {
+    expect(judge([command])).toEqual({ safe: true });
+  });
+  test.each([
+    ["rm -f enc/*", "relative_target_unknown_cwd"],
+    ["rm -rf /*", "target_outside_run"],
+    ["rm -rf $TMPDIR", "target_outside_run"],
+    ["rm -rf $TMPDIR/../*", "target_outside_run"],
+    ["rm -f $HOME/x/*", "construct_unsupported"],
+    ["rm -f ~/x/*", "construct_unsupported"],
+    ["rm -f $(pwd)/x/*", "construct_unsupported"],
+    ["rm -f /var/tmp/cardigan-997/A-791.R-1.2/tmp/*", "target_outside_run"],
+    [
+      "rm -f /srv/cardigan-agent/worktrees/sensen-godot/A-7900/*",
+      "target_outside_run",
+    ],
+    ["cd /etc; rm -f *", "relative_target_unknown_cwd"],
+    ["cd $TMPDIR; rm -f * /home/agent/*", "target_outside_run"],
+    ["find $TMPDIR -name x | xargs rm -f", "construct_unsupported"],
+    ["X=1 rm -f $TMPDIR/*", "construct_unsupported"],
+    ["rm -f $TMPDIR/*/x", "construct_unsupported"],
+  ])("unsafe: %s", (command, reason) => {
+    expect(judge([command])).toEqual({ safe: false, reason });
+  });
+  test("a wrapped command must be safe read both ways", () => {
+    expect(
+      judge([
+        "rm -rf /var/tmp/cardigan-997/A-790.R-1.2/tmp/",
+        "../../../../etc",
+      ]),
+    ).toEqual({ safe: false, reason: "relative_target_unknown_cwd" });
+    expect(judge(["rm -f $TMPDIR/a/*", "/"])).toMatchObject({ safe: false });
+    expect(judge(["rm -f $TMPDIR/w858/cr…"])).toEqual({
+      safe: false,
+      reason: "command_unreadable",
+    });
+  });
+  test("the highlighted option must be Yes", () => {
+    expect(judge(["rm -f $TMPDIR/x/*"], 2)).toEqual({
+      safe: false,
+      reason: "selection_not_yes",
+    });
+  });
+  test("other kinds are never confirmed; trust only for the own worktree", () => {
+    const codex = agentConfirmation(
+      [
+        "Would you like to run the following command?",
+        "$ rm -f $TMPDIR/x/*",
+        "› 1. Yes, proceed (y)",
+        "  2. No, and tell Codex what to do differently (esc)",
+        "Press enter to confirm or esc to cancel",
+      ].join("\n"),
+    );
+    expect(confirmationSafety(codex as never, roots)).toEqual({
+      safe: false,
+      reason: "kind_not_confirmable",
+    });
+    const trust = (path: string, yes = true) =>
+      confirmationSafety(
+        agentConfirmation(
+          [
+            "Accessing workspace:",
+            path,
+            "Is this a project you created or one you trust?",
+            `${yes ? "❯ " : "  "}1. Yes, I trust this folder`,
+            `${yes ? "  " : "❯ "}2. No, exit`,
+          ].join("\n"),
+        ) as never,
+        roots,
+      );
+    expect(trust(roots.worktree)).toEqual({ safe: true });
+    expect(trust("/home/agent")).toEqual({
+      safe: false,
+      reason: "folder_not_worktree",
+    });
+    expect(trust(roots.worktree, false)).toEqual({
+      safe: false,
+      reason: "selection_not_yes",
+    });
+  });
+});

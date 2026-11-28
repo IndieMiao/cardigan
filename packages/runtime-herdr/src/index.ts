@@ -960,6 +960,84 @@ export class HerdrRuntime implements Runtime {
       };
     }
   }
+  /**
+   * C-852: host-only. The bound live terminal's current screen (no history),
+   * read between two label checks of the same terminal generation. Callers
+   * classify and redact it; the text never leaves the host unredacted.
+   */
+  async agentScreen(
+    ref: RuntimeRef,
+    identity: { project_id: string; assignment_id: string },
+  ): Promise<RuntimeResult<string>> {
+    try {
+      return { ok: true, value: await this.boundScreen(ref, identity) };
+    } catch {
+      return {
+        ok: false,
+        error: { code: "runtime_unavailable", message: "终端屏幕不可读" },
+      };
+    }
+  }
+  /**
+   * C-852: press Enter on this exact terminal only while `accept` still
+   * holds for a screen read right before the key, between label checks.
+   * `pressed: false` means the screen no longer matched and nothing was sent.
+   */
+  async pressAgentEnter(
+    ref: RuntimeRef,
+    identity: { project_id: string; assignment_id: string },
+    accept: (screen: string) => boolean,
+  ): Promise<RuntimeResult<{ pressed: boolean }>> {
+    try {
+      const screen = await this.boundScreen(ref, identity);
+      if (!accept(screen)) return { ok: true, value: { pressed: false } };
+      this.invalidateStatus(ref);
+      try {
+        await this.client.exec(["keys", ref.terminal_ref, "enter"]);
+      } finally {
+        this.invalidateStatus(ref);
+      }
+      return { ok: true, value: { pressed: true } };
+    } catch {
+      return {
+        ok: false,
+        error: { code: "runtime_unavailable", message: "终端按键未发送" },
+      };
+    }
+  }
+  private async boundScreen(
+    ref: RuntimeRef,
+    identity: { project_id: string; assignment_id: string },
+  ) {
+    this.checkRef(ref);
+    const get = async () => {
+      const t: Terminal = await this.json(["get", ref.terminal_ref]);
+      this.checkTerminal(ref, t);
+      if (
+        t.address !== ref.terminal_ref ||
+        t.state !== "live" ||
+        t.labels?.project !== identity.project_id ||
+        t.labels.assignment !== identity.assignment_id
+      )
+        throw new Error();
+      return t;
+    };
+    const before = await get();
+    const screen = await this.client.exec([
+      "read",
+      ref.terminal_ref,
+      "--lines",
+      "0",
+    ]);
+    const after = await get();
+    if (
+      JSON.stringify(before.labels) !== JSON.stringify(after.labels) ||
+      before.created_ms !== after.created_ms ||
+      Buffer.byteLength(screen) > 64 * 1024
+    )
+      throw new Error();
+    return screen;
+  }
   interrupt(ref: RuntimeRef) {
     return result(async () => {
       this.checkRef(ref);

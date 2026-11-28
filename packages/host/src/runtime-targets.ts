@@ -101,7 +101,16 @@ type Adapter = Runtime &
     HerdrRuntime,
     "events" | "probeTerminal" | "captureAgent" | "checkLocalHealth"
   > &
-  Partial<Pick<HerdrRuntime, "session" | "socketPath" | "terminalActivity">>;
+  Partial<
+    Pick<
+      HerdrRuntime,
+      | "session"
+      | "socketPath"
+      | "terminalActivity"
+      | "agentScreen"
+      | "pressAgentEnter"
+    >
+  >;
 interface Target {
   readonly execution: ExecutionConfig;
   readonly session: string;
@@ -1253,6 +1262,35 @@ export class RuntimeTargets implements Runtime {
         runtime.interaction?.(ref, identity) ??
         Promise.resolve({ ok: true as const, value: "unknown" as const }),
     );
+  }
+  /** C-852: host-only screen read of the bound terminal, routed by its ref. */
+  agentScreen(
+    ref: RuntimeRef,
+    identity: { project_id: string; assignment_id: string },
+  ) {
+    const target = () => this.targetForRef(ref, identity.project_id);
+    return this.invoke(target, async (runtime) => {
+      const screen = await runtime.agentScreen?.(ref, identity);
+      target(); // A replaced worker must not contribute a late screen.
+      return screen ?? rejected();
+    });
+  }
+  /** C-852: Enter on the bound terminal while `accept` holds for its screen. */
+  pressAgentEnter(
+    ref: RuntimeRef,
+    identity: { project_id: string; assignment_id: string },
+    accept: (screen: string) => boolean,
+  ) {
+    const target = () => this.targetForRef(ref, identity.project_id);
+    return this.invoke(target, async (runtime) => {
+      target();
+      return (
+        (await runtime.pressAgentEnter?.(ref, identity, (screen) => {
+          target(); // Never press on a terminal of a replaced worker.
+          return accept(screen);
+        })) ?? rejected()
+      );
+    });
   }
   /** The worker helper compares boot, uid, PID, birth time and process group.
    * Require the SAME receipt that was journaled before dispatch, not merely

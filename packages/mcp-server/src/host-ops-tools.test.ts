@@ -78,6 +78,7 @@ const args = {
   host_ops_recheck_merge: { card_id: "C-1" },
   host_ops_restart_standing_pm: { assignment_id: "A-3", reason: "Refresh" },
   host_ops_stop_assignment: { assignment_id: "A-2", reason: "Idle session" },
+  host_ops_confirm_prompt: { assignment_id: "A-2", reason: "Dangerous rm" },
   host_ops_recheck_precheck: {
     card_id: "C-1",
     attempt_id: "06H1DXFNGGY39NNE13K986BD38",
@@ -102,7 +103,7 @@ test("all host tools register and dispatch only the authenticated host_ops ident
     expect(result.isError).not.toBe(true);
   }
   expect(read).toHaveBeenCalledTimes(1);
-  expect(execute).toHaveBeenCalledTimes(6);
+  expect(execute).toHaveBeenCalledTimes(7);
   for (const [context] of execute.mock.calls as unknown as [
     { identity: { actor: { role_id: string; project_id: string } } },
   ][])

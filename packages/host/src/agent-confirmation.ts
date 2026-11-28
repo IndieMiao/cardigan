@@ -1,0 +1,365 @@
+import { posix } from "node:path";
+import { startupPrompt } from "./launch-prompts.js";
+import { redactLaunchText } from "./launch-redaction.js";
+
+/**
+ * C-852: an interactive confirmation an Agent CLI is stopped at.
+ * - `dangerous_rm`: Claude Code asks before an rm whose target it cannot
+ *   resolve statically (even in bypass permissions mode).
+ * - `command_permission`: any other Claude Code "Do you want to proceed?".
+ * - `trust_folder`: Claude Code / Codex folder trust (C-823).
+ * - `codex_command`: Codex "Would you like to run the following command?".
+ */
+export type AgentConfirmationKind =
+  | "dangerous_rm"
+  | "command_permission"
+  | "trust_folder"
+  | "codex_command";
+
+export interface AgentConfirmation {
+  readonly kind: AgentConfirmationKind;
+  /** The command (or trusted folder) as shown, unredacted. Host-only. */
+  readonly raw: string | null;
+  /** Each displayed command row, unredacted, for the wrap-safe check. */
+  readonly rows: readonly string[];
+  /** The highlighted option, as shown. */
+  readonly selected: string | null;
+  /** True when the highlighted option is the affirmative answer. */
+  readonly selected_yes: boolean;
+}
+
+/** Bounded, redacted view for diagnostics, events and refusals. */
+export interface AgentConfirmationView {
+  readonly kind: AgentConfirmationKind;
+  readonly command: string | null;
+  readonly selected: string | null;
+  readonly excerpt: readonly string[];
+}
+
+const EXCERPT_LINES = 20;
+const EXCERPT_LINE_CHARS = 200;
+const COMMAND_CHARS = 1000;
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal ANSI styling before matching fixed UI markers.
+const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
+/** Strip box borders Claude Code may draw around a dialog. */
+const unbox = (line: string) =>
+  line
+    .replace(/^\s*[│┃|]\s?/u, "")
+    .replace(/\s?[│┃|]\s*$/u, "")
+    .trim();
+const isRule = (line: string) => /^[─━╭╮╰╯\s]+$/u.test(line) && line !== "";
+const SELECT = /^[❯›>]\s*/u;
+
+function lines(screen: string) {
+  return screen
+    .replace(ANSI, "")
+    .split(/\r?\n/u)
+    .map(unbox)
+    .filter((l) => l && !isRule(l));
+}
+
+function option(menu: readonly string[]) {
+  const selected = menu.find((l) => SELECT.test(l));
+  const text = selected?.replace(SELECT, "").trim() ?? null;
+  return {
+    selected: text,
+    selected_yes: !!text && /^(?:1\.\s*)?yes\b/iu.test(text),
+  };
+}
+
+/**
+ * The confirmation nearest the bottom of the screen, or undefined for an
+ * editor, a running turn, prose that merely mentions a dialog, or anything
+ * not shaped like a complete menu.
+ */
+export function agentConfirmation(
+  screen: string,
+): AgentConfirmation | undefined {
+  if (Buffer.byteLength(screen) > 64 * 1024) return;
+  const rows = lines(screen);
+  // Claude Code permission dialog: question, then a numbered Yes / No menu.
+  const ask = rows.findLastIndex((l) => /^do you want to proceed\?$/iu.test(l));
+  if (ask >= 0) {
+    const menu = rows.slice(ask + 1);
+    if (
+      menu.some((l) => /^(?:[❯›>]\s*)?1\.\s*yes\b/iu.test(l)) &&
+      menu.some((l) => /^(?:[❯›>]\s*)?[23]\.\s*no\b/iu.test(l))
+    ) {
+      const before = rows.slice(0, ask);
+      const header = before.findLastIndex((l) =>
+        /^(?:bash command|bash)$/iu.test(l),
+      );
+      const dangerous = before.findLastIndex((l) =>
+        /^dangerous rm operation\b/iu.test(l),
+      );
+      const end = dangerous > header ? dangerous : before.length;
+      const shown = header >= 0 ? before.slice(header + 1, end) : [];
+      return {
+        kind: dangerous > header ? "dangerous_rm" : "command_permission",
+        raw: shown.length ? shown.join("\n") : null,
+        rows: shown,
+        ...option(menu),
+      };
+    }
+  }
+  // Codex approval (same shape as runtime-herdr confirmationVisible).
+  const title = rows.lastIndexOf(
+    "Would you like to run the following command?",
+  );
+  if (title >= 0) {
+    const rest = rows.slice(title + 1);
+    const first = rest.findIndex((l) => /^(?:[›❯>]\s*)?1\.\s*yes\b/iu.test(l));
+    if (
+      first >= 0 &&
+      rest.some((l) => /^(?:[›❯>]\s*)?[23]\.\s*no\b/iu.test(l)) &&
+      /^press enter to confirm or esc to cancel\.?$/iu.test(rest.at(-1) ?? "")
+    ) {
+      const shown = rest.slice(0, first).map((l) => l.replace(/^\$\s?/u, ""));
+      return {
+        kind: "codex_command",
+        raw: shown.length ? shown.join("\n") : null,
+        rows: shown,
+        ...option(rest.slice(first)),
+      };
+    }
+  }
+  if (startupPrompt(rows) === "trust_folder") {
+    const path = rows.findLast((l) => l.startsWith("/")) ?? null;
+    const menu = rows.filter((l) =>
+      /(?:no, exit|yes, i trust|trust)/iu.test(l),
+    );
+    const picked = option(menu);
+    return {
+      kind: "trust_folder",
+      raw: path,
+      rows: path ? [path] : [],
+      selected: picked.selected,
+      selected_yes:
+        !!picked.selected && /^(?:\d\.\s*)?yes\b/iu.test(picked.selected),
+    };
+  }
+  return;
+}
+
+/** Redacted command and screen tail for diagnostics and the audit event. */
+export function confirmationView(
+  screen: string,
+  found: AgentConfirmation,
+): AgentConfirmationView {
+  const tail = lines(screen)
+    .slice(-EXCERPT_LINES)
+    .map((l) => redactLaunchText(l, EXCERPT_LINE_CHARS));
+  return {
+    kind: found.kind,
+    command:
+      found.raw === null ? null : redactLaunchText(found.raw, COMMAND_CHARS),
+    selected:
+      found.selected === null
+        ? null
+        : redactLaunchText(found.selected, EXCERPT_LINE_CHARS),
+    excerpt: tail,
+  };
+}
+
+/** Paths the Run itself owns: its private session TMPDIR and its worktree. */
+export interface ConfirmationRoots {
+  readonly assignment_id: string;
+  readonly worktree: string | null;
+}
+
+export type ConfirmationSafety =
+  | { readonly safe: true }
+  | { readonly safe: false; readonly reason: ConfirmationUnsafe };
+
+export type ConfirmationUnsafe =
+  | "kind_not_confirmable"
+  | "command_unreadable"
+  | "selection_not_yes"
+  | "construct_unsupported"
+  | "no_rm_target"
+  | "target_outside_run"
+  | "relative_target_unknown_cwd"
+  | "folder_not_worktree";
+
+/** C-656 session entries: `<base>/cardigan-<uid>/<Assignment>.<Run>.<pid>`. */
+const SESSION_TMP = (assignment: string) =>
+  /^A-[1-9]\d{0,15}$/u.test(assignment)
+    ? new RegExp(
+        `^(?:/private)?/var/tmp/cardigan-\\d{1,10}/${assignment}\\.R-[1-9]\\d{0,15}\\.[1-9]\\d{0,9}(?=/|$)`,
+        "u",
+      )
+    : /(?!)/u;
+/** Symbolic root for `$TMPDIR`; NUL never appears in a screen word. */
+const TMPDIR_ROOT = "/\u0000TMPDIR";
+
+/**
+ * Resolve one path word to an absolute path and the root it must stay in.
+ * `$TMPDIR`/`${TMPDIR}` is the session's own private TMPDIR (C-656), kept
+ * symbolic; any other variable, `~`, or command substitution is unknown.
+ */
+function resolveWord(
+  word: string,
+  cwd: string | null,
+  roots: ConfirmationRoots,
+): { path: string; root: string } | "unknown_cwd" | "outside" | "unsupported" {
+  let w = word;
+  if (/^(['"]).*\1$/u.test(w)) w = w.slice(1, -1);
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: NUL is reserved for the TMPDIR root.
+  if (/['"\\\u0000]/u.test(w)) return "unsupported";
+  w = w.replace(/^\$TMPDIR(?![A-Za-z0-9_])/u, TMPDIR_ROOT);
+  if (/[$~`]/u.test(w)) return "unsupported";
+  // A wildcard is fine only in the last component.
+  const parts = w.split("/");
+  if (parts.slice(0, -1).some((p) => /[*?[\]{}]/u.test(p)))
+    return "unsupported";
+  let path: string;
+  if (w.startsWith("/")) path = posix.normalize(w);
+  else if (cwd === null) return "unknown_cwd";
+  else path = posix.normalize(posix.join(cwd, w));
+  const tmp = SESSION_TMP(roots.assignment_id).exec(path)?.[0];
+  const candidates = [
+    TMPDIR_ROOT,
+    ...(tmp ? [tmp] : []),
+    ...(roots.worktree ? [posix.normalize(roots.worktree)] : []),
+  ];
+  const root = candidates.find(
+    (r) => path === r || path.startsWith(`${r.replace(/\/$/u, "")}/`),
+  );
+  return root ? { path, root } : "outside";
+}
+
+const SEPARATORS = /;|&&|\|\||\||&|\n/u;
+const UNSUPPORTED =
+  /\$\(|`|<\(|>\(|[(){}]|\b(?:eval|sudo|xargs|exec|source|alias)\b|^\.\s/u;
+
+/**
+ * Whether every rm in `command` deletes only below the Run's own roots.
+ * Claude Code asks about the rm alone (bypass mode runs everything else), so
+ * other segments are not judged; they only move the working directory.
+ */
+function rmTargetsSafe(
+  command: string,
+  roots: ConfirmationRoots,
+): ConfirmationSafety {
+  const text = command.replace(/\$\{TMPDIR\}/gu, "$$TMPDIR");
+  if (UNSUPPORTED.test(text))
+    return { safe: false, reason: "construct_unsupported" };
+  let cwd: string | null = null;
+  let targets = 0;
+  for (const segment of text.split(SEPARATORS)) {
+    const words = segment.trim().split(/\s+/u).filter(Boolean);
+    // Redirections and environment prefixes are not interpreted.
+    if (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]))
+      return { safe: false, reason: "construct_unsupported" };
+    const program = words[0]?.split("/").at(-1);
+    if (!program) continue;
+    if (words.slice(1).some((w) => w.split("/").at(-1) === "rm"))
+      return { safe: false, reason: "construct_unsupported" };
+    if (program === "cd") {
+      const dest = words[1];
+      if (!dest || words.length > 2) {
+        cwd = null;
+        continue;
+      }
+      const r = resolveWord(dest, cwd, roots);
+      cwd = typeof r === "object" ? r.path : null;
+      continue;
+    }
+    if (program !== "rm" && program !== "rmdir") continue;
+    let options = true;
+    for (const word of words.slice(1)) {
+      if (options && word === "--") {
+        options = false;
+        continue;
+      }
+      if (options && word.startsWith("-")) continue;
+      if (/[<>]/u.test(word))
+        return { safe: false, reason: "construct_unsupported" };
+      const r = resolveWord(word, cwd, roots);
+      if (r === "unknown_cwd")
+        return { safe: false, reason: "relative_target_unknown_cwd" };
+      if (r === "unsupported")
+        return { safe: false, reason: "construct_unsupported" };
+      if (r === "outside" || r.path === r.root)
+        return { safe: false, reason: "target_outside_run" };
+      targets++;
+    }
+  }
+  return targets ? { safe: true } : { safe: false, reason: "no_rm_target" };
+}
+
+/**
+ * C-852: whether a host operator may answer this confirmation with Enter.
+ * Only a Claude Code dangerous-rm prompt whose every rm target lies strictly
+ * inside the Run's private TMPDIR or its worktree, or a folder-trust prompt
+ * for the Assignment's own worktree, with the affirmative option highlighted.
+ * A wrapped command must be safe read both ways (rows joined with and
+ * without a space), so a wrap can never hide a target.
+ */
+export function confirmationSafety(
+  found: AgentConfirmation,
+  roots: ConfirmationRoots,
+): ConfirmationSafety {
+  if (found.kind === "trust_folder") {
+    if (!found.selected_yes)
+      return { safe: false, reason: "selection_not_yes" };
+    return found.raw &&
+      roots.worktree &&
+      posix.normalize(found.raw) === posix.normalize(roots.worktree)
+      ? { safe: true }
+      : { safe: false, reason: "folder_not_worktree" };
+  }
+  if (found.kind !== "dangerous_rm")
+    return { safe: false, reason: "kind_not_confirmable" };
+  if (!found.raw || !found.rows.length)
+    return { safe: false, reason: "command_unreadable" };
+  if (!found.selected_yes) return { safe: false, reason: "selection_not_yes" };
+  // A truncated row hides part of the command.
+  if (found.rows.some((r) => r.endsWith("…") || r.endsWith("...")))
+    return { safe: false, reason: "command_unreadable" };
+  // Claude Code prints the tool's description under the command. A last
+  // row with no shell syntax at all is taken as that description.
+  const rows =
+    found.rows.length > 1 && DESCRIPTION.test(found.rows.at(-1) ?? "")
+      ? found.rows.slice(0, -1)
+      : found.rows;
+  for (const reading of [rows.join(" "), rows.join("")]) {
+    const verdict = rmTargetsSafe(reading, roots);
+    if (!verdict.safe) return verdict;
+  }
+  return { safe: true };
+}
+
+const DESCRIPTION = /^[\p{L}\p{N}][\p{L}\p{N} ,.:()–—-]*$/u;
+
+/** Plain-language refusal reasons for the tool response. */
+export function confirmationRefusalText(reason: string) {
+  return (
+    (
+      {
+        kind_not_confirmable:
+          "只代按 Claude Code 的 Dangerous rm 确认和本工作区的信任文件夹确认，其它确认框交 PM",
+        command_unreadable: "屏幕上读不全命令原文，判定不了",
+        selection_not_yes: "确认框当前选中的不是“Yes”，不代按",
+        construct_unsupported:
+          "命令里有判定不了的写法（命令替换、其它变量、引号、管道传给 rm 等）",
+        no_rm_target: "命令里找不到 rm 的目标",
+        target_outside_run:
+          "rm 的目标不在本 Run 的临时目录或工作区内（或就是根目录本身）",
+        relative_target_unknown_cwd:
+          "rm 用了相对路径，且命令里没有先 cd 到本 Run 的临时目录或工作区，判定不了",
+        folder_not_worktree: "要信任的目录不是该指派的工作区",
+        no_confirmation: "屏幕上没有识别到确认框",
+        screen_unreadable: "读不到该会话的终端屏幕",
+        screen_changed: "按键前确认框已变化，没有发送按键",
+        no_session: "该指派没有在运行的终端",
+        not_managed: "只能处理受管工作项指派的会话",
+        run_not_started: "该指派没有在跑的 Run",
+        key_failed: "按键发送失败",
+        locked: "该指派正在启动、交接或执行其它主机操作，稍后再试",
+        session_changed: "会话已更换或指派已不在运行，请重新读取诊断",
+      } as Record<string, string>
+    )[reason] ?? reason
+  );
+}
