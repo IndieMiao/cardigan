@@ -2794,6 +2794,27 @@ export function routeEvent(input: RouteInput): RouteResult {
     case "work_item_updated":
       routeWorkItemUpdate(input, draft);
       break;
+    case "work_item_cancelled":
+      // C-853: dependents that no longer wait on the cancelled item may start.
+      for (const id of payloadStrings(input.event.payload, "dependents")) {
+        const item = itemOf(input, id as WorkItemId);
+        if (
+          item !== undefined &&
+          item.kind === "produce" &&
+          item.status === "todo" &&
+          item.assignment_id !== undefined &&
+          canStartWork({ item, work_items: input.snapshot.work_items })
+        )
+          noteAssignment(
+            input,
+            draft,
+            item,
+            "dependency",
+            "C-853/dependency cancelled",
+            `${payloadString(input.event.payload, "work_item_id")} 已取消，${item.id} 的依赖已全部满足，可以开工`,
+          );
+      }
+      break;
     case "work_waits_resumed":
       if (input.event.actor.kind === "system")
         note(

@@ -84,6 +84,8 @@ export function requestRoute(path: string): string {
       return `${prefix}/work-items/:id/manual-assign`;
     if (/^\/work-items\/[^/]+\/replace-primary$/.test(rest))
       return `${prefix}/work-items/:id/replace-primary`;
+    if (/^\/work-items\/[^/]+\/cancel$/.test(rest))
+      return `${prefix}/work-items/:id/cancel`;
     if (
       rest === "/execution/capacity" ||
       rest === "/needs-you/version" ||

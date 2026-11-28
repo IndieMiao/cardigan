@@ -295,6 +295,7 @@ export function fakeClient(
     setSystemRules: async () => {},
     setManualAssign: async () => {},
     replacePrimaryWorkItem: async () => {},
+    cancelWorkItem: async () => {},
     templates: async () => ({ templates: [] }),
     template: async () => {
       throw new Error("Missing template fixture");

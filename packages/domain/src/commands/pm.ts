@@ -39,6 +39,10 @@ import {
   type AssignWorkItemParams,
   assignWorkItem,
 } from "./assign-work-item.js";
+import {
+  type CancelWorkItemInput,
+  cancelWorkItem,
+} from "./cancel-work-item.js";
 import { applyCloseRequest, type CardCloseRequestInput } from "./card-close.js";
 import {
   applyCardDependencies,
@@ -1091,7 +1095,7 @@ export function updateWorkItem(
     start_point?: string | null;
     /** C-851: replace the dependencies; [] clears. Human or PM Ops only. */
     depends_on?: readonly WorkItemId[];
-  },
+  } & CancelWorkItemInput,
   ports: CommandPorts,
 ) {
   return command(state, actor, "update_work_item", ports, (d) => {
@@ -1101,6 +1105,43 @@ export function updateWorkItem(
       !item.replaced_by_work_item_id,
       "illegal_transition",
       "已被替换的验证项不能再修改",
+    );
+    // C-853: status=cancelled retires the item on its own; never mixed.
+    if (
+      p.status === "cancelled" &&
+      (item.status !== "cancelled" ||
+        p.reason !== undefined ||
+        p.replaced_by_work_item_id !== undefined)
+    ) {
+      const {
+        work_item_id: _id,
+        status: _status,
+        reason,
+        replaced_by_work_item_id,
+        ...updates
+      } = p;
+      ensure(
+        Object.values(updates).every((v) => v === undefined),
+        "validation_failed",
+        "取消工作项不能与其他修改混用",
+      );
+      const card = d.card(item.card_id);
+      ensure(
+        card.status !== "done" && card.status !== "cancelled",
+        "illegal_transition",
+        "Card is closed",
+      );
+      return cancelWorkItem(d, item, {
+        ...(reason === undefined ? {} : { reason }),
+        ...(replaced_by_work_item_id === undefined
+          ? {}
+          : { replaced_by_work_item_id }),
+      });
+    }
+    ensure(
+      p.reason === undefined && p.replaced_by_work_item_id === undefined,
+      "validation_failed",
+      "reason 和 replaced_by_work_item_id 只用于取消工作项（status=cancelled）",
     );
     const resume = item.status === "blocked" && p.status === "in_progress";
     const confirmReported =

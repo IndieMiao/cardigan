@@ -333,6 +333,22 @@ export function CardWorkItems({
                         changed={changed}
                       />
                     )}
+                  {client &&
+                    cancellable(item, detail.card.status, !!delivery) && (
+                      <WorkItemCancellation
+                        item={item}
+                        successors={work_items.filter(
+                          (w) =>
+                            w.id !== item.id &&
+                            w.kind === item.kind &&
+                            w.status !== "cancelled" &&
+                            !w.replaced_by_work_item_id,
+                        )}
+                        client={client}
+                        projectId={projectId}
+                        changed={changed}
+                      />
+                    )}
                   {delivery && (
                     <p>
                       <IdTag
@@ -555,6 +571,194 @@ function PrimaryReplacement({
                   disabled={!valid || pending}
                 >
                   确认替换
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        )}
+      </Dialog>
+    </>
+  );
+}
+
+/**
+ * C-853: items the server may let the human cancel. The server rechecks Runs,
+ * reviewers and decisions; this only hides rows that can never qualify.
+ */
+function cancellable(
+  item: WorkItemView,
+  cardStatus: string,
+  hasDelivery: boolean,
+): boolean {
+  return (
+    !["done", "cancelled"].includes(cardStatus) &&
+    item.template_key === undefined &&
+    !item.replaced_by_work_item_id &&
+    !hasDelivery &&
+    !["cancelled", "passed", "waiting_decision"].includes(item.status) &&
+    !(
+      item.kind === "produce" &&
+      ["delivered", "accepted", "changes_requested"].includes(item.status)
+    )
+  );
+}
+
+/** C-853: “取消工作项…” retires a superseded item after confirmation. */
+function WorkItemCancellation({
+  item,
+  successors,
+  client,
+  projectId,
+  changed,
+}: {
+  item: WorkItemView;
+  successors: readonly WorkItemView[];
+  client: CardiganClient;
+  projectId: string;
+  changed?: (() => void) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const [target, setTarget] = useState("");
+  const [reason, setReason] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const more = useRef<HTMLButtonElement>(null);
+  const opening = useRef(false);
+  // Retain the key of an uncertain request so a retry stays idempotent.
+  const keys = useRef(new Map<string, string>());
+  const valid =
+    (target === "" || successors.some((w) => w.id === target)) &&
+    reason.trim().length > 0;
+  const title = `取消工作项 ${item.id}`;
+  return (
+    <>
+      <Menu
+        label={`${item.id} 工作项操作`}
+        onCloseAutoFocus={(event) => {
+          if (opening.current) {
+            event.preventDefault();
+            opening.current = false;
+          }
+        }}
+        trigger={<MoreButton ref={more} label={`${item.id} 工作项操作`} />}
+        items={[
+          {
+            id: "cancel-work-item",
+            label: "取消工作项…",
+            onSelect: () => {
+              opening.current = true;
+              setError("");
+              setOpen(true);
+            },
+          },
+        ]}
+      />
+      <Dialog
+        open={open}
+        onOpenChange={(next) => {
+          if (!next && !pending) setOpen(false);
+        }}
+      >
+        {open && (
+          <DialogContent
+            aria-describedby={undefined}
+            onEscapeKeyDown={(event) => {
+              if (pending) event.preventDefault();
+            }}
+            onInteractOutside={(event) => {
+              if (pending) event.preventDefault();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              more.current?.focus();
+            }}
+          >
+            <form
+              aria-label={title}
+              onSubmit={async (event) => {
+                event.preventDefault();
+                if (pending || !valid) return;
+                const input = {
+                  reason: reason.trim(),
+                  ...(target ? { replaced_by_work_item_id: target } : {}),
+                };
+                const request = JSON.stringify(input);
+                const key = keys.current.get(request) ?? crypto.randomUUID();
+                keys.current.set(request, key);
+                setPending(true);
+                setError("");
+                try {
+                  await client.cancelWorkItem(projectId, item.id, input, key);
+                  keys.current.delete(request);
+                  setOpen(false);
+                  changed?.();
+                } catch (failure) {
+                  setError(describeWriteError(failure));
+                } finally {
+                  setPending(false);
+                }
+              }}
+            >
+              <DialogHeader>
+                <DialogTitle>{title}</DialogTitle>
+              </DialogHeader>
+              <DialogBody>
+                <DialogFields>
+                  {successors.length > 0 && (
+                    <fieldset disabled={pending}>
+                      <legend>由谁取代</legend>
+                      <RadioChoice
+                        name={`cancel-${item.id}`}
+                        checked={target === ""}
+                        onChange={() => setTarget("")}
+                      >
+                        无
+                      </RadioChoice>
+                      {successors.map((w) => (
+                        <RadioChoice
+                          key={w.id}
+                          name={`cancel-${item.id}`}
+                          checked={target === w.id}
+                          onChange={() => setTarget(w.id)}
+                        >
+                          {w.id} {w.title}（{w.role_id}）
+                        </RadioChoice>
+                      ))}
+                    </fieldset>
+                  )}
+                  <label>
+                    取消原因
+                    <Textarea
+                      required
+                      rows={3}
+                      value={reason}
+                      disabled={pending}
+                      onChange={(e) => setReason(e.target.value)}
+                    />
+                  </label>
+                </DialogFields>
+                <DialogFeedback>
+                  <RequestFeedback
+                    interactive
+                    pending={pending}
+                    pendingMessage="正在提交…"
+                    error={error}
+                  />
+                </DialogFeedback>
+              </DialogBody>
+              <DialogFooter>
+                <DialogClose asChild>
+                  <Button size="regular" disabled={pending}>
+                    返回
+                  </Button>
+                </DialogClose>
+                <Button
+                  type="submit"
+                  size="regular"
+                  variant="destructive"
+                  disabled={!valid || pending}
+                >
+                  确认取消
                 </Button>
               </DialogFooter>
             </form>

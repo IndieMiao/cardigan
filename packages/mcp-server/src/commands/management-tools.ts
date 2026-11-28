@@ -799,7 +799,20 @@ const schemas = {
     title: text.optional(),
     completion_criteria: z.array(text).optional(),
     required: z.boolean().optional(),
-    status: z.enum([...states.produce, ...states.verify]).optional(),
+    status: z
+      .enum([...states.produce, ...states.verify])
+      .optional()
+      .describe(
+        "Only to resume a blocked item or, PM Ops only, cancelled: retire an item with no current delivery, no unfinished or queued Run and no open decision; not the template primary producer, a required template item or a passed verifier. Make a required item optional first. Needs reason; releases its Assignment; cannot be combined with other fields. Cancelled items no longer count in the merge gates.",
+      ),
+    reason: text
+      .optional()
+      .describe("With status=cancelled: why the item is no longer needed."),
+    replaced_by_work_item_id: id("work_item")
+      .optional()
+      .describe(
+        "With status=cancelled: the same-card, same-kind item that supersedes it; dependencies on the cancelled item move to it.",
+      ),
     max_review_rounds: z.number().int().positive().optional(),
     start_point: text
       .nullable()
@@ -1263,7 +1276,7 @@ export function managementTools(
     ),
     wire(
       "update_work_item",
-      "Update work item metadata or permitted resumption.",
+      "Update work item metadata or permitted resumption; PM Ops may cancel a superseded item with status=cancelled.",
       updateWorkItem,
     ),
     wire(
