@@ -250,6 +250,8 @@ export const transitionTables: {
       merge_not_required: "done",
       merge_succeeded: "done",
       merge_conflicted: "in_progress",
+      // C-854: a producer redelivers after a failed merge execution.
+      merge_failure_redelivered: "in_progress",
       request_changes: "in_progress",
       cancel: "cancelled",
     },

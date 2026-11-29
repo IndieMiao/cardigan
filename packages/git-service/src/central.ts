@@ -467,7 +467,12 @@ export class CentralRepositoryService {
       const tree = await this.git.treeOfCommit(repository, next);
       const merged = await this.git.commitTree(repository, {
         tree,
-        parents: [...new Set([head, ...plan.deliveries.map((d) => d.sha)])],
+        parents: await this.cardParents(
+          repository,
+          head,
+          plan.deliveries.map((d) => d.sha),
+          next,
+        ),
         message: `Merge ${plan.card_id}: ${plan.title}`,
         author: this.options.identity ?? DEFAULT_MERGE_IDENTITY,
       });
@@ -480,6 +485,37 @@ export class CentralRepositoryService {
       head = merged;
     }
     return { base_sha: base, members, conflicts, noops };
+  }
+  /**
+   * C-854: the parents of a card's single merge commit in a batch: `head`
+   * first, then the deliveries neither `head` nor another delivery already
+   * contains (an earlier delivery the later one was built on adds nothing).
+   * Several independent deliveries are reached through the per-delivery merge
+   * chain `chain` instead, so the commit keeps two parents and one first
+   * parent per card.
+   */
+  private async cardParents(
+    repository: string,
+    head: string,
+    deliveries: readonly string[],
+    chain: string,
+  ): Promise<string[]> {
+    const unique = [...new Set(deliveries)].filter((sha) => sha !== head);
+    const own: string[] = [];
+    for (const sha of unique) {
+      if (await this.git.isAncestor(repository, sha, head)) continue;
+      let contained = false;
+      for (const other of unique)
+        if (
+          other !== sha &&
+          (await this.git.isAncestor(repository, sha, other))
+        ) {
+          contained = true;
+          break;
+        }
+      if (!contained) own.push(sha);
+    }
+    return own.length <= 1 ? [head, ...own] : [head, chain];
   }
   async pinBatch(project: CentralProject, batch: MergeBatch) {
     if (!parseId("merge_batch", batch.id).ok || !fullSha.test(batch.final_sha))

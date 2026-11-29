@@ -15,6 +15,7 @@ import {
   autoConfirmMerge,
   autoMergeOn,
   automaticMergeReasons,
+  currentMergeExecutionFailure,
   mergePlan,
   recordAutomaticMergeWaits,
   recordMergeCheckBlockers,
@@ -329,11 +330,11 @@ export class MergeExecutor {
     plan: MergePlan,
     reason: string,
   ) {
-    const already = this.state(project_id).events.some(
-      (event) =>
-        event.type === "merge_failed" &&
-        (event.payload as { completion_id?: string } | null)?.completion_id ===
-          plan.completion_id,
+    // C-854: once per failure; a requeue makes the next one visible again.
+    const already = currentMergeExecutionFailure(
+      this.state(project_id).events,
+      plan.card_id,
+      plan.completion_id,
     );
     if (!already) this.record(project_id, plan, { kind: "failed", reason });
   }
@@ -386,32 +387,38 @@ export class MergeExecutor {
             prepare.call(git, project, plan),
           );
           if (candidate.status === "candidate") {
-            const published = await mergeStep(store, step, "发布合并", () =>
-              publish.call(
-                git,
-                project,
-                plan.completion_id,
-                candidate,
-                mergePublicationGuard({
-                  store: this.options.store,
-                  project: project_id,
-                  plan,
-                  clock: this.clock,
-                  settings: this.settings(project_id),
-                  stopped: () =>
-                    this.stopped ||
-                    this.checks?.configured(project_id) === true ||
-                    new CheckHandoffs(this.options.store, "").blockedProject(
-                      project_id,
-                    ),
-                  result: {
-                    kind: "merged",
-                    merge_sha: candidate.candidate_sha,
-                    previous_sha: candidate.previous_sha,
-                    tree_sha: candidate.tree_sha,
-                  },
-                }),
-              ),
+            const published = await mergeStep(
+              store,
+              step,
+              "发布合并",
+              (signal) =>
+                publish.call(
+                  git,
+                  project,
+                  plan.completion_id,
+                  candidate,
+                  mergePublicationGuard({
+                    store: this.options.store,
+                    project: project_id,
+                    plan,
+                    clock: this.clock,
+                    settings: this.settings(project_id),
+                    // C-854: never publish once the step's deadline passed.
+                    stopped: () =>
+                      signal.aborted ||
+                      this.stopped ||
+                      this.checks?.configured(project_id) === true ||
+                      new CheckHandoffs(this.options.store, "").blockedProject(
+                        project_id,
+                      ),
+                    result: {
+                      kind: "merged",
+                      merge_sha: candidate.candidate_sha,
+                      previous_sha: candidate.previous_sha,
+                      tree_sha: candidate.tree_sha,
+                    },
+                  }),
+                ),
             );
             return published.status !== "stale";
           }

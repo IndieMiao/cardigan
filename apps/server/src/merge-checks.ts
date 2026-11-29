@@ -19,6 +19,7 @@ import {
   batchQueueWait,
   cardTemplate,
   classifyCheckFailure,
+  currentMergeExecutionFailure,
   flowAtLeast,
   hasPassedMergeCheck,
   latestMergeCheck,
@@ -129,7 +130,11 @@ import { MergeStageError, mergeFailureReason } from "./merge-failure.js";
 import { mergePublicationGuard } from "./merge-publication.js";
 import { mergeProjectSettings } from "./merge-push-loop.js";
 import { MergeSkipLog } from "./merge-skip-log.js";
-import { MergeStepDeferred, mergeStep } from "./merge-step.js";
+import {
+  MergeStepDeferred,
+  mergeStep,
+  withStepDeadline,
+} from "./merge-step.js";
 import {
   MergeLockBusy,
   MergeMutex,
@@ -778,7 +783,13 @@ export class MergeChecks {
     if (task.batch) {
       if (!this.options.git.pinBatch)
         throw new Error("Missing batch candidate pinning");
-      await this.options.git.pinBatch(task.project, task.batch);
+      const { pinBatch } = this.options.git;
+      const batch = task.batch;
+      // C-854: bounded like every other merge Git step; not a managed
+      // operation, so a restart fence keeps tracking the batch check.
+      await withStepDeadline("准备合并候选", () =>
+        pinBatch.call(this.options.git, task.project, batch),
+      );
       return {
         status: "candidate",
         candidate_sha: task.batch.final_sha,
@@ -2578,7 +2589,7 @@ export class MergeChecks {
           subject: `合并 ${task.plan.card_id}`,
         },
         "发布合并",
-        () =>
+        (signal) =>
           git.publish(
             task.project,
             task.plan.completion_id,
@@ -2592,7 +2603,9 @@ export class MergeChecks {
                 this.options.configuration,
                 task.project.project_id,
               ),
+              // C-854: never publish once the step's deadline passed.
               stopped: () =>
+                signal.aborted ||
                 this.abort.signal.aborted ||
                 this.fenced(task.project.project_id),
               result: {
@@ -2616,12 +2629,12 @@ export class MergeChecks {
     this.report(error);
     if (error instanceof MergeLockBusy) return;
     if (!this.valid(task) || task.batch) return;
+    // C-854: once per failure; a requeue makes the next one visible again.
     if (
-      !this.state(task.project.project_id).events.some(
-        (e) =>
-          e.type === "merge_failed" &&
-          (e.payload as { completion_id?: string } | null)?.completion_id ===
-            task.plan.completion_id,
+      !currentMergeExecutionFailure(
+        this.state(task.project.project_id).events,
+        task.plan.card_id,
+        task.plan.completion_id,
       )
     )
       this.record(task, {

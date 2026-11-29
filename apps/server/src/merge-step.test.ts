@@ -8,13 +8,17 @@ import {
 } from "@cardigan/host";
 import { Store } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { MergeStageError } from "./merge-failure.js";
+import { MergeStageError, mergeFailureReason } from "./merge-failure.js";
 import {
   batchSubject,
+  DEFAULT_MERGE_STEP_TIMEOUT_MS,
   holdMergeStep,
   MERGE_STEP_LINGER_MS,
   MergeStepDeferred,
+  MergeStepTimeout,
   mergeStep,
+  mergeStepTimeoutMs,
+  stepTimedOut,
 } from "./merge-step.js";
 
 let root: string;
@@ -166,4 +170,77 @@ test("C-799: a batch names its id and members, bounded", () => {
   });
   expect(many.endsWith(" 等 12 张）")).toBe(true);
   expect(many).not.toContain("C-8");
+});
+
+test("C-854: a step that never settles fails with its stage and deadline, aborts its work and releases the managed operation", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let signal: AbortSignal | undefined;
+  const step = mergeStep(
+    store,
+    card,
+    "同步源仓库",
+    (s) => {
+      signal = s;
+      return new Promise<never>(() => {});
+    },
+    5_000,
+  );
+  const failure = step.catch((error: unknown) => error);
+  expect(rows()).toEqual([
+    { kind: "merge_step", card_id: "C-7", label: "合并 C-7 的「同步源仓库」" },
+  ]);
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(signal?.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  const error = await failure;
+  expect(error).toBeInstanceOf(MergeStageError);
+  expect(error).toMatchObject({ stage: "同步源仓库" });
+  expect((error as MergeStageError).cause).toBeInstanceOf(MergeStepTimeout);
+  expect(stepTimedOut(error)).toBe(true);
+  expect(mergeFailureReason("C-7", error, "检查或结果记录")).toBe(
+    "合并 C-7 在「同步源仓库」环节失败：超过 5 秒未返回，已中止该步骤（限时 CARDIGAN_MERGE_STEP_TIMEOUT_MS）。未发布未经检查的代码",
+  );
+  // The abandoned work sees the abort; a restart no longer waits for it.
+  expect(signal?.aborted).toBe(true);
+  expect(signal?.reason).toBeInstanceOf(MergeStepTimeout);
+  await vi.advanceTimersByTimeAsync(MERGE_STEP_LINGER_MS);
+  expect(rows()).toEqual([]);
+  // A step that finishes in time keeps its result and its own failures.
+  await expect(
+    mergeStep(store, card, "读取基线", () => "sha", 5_000),
+  ).resolves.toBe("sha");
+  const plain = await mergeStep(
+    store,
+    card,
+    "读取基线",
+    () => {
+      throw new Error("bad ref");
+    },
+    5_000,
+  ).catch((e: unknown) => e);
+  expect(stepTimedOut(plain)).toBe(false);
+});
+
+test("C-854: the step deadline defaults to 10 minutes and rejects an invalid setting", () => {
+  expect(mergeStepTimeoutMs({})).toBe(DEFAULT_MERGE_STEP_TIMEOUT_MS);
+  expect(DEFAULT_MERGE_STEP_TIMEOUT_MS).toBe(600_000);
+  expect(mergeStepTimeoutMs({ CARDIGAN_MERGE_STEP_TIMEOUT_MS: "1500" })).toBe(
+    1500,
+  );
+  for (const raw of ["0", "-1", "1.5", "soon", "2147483648"])
+    expect(() =>
+      mergeStepTimeoutMs({ CARDIGAN_MERGE_STEP_TIMEOUT_MS: raw }),
+    ).toThrow(/CARDIGAN_MERGE_STEP_TIMEOUT_MS/);
+});
+
+test("C-854: a Git child killed by a signal without output is named, not 未知错误", () => {
+  const killed = Object.assign(
+    new Error("Command failed: git -c protocol.allow=never fetch --atomic\n"),
+    { code: null, signal: "SIGTERM", killed: false },
+  );
+  expect(
+    mergeFailureReason("C-7", new MergeStageError("同步源仓库", killed)),
+  ).toBe(
+    "合并 C-7 在「同步源仓库」环节失败：Git 进程被信号 SIGTERM 终止，无错误输出。未发布未经检查的代码",
+  );
 });

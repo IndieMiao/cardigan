@@ -36,12 +36,43 @@ export function hasVerifiedMergeNoop(
   );
 }
 
-const idleEvents = new Set([...readinessEvents, "merge_failed"]);
+/** C-854: a host_ops or human request to run a failed merge execution again. */
+export const MERGE_EXECUTION_REQUEUED = "merge_execution_requeued";
+
+const executionEvents = new Set([
+  ...readinessEvents,
+  "merge_failed",
+  MERGE_EXECUTION_REQUEUED,
+]);
+
+/**
+ * C-854: the system-recorded merge execution failure of this completion that
+ * nothing has followed yet (no new check, preparation or requeue), or nothing.
+ * It authorizes nothing: a requeue still publishes only through the checks.
+ */
+export function currentMergeExecutionFailure(
+  events: readonly Event[],
+  card: CardId,
+  completion: DeliveryId,
+): Event | undefined {
+  const latest = eventsForCompletion(events, completion)
+    .filter(
+      (e) =>
+        e.card_id === card &&
+        executionEvents.has(e.type) &&
+        (e.payload as { completion_id?: string } | null)?.completion_id ===
+          completion,
+    )
+    .sort((a, b) => b.seq - a.seq)[0];
+  return latest?.type === "merge_failed" && latest.actor.kind === "system"
+    ? latest
+    : undefined;
+}
 
 /**
  * C-777: merge work of this completion that will not ask for a check slot by
  * itself: a host-verified noop (no check is ever queued for it) or a recorded
- * merge failure not followed by a new check or preparation. Scheduling uses it
+ * merge failure not followed by a new check, preparation or requeue. Scheduling uses it
  * only to stop such work from holding capacity; it authorizes nothing.
  */
 export function mergeAwaitsNoCheck(
@@ -50,14 +81,5 @@ export function mergeAwaitsNoCheck(
   completion: DeliveryId,
 ): boolean {
   if (hasVerifiedMergeNoop(events, card, completion)) return true;
-  const latest = eventsForCompletion(events, completion)
-    .filter(
-      (e) =>
-        e.card_id === card &&
-        idleEvents.has(e.type) &&
-        (e.payload as { completion_id?: string } | null)?.completion_id ===
-          completion,
-    )
-    .sort((a, b) => b.seq - a.seq)[0];
-  return latest?.type === "merge_failed" && latest.actor.kind === "system";
+  return !!currentMergeExecutionFailure(events, card, completion);
 }

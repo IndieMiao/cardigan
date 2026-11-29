@@ -137,7 +137,7 @@ export function hostOpsTools(options: HostOpsToolOptions = {}) {
     defineTool({
       name: "host_ops_recheck_merge",
       description:
-        "Requeue a failed or timed-out merge check for the current completion.",
+        "Requeue a failed or timed-out merge check for the current completion, or run a failed merge execution (a step failure, timeout or restart) again with the same deliveries, reviews and checks.",
       input: z.object({ card_id: id("card"), idempotency_key }),
       handler: (p, c) =>
         host().execute(c, "host_ops_recheck_merge", {

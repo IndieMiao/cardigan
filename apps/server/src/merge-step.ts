@@ -1,10 +1,15 @@
+import { withGitAbortSignal } from "@cardigan/git-transport";
 import {
   type HeldLongOperation,
   longOperationFenceStands,
   tryHeldLongOperation,
 } from "@cardigan/host";
 import type { Store } from "@cardigan/store";
-import { type MergeFailureStage, mergeStage } from "./merge-failure.js";
+import {
+  type MergeFailureStage,
+  MergeStageError,
+  mergeStage,
+} from "./merge-failure.js";
 
 /**
  * C-799: a deployment or supervisor restart has fenced the start of managed
@@ -175,16 +180,110 @@ export function holdMergeStep(
   return registry.hold(step, `${step.subject} 的「${stage}」`);
 }
 
-/** `mergeStage` held as a managed operation; failures keep the stage tag. */
+/**
+ * C-854: the longest one merge step may run. Every Git command inside it has
+ * its own budget, but a step awaits several of them plus file-system calls,
+ * and a command's promise settles only once its child has actually exited.
+ * Shorter than the 15-minute restart wait, so a stuck step fails visibly
+ * before a restart would have to interrupt it.
+ */
+export const DEFAULT_MERGE_STEP_TIMEOUT_MS = 10 * 60_000;
+
+/** `CARDIGAN_MERGE_STEP_TIMEOUT_MS`, read per step like the Git budgets. */
+export function mergeStepTimeoutMs(env = process.env): number {
+  const raw = env.CARDIGAN_MERGE_STEP_TIMEOUT_MS;
+  const value =
+    raw === undefined || raw === ""
+      ? DEFAULT_MERGE_STEP_TIMEOUT_MS
+      : Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 2_147_483_647)
+    throw new Error(
+      "CARDIGAN_MERGE_STEP_TIMEOUT_MS must be a positive integer no greater than 2147483647",
+    );
+  return value;
+}
+
+/**
+ * C-854: a merge step ran past its deadline. Its Git children were killed and
+ * no later Git command of the step starts; a publication guard refuses to move
+ * a ref afterwards. The caller records the stage and releases the project.
+ */
+export class MergeStepTimeout extends Error {
+  constructor(
+    readonly stage: MergeFailureStage,
+    readonly timeoutMs: number,
+  ) {
+    super(
+      `超过 ${Math.ceil(timeoutMs / 1000)} 秒未返回，已中止该步骤（限时 CARDIGAN_MERGE_STEP_TIMEOUT_MS）`,
+    );
+  }
+}
+
+/**
+ * C-854: run `work` under the step deadline. Past it the promise rejects with
+ * `MergeStepTimeout` whether or not the work ever settles, and the signal
+ * handed to the work aborts, killing its Git children. Other failures pass
+ * through untagged.
+ */
+export async function withStepDeadline<T>(
+  stage: MergeFailureStage,
+  work: (signal: AbortSignal) => T | Promise<T>,
+  timeoutMs = mergeStepTimeoutMs(),
+): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const timeout = new MergeStepTimeout(stage, timeoutMs);
+        controller.abort(timeout);
+        reject(timeout);
+      }, timeoutMs);
+    });
+    const running = Promise.resolve(
+      withGitAbortSignal(controller.signal, () => work(controller.signal)),
+    );
+    // An abandoned step may still reject later; that is not unhandled.
+    running.catch(() => {});
+    return await Promise.race([running, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** `mergeStage` (failures keep the stage tag) under the step deadline. */
+export function boundedMergeStage<T>(
+  stage: MergeFailureStage,
+  work: (signal: AbortSignal) => T | Promise<T>,
+  timeoutMs = mergeStepTimeoutMs(),
+): Promise<T> {
+  return mergeStage(stage, () => withStepDeadline(stage, work, timeoutMs));
+}
+
+/** Whether a (stage-tagged) failure is a step deadline. */
+export function stepTimedOut(error: unknown): boolean {
+  return (
+    error instanceof MergeStepTimeout ||
+    (error instanceof MergeStageError &&
+      error.cause instanceof MergeStepTimeout)
+  );
+}
+
+/**
+ * `mergeStage` held as a managed operation; failures keep the stage tag.
+ * C-854: bounded (`boundedMergeStage`); the managed operation is released
+ * when the step ends or its deadline passes.
+ */
 export async function mergeStep<T>(
   store: Store,
   step: MergeStepSubject,
   stage: MergeFailureStage,
-  work: () => T | Promise<T>,
+  work: (signal: AbortSignal) => T | Promise<T>,
+  timeoutMs = mergeStepTimeoutMs(),
 ): Promise<T> {
   const release = holdMergeStep(store, step, stage);
   try {
-    return await mergeStage(stage, work);
+    return await boundedMergeStage(stage, work, timeoutMs);
   } finally {
     release();
   }

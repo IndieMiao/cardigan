@@ -10,7 +10,12 @@ import {
 import { prepareMergePlan } from "./merge.js";
 import { hasVerifiedMergeNoop, readinessEvents } from "./merge-noop.js";
 
-export { hasVerifiedMergeNoop, mergeAwaitsNoCheck } from "./merge-noop.js";
+export {
+  currentMergeExecutionFailure,
+  hasVerifiedMergeNoop,
+  MERGE_EXECUTION_REQUEUED,
+  mergeAwaitsNoCheck,
+} from "./merge-noop.js";
 
 /** Only the host records Git ancestry verification, bound to the current completion. */
 export function recordMergePreparation(

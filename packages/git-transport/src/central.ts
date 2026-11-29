@@ -56,7 +56,9 @@ import {
 } from "./merge-push.js";
 import {
   type GitTimeoutOptions,
+  gitAbortSignal,
   gitTimeoutMs,
+  throwIfGitAborted,
   withGitTimeout,
 } from "./timeouts.js";
 
@@ -206,6 +208,11 @@ export class CentralGitTransport
     await this.privateDirectory(this.root);
     await this.privateDirectory(repository);
     const command = [...gitSafetyArguments, "-C", repository, ...args];
+    // C-854: a step deadline kills this child and refuses later ones.
+    throwIfGitAborted();
+    // A ref update is short and holds a `.lock`; killing it mid-write would
+    // leave the lock behind, so it only refuses to start once aborted.
+    const signal = args[0] === "update-ref" ? undefined : gitAbortSignal();
     this.options.onCommand?.(repository, command);
     try {
       const r = await withGitTimeout(args[0], this.options, (timeout) =>
@@ -215,6 +222,7 @@ export class CentralGitTransport
           timeout,
           killSignal: "SIGKILL",
           maxBuffer: 4 * 1024 * 1024,
+          ...(signal ? { signal } : {}),
         }),
       );
       return {
@@ -1471,6 +1479,8 @@ export class CentralGitTransport
     this.options.onCommand?.(repository, command);
     return withGitTimeout("update-ref", this.options, async (timeout) => {
       const authorized = guard(() => {
+        // C-854: a step past its deadline never moves a ref afterwards.
+        throwIfGitAborted();
         try {
           execFileSync("git", command, {
             env: gitEnvironment(),

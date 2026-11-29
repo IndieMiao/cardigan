@@ -35,6 +35,7 @@ import {
   hostOpsReadDiagnostics,
   hostOpsRecheckPrecheck,
   lastRunActivity,
+  mergeAttention,
   observedLocalExitCause,
   type ProjectId,
   pendingHostOpsActions,
@@ -575,6 +576,18 @@ export class HostOpsService {
       return {
         ...attention,
         dispatch_stalls: stalls,
+        // C-854: failed merge executions and merges that stopped advancing,
+        // each with the entry to use next.
+        merge_attention: mergeAttention(
+          this.options.settings
+            ? loadCommandState(
+                tx,
+                actor.project_id,
+                this.options.settings(actor.project_id),
+              )
+            : state,
+          this.clock.now(),
+        ),
         // C-852: sessions without MCP activity stopped at a confirmation.
         prompt_confirmations: prompts,
         // C-759: idle sessions holding a scarce resource (emulator etc.).

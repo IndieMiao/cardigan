@@ -31,6 +31,10 @@ import { latestMergeCheck, MERGE_CHECK_EVENTS } from "./merge-check-view.js";
 export { latestMergeCheck } from "./merge-check-view.js";
 
 import { mergeContext, prepareMergePlan } from "./merge.js";
+import {
+  currentMergeExecutionFailure,
+  MERGE_EXECUTION_REQUEUED,
+} from "./merge-noop.js";
 import { reopenMerge } from "./merge-rework.js";
 import { deliveryTree } from "./review-reuse.js";
 
@@ -676,7 +680,10 @@ export function canRecheckMerge(
   const latest = latestMergeCheck(events, card, completion);
   return (
     !!deferredMergeBatch(events, card, completion) ||
-    (!!latest && ["failed", "timed_out"].includes(latest.status))
+    (!!latest && ["failed", "timed_out"].includes(latest.status)) ||
+    // C-854: a failed merge execution (step failure or timeout, or the
+    // failure a restart recorded) is run again without a new delivery.
+    !!currentMergeExecutionFailure(events, card, completion)
   );
 }
 export function recheckMerge(
@@ -686,12 +693,22 @@ export function recheckMerge(
   ports: CommandPorts,
 ) {
   return command(state, actor, "recheck_merge", ports, (d) => {
+    d.card(p.card_id);
+    const execution = mergeExecutionRequeue(d, p.card_id);
+    if (execution) {
+      if (actor.kind === "assignment")
+        d.emit("host_ops_action_taken", p.card_id, {
+          tool: "host_ops_recheck_merge",
+          target_id: p.card_id,
+          reason: "Retry failed merge execution",
+        });
+      return execution;
+    }
     ensure(
       state.project_settings?.merge_gate_enabled,
       "illegal_transition",
       "Merge gate is not enabled",
     );
-    d.card(p.card_id);
     const plan = unwrap(prepareMergePlan(state, p.card_id));
     const batch = deferredMergeBatch(
       state.events,
@@ -720,6 +737,39 @@ export function recheckMerge(
       });
     return result;
   });
+}
+/**
+ * C-854: run a failed merge execution of the current completion again. Only
+ * when its latest check did not fail (a failed check is rechecked instead).
+ * The deliveries, reviews and checks bound to the completion stay as they
+ * are; publication still needs the same passed check and baseline CAS, so
+ * this authorizes nothing. Undefined when there is no such failure.
+ */
+function mergeExecutionRequeue(d: CommandDraft, card_id: CardId) {
+  const plan = prepareMergePlan(d.state, card_id);
+  if (!plan.ok) return undefined;
+  const { completion_id } = plan.value;
+  const latest = latestMergeCheck(d.state.events, card_id, completion_id);
+  if (latest && ["failed", "timed_out"].includes(latest.status))
+    return undefined;
+  if (deferredMergeBatch(d.state.events, card_id, completion_id))
+    return undefined;
+  const failure = currentMergeExecutionFailure(
+    d.state.events,
+    card_id,
+    completion_id,
+  );
+  if (!failure) return undefined;
+  d.emit(
+    MERGE_EXECUTION_REQUEUED,
+    card_id,
+    { completion_id, failure_event_id: failure.id },
+    {
+      type: "status_change",
+      body: "已请求重新执行合并：沿用原交付、审核和合并检查，发布前仍须通过合并检查",
+    },
+  );
+  return { completion_id, status: "requeued" as const };
 }
 /**
  * Queue the current completion's failed or timed-out candidate again. Shared

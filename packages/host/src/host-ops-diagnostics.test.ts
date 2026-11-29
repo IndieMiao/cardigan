@@ -182,6 +182,8 @@ test("host ops returns deployment and upstream diagnostics together and revalida
       },
     ]);
     expect(view).toMatchObject({
+      // C-854: no card waits to merge here.
+      merge_attention: [],
       worker_maintenance: expect.arrayContaining([
         ...Object.entries(workerHelperDigests()).map(([name, digest]) =>
           expect.objectContaining({

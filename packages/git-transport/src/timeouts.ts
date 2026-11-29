@@ -6,6 +6,28 @@ const mergeTransfer = new AsyncLocalStorage<true>();
 export function withMergeTransferBudget<T>(work: () => T): T {
   return mergeTransfer.run(true, work);
 }
+// C-854: a caller-owned deadline over a whole step of several Git commands.
+// Every central Git child started inside the scope is killed when it aborts,
+// and no new one starts afterwards, whether or not the step is still awaited.
+const gitAbort = new AsyncLocalStorage<AbortSignal>();
+export function withGitAbortSignal<T>(signal: AbortSignal, work: () => T): T {
+  const outer = gitAbort.getStore();
+  return gitAbort.run(outer ? AbortSignal.any([outer, signal]) : signal, work);
+}
+/** The abort scope of the running step, if any. */
+export function gitAbortSignal(): AbortSignal | undefined {
+  return gitAbort.getStore();
+}
+/** Refuse to start a Git child in an aborted step scope. */
+export function throwIfGitAborted(): void {
+  const signal = gitAbort.getStore();
+  if (signal?.aborted)
+    throw Object.assign(new Error("Git step was aborted"), {
+      name: "AbortError",
+      code: "ABORT_ERR",
+      cause: signal.reason,
+    });
+}
 /** Bulk object work; C-637: maintenance repacks write whole packs too. */
 const longCommands = ["clone", "fetch", "push", "bundle", "repack"];
 export interface GitTimeoutOptions {
