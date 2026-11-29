@@ -22,6 +22,8 @@ export {
 export { gitEnvironment, gitSafetyArguments } from "./hardening.js";
 export {
   type GitTimeoutOptions,
+  gitAbortSignal,
+  withGitAbortSignal,
   withGitTimeout,
   withMergeTransferBudget,
 } from "./timeouts.js";

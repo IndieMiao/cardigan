@@ -9,12 +9,14 @@ import {
   type CommandEffect,
   type CommandPorts,
   type CommandState,
+  currentMergeExecutionFailure,
   eventsOfType,
   formBisectProbe,
   formMergeBatch,
   hasBatchFailureEvidence,
   identifyMergeBatchCulprit,
   type MergeBatch,
+  type MergePlan,
   mergeBatchBranch,
   mergeBatches,
   mergePlan,
@@ -36,13 +38,18 @@ import { type CentralProject, centralBranch } from "@cardigan/git-service";
 import type { ProjectMergeGate } from "@cardigan/host";
 import type { Store } from "@cardigan/store";
 import type { MergeGit } from "./git.js";
-import { mergeFailureReason, mergeStage } from "./merge-failure.js";
+import {
+  MergeStageError,
+  mergeFailureReason,
+  mergeStage,
+} from "./merge-failure.js";
 import {
   batchSubject,
   holdMergeStep,
   MergeStepDeferred,
   type MergeStepSubject,
   mergeStep,
+  withStepDeadline,
 } from "./merge-step.js";
 import { tryPublication } from "./publication-lock.js";
 
@@ -339,10 +346,35 @@ export class MergeBatches {
     }
     if (!chosen.length) return;
     const project = view(branch);
-    const prepared = await git.prepareBatch(
-      project,
-      chosen.map((q) => q.plan),
-    );
+    // C-854: batch formation is a bounded Git step like the baseline read.
+    const formation = {
+      project_id: id,
+      card_id: chosen[0]?.plan.card_id,
+      subject: `合并 ${chosen[0]?.plan.card_id ?? ""}`,
+    };
+    const { prepareBatch, pinBatch } = git;
+    let prepared: Awaited<ReturnType<typeof prepareBatch>>;
+    try {
+      prepared = await mergeStep(
+        this.options.store,
+        formation,
+        "准备合并候选",
+        () =>
+          prepareBatch.call(
+            git,
+            project,
+            chosen.map((q) => q.plan),
+          ),
+      );
+    } catch (error) {
+      if (error instanceof MergeStepDeferred) return;
+      // C-854: a formation that fails or times out records the step and the
+      // reason on its cards (once per failure), so the stop is visible to the
+      // stall diagnostics and the requeue entries instead of only the log.
+      this.recordFailures(id, new Map([[branch, error]]), chosen);
+      // The host log keeps the underlying error, as before.
+      throw error instanceof MergeStageError ? error.cause : error;
+    }
     if (fenced(id)) return;
     for (const conflict of prepared.conflicts)
       command(id, (s, a, p) =>
@@ -399,7 +431,10 @@ export class MergeBatches {
           p,
         ),
       );
-      await git.pinBatch(project, batch);
+      // Bounded; the durable batch is pinned even while a restart fences.
+      await withStepDeadline("准备合并候选", () =>
+        pinBatch.call(git, project, batch),
+      );
     }
   }
 
@@ -471,28 +506,36 @@ export class MergeBatches {
    * Once per completion, like the direct merge loop: queued cards and members
    * of an active family on a branch whose baseline could not be read.
    */
-  private recordFailures(id: string, failures: ReadonlyMap<string, unknown>) {
+  private recordFailures(
+    id: string,
+    failures: ReadonlyMap<string, unknown>,
+    only?: readonly { readonly plan: MergePlan }[],
+  ) {
     if (!failures.size) return;
     const { state, command } = this.options;
     const snapshot = state(id);
-    const plans = [
-      ...mergeQueue(snapshot).map((q) => q.plan),
-      ...activeMergeFamilies(snapshot.events).flatMap((b) =>
-        b.members.flatMap((m) => {
-          const plan = mergePlan(snapshot, m.card_id);
-          return plan.ok ? [plan.value] : [];
-        }),
-      ),
-    ];
+    const plans = only
+      ? only.map((q) => q.plan)
+      : [
+          ...mergeQueue(snapshot).map((q) => q.plan),
+          ...activeMergeFamilies(snapshot.events).flatMap((b) =>
+            b.members.flatMap((m) => {
+              const plan = mergePlan(snapshot, m.card_id);
+              return plan.ok ? [plan.value] : [];
+            }),
+          ),
+        ];
     for (const item of plans.map((plan) => ({ plan }))) {
       if (!failures.has(item.plan.base_branch)) continue;
-      const recorded = snapshot.events.some(
-        (e) =>
-          e.type === "merge_failed" &&
-          (e.payload as { completion_id?: string } | null)?.completion_id ===
-            item.plan.completion_id,
-      );
-      if (recorded) continue;
+      // C-854: once per failure; a requeue makes the next failure visible.
+      if (
+        currentMergeExecutionFailure(
+          snapshot.events,
+          item.plan.card_id,
+          item.plan.completion_id,
+        )
+      )
+        continue;
       command(id, (s, a, p) =>
         recordMergeResult(
           s,
@@ -543,7 +586,11 @@ export class MergeBatches {
             : command(project.project_id, (s, a, p) =>
                 beginMergeBatchPublish(s, a, { batch_id: batch.id }, p),
               );
-        const result = await git.publishBatch?.(project, publishing);
+        // C-854: bounded like every other step. A timed-out publication
+        // stays durable (`publishing`) and is resumed by a later pass.
+        const result = await withStepDeadline("发布合并", () =>
+          git.publishBatch?.(project, publishing),
+        );
         if (result?.status === "published")
           command(project.project_id, (s, a, p) =>
             recordMergeBatchResult(s, a, { batch_id: batch.id }, p),

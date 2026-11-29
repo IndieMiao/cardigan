@@ -20,6 +20,7 @@ import {
   heldByMergeWindow,
   latestMergeCheck,
   MERGE_QUEUE_HELD,
+  mergeAttention,
   mergeBatches,
   prepareMergePlan,
   recordDecision,
@@ -220,6 +221,56 @@ test("C-799: a card merge registers its running Git step for restarts; under a r
     ],
   ]);
   expect(f.card().status).toBe("done");
+}, 30_000);
+
+test("C-854: a source sync that never returns fails its card with stage and deadline, frees the project and merges on the next pass", async () => {
+  vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
+  try {
+    const first = m4Scenario(f, "auto");
+    const firstSha = agentCommit("agent/C-1/W-1", "first.txt", "first\n");
+    const firstDelivery = await acceptThroughMergeGate(f, first, firstSha);
+    await pin(firstDelivery.product.id, firstSha);
+    const second = m4Scenario(f, "auto");
+    const secondSha = agentCommit("agent/C-2/W-1", "second.txt", "second\n");
+    const secondDelivery = await acceptThroughMergeGate(f, second, secondSha);
+    await pin(secondDelivery.product.id, secondSha);
+    const serverGit = new ServerGit({ store: f.store, dataDir: f.dataDir });
+    const sync = serverGit.sync.bind(serverGit);
+    let hang = true;
+    // The SEN-C-238 shape: the first sync of a pass never settles.
+    serverGit.sync = (view) => {
+      if (!hang) return sync(view);
+      hang = false;
+      return new Promise<never>(() => {});
+    };
+    const loop = new MergeExecutor({ store: f.store, git: serverGit });
+    await loop.tick(f.project_id);
+    const card = (id: string) => f.state().cards.find((c) => c.id === id);
+    const failed = f
+      .state()
+      .events.filter((e) => e.type === "merge_failed")
+      .map((e) => [
+        e.card_id,
+        (e.payload as { result?: { reason?: string } }).result?.reason,
+      ]);
+    expect(failed).toEqual([
+      [
+        first.card.id,
+        `合并 ${first.card.id} 在「同步源仓库」环节失败：超过 1 秒未返回，已中止该步骤（限时 CARDIGAN_MERGE_STEP_TIMEOUT_MS）。未发布未经检查的代码`,
+      ],
+    ]);
+    // Nothing was published for it, and the project was not held: the next
+    // card of the same pass merged.
+    expect(card(first.card.id)?.status).toBe("awaiting_merge");
+    expect(card(second.card.id)?.status).toBe("done");
+    // The timed-out step no longer holds a restart.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(liveLongOperations(f.store)).toEqual([]);
+    await loop.tick(f.project_id);
+    expect(card(first.card.id)?.status).toBe("done");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 }, 30_000);
 
 test("a persisted handoff cannot be bypassed by restarting without gate configuration", async () => {
@@ -1407,6 +1458,98 @@ test("C-589: a queue branch that cannot sync records its step; other branches st
   expect(git(repository, "rev-parse", `refs/heads/${farm}^1`)).toBe(farmBase);
   expect(await baseline()).toBe(repos.base);
 }, 30_000);
+
+test("C-854: in the merge queue a sync that never returns fails the queued card visibly and frees batch formation", async () => {
+  vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
+  try {
+    const [queued] = await queuedCards(1);
+    const { options, binding, errors } = await gated("true", true);
+    const executor = new MergeExecutor(options);
+    await executor.tick(); // The card check.
+    const sync = binding.sync.bind(binding);
+    let hang = true;
+    vi.spyOn(binding, "sync").mockImplementation((view) => {
+      if (!hang) return sync(view);
+      return new Promise<never>(() => {});
+    });
+    // Batch formation stops at the sync: the pass still ends.
+    await executor.tick();
+    const card = () => f.state().cards.find((c) => c.id === queued);
+    expect(card()?.status).toBe("awaiting_merge");
+    expect(mergeBatches(f.state().events)).toEqual([]);
+    expect(
+      f
+        .state()
+        .events.filter((e) => e.type === "merge_failed")
+        .map((e) => (e.payload as { result?: { reason?: string } }).result),
+    ).toEqual([
+      {
+        kind: "failed",
+        reason: expect.stringContaining(
+          `合并 ${queued} 在「同步源仓库」环节失败：超过 1 秒未返回`,
+        ),
+      },
+    ]);
+    // A second stuck pass does not repeat the failure.
+    await executor.tick();
+    expect(
+      f.state().events.filter((e) => e.type === "merge_failed"),
+    ).toHaveLength(1);
+    expect(errors).toEqual([]);
+    hang = false;
+    for (let i = 0; i < 3; i++) await executor.tick();
+    expect(card()?.status).toBe("done");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 40_000);
+
+test("C-854: a batch formation that throws records the step and reason on its cards, lists them for host_ops and merges once it forms", async () => {
+  const [queued] = await queuedCards(1);
+  const { options, binding, errors } = await gated("true", true);
+  const executor = new MergeExecutor(options);
+  await executor.tick(); // The card check.
+  const prepare = binding.prepareBatch.bind(binding);
+  let broken = true;
+  vi.spyOn(binding, "prepareBatch").mockImplementation(async (view, plans) => {
+    if (broken) throw new Error("Merge commits need one or two parents");
+    return prepare(view, plans);
+  });
+  await executor.tick();
+  await executor.tick();
+  const card = () => f.state().cards.find((c) => c.id === queued);
+  expect(card()?.status).toBe("awaiting_merge");
+  // Visible once on the card, not only in the host log.
+  expect(
+    f
+      .state()
+      .events.filter((e) => e.type === "merge_failed")
+      .map((e) => (e.payload as { result?: { reason?: string } }).result),
+  ).toEqual([
+    {
+      kind: "failed",
+      reason: `合并 ${queued} 在「准备合并候选」环节失败：Merge commits need one or two parents。未发布未经检查的代码`,
+    },
+  ]);
+  // The host log keeps the underlying error.
+  expect(errors.map(String)).toContain(
+    "Error: Merge commits need one or two parents",
+  );
+  const attention = mergeAttention(
+    f.store.uow.read((tx) => loadCommandState(tx, f.project_id)),
+    new Date().toISOString(),
+  );
+  expect(attention).toEqual([
+    expect.objectContaining({
+      card_id: queued,
+      kind: "merge_failed",
+      next_step: expect.stringContaining("host_ops_recheck_merge"),
+    }),
+  ]);
+  broken = false;
+  for (let i = 0; i < 3; i++) await executor.tick();
+  expect(card()?.status).toBe("done");
+}, 40_000);
 
 test("C-589: a passed batch stuck on an unreadable branch blocks only that branch", async () => {
   const farm = "integration/farm";

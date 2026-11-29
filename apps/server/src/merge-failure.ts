@@ -87,7 +87,22 @@ export function redactMergeFailure(error: unknown): string {
     )
     .replace(/[\p{Cc}]/gu, "")
     .slice(0, 200);
-  return clean || "未知错误";
+  return clean || childExit(error) || "未知错误";
+}
+
+/**
+ * C-854: a Git child that ended without any output (for example killed by
+ * the restart's SIGTERM) used to read "未知错误" once its argv line was
+ * dropped. Name how it ended instead; never its command line.
+ */
+function childExit(error: unknown): string | undefined {
+  const child = error as { signal?: unknown; code?: unknown } | null;
+  if (!(error instanceof Error)) return undefined;
+  if (typeof child?.signal === "string" && /^SIG[A-Z0-9]+$/u.test(child.signal))
+    return `Git 进程被信号 ${child.signal} 终止，无错误输出`;
+  if (typeof child?.code === "number" && Number.isSafeInteger(child.code))
+    return `Git 进程以退出码 ${child.code} 结束，无错误输出`;
+  return undefined;
 }
 
 /** `merge_failed` reason: which step failed and why, never raw paths or secrets. */

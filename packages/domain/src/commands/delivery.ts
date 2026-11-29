@@ -52,6 +52,10 @@ import { upgradeFastPatch } from "./fast-patch.js";
 import { requestHumanCompletionReview } from "./human-completion.js";
 import { lateEvidence } from "./late-evidence.js";
 import { completionPassed } from "./merge.js";
+import {
+  failedMergeRedelivery,
+  reopenFailedMerge,
+} from "./merge-failure-redelivery.js";
 import { buildPlainSummary } from "./plain-summary.js";
 import {
   projectIndependentReviewCheck,
@@ -117,8 +121,17 @@ function inspect(d: CommandDraft, p: SubmitDeliveryParams) {
     "Only a producing assignment can deliver",
   );
   const card = d.card(item.card_id);
+  // C-854: after a failed merge execution a producer may redeliver (for
+  // example with the new baseline merged in) without a return for rework.
+  const redelivery = failedMergeRedelivery(
+    d,
+    card,
+    item,
+    p.kind === "card_completion",
+  );
   ensure(
-    !["done", "cancelled", "awaiting_merge"].includes(card.status),
+    !["done", "cancelled", "awaiting_merge"].includes(card.status) ||
+      !!redelivery,
     "illegal_transition",
     "Card is closed or awaiting merge",
   );
@@ -308,6 +321,7 @@ function inspect(d: CommandDraft, p: SubmitDeliveryParams) {
   return {
     item,
     card,
+    redelivery,
     verifiers,
     run: system
       ? d.get(
@@ -519,7 +533,8 @@ export function deliverySubmission(
 ): (d: CommandDraft) => Delivery {
   return (d) => {
     let p = params;
-    let { item, card, verifiers, run, completion, unreviewed } = inspect(d, p);
+    let { item, card, verifiers, run, completion, unreviewed, redelivery } =
+      inspect(d, p);
     const system =
       d.actor.kind === "system" && d.tool === "system_complete_card";
     const conflictEvent = conflictRepairEvent(d, item, run, completion);
@@ -545,6 +560,8 @@ export function deliverySubmission(
       );
       item = resumed.item;
     }
+    // C-854: leave the merge gate only once the submission is verified.
+    if (redelivery) card = reopenFailedMerge(d, card, item, redelivery);
     const added = upgradeFastPatch(d, {
       ...p,
       evidence: verified.evidence,

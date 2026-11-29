@@ -6,7 +6,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { centralFixture } from "../test-support/git.js";
 import { CentralGitTransport } from "./central.js";
 import { LocalGitTransport } from "./index.js";
-import { withGitTimeout, withMergeTransferBudget } from "./timeouts.js";
+import {
+  withGitAbortSignal,
+  withGitTimeout,
+  withMergeTransferBudget,
+} from "./timeouts.js";
 
 let f: Awaited<ReturnType<typeof centralFixture>>;
 beforeEach(async () => {
@@ -167,3 +171,49 @@ test("C-466: merge fetch and push are capped without lengthening configured budg
     /CARDIGAN_MERGE_GIT_TRANSFER_TIMEOUT_MS/,
   );
 });
+
+test("C-854: a step abort kills its running central Git child at once and no later command starts", async () => {
+  // A Git child that would outlive any reasonable step (60 s).
+  const binary = (await promisify(execFile)("which", ["git"])).stdout.trim();
+  const bin = join(f.root, "stall-bin");
+  await mkdir(bin);
+  await writeFile(
+    join(bin, "git"),
+    `#!/usr/bin/env node
+const {spawnSync} = require('node:child_process');
+const args = process.argv.slice(2);
+if (args.includes("rev-parse")) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
+const child = spawnSync(${JSON.stringify(binary)}, args, {stdio:'inherit'});
+process.exit(child.status ?? 99);
+`,
+    { mode: 0o700 },
+  );
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  const commands: string[][] = [];
+  const transport = new CentralGitTransport({
+    dataDir: f.dataDir,
+    onCommand: (_cwd, args) => commands.push([...args]),
+  });
+  const repository = f.central.repositoryPath(f.project);
+  const controller = new AbortController();
+  const started = Date.now();
+  const read = withGitAbortSignal(controller.signal, () =>
+    transport.readRef(repository, "refs/heads/main"),
+  );
+  setTimeout(() => controller.abort(new Error("step deadline")), 200);
+  await expect(read).rejects.toMatchObject({ name: "AbortError" });
+  expect(Date.now() - started).toBeLessThan(10_000);
+  // Inside the aborted scope nothing else reaches Git.
+  const before = commands.length;
+  await expect(
+    withGitAbortSignal(controller.signal, () =>
+      transport.readRef(repository, "refs/heads/other"),
+    ),
+  ).rejects.toMatchObject({ code: "ABORT_ERR" });
+  expect(commands).toHaveLength(before);
+  // Outside the scope the transport is unaffected.
+  vi.unstubAllEnvs();
+  expect(await transport.readRef(repository, "refs/heads/main")).toBe(
+    f.initial,
+  );
+}, 30_000);

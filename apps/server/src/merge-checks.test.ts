@@ -15,6 +15,7 @@ import {
   latestMergeCheck,
   listNeedsYou,
   type MergePlan,
+  mergeAttention,
   mergeBatches,
   prechecks,
   prepareCheck,
@@ -934,6 +935,119 @@ test("fake host_ops MCP recheck retries a failed check and the existing merge ga
   expect(c.git.publish).not.toHaveBeenCalled();
   expect(c.errors).not.toHaveBeenCalled();
 });
+
+test("C-854: a publication that never returns is aborted at its deadline without moving the baseline; host_ops runs it again on the same check", async () => {
+  vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
+  try {
+    const { f, scenario, check, completion } = await fixture();
+    const c = controller(f);
+    await c.gate.tick([f.project_id]);
+    expect(check()?.status).toBe("passed");
+    f.decide(required(mergeConfirmation(f, scenario.card.id)), "merge");
+    const late: boolean[] = [];
+    const publish = c.git.publish.getMockImplementation();
+    const abandoned: Promise<void>[] = [];
+    c.git.publish.mockImplementation(async (_p, _c, _candidate, guard) => {
+      // Stuck past the deadline, then tries to publish anyway.
+      const { promise, resolve } = Promise.withResolvers<void>();
+      abandoned.push(promise);
+      await new Promise((wait) => setTimeout(wait, 600));
+      late.push(
+        guard(() => {
+          throw new Error("an aborted step must not move the baseline");
+        }),
+      );
+      resolve();
+      return { status: "stale" as const };
+    });
+    await c.gate.tick([f.project_id]);
+    expect(f.card().status).toBe("awaiting_merge");
+    const failures = () =>
+      f
+        .state()
+        .events.filter((e) => e.type === "merge_failed")
+        .map((e) => (e.payload as { result?: { reason?: string } }).result);
+    expect(failures()).toEqual([
+      {
+        kind: "failed",
+        reason: `合并 ${scenario.card.id} 在「发布合并」环节失败：超过 1 秒未返回，已中止该步骤（限时 CARDIGAN_MERGE_STEP_TIMEOUT_MS）。未发布未经检查的代码`,
+      },
+    ]);
+    await Promise.all(abandoned);
+    expect(late.length).toBeGreaterThan(0);
+    expect(late.every((authorized) => authorized === false)).toBe(true);
+    if (publish) c.git.publish.mockImplementation(publish);
+    // Host diagnostics name the failure and the entry to use.
+    const state = () =>
+      f.store.uow.read((tx) =>
+        loadCommandState(tx, f.project_id, { merge_gate_enabled: true }),
+      );
+    expect(mergeAttention(state(), f.clock.now())).toEqual([
+      expect.objectContaining({
+        card_id: scenario.card.id,
+        completion_id: completion.id,
+        kind: "merge_failed",
+        next_step: expect.stringContaining("host_ops_recheck_merge"),
+      }),
+    ]);
+    const { createHostOpsAssignment, HOST_OPS_ROLE_TOOLS } = await import(
+      "@cardigan/domain"
+    );
+    const { HostOpsService } = await import("@cardigan/host");
+    const { authenticate, hostOpsTools, unwrap } = await import(
+      "@cardigan/mcp-server"
+    );
+    f.store.uow.run((tx) =>
+      tx.roles.put(f.project_id, {
+        role_id: "host_ops",
+        role_version: 1,
+        allowed_tools: HOST_OPS_ROLE_TOOLS,
+        capabilities: [],
+      }),
+    );
+    const ops = f.apply((s, a, p) =>
+      createHostOpsAssignment(s, a, {}, p),
+    ).assignment;
+    const issued = f.store.issueToken({
+      project_id: f.project_id,
+      assignment_id: ops.id,
+      role: { role_version: 1, allowed_tools: HOST_OPS_ROLE_TOOLS },
+    });
+    const host = new HostOpsService({
+      store: f.store,
+      runtime: {} as never,
+      snapshot: async () => {
+        throw new Error("Recheck must not launch terminals");
+      },
+      settings: () => ({ merge_gate_enabled: true }),
+      clock: f.clock,
+    });
+    const tool = required(
+      hostOpsTools({ hostOps: host.tools }).find(
+        (t) => t.name === "host_ops_recheck_merge",
+      ),
+    );
+    const deliveries = f.state().deliveries;
+    await expect(
+      tool.handler(
+        { card_id: scenario.card.id, idempotency_key: "retry-merge" },
+        {
+          store: f.store,
+          identity: unwrap(authenticate(f.store, issued.token)),
+        },
+      ),
+    ).resolves.toEqual({ completion_id: completion.id, status: "requeued" });
+    expect(f.state().deliveries).toEqual(deliveries);
+    expect(mergeAttention(state(), f.clock.now())).toEqual([]);
+    // The same passed check publishes; no check ran again.
+    await c.gate.tick([f.project_id]);
+    expect(f.card().status).toBe("done");
+    expect(c.run).toHaveBeenCalledTimes(1);
+    expect(check()?.status).toBe("passed");
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}, 30_000);
 
 test.each(["checks", "executor"] as const)(
   "a passed, confirmed card publishes while another card's check is still running, exactly once (%s)",

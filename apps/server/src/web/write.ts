@@ -1544,7 +1544,7 @@ export async function serveWrite(
           throw new HttpRejection(
             409,
             "illegal_transition",
-            "当前完成申请没有失败或超时的检查结果，不能重新检查。",
+            "当前完成申请没有失败或超时的检查结果，也没有失败的合并执行，不能重新检查。",
           );
         return recheckMerge(
           {

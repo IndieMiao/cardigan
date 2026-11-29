@@ -202,6 +202,8 @@ test("C-137: diagnostics stay within P2a-10 categories and omit Needs You decisi
       "findings",
       "idle_scarce_sessions",
       "lost",
+      // C-854: failed merge executions and merges that stopped advancing.
+      "merge_attention",
       "merge_stalls",
       "patrol_runs",
       "paused",

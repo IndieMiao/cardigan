@@ -11,6 +11,7 @@ import {
 } from "./core.js";
 import { mergePlan, prepareMergePlan } from "./merge.js";
 import { hasPassedMergeCheck } from "./merge-check.js";
+import { currentMergeExecutionFailure } from "./merge-noop.js";
 import { queueMergedPush } from "./merge-push.js";
 import { reopenMerge } from "./merge-rework.js";
 import { openConflictWindow } from "./merge-window.js";
@@ -95,21 +96,36 @@ export function recordMergeResult(
         : r.kind === "conflicted"
           ? "merge_conflicted"
           : "merge_failed";
-    if (
-      state.events.some((e) => {
-        const payload = e.payload as {
-          completion_id?: string;
-          result?: JsonValue;
-        } | null;
-        return (
-          e.card_id === card.id &&
-          e.type === type &&
-          payload?.completion_id === p.completion_id &&
-          JSON.stringify(payload.result) === JSON.stringify(result)
-        );
-      })
-    )
-      return card;
+    // A replayed result is recorded once. C-854: a failure only repeats the
+    // current one; after a requeue the same failure is a new fact.
+    const replayed =
+      type === "merge_failed"
+        ? (() => {
+            const current = currentMergeExecutionFailure(
+              state.events,
+              card.id,
+              p.completion_id,
+            );
+            return (
+              !!current &&
+              JSON.stringify(
+                (current.payload as { result?: JsonValue } | null)?.result,
+              ) === JSON.stringify(result)
+            );
+          })()
+        : state.events.some((e) => {
+            const payload = e.payload as {
+              completion_id?: string;
+              result?: JsonValue;
+            } | null;
+            return (
+              e.card_id === card.id &&
+              e.type === type &&
+              payload?.completion_id === p.completion_id &&
+              JSON.stringify(payload.result) === JSON.stringify(result)
+            );
+          });
+    if (replayed) return card;
     const plan = unwrap(
       state.project_settings?.merge_gate_enabled && r.kind !== "merged"
         ? prepareMergePlan(state, card.id)
