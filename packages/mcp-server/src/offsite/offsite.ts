@@ -339,10 +339,15 @@ export class Offsite {
     };
   }
 
-  /** C-685: a signed GET that downloads one shared-library version as `filename`. */
+  /**
+   * C-685: a signed GET that downloads one shared-library version as `filename`.
+   * C-855: no `response-content-type` — OSS refuses that override on the
+   * default domain (400 "Can not override response header on content-type"),
+   * and the object already carries the type it was uploaded with.
+   */
   sharedDownloadUrl(
     key: string,
-    file: { filename: string; contentType: string; size: number },
+    file: { filename: string; size: number },
   ): SignedLink & { readonly expires_at: string } {
     const { client, ttl } = this.sharedClient();
     const at = this.now();
@@ -351,7 +356,6 @@ export class Offsite {
       at,
       query: {
         "response-content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}`,
-        "response-content-type": file.contentType,
       },
     });
     this.usage.add({ requests: 1, egress_bytes: file.size });
@@ -414,14 +418,17 @@ export class Offsite {
       : undefined;
   }
 
-  previewUrl(digest: string, mime: string): SignedLink | undefined {
+  /**
+   * C-855: like the thumbnail, no `response-content-type` (OSS refuses it on
+   * the default domain); image processing answers with the image's own type.
+   */
+  previewUrl(digest: string): SignedLink | undefined {
     const entry = this.synced(attachmentKey(digest));
     return entry
       ? this.signedUrl(attachmentKey(digest), {
           stable: true,
           query: {
             "x-oss-process": PREVIEW_PROCESS,
-            "response-content-type": mime,
             "response-cache-control": "private, max-age=600",
           },
           usage: { egress: entry.size, process: entry.size },

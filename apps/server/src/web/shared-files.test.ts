@@ -200,14 +200,25 @@ test("Agents in different projects share one library: upload by signed PUT, list
     ticket.upload_id,
   ]);
   expect(got.versions.map((v) => v.created_by)).toEqual([beta, alpha]);
+  // C-855: OSS refuses a content-type override (400), so the URL names the
+  // file and nothing else; the object keeps the type it was uploaded with.
+  const signed = new URL(got.url);
+  expect(signed.searchParams.has("response-content-type")).toBe(false);
+  expect(signed.searchParams.get("response-content-disposition")).toBe(
+    "attachment; filename*=UTF-8''hero.glb",
+  );
   const current = await fetch(got.url);
-  expect(Buffer.from(await current.arrayBuffer())).toEqual(v2);
+  expect(current.status).toBe(200);
+  expect(sha256(Buffer.from(await current.arrayBuffer()))).toBe(sha256(v2));
   expect(current.headers.get("content-type")).toBe("application/octet-stream");
   const old = (await tool(library, "get_shared_file").handler(
     { path: "/3d/hero/hero.glb", version_id: ticket.upload_id },
     context(beta),
   )) as { url: string };
-  expect(Buffer.from(await (await fetch(old.url)).arrayBuffer())).toEqual(v1);
+  const first = await fetch(old.url);
+  expect(first.status).toBe(200);
+  expect(first.headers.get("content-type")).toBe("model/gltf-binary");
+  expect(sha256(Buffer.from(await first.arrayBuffer()))).toBe(sha256(v1));
 
   // The host itself only ever sent HEAD requests without a body.
   expect(hostRequests.length).toBeGreaterThan(0);
@@ -347,6 +358,7 @@ test("Workbench: browse, create a directory, upload direct to OSS, download by r
   expect(location.searchParams.get("response-content-disposition")).toContain(
     encodeURIComponent("demo.mp4"),
   );
+  expect(location.searchParams.has("response-content-type")).toBe(false);
   const fetched = await fetch(location);
   expect(Buffer.from(await fetched.arrayBuffer())).toEqual(video);
   expect(fetched.headers.get("content-type")).toBe("video/mp4");
