@@ -257,7 +257,6 @@ export class SharedFileLibrary {
     try {
       signed = this.offsite().sharedDownloadUrl(version.object_key, {
         filename: file.name,
-        contentType: version.content_type,
         size: version.size,
       });
     } catch (error) {

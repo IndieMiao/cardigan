@@ -147,10 +147,7 @@ export async function serveAttachmentPreview(
   const remote =
     localOnly(req) || attachment.streamed_artifact
       ? undefined
-      : offsiteFor(context.dataDir)?.previewUrl(
-          attachment.sha256,
-          attachment.mime.toLowerCase(),
-        );
+      : offsiteFor(context.dataDir)?.previewUrl(attachment.sha256);
   if (remote) {
     redirectToOffsite(res, remote);
     return true;

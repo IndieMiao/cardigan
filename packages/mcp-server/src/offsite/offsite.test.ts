@@ -459,7 +459,7 @@ test("usage and the monthly estimate show on the status; over budget only alerts
   });
   expect(status.alerts).toContain("over_budget");
   // Over budget still signs.
-  expect(o.previewUrl(sha256(body), "image/png")).toBeDefined();
+  expect(o.previewUrl(sha256(body))).toBeDefined();
   expect(JSON.stringify(status)).not.toContain("fixture-secret");
 });
 

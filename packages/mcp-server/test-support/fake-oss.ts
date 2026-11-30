@@ -9,12 +9,17 @@ import { type OssCredentials, signature } from "../src/offsite/oss.js";
  * C-614 loopback stand-in for one private OSS bucket. It checks that every
  * request carries a V4 signature over exactly the headers and query it was
  * sent with, enforces `x-oss-forbid-overwrite`, `Content-MD5` and pre-signed
- * expiry, and never contacts the cloud. There is no delete.
+ * expiry, and never contacts the cloud. There is no delete. Like OSS on its
+ * default domain (C-855), a GET may not override the stored content-type:
+ * `response-content-type` answers 400.
  */
 export interface FakeOss {
   readonly endpoint: string;
   readonly credentials: OssCredentials;
-  readonly objects: Map<string, { body: Buffer; sha256?: string }>;
+  readonly objects: Map<
+    string,
+    { body: Buffer; sha256?: string; contentType?: string }
+  >;
   readonly requests: {
     method: string;
     key: string;
@@ -41,7 +46,10 @@ export async function startFakeOss(
     access_key_id: "LTAIfixture",
     access_key_secret: "fixture-secret",
   };
-  const objects = new Map<string, { body: Buffer; sha256?: string }>();
+  const objects = new Map<
+    string,
+    { body: Buffer; sha256?: string; contentType?: string }
+  >();
   const requests: FakeOss["requests"] = [];
   const state = {
     mode: "up" as FakeOss["mode"],
@@ -131,11 +139,17 @@ export async function startFakeOss(
           return;
         }
         const sha = req.headers["x-oss-meta-sha256"];
+        const type = req.headers["content-type"];
         objects.set(key, {
           body,
           ...(typeof sha === "string" ? { sha256: sha } : {}),
+          ...(type ? { contentType: type } : {}),
         });
         res.writeHead(200).end();
+        return;
+      }
+      if (url.searchParams.has("response-content-type")) {
+        res.writeHead(400).end();
         return;
       }
       const object = objects.get(key);
@@ -150,9 +164,7 @@ export async function startFakeOss(
       res.writeHead(200, {
         "content-length": served.length,
         ...(object.sha256 ? { "x-oss-meta-sha256": object.sha256 } : {}),
-        "content-type":
-          url.searchParams.get("response-content-type") ??
-          "application/octet-stream",
+        "content-type": object.contentType ?? "application/octet-stream",
       });
       res.end(req.method === "HEAD" ? undefined : served);
     });

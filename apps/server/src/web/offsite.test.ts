@@ -110,11 +110,13 @@ test("thumbnails and previews redirect to a signed OSS URL; ?local=1 stays local
     cookie,
   });
   expect(preview.status).toBe(302);
-  expect(
-    new URL(String(preview.headers.location)).searchParams.get(
-      "response-content-type",
-    ),
-  ).toBe("image/png");
+  // C-855: OSS refuses a content-type override on the default domain.
+  const previewAt = new URL(String(preview.headers.location));
+  expect(previewAt.searchParams.has("response-content-type")).toBe(false);
+  expect(previewAt.searchParams.get("x-oss-process")).toContain(
+    "resize,w_2048",
+  );
+  expect((await fetch(previewAt)).status).toBe(200);
   const original = await call(
     h?.port ?? 0,
     at("/attachments/F-9/preview?local=1"),
