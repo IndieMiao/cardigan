@@ -2,6 +2,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -353,16 +354,35 @@ function CardEditForm({
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
+  const criteriaError = useId();
   useEffect(() => {
     form.current
       ?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
       ?.focus();
   }, [form]);
+  // C-858: send only what changed; a story (or a card that never had
+  // criteria) may be left without any, every other card keeps at least one.
+  const criteriaRequired = !card.story && card.acceptance_criteria.length > 0;
+  const values = criteria.map((row) => row.value);
+  const criteriaChanged =
+    values.length !== card.acceptance_criteria.length ||
+    values.some((value, index) => value !== card.acceptance_criteria[index]);
+  const criteriaMissing =
+    criteriaChanged &&
+    criteriaRequired &&
+    values.every((value) => !value.trim());
+  const changes: CardUpdateInput = {
+    ...(title !== card.title ? { title } : {}),
+    ...(goal !== card.goal ? { goal } : {}),
+    ...(criteriaChanged ? { acceptance_criteria: values } : {}),
+    ...(priority !== card.priority ? { priority } : {}),
+  };
   const valid =
-    title.trim() &&
-    goal.trim() &&
-    criteria.length > 0 &&
-    criteria.every((row) => row.value.trim());
+    Object.keys(changes).length > 0 &&
+    (changes.title === undefined || changes.title.trim()) &&
+    (changes.goal === undefined || changes.goal.trim()) &&
+    !criteriaMissing &&
+    (!criteriaChanged || values.every((value) => value.trim()));
   return (
     <form
       ref={form}
@@ -382,15 +402,7 @@ function CardEditForm({
         setPending(true);
         setError("");
         try {
-          await perform({
-            mode: "edit",
-            input: {
-              title,
-              goal,
-              acceptance_criteria: criteria.map((row) => row.value),
-              priority,
-            },
-          });
+          await perform({ mode: "edit", input: changes });
         } catch (failure) {
           setError(describeWriteError(failure));
         } finally {
@@ -418,7 +430,10 @@ function CardEditForm({
             onChange={(e) => setGoal(e.target.value)}
           />
         </label>
-        <fieldset className="card-criteria-editor">
+        <fieldset
+          className="card-criteria-editor"
+          aria-describedby={criteriaMissing ? criteriaError : undefined}
+        >
           <legend>验收标准</legend>
           {criteria.map((row, index) => (
             <div key={row.id} className="card-criterion-row">
@@ -443,7 +458,7 @@ function CardEditForm({
                 type="button"
                 variant="ghost"
                 aria-label={`删除验收标准 ${index + 1}`}
-                disabled={criteria.length === 1}
+                disabled={criteriaRequired && criteria.length === 1}
                 onClick={() =>
                   setCriteria((rows) =>
                     rows.filter((item) => item.id !== row.id),
@@ -466,6 +481,11 @@ function CardEditForm({
           >
             添加验收标准
           </Button>
+          {criteriaMissing && (
+            <p id={criteriaError} className="error">
+              至少需要一条验收标准
+            </p>
+          )}
         </fieldset>
         <div className="priority-field">
           <span>优先级</span>
