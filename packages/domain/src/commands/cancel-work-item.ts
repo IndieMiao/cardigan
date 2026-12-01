@@ -7,6 +7,7 @@ import { isPmOps } from "./delegation.js";
 import { syncRiskTagMerge } from "./merge.js";
 import { invalidateReviewReuse } from "./review-reuse.js";
 import { resolveCardTemplate } from "./templates.js";
+import { settleVerifiedDelivery } from "./verifier-settlement.js";
 import { requireNoWaitCycle } from "./work-wait-cycles.js";
 
 export interface CancelWorkItemInput {
@@ -235,6 +236,12 @@ export function cancelWorkItem(
     },
   );
   invalidateReviewReuse(d);
+  // C-864: the cancelled verifier no longer counts; its target's current
+  // delivery is accepted when every remaining required verifier has passed.
+  if (item.kind === "verify" && item.target_work_item_id)
+    settleVerifiedDelivery(d, item.target_work_item_id, {
+      cancelled_work_item_id: item.id,
+    });
   if (item.required) syncRiskTagMerge(d, d.card(card.id));
   return d.work(item.id);
 }

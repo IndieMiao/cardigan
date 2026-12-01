@@ -129,6 +129,7 @@ export * from "./commands/test-review.js";
 export * from "./commands/test-review-limits.js";
 export * from "./commands/upstream-health.js";
 export * from "./commands/upstream-outage.js";
+export * from "./commands/verifier-settlement.js";
 export * from "./commands/work-wait-cycles.js";
 export * from "./commands/work-waits.js";
 export * from "./commands/worker-inspection.js";
