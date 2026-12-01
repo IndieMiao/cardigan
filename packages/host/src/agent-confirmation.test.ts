@@ -346,6 +346,134 @@ describe("safety", () => {
   });
 });
 
+describe("C-860: the Run's own worker temporary directory, literal variables and loops", () => {
+  const T =
+    "/Users/cardigan-workers/sensen-godot/runs/sensen-godot/A-908/temporary";
+  const own = {
+    assignment_id: "A-908",
+    worktree:
+      "/Users/cardigan-workers/sensen-godot/worktrees/sensen-godot/A-908",
+    run_temporary: T,
+  };
+  const judge = (command: string, at = own) => {
+    const found = agentConfirmation(dangerous([command]));
+    if (!found) throw new Error("not recognised");
+    return confirmationSafety(found, at);
+  };
+  // SEN-H-182: the Run cleaning its own temporary directory.
+  const original = `T=${T}; ls $T; for d in src-new apk-new res-new shots; do [ -e "$T/$d" ] && rm -rf "$T/$d"; done; ls $T; du -sh $T`;
+  test("SEN-H-182: the original command is confirmable", () => {
+    expect(judge(original)).toEqual({ safe: true });
+  });
+  test.each([
+    [`rm -rf ${T}/shots`],
+    [`cd ${T} && rm -rf shots apk-new`],
+    [`T=${T}; rm -rf $T/x`],
+    [`T="${T}" && rm -rf "$T/x" $T/y/*`],
+    [`T='${T}'; rm -rf "$T/x"`],
+    [`T=${T}; D=shots; rm -rf "$T/$D"`],
+    ["for d in a b; do rm -rf $TMPDIR/w/$d; done"],
+    [`for d in a b; do cd ${T}/$d && rm -rf out; done`],
+    [`T=${T}; for d in a b; do\trm -rf "$T/$d"; done`],
+    // A loop that is not over literals is judged segment by segment as before.
+    ["for f in *.png; do convert $f x.jpg; done; rm -f $TMPDIR/w/crops/*"],
+  ])("safe: %s", (command) => {
+    expect(judge(command)).toEqual({ safe: true });
+  });
+  test.each([
+    // Another Assignment's or project's temporary, the run dir, the repo.
+    [original.replace("A-908", "A-909"), "target_outside_run"],
+    [original.replace("runs/sensen-godot", "runs/other"), "target_outside_run"],
+    [
+      original.replace(
+        T,
+        "/Users/cardigan-workers/sensen-godot/repos/sensen-godot",
+      ),
+      "target_outside_run",
+    ],
+    [original.replace("/temporary", ""), "target_outside_run"],
+    [
+      original.replace("/temporary", "/temporary/../token"),
+      "target_outside_run",
+    ],
+    // The directory itself, its parent, a wildcard at its top.
+    [`T=${T}; rm -rf $T`, "target_outside_run"],
+    [`T=${T}; rm -rf $T/`, "target_outside_run"],
+    [`T=${T}; rm -rf $T/..`, "target_outside_run"],
+    [`T=${T}; rm -rf "$T/../x"`, "target_outside_run"],
+    [`T=${T}; for d in a ..; do rm -rf "$T/$d"; done`, "target_outside_run"],
+    [`T=${T}; rm -rf $T/*`, "tmpdir_top_level_unverified"],
+    // Unassigned variables, command substitution and other expansions.
+    [`for d in a; do rm -rf "$U/$d"; done`, "construct_unsupported"],
+    ['rm -rf "$T/x"', "construct_unsupported"],
+    [`T=$(pwd); rm -rf $T/x`, "construct_unsupported"],
+    ["T=`pwd`; rm -rf $T/x", "construct_unsupported"],
+    [`T=$HOME/x; rm -rf $T/y`, "construct_unsupported"],
+    [`T=~/x; rm -rf $T/y`, "construct_unsupported"],
+    [`T=${T}/*; rm -rf $T`, "construct_unsupported"],
+    [`T=${T}; rm -rf '$T/x'`, "construct_unsupported"],
+    [`T=${T}; rm -rf \${T}/x`, "construct_unsupported"],
+    [`for d in $(ls); do rm -rf "${T}/$d"; done`, "construct_unsupported"],
+    [`for d in *; do rm -rf "${T}/$d"; done`, "construct_unsupported"],
+    [`for d; do rm -rf "${T}/$d"; done`, "construct_unsupported"],
+    [`for d in a; do rm -rf "${T}/$d"`, "construct_unsupported"],
+    [
+      `for d in a; do for e in b; do rm -rf "${T}/$d/$e"; done; done`,
+      "construct_unsupported",
+    ],
+    [
+      `for d in a; do rm -rf "${T}/$d"; done; rm -rf ${T}/$d`,
+      "construct_unsupported",
+    ],
+    // An assignment that may not run, or something else setting the variable.
+    [`T=/etc; T=${T}; rm -rf $T/x`, "construct_unsupported"],
+    [`T=/etc; false && T=${T}; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T} | true; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T} & rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T}; read T < /tmp/x; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T}; declare T=/etc; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T}; printf -v T /etc; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T}; T+=/../..; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T}; for T in /etc; do :; done; rm -rf $T/x`, "construct_unsupported"],
+    [`T=${T}; X=1 rm -rf $T/x`, "construct_unsupported"],
+    // Screen rows are joined, so a line break reads as a prefix assignment.
+    [`T=${T}\nrm -rf "$T/x"`, "construct_unsupported"],
+    // Shell-special names are never bound.
+    [`IFS=/; T=${T}; rm -rf $T/x`, "construct_unsupported"],
+    [`RANDOM=${T}; rm -rf $RANDOM/x`, "construct_unsupported"],
+    [`for path in a; do rm -rf ${T}/$path; done`, "construct_unsupported"],
+    // A cd in a literal loop body moves the working directory.
+    ["for d in a; do cd /etc; done; rm -rf x", "target_outside_run"],
+    [
+      `T=${T}; for f in *.png; do echo $f; done; rm -rf $T/x`,
+      "construct_unsupported",
+    ],
+    // zsh modifiers and subscripts change the expanded value.
+    [
+      `T=${T}; for d in ..; do rm -rf "$T/$d[1,2]"; done`,
+      "construct_unsupported",
+    ],
+    [`T=${T}/x; rm -rf $T:h`, "construct_unsupported"],
+    [`T=${T}; for d in =ls; do rm -rf $d; done`, "construct_unsupported"],
+    // An expanded program name is still judged.
+    [`R=rm; T=${T}; rm -rf $T/x; $R -rf /etc`, "target_outside_run"],
+  ])("unsafe: %s", (command, reason) => {
+    expect(judge(command)).toEqual({ safe: false, reason });
+  });
+  test("only the Assignment's own directory, when the host knows it", () => {
+    expect(judge(original, { ...own, run_temporary: null })).toEqual({
+      safe: false,
+      reason: "target_outside_run",
+    });
+    expect(
+      judge(original, { ...own, run_temporary: "runs/x/temporary" }),
+    ).toEqual({
+      safe: false,
+      reason: "target_outside_run",
+    });
+  });
+});
+
 describe("Claude Code 2.1.330 screens", () => {
   const fixtureRoots = {
     assignment_id: "A-1",

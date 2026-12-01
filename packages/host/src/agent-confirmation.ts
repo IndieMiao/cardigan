@@ -204,6 +204,12 @@ export interface ConfirmationRoots {
   readonly worktree: string | null;
   /** The Run that launched the session: its private TMPDIR is keyed by it. */
   readonly session_run?: string | null;
+  /**
+   * C-860: the Assignment's own `<worker root>/runs/<project>/<A>/temporary`
+   * (the session TMPDIR on workers, C-656), absolute, from the host's
+   * execution config for its machine.
+   */
+  readonly run_temporary?: string | null;
 }
 
 export type ConfirmationSafety =
@@ -268,12 +274,15 @@ function resolveWord(
     TMPDIR_ROOT,
     ...(tmp ? [tmp] : []),
     ...(roots.worktree ? [bare(posix.normalize(roots.worktree))] : []),
+    ...(roots.run_temporary && posix.isAbsolute(roots.run_temporary)
+      ? [bare(posix.normalize(roots.run_temporary))]
+      : []),
   ];
   const root = candidates.find((r) => path === r || path.startsWith(`${r}/`));
   return root ? { path, root } : "outside";
 }
 
-const SEPARATORS = /;|&&|\|\||\||&|\n/u;
+const SEPARATORS = /(;|&&|\|\||\||&|\n)/u;
 const UNSUPPORTED =
   /\$\(|\$['"]|`|<\(|>\(|[(){}]|(?<![$\w])TMPDIR\b|\b(?:eval|sudo|xargs|exec|source|alias|pushd|popd|export|unset|builtin|command|env|shopt|function)\b|^\.\s/u;
 
@@ -343,17 +352,71 @@ const worktreeTop = (path: string, roots: ConfirmationRoots) =>
   GLOB.test(posix.basename(path));
 
 /**
+ * C-860: names a shell (bash or zsh) gives a meaning of its own, or that may
+ * be read-only; a literal assignment or loop never binds them.
+ */
+const SPECIAL_NAMES = new Set([
+  ...["IFS", "PATH", "HOME", "CDPATH", "PWD", "OLDPWD", "ENV", "SHELL"],
+  ...["SHELLOPTS", "GLOBIGNORE", "POSIXLY_CORRECT", "TMPDIR", "RANDOM"],
+  ...["SRANDOM", "SECONDS", "LINENO", "EPOCHSECONDS", "EPOCHREALTIME"],
+  ...["PPID", "UID", "EUID", "GID", "EGID", "GROUPS", "HOSTNAME", "FUNCNAME"],
+  ...["DIRSTACK", "PIPESTATUS", "HISTCMD", "OPTIND", "OPTARG", "OPTERR"],
+  ...["REPLY", "SHLVL", "TERM", "USER", "LOGNAME", "USERNAME", "TTY"],
+  ...["TTYIDLE", "ERRNO", "ARGC", "NULLCMD", "READNULLCMD", "TMPPREFIX"],
+  ...["WORDCHARS", "KEYBOARD_HACK", "FIGNORE", "MATCH", "MBEGIN", "MEND"],
+  ...["path", "cdpath", "fpath", "manpath", "mailpath", "module_path"],
+  ...["psvar", "watch", "argv", "status", "pipestatus", "signals", "options"],
+  ...["parameters", "commands", "functions", "aliases", "builtins", "reply"],
+  ...["match", "mbegin", "mend", "history", "historywords", "jobdirs"],
+  ...["jobstates", "jobtexts", "modules", "nameddirs", "userdirs"],
+  ...["dirstack", "funcstack", "funcfiletrace", "funcsourcetrace"],
+  ...["functrace", "errnos", "sysparams", "epochtime", "mapfile", "fignore"],
+  ...["_"],
+]);
+const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u;
+const bindable = (name: string) =>
+  NAME.test(name) &&
+  !SPECIAL_NAMES.has(name) &&
+  !/^(?:BASH|COMP|LC_|LANG|HIST|PS\d|PROMPT|ZSH|zsh_|READLINE|TRY_BLOCK)/u.test(
+    name,
+  );
+/**
+ * A literal value: optionally in one pair of quotes, with nothing a shell
+ * expands, splits or globs (no `$`, `~`, backquote, wildcard, space or
+ * leading `=`).
+ */
+const literal = (word: string) => {
+  const w = /^(['"]).*\1$/u.test(word) ? word.slice(1, -1) : word;
+  // zsh expands a leading `=cmd` to the command's path.
+  return /^[A-Za-z0-9_./@%+:,-][A-Za-z0-9_./@%+:,=-]*$/u.test(w)
+    ? w
+    : undefined;
+};
+/** Builtins that set a shell variable from something other than a literal. */
+const VARIABLE_SETTERS = new Set([
+  ...["declare", "typeset", "local", "readonly", "read", "mapfile"],
+  ...["readarray", "let", "getopts", "trap", "select", "integer", "float"],
+  ...["vared", "zparseopts", ".", "for"],
+]);
+const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/su;
+
+/**
  * Whether every rm in `command` deletes only below the Run's own roots.
  * Claude Code asks about the rm alone (bypass mode runs everything else), so
  * other segments are not judged; they only move the working directory.
+ *
+ * C-860: a variable assigned once in the command to a literal (`T=/abs`,
+ * at the start or after `;`), and the variable of a `for x in <literals>; do
+ * … done` loop, are expanded; each expanded rm target is then judged as if
+ * written out. Anything that could set such a variable otherwise is refused.
  */
 function rmTargetsSafe(
   command: string,
   roots: ConfirmationRoots,
 ): ConfirmationSafety {
+  const unsupported = { safe: false, reason: "construct_unsupported" } as const;
   const text = command.replace(/\$\{TMPDIR\}/gu, "$$TMPDIR");
-  if (UNSUPPORTED.test(text))
-    return { safe: false, reason: "construct_unsupported" };
+  if (UNSUPPORTED.test(text)) return unsupported;
   let cwds: Cwd[] = [
     roots.worktree ? { within: posix.normalize(roots.worktree) } : "unknown",
   ];
@@ -362,41 +425,86 @@ function rmTargetsSafe(
       cwds = [...cwds, next];
   };
   let targets = 0;
-  for (const segment of text.split(SEPARATORS)) {
-    const words = segment.trim().split(/\s+/u).filter(Boolean);
+  /** Bound variables, and every name ever bound (never rebound). */
+  const vars = new Map<string, string>();
+  const bound = new Set<string>();
+  // Single-quoted words are not expanded by the shell; they stay unjudgeable.
+  // zsh reads `$x:h` and `$x[1,2]` as modifiers and subscripts: unexpanded.
+  const expand = (word: string) =>
+    word.startsWith("'")
+      ? word
+      : word.replace(
+          /\$([A-Za-z_][A-Za-z0-9_]*)(?![[:])/gu,
+          (ref, name: string) => vars.get(name) ?? ref,
+        );
+  // `\rm`, `"rm"` and `/bin/rm` all run rm.
+  // macOS file systems are case-insensitive: `RM` runs rm there.
+  const name = (w: string) =>
+    w
+      .replace(/['"\\]/gu, "")
+      .split("/")
+      .at(-1)
+      ?.toLowerCase();
+  const parts = text.split(SEPARATORS);
+  const segments = parts.flatMap((segment, i) =>
+    i % 2
+      ? []
+      : [
+          {
+            words: segment.trim().split(/\s+/u).filter(Boolean),
+            before: parts[i - 1] ?? null,
+            after: parts[i + 1] ?? null,
+          },
+        ],
+  );
+
+  /** One simple command; a verdict ends the judgement. */
+  const judge = (raw: readonly string[]): ConfirmationSafety | undefined => {
+    if (bound.size) {
+      // Nothing else may (re)set a bound variable.
+      const plain = raw.map((w) => w.replace(/['"\\]/gu, ""));
+      const program = plain[0] ? name(plain[0]) : undefined;
+      if (
+        (program && VARIABLE_SETTERS.has(program)) ||
+        (program &&
+          ["printf", "print"].includes(program) &&
+          plain.some((w) => /^-[A-Za-z]*v/u.test(w))) ||
+        plain.some((w) =>
+          [...bound].some(
+            (n) =>
+              w === n ||
+              w.startsWith(`${n}=`) ||
+              w.startsWith(`${n}+=`) ||
+              w.startsWith(`${n}[`),
+          ),
+        )
+      )
+        return unsupported;
+    }
     // Environment prefixes are not interpreted.
-    if (words[0] && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]))
-      return { safe: false, reason: "construct_unsupported" };
-    // `\rm`, `"rm"` and `/bin/rm` all run rm.
-    // macOS file systems are case-insensitive: `RM` runs rm there.
-    const name = (w: string) =>
-      w
-        .replace(/['"\\]/gu, "")
-        .split("/")
-        .at(-1)
-        ?.toLowerCase();
+    if (raw[0] && /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(raw[0]))
+      return unsupported;
+    const words = raw.map(expand);
     const program = words[0] && name(words[0]);
-    if (!program) continue;
+    if (!program) return;
     if (words.slice(1).some((w) => ["rm", "rmdir"].includes(name(w) ?? "")))
-      return { safe: false, reason: "construct_unsupported" };
+      return unsupported;
     if (program === "cd") {
       const dest = words[1];
       if (!dest || words.length > 2 || dest.startsWith("-")) {
         add("unknown");
-        continue;
+        return;
       }
-      if (/[*?[\]]/u.test(dest))
-        return { safe: false, reason: "construct_unsupported" };
+      if (/[*?[\]]/u.test(dest)) return unsupported;
       const absolute = resolveWord(dest, null, roots);
-      if (absolute === "unsupported")
-        return { safe: false, reason: "construct_unsupported" };
+      if (absolute === "unsupported") return unsupported;
       // V-3627: with an empty TMPDIR, `cd $TMPDIR` is a bare `cd` into
       // $HOME. Landing on the TMPDIR root itself leaves the cwd unknown.
       const landed = (r: { path: string }): Cwd =>
         r.path === TMPDIR_ROOT ? "unknown" : { at: r.path };
       if (absolute !== "unknown_cwd") {
         add(absolute === "outside" ? "outside" : landed(absolute));
-        continue;
+        return;
       }
       for (const base of [...cwds]) {
         if (typeof base === "string") continue;
@@ -405,13 +513,12 @@ function rmTargetsSafe(
           continue;
         }
         const r = resolveWord(dest, base.at, roots);
-        if (r === "unsupported")
-          return { safe: false, reason: "construct_unsupported" };
+        if (r === "unsupported") return unsupported;
         add(typeof r === "object" ? landed(r) : "outside");
       }
-      continue;
+      return;
     }
-    if (program !== "rm" && program !== "rmdir") continue;
+    if (program !== "rm" && program !== "rmdir") return;
     let options = true;
     for (const word of words.slice(1)) {
       if (options && word === "--") {
@@ -419,11 +526,9 @@ function rmTargetsSafe(
         continue;
       }
       if (options && word.startsWith("-")) continue;
-      if (/[<>]/u.test(word))
-        return { safe: false, reason: "construct_unsupported" };
+      if (/[<>]/u.test(word)) return unsupported;
       const absolute = resolveWord(word, null, roots);
-      if (absolute === "unsupported")
-        return { safe: false, reason: "construct_unsupported" };
+      if (absolute === "unsupported") return unsupported;
       const verdicts =
         absolute !== "unknown_cwd"
           ? [absolute]
@@ -447,8 +552,7 @@ function rmTargetsSafe(
       for (const r of verdicts) {
         if (r === "unknown_cwd")
           return { safe: false, reason: "relative_target_unknown_cwd" };
-        if (r === "unsupported")
-          return { safe: false, reason: "construct_unsupported" };
+        if (r === "unsupported") return unsupported;
         if (r === "outside" || (typeof r === "object" && r.path === r.root))
           return { safe: false, reason: "target_outside_run" };
       }
@@ -468,6 +572,64 @@ function rmTargetsSafe(
         return { safe: false, reason: "tmpdir_top_level_unverified" };
       targets++;
     }
+    return;
+  };
+
+  for (let i = 0; i < segments.length; i++) {
+    const { words, before, after } = segments[i] as (typeof segments)[number];
+    // `T=/abs`: runs for sure (no `&&`, `||`, pipe or background around it).
+    const assigned = words.length === 1 && ASSIGNMENT.exec(words[0] ?? "");
+    if (assigned) {
+      const [, variable = "", raw = ""] = assigned;
+      const value = literal(raw);
+      if (
+        value === undefined ||
+        !bindable(variable) ||
+        bound.has(variable) ||
+        ![null, ";", "\n"].includes(before) ||
+        ![null, ";", "\n", "&&"].includes(after)
+      )
+        return unsupported;
+      vars.set(variable, value);
+      bound.add(variable);
+      continue;
+    }
+    // `for x in a b; do …; done`, not nested, over literal words only.
+    const [, variable = "", keyword, ...list] = words;
+    const items = list.map(literal);
+    const end = segments.findIndex(
+      (s, j) => j > i && s.words.length === 1 && s.words[0] === "done",
+    );
+    const body = segments.slice(i + 1, end);
+    if (
+      words[0] !== "for" ||
+      !bindable(variable) ||
+      bound.has(variable) ||
+      keyword !== "in" ||
+      !items.length ||
+      items.some((v) => v === undefined) ||
+      ![";", "\n"].includes(after ?? "") ||
+      end < 0 ||
+      body[0]?.words[0] !== "do"
+    ) {
+      // Anything else as before: segment by segment, so an rm after `do`
+      // stays unsupported (and with a bound variable, `for` is a setter).
+      const verdict = judge(words);
+      if (verdict) return verdict;
+      continue;
+    }
+    // Inside the body a nested `for` or `select` is a variable setter.
+    bound.add(variable);
+    for (const item of items as string[]) {
+      vars.set(variable, item);
+      for (const [k, s] of body.entries()) {
+        const verdict = judge(k ? s.words : s.words.slice(1));
+        if (verdict) return verdict;
+      }
+    }
+    // After the loop it holds the last item; not relied on.
+    vars.delete(variable);
+    i = end;
   }
   return targets ? { safe: true } : { safe: false, reason: "no_rm_target" };
 }
@@ -475,7 +637,8 @@ function rmTargetsSafe(
 /**
  * C-852: whether a host operator may answer this confirmation with Enter.
  * Only a Claude Code dangerous-rm prompt whose every rm target lies strictly
- * inside the Run's private TMPDIR or its worktree, or a folder-trust prompt
+ * inside the Run's private TMPDIR, its own run `temporary` directory (C-860)
+ * or its worktree, or a folder-trust prompt
  * for the Assignment's own worktree, with the affirmative option highlighted.
  * A wrapped command must be safe read both ways (rows joined with and
  * without a space), so a wrap can never hide a target.
@@ -528,7 +691,7 @@ export function confirmationRefusalText(reason: string) {
         command_unreadable: "屏幕上读不全命令原文，判定不了",
         selection_not_yes: "确认框当前选中的不是“Yes”，不代按",
         construct_unsupported:
-          "命令里有判定不了的写法（命令替换、其它变量、引号、管道传给 rm 等）",
+          "命令里有判定不了的写法（命令替换、没在命令里用字面量赋值的变量、引号、管道传给 rm 等）",
         no_rm_target: "命令里找不到 rm 的目标",
         target_outside_run:
           "rm 的目标不在本 Run 的临时目录或工作区内（或就是根目录本身）",

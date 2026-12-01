@@ -497,7 +497,9 @@ export class HostOpsService {
     // terminal through hc (local and remote alike).
     const prompt =
       current && (harness === "claude-code" || harness === "codex")
-        ? await observePrompt(this.options.runtime, project, assignment)
+        ? await observePrompt(this.options.runtime, project, assignment, (m) =>
+            this.stallExecution(project, m),
+          )
         : undefined;
     return {
       machine_id: assignment.machine_id,
@@ -1027,7 +1029,12 @@ export class HostOpsService {
     );
     const rows = await Promise.all(
       targets.map(async (a) => {
-        const seen = await observePrompt(this.options.runtime, project, a);
+        const seen = await observePrompt(
+          this.options.runtime,
+          project,
+          a,
+          (m) => this.stallExecution(project, m),
+        );
         return seen.confirmation || "unavailable" in seen
           ? { assignment_id: a.id, ...promptView(seen) }
           : undefined;
@@ -1059,6 +1066,7 @@ export class HostOpsService {
       this.options.runtime,
       this.clock,
       { requested_by: actor.assignment_id, reason },
+      (m) => this.stallExecution(project, m),
     );
     context.revalidateToken?.();
     if (outcome.outcome === "refused")
