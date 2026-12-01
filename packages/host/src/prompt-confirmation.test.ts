@@ -288,3 +288,36 @@ test("C-852: the captured Claude Code 2.1.330 Dangerous rm screen is answered", 
   });
   expect(pressed).toEqual([DANGEROUS_RM]);
 });
+
+test("C-860: the Run's own worker temporary directory comes from its machine's execution config", async () => {
+  const a = seed();
+  const temporary = `/Users/cardigan-workers/w/runs/${project}/A-1/temporary`;
+  const command = `T=${temporary}; for d in src-new shots; do [ -e "$T/$d" ] && rm -rf "$T/$d"; done; ls $T; du -sh $T`;
+  const execution = (machine: string) => {
+    expect(machine).toBe(a.machine_id);
+    return {
+      mode: "agent-ssh" as const,
+      dataDir: "/srv/cardigan",
+      agentRoot: "/Users/cardigan-workers/w",
+      gid: 1,
+      machine: "mac",
+      identityFile: "/srv/cardigan/id",
+      knownHostsFile: "/srv/cardigan/known_hosts",
+    };
+  };
+  expect(
+    await observePrompt(runtime([dialog(command)]).r, project, a, execution),
+  ).toMatchObject({ safe: true });
+  // Unknown machine config: the directory is not a root.
+  expect(
+    await observePrompt(runtime([dialog(command)]).r, project, a, () => {
+      throw new Error("no binding");
+    }),
+  ).toMatchObject({ safe: false, unsafe_reason: "target_outside_run" });
+  const screen = dialog(command);
+  const { r, pressed } = runtime([screen, screen]);
+  expect(
+    await confirmSessionPrompt(store, project, a, r, clock, request, execution),
+  ).toMatchObject({ outcome: "confirmed" });
+  expect(pressed).toEqual([screen]);
+});

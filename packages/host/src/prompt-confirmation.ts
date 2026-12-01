@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   type Assignment,
@@ -10,6 +11,7 @@ import {
   runsOf,
 } from "@cardigan/domain";
 import { loadCommandState } from "@cardigan/mcp-server";
+import { type ExecutionConfig, executionPaths } from "@cardigan/runtime-herdr";
 import type { Store } from "@cardigan/store";
 import {
   type AgentConfirmationView,
@@ -51,11 +53,33 @@ function openRun(state: CommandState, a: Assignment) {
   );
 }
 
-function roots(a: Assignment) {
+/** C-860: the host's execution config for a machine, or undefined. */
+export type PromptExecution = (
+  machine: Assignment["machine_id"],
+) => ExecutionConfig | undefined;
+
+/** C-860: `<worker root>/runs/<project>/<A>/temporary`, the worker TMPDIR. */
+function runTemporary(
+  project: ProjectId,
+  a: Assignment,
+  execution?: PromptExecution,
+) {
+  try {
+    const config = execution?.(a.machine_id);
+    return config
+      ? posix.join(executionPaths(config, project, a.id).runDir, "temporary")
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function roots(project: ProjectId, a: Assignment, execution?: PromptExecution) {
   return {
     assignment_id: a.id,
     worktree: a.worktree_path ?? a.runtime_ref?.worktree_path ?? null,
     session_run: a.runtime_ref?.launch_generation?.run_id ?? null,
+    run_temporary: runTemporary(project, a, execution),
   };
 }
 
@@ -78,6 +102,7 @@ export async function observePrompt(
   runtime: PromptRuntime,
   project: ProjectId,
   a: Assignment,
+  execution?: PromptExecution,
 ): Promise<ObservedPrompt> {
   const ref = a.runtime_ref;
   if (!ref || !runtime.agentScreen)
@@ -89,7 +114,7 @@ export async function observePrompt(
     return { confirmation: null, unavailable: "screen_unreadable" };
   const found = agentConfirmation(read.value);
   if (!found) return { confirmation: null };
-  const verdict = confirmationSafety(found, roots(a));
+  const verdict = confirmationSafety(found, roots(project, a, execution));
   return {
     confirmation: confirmationView(read.value, found),
     safe: verdict.safe,
@@ -152,6 +177,7 @@ export async function confirmSessionPrompt(
   runtime: PromptRuntime,
   clock: Clock,
   request: { readonly requested_by: string; readonly reason: string },
+  execution?: PromptExecution,
 ): Promise<PromptConfirmOutcome> {
   const refuse = (reason: string): PromptConfirmOutcome => ({
     outcome: "refused",
@@ -216,7 +242,10 @@ export async function confirmSessionPrompt(
           },
         });
       });
-    const verdict = confirmationSafety(found, roots(before.owner));
+    const verdict = confirmationSafety(
+      found,
+      roots(project, before.owner, execution),
+    );
     const refusedWith = (reason: string): PromptConfirmOutcome => {
       record("refused", reason);
       return {
@@ -237,7 +266,7 @@ export async function confirmSessionPrompt(
         again.kind === found.kind &&
         again.raw === found.raw &&
         again.selected === found.selected &&
-        confirmationSafety(again, roots(checked.owner)).safe
+        confirmationSafety(again, roots(project, checked.owner, execution)).safe
       );
     };
     const pressed = await runtime
