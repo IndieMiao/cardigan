@@ -1246,6 +1246,150 @@ test("C-741: a temporary hold schedules backoff retries (2, 5, 10 min) instead o
   expect(value(later(f, at + 3_600_000).begin()).events).toHaveLength(0);
 });
 
+test("C-856: an idle session with only its stale last sample runs each due retry, and PM gets it once they run out", () => {
+  const f = setup();
+  // The idle session's transcript stops at the sample that started it all.
+  const stale = f.usage;
+  const at = (ms: number) => later(f, ms).io;
+  let begun = value(f.begin());
+  f.state = apply(f.state, begun);
+  // Even a stop long after the intent goes by that last sample.
+  expect(
+    automaticContextRestartReady(
+      f.state,
+      stale,
+      at(3_600_000).clock.now(),
+      60_000,
+      required(begun.data).action_id,
+    ),
+  ).toBe(true);
+  let elapsed = 0;
+  for (const [attempt, delay] of [120_000, 300_000, 600_000].entries()) {
+    f.state = apply(
+      f.state,
+      hold(
+        f,
+        at(elapsed),
+        required(begun.data).action_id,
+        "停止前缺少当前会话的新鲜样本",
+      ),
+    );
+    expect(f.state.events.at(-1)).toMatchObject({
+      payload: { result: "retry_scheduled", attempt: attempt + 1 },
+    });
+    // Not due: the stale sample starts nothing.
+    const early = at(elapsed + delay - 1);
+    expect(
+      automaticContextRestartReady(f.state, stale, early.clock.now(), 60_000),
+    ).toBe(false);
+    elapsed += delay;
+    const due = at(elapsed);
+    expect(
+      automaticContextRestartReady(f.state, stale, due.clock.now(), 60_000),
+    ).toBe(true);
+    begun = value(
+      beginAutomaticContextRestart(
+        f.state,
+        system,
+        { usage: stale, stale_after_ms: 60_000, snapshot },
+        due,
+      ),
+    );
+    expect(begun.events[0]).toMatchObject({
+      type: "host_ops_action_taken",
+      payload: { automatic_context_restart: true, context_usage: stale },
+    });
+    f.state = apply(f.state, begun);
+  }
+  const final = hold(
+    f,
+    at(elapsed),
+    required(begun.data).action_id,
+    "停止前缺少当前会话的新鲜样本",
+  );
+  f.state = apply(f.state, final);
+  expect(final.events.at(-1)).toMatchObject({
+    type: "context_session_restart_result",
+    payload: { result: "failed", disposition: "pm_ops", retries: 3 },
+  });
+  expect(f.state.human_actions).toEqual([
+    expect.objectContaining({ triage: "pm_ops", status: "open" }),
+  ]);
+  expect(
+    automaticContextRestartReady(
+      f.state,
+      stale,
+      at(elapsed + 3_600_000).clock.now(),
+      60_000,
+    ),
+  ).toBe(false);
+});
+
+test("C-856: a stale sample never starts a first attempt, nor a due retry while busy or after the session changed", () => {
+  const f = setup();
+  const staleNow = later(f, 60_001).io;
+  expect(
+    automaticContextRestartReady(
+      f.state,
+      f.usage,
+      staleNow.clock.now(),
+      60_000,
+    ),
+  ).toBe(false);
+  expect(
+    value(
+      beginAutomaticContextRestart(
+        f.state,
+        system,
+        { usage: f.usage, stale_after_ms: 60_000, snapshot },
+        staleNow,
+      ),
+    ).events,
+  ).toHaveLength(0);
+  const begun = value(f.begin());
+  f.state = apply(f.state, begun);
+  f.state = apply(f.state, hold(f, f.io, required(begun.data).action_id));
+  const due = later(f, 120_000).io;
+  const busy = {
+    ...required(f.state.runs[0]),
+    id: id("run", 91),
+    assignment_id: f.ops.id,
+    status: "running" as const,
+  };
+  expect(
+    automaticContextRestartReady(
+      { ...f.state, runs: [...f.state.runs, busy] },
+      f.usage,
+      due.clock.now(),
+      60_000,
+    ),
+  ).toBe(false);
+  for (const usage of [
+    { ...f.usage, session_id: "old" },
+    { ...f.usage, used_percentage: 84.9, context_tokens: 849 },
+    { ...f.usage, used_percentage: 90 },
+  ])
+    expect(
+      automaticContextRestartReady(f.state, usage, due.clock.now(), 60_000),
+    ).toBe(false);
+  // The operator's own tool still needs a fresh sample.
+  expect(
+    beginHostOpsAction(
+      f.state,
+      actor(4, "pm"),
+      {
+        tool: "host_ops_restart_assignment",
+        target_id: f.ops.id,
+        reason: "manual",
+        context_usage: f.usage,
+        context_stale_after_ms: 60_000,
+        snapshot,
+      },
+      due,
+    ).ok,
+  ).toBe(false);
+});
+
 test("C-741: a configured list sets the delays; agent_busy is temporary too", () => {
   const f = setup();
   const begun = value(f.begin());

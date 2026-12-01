@@ -528,14 +528,6 @@ export function beginHostOpsActionInDraft(
     );
   if (p.context_usage) {
     const usage = p.context_usage;
-    ensure(
-      p.tool !== "host_ops_cancel_run" &&
-        contextObservationCurrent(a, usage, state.events) &&
-        contextUsageFresh(usage, d.now, p.context_stale_after_ms ?? 600_000) &&
-        contextUsageLevel(usage, projectPreferences(state)) === "restart",
-      "stale_target",
-      "上下文未到换会话档，或用量已过期、会话已更换",
-    );
     // C-741: only the system's own retry of an attempt that was held before
     // any stop may follow it on the same session.
     const retry = contextRestartRetryState(
@@ -543,6 +535,23 @@ export function beginHostOpsActionInDraft(
       a.id,
       usage.session_id,
       d.now,
+    );
+    // C-856: an idle session writes no new samples; a due system retry
+    // goes by the session's last current sample instead.
+    const dueRetry = p.automatic_context_restart === true && retry === "due";
+    ensure(
+      p.tool !== "host_ops_cancel_run" &&
+        contextObservationCurrent(a, usage, state.events) &&
+        contextUsageFresh(
+          usage,
+          d.now,
+          dueRetry
+            ? Number.POSITIVE_INFINITY
+            : (p.context_stale_after_ms ?? 600_000),
+        ) &&
+        contextUsageLevel(usage, projectPreferences(state)) === "restart",
+      "stale_target",
+      "上下文未到换会话档，或用量已过期、会话已更换",
     );
     ensure(
       retry === "fresh" ||
