@@ -1500,9 +1500,30 @@ export class HostOpsService {
           session.observation && !session.stale ? [session.observation] : [],
         ),
       );
+      // C-856: an idle session writes no new samples; its last current
+      // sample still lets a due retry run (the domain decides readiness).
+      let events: CommandState["events"] | undefined;
+      const retryDue = (usage: ContextObservation) => {
+        events ??= this.options.store.uow.read(
+          (tx) => loadCommandState(tx, project.id).events,
+        );
+        return (
+          contextRestartRetryState(
+            events,
+            usage.assignment_id,
+            usage.session_id,
+            this.clock.now(),
+          ) === "due"
+        );
+      };
       for (const session of sessions) {
         const usage = session.observation;
-        if (!usage || session.stale) continue;
+        if (!usage) continue;
+        if (session.stale) {
+          if (retryDue(usage))
+            await this.scheduleAutomaticRestart(project.id, usage);
+          continue;
+        }
         this.options.store.uow.run((tx) => {
           const state = loadCommandState(tx, project.id);
           const effect = unwrap(
@@ -2214,9 +2235,10 @@ export class HostOpsService {
             ? await this.sessions(project)
             : undefined;
           if (samples) {
+            // C-856: an idle session writes no new samples; the session's
+            // last current sample decides, rechecked with the idle state below.
             freshUsage = samples.find(
               (v) =>
-                !v.stale &&
                 v.assignment_id === action.assignment_id &&
                 v.session_id === action.context_usage?.session_id,
             )?.observation;

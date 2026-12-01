@@ -81,7 +81,8 @@ export function automaticContextRestartReady(
     !a.runtime_ref ||
     stoppedByHuman(state.events, a.id) ||
     !contextObservationCurrent(a, usage, state.events) ||
-    !contextUsageFresh(usage, now, staleAfterMs) ||
+    // C-856: a valid sample of any age; freshness is decided below.
+    !contextUsageFresh(usage, now, Number.POSITIVE_INFINITY) ||
     contextUsageLevel(usage, projectPreferences(state)) !== "restart" ||
     !contextNoticeRecorded(state.events, usage, "restart")
   )
@@ -114,7 +115,11 @@ export function automaticContextRestartReady(
   // scheduled; a retry starts only once due and the session is idle again.
   // C-745: a session closed only by an unavailable upstream diagnosis gets
   // one more attempt once the host sees that diagnosis available again.
+  // C-856: an idle session writes no new samples, so only a session's first
+  // attempt (and the C-745 extra one) needs a fresh sample; a due retry and
+  // the stop of an attempt already taken go by its last current sample.
   if (actionId !== undefined) return true;
+  const fresh = contextUsageFresh(usage, now, staleAfterMs);
   const retry = contextRestartRetryState(
     state.events,
     a.id,
@@ -124,13 +129,14 @@ export function automaticContextRestartReady(
   // The extra attempt takes over only this session's own failure fence.
   if (retry === "recoverable")
     return (
+      fresh &&
       diagnosisRecovered &&
       !hostOpsActionPending(state.events, a.id) &&
       restartFencesOnlyOnSession(state.events, a.id, usage.session_id)
     );
   return (
     !hostOpsPending(state.events, a.id) &&
-    (retry === "fresh" || retry === "due")
+    ((fresh && retry === "fresh") || retry === "due")
   );
 }
 

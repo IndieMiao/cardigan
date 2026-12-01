@@ -374,7 +374,7 @@ test("an interrupted stop is observed on restart but never released a second tim
   expect(state().human_actions).toHaveLength(1);
 });
 
-test("sample age is rechecked after the runtime observation and before release", async () => {
+test("C-856: an idle session's sample that aged before release still stops it once", async () => {
   await ready();
   const observed =
     Promise.withResolvers<Awaited<ReturnType<Runtime["status"]>>>();
@@ -386,15 +386,13 @@ test("sample age is rechecked after the runtime observation and before release",
     ok: true,
     value: { process: "alive", agent: "idle", observed_seq: 1 },
   });
-  // C-741: a stale sample says nothing about the session; retry later.
+  // An idle session writes no new samples; its last current one decides.
   await vi.waitFor(() =>
-    expect(events("context_session_restart_result")).toHaveLength(1),
+    expect(events("host_ops_action_finished")).toHaveLength(1),
   );
-  expect(events("context_session_restart_result")[0]).toMatchObject({
-    payload: { result: "retry_scheduled" },
-  });
+  expect(events("context_session_restart_result")).toHaveLength(0);
   expect(state().human_actions).toHaveLength(0);
-  expect(runtime.release).not.toHaveBeenCalled();
+  expect(runtime.release).toHaveBeenCalledOnce();
 });
 
 test.each(["compacted", "new_session"])(
@@ -635,6 +633,104 @@ test("C-741: once the retries run out, PM (not the owner) gets the item with a w
   await poll();
   await service.tick();
   expect(events("host_ops_action_taken")).toHaveLength(2);
+});
+
+/** C-856: the idle session's transcript stops producing fresh samples. */
+function idleSamples() {
+  vi.mocked(readSessionContexts).mockImplementation(async () => [
+    {
+      assignment_id: ops.id,
+      session_id: usage.session_id,
+      stale: true,
+      observation: usage,
+    } as SessionContextDiagnostic,
+  ]);
+}
+
+test("C-856: an idle session with only stale samples still gets its due retries and is then replaced", async () => {
+  let line: "held" | "healthy" = "held";
+  await service.close();
+  service = makeService({ upstreamMonitor: heldMonitor(() => line) });
+  await ready();
+  await settled(1);
+  idleSamples();
+  // Not due yet: the stale sample starts nothing.
+  await poll();
+  expect(events("host_ops_action_taken")).toHaveLength(1);
+  // Due with only the old sample: the next attempt runs and is held again.
+  time += 120_000;
+  await poll();
+  await vi.waitFor(() =>
+    expect(events("host_ops_action_taken")).toHaveLength(2),
+  );
+  await settled(2);
+  expect(events("context_session_restart_result")[1]).toMatchObject({
+    payload: { result: "retry_scheduled", attempt: 2 },
+  });
+  expect(
+    events("context_session_restart_result").map(
+      (e) => (e.payload as { reason?: string }).reason,
+    ),
+  ).not.toContain("停止前缺少当前会话的新鲜样本");
+  // The diagnosis is back: the stop goes by the last sample and replaces it.
+  line = "healthy";
+  time += 300_000;
+  await poll();
+  await vi.waitFor(() =>
+    expect(events("host_ops_action_taken")).toHaveLength(3),
+  );
+  await settled(3);
+  expect(events("host_ops_action_finished")).toHaveLength(1);
+  expect(runtime.release).toHaveBeenCalledOnce();
+  expect(state().assignments[0]).toMatchObject({
+    id: ops.id,
+    runtime_ref: null,
+  });
+  expect(state().human_actions).toHaveLength(0);
+});
+
+test("C-856: with only stale samples the retries still run out and PM gets the item", async () => {
+  await service.close();
+  service = makeService({
+    upstreamMonitor: heldMonitor(() => "held"),
+    contextUsage: {
+      execution: { mode: "local", dataDir: root },
+      restartRetryDelaysMs: [60_000],
+    },
+  });
+  await ready();
+  await settled(1);
+  idleSamples();
+  time += 60_000;
+  await poll();
+  await vi.waitFor(() =>
+    expect(events("host_ops_action_taken")).toHaveLength(2),
+  );
+  await settled(2);
+  expect(events("context_session_restart_result")[1]).toMatchObject({
+    payload: {
+      result: "failed",
+      disposition: "pm_ops",
+      retries: 1,
+      reason: "upstream_diagnosis_unavailable",
+    },
+  });
+  expect(state().human_actions).toEqual([
+    expect.objectContaining({ triage: "pm_ops", status: "open" }),
+  ]);
+  expect(runtime.release).not.toHaveBeenCalled();
+  time += 600_000;
+  await poll();
+  await service.tick();
+  expect(events("host_ops_action_taken")).toHaveLength(2);
+});
+
+test("C-856: a stale sample never starts a session's first attempt", async () => {
+  idleSamples();
+  await poll();
+  await poll();
+  expect(events("context_usage_notice")).toHaveLength(0);
+  expect(events("host_ops_action_taken")).toHaveLength(0);
 });
 
 test("C-741: a standing PM at the restart level is replaced by the system with the same backoff", async () => {
