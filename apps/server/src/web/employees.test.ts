@@ -146,7 +146,7 @@ test("owner creates audited global employees; options include all characters and
       role_change_blocked: null,
     },
   ]);
-  expect(library).toHaveLength(71);
+  expect(library).toHaveLength(72);
   expect(library).toContainEqual({
     id: "guan-yu",
     name: "关羽",
@@ -157,6 +157,7 @@ test("owner creates audited global employees; options include all characters and
   for (const [id, name] of [
     ["gu-kaizhi", "顾恺之"],
     ["wu-daozi", "吴道子"],
+    ["zhang-zeduan", "张择端"],
   ]) {
     expect(library).toContainEqual({
       id,

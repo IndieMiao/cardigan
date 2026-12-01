@@ -71,4 +71,5 @@ export const AVATAR_LIBRARY = [
   ["lu-ban", "鲁班", "历史人物"],
   ["gu-kaizhi", "顾恺之", "历史人物"],
   ["wu-daozi", "吴道子", "历史人物"],
+  ["zhang-zeduan", "张择端", "历史人物"],
 ] as const;
