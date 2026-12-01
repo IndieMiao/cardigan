@@ -4,6 +4,7 @@ import {
   type CardDetail,
   type CardiganClient,
   describeWriteError,
+  type MarkDoneResolution,
 } from "../api.js";
 import {
   attachmentRefKind,
@@ -28,6 +29,7 @@ import {
   EvidenceRow,
   evidenceIconClassName,
 } from "./layout/EvidencePickerLayout.js";
+import { PresetChoice, PresetChoices } from "./layout/PresetChoicesLayout.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { Tooltip } from "./Tooltip.js";
 import { Button } from "./ui/button.js";
@@ -68,6 +70,21 @@ interface PendingFile {
 /** The comment new evidence files are attached to (uploads need an entry). */
 const EVIDENCE_COMMENT = "完成证据";
 
+/**
+ * C-863: common results. Choosing one fills its text (still editable) and
+ * records its end type; with none chosen the card ends as done.
+ */
+export const RESULT_PRESETS: readonly {
+  readonly key: string;
+  readonly text: string;
+  readonly resolution: MarkDoneResolution;
+}[] = [
+  { key: "done", text: "已完成", resolution: "done" },
+  { key: "partial", text: "部分完成，余下另开卡", resolution: "done" },
+  { key: "wontdo", text: "需求过时，不再做", resolution: "wontdo" },
+  { key: "duplicate", text: "与其它卡重复", resolution: "duplicate" },
+];
+
 export function CardTemplate({
   detail,
   client,
@@ -105,6 +122,7 @@ export function CardTemplate({
   const toggle = useRef<HTMLButtonElement>(null);
   const resultField = useRef<HTMLTextAreaElement>(null);
   const [result, setResult] = useState("");
+  const [preset, setPreset] = useState<string>();
   const [picked, setPicked] = useState<readonly string[]>([]);
   const [files, setFiles] = useState<readonly PendingFile[]>([]);
   const [problems, setProblems] = useState<readonly FileProblem[]>([]);
@@ -132,10 +150,12 @@ export function CardTemplate({
   const dirty =
     open &&
     (result.trim() !== "" ||
+      preset !== undefined ||
       picked.length > 0 ||
       files.some((file) => !file.uploaded));
   const reset = () => {
     setResult("");
+    setPreset(undefined);
     setPicked([]);
     setFiles([]);
     setProblems([]);
@@ -158,6 +178,22 @@ export function CardTemplate({
   const waiting = files.filter((file) => !file.uploaded);
   const selected = picked.length + files.length;
   const total = all.length + files.length;
+
+  /**
+   * Fill the preset's text unless the person wrote their own; pressing the
+   * chosen preset again unselects it (and clears its untouched text).
+   */
+  function choose(next: (typeof RESULT_PRESETS)[number]) {
+    const current = result.trim();
+    if (preset === next.key) {
+      setPreset(undefined);
+      if (current === next.text) setResult("");
+      return;
+    }
+    setPreset(next.key);
+    if (current === "" || RESULT_PRESETS.some((p) => p.text === current))
+      setResult(next.text);
+  }
 
   function addFiles(chosen: readonly File[]) {
     const accepted: PendingFile[] = [];
@@ -260,10 +296,20 @@ export function CardTemplate({
     try {
       const uploaded = await upload();
       const attachments = [...new Set([...picked, ...uploaded])].sort();
-      const input = JSON.stringify([result, attachments]);
+      const resolution = RESULT_PRESETS.find(
+        (p) => p.key === preset,
+      )?.resolution;
+      const input = JSON.stringify([result, attachments, resolution ?? null]);
       const key = keys.current.get(input) ?? crypto.randomUUID();
       keys.current.set(input, key);
-      await client.markCardDone(projectId, cardId, result, attachments, key);
+      await client.markCardDone(
+        projectId,
+        cardId,
+        result,
+        attachments,
+        key,
+        resolution ? { resolution } : undefined,
+      );
       keys.current.delete(input);
       reset();
       setOpen(false);
@@ -347,17 +393,30 @@ export function CardTemplate({
                 </DialogHeader>
                 <DialogBody>
                   <DialogFields>
-                    <label>
-                      完成结果
+                    <fieldset>
+                      <legend>完成结果</legend>
+                      <PresetChoices label="常用结果">
+                        {RESULT_PRESETS.map((p) => (
+                          <PresetChoice
+                            key={p.key}
+                            pressed={preset === p.key}
+                            disabled={busy}
+                            onPress={() => choose(p)}
+                          >
+                            {p.text}
+                          </PresetChoice>
+                        ))}
+                      </PresetChoices>
                       <Textarea
                         ref={resultField}
+                        aria-label="完成结果"
                         required
                         rows={4}
                         value={result}
                         readOnly={busy}
                         onChange={(e) => setResult(e.target.value)}
                       />
-                    </label>
+                    </fieldset>
                     <EvidencePicker
                       label="证据附件"
                       count={`已选 ${selected}/${total}`}

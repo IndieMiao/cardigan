@@ -36,6 +36,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   card_watch_registered: "登记了卡片观察",
   card_watch_triggered: "观察的卡片到达登记状态",
   card_watch_ended: "观察的卡片已另行结束",
+  card_marked_done: "标记了卡片完成",
   card_superseded: "标记了卡片的取代关系",
   card_sensitivity_changed: "修改了卡片的敏感标记",
   merge_blocked: "自动合并等待",
@@ -111,3 +112,16 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
 };
 export const eventLabel = (type: string) =>
   EVENT_LABELS[type] ?? "记录了系统事件";
+
+/** C-863: how a card ended (`Card.resolution`), as the timeline names it. */
+export const CARD_RESOLUTION_LABELS: Readonly<Record<string, string>> = {
+  done: "已完成",
+  wontdo: "不再做",
+  duplicate: "重复",
+  superseded: "被取代",
+};
+/** C-863: a completion entry names the end type it recorded. */
+export const markedDoneLabel = (resolution: string | undefined) =>
+  resolution
+    ? `${EVENT_LABELS.card_marked_done}（结束类型：${CARD_RESOLUTION_LABELS[resolution] ?? resolution}）`
+    : (EVENT_LABELS.card_marked_done ?? "");

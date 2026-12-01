@@ -345,7 +345,7 @@ function StoryCompletion({
                 `已对照总结 ${summaryId} 确认需求完成`,
                 [],
                 key.current,
-                summaryId,
+                { storySummaryEntryId: summaryId },
               );
               setMessage("需求卡已确认完成");
               onSaved();

@@ -399,3 +399,127 @@ test("fresh eligibility disables an open draft, server rejection is shown and su
   );
   expect(onSaved).not.toHaveBeenCalled();
 });
+
+const pressed = (name: string) =>
+  screen.getByRole("button", { name }).getAttribute("aria-pressed");
+const resultText = () =>
+  (screen.getByLabelText("完成结果") as HTMLTextAreaElement).value;
+
+test("C-863: four common results fill the editable text; none chosen sends no end type", async () => {
+  const markCardDone = vi.fn(async () => {});
+  render(
+    <CardTemplate
+      detail={detail()}
+      client={fakeClient({ markCardDone })}
+      projectId="p-1"
+      onSaved={vi.fn()}
+    />,
+  );
+  const dialog = openDialog();
+  const group = within(dialog).getByRole("group", { name: "常用结果" });
+  expect(
+    within(group)
+      .getAllByRole("button")
+      .map((b) => [b.textContent, b.getAttribute("aria-pressed")]),
+  ).toEqual([
+    ["已完成", "false"],
+    ["部分完成，余下另开卡", "false"],
+    ["需求过时，不再做", "false"],
+    ["与其它卡重复", "false"],
+  ]);
+  // Focus still starts in the text; nothing is chosen by default.
+  expect(document.activeElement).toBe(screen.getByLabelText("完成结果"));
+  fireEvent.click(screen.getByRole("button", { name: "部分完成，余下另开卡" }));
+  expect(pressed("部分完成，余下另开卡")).toBe("true");
+  expect(resultText()).toBe("部分完成，余下另开卡");
+  // Another untouched preset replaces the text; only one is pressed.
+  fireEvent.click(screen.getByRole("button", { name: "需求过时，不再做" }));
+  expect(pressed("部分完成，余下另开卡")).toBe("false");
+  expect(pressed("需求过时，不再做")).toBe("true");
+  expect(resultText()).toBe("需求过时，不再做");
+  // The text stays editable; an edited text is kept when switching presets.
+  fireEvent.change(screen.getByLabelText("完成结果"), {
+    target: { value: "需求过时，不再做：已由 C-9 覆盖" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "与其它卡重复" }));
+  expect(resultText()).toBe("需求过时，不再做：已由 C-9 覆盖");
+  expect(pressed("与其它卡重复")).toBe("true");
+  // Pressing the chosen one again unselects it and keeps the edited text.
+  fireEvent.click(screen.getByRole("button", { name: "与其它卡重复" }));
+  expect(pressed("与其它卡重复")).toBe("false");
+  expect(resultText()).toBe("需求过时，不再做：已由 C-9 覆盖");
+  fireEvent.click(screen.getByRole("button", { name: "确认完成" }));
+  await waitFor(() => expect(markCardDone).toHaveBeenCalledTimes(1));
+  // As before: no end type, so the server records done.
+  expect(markCardDone.mock.calls[0]).toEqual([
+    "p-1",
+    "C-1",
+    "需求过时，不再做：已由 C-9 覆盖",
+    [],
+    expect.any(String),
+    undefined,
+  ]);
+});
+
+test.each([
+  ["已完成", "done"],
+  ["部分完成，余下另开卡", "done"],
+  ["需求过时，不再做", "wontdo"],
+  ["与其它卡重复", "duplicate"],
+])("C-863: choosing %s submits resolution=%s", async (label, resolution) => {
+  const markCardDone = vi.fn(async () => {});
+  render(
+    <CardTemplate
+      detail={detail()}
+      client={fakeClient({ markCardDone })}
+      projectId="p-1"
+      onSaved={vi.fn()}
+    />,
+  );
+  openDialog();
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  fireEvent.click(screen.getByRole("button", { name: "确认完成" }));
+  await waitFor(() => expect(markCardDone).toHaveBeenCalledTimes(1));
+  expect(markCardDone.mock.calls[0]?.[2]).toBe(label);
+  expect(markCardDone.mock.calls[0]?.[5]).toEqual({ resolution });
+});
+
+test("C-863: a failure keeps the chosen preset and text; the retry reuses the key; a chosen preset alone is a draft", async () => {
+  const markCardDone = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError(409, "conflict", "请稍后重试"))
+    .mockResolvedValue(undefined);
+  render(
+    <CardTemplate
+      detail={detail()}
+      client={fakeClient({ markCardDone })}
+      projectId="p-1"
+      onSaved={vi.fn()}
+    />,
+  );
+  const dialog = openDialog();
+  fireEvent.click(screen.getByRole("button", { name: "与其它卡重复" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认完成" }));
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert.closest("[role=dialog]")).toBe(dialog);
+  expect(pressed("与其它卡重复")).toBe("true");
+  expect(resultText()).toBe("与其它卡重复");
+  fireEvent.click(screen.getByRole("button", { name: "确认完成" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(markCardDone).toHaveBeenCalledTimes(2);
+  expect(markCardDone.mock.calls[1]?.[4]).toBe(markCardDone.mock.calls[0]?.[4]);
+  expect(markCardDone.mock.calls[1]?.[5]).toEqual({ resolution: "duplicate" });
+  // Reopened: nothing chosen. Choosing then clearing the text still asks.
+  openDialog();
+  expect(pressed("与其它卡重复")).toBe("false");
+  fireEvent.click(screen.getByRole("button", { name: "已完成" }));
+  fireEvent.change(screen.getByLabelText("完成结果"), {
+    target: { value: "" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  fireEvent.click(await discardAsk("放弃修改"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  openDialog();
+  expect(pressed("已完成")).toBe("false");
+  expect(resultText()).toBe("");
+});

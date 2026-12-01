@@ -1213,6 +1213,18 @@ export function cardDetail(
       )
         ? { attachment_id: attachmentId }
         : {}),
+      // C-863: a completion says how the card ended; older events were done.
+      ...(event?.type === "card_marked_done"
+        ? {
+            card_resolution:
+              event.payload &&
+              typeof event.payload === "object" &&
+              "resolution" in event.payload &&
+              typeof event.payload.resolution === "string"
+                ? event.payload.resolution
+                : "done",
+          }
+        : {}),
       ...(entry.type === "decision_resolved" &&
       event?.payload &&
       typeof event.payload === "object" &&

@@ -433,6 +433,15 @@ export type MachineSelection =
       }[];
     };
 
+/** C-863: the end types “标记完成” may record; superseded has its own action. */
+export type MarkDoneResolution = "done" | "wontdo" | "duplicate";
+export interface MarkDoneOptions {
+  /** C-503: the story summary the person confirmed against. */
+  readonly storySummaryEntryId?: string;
+  /** C-863: omitted records done. */
+  readonly resolution?: MarkDoneResolution;
+}
+
 export interface TimelineEntryView extends AuthorView {
   readonly merge_check_blocker?: MergeCheckBlocker;
   readonly merge_check?: MergeCheckView;
@@ -447,6 +456,8 @@ export interface TimelineEntryView extends AuthorView {
   readonly decision_via?: "delegated";
   /** Who answered a delegated decision: PM Ops (C-37/C-49) or the system timeout. */
   readonly decision_delegate?: "pm" | "system";
+  /** C-863: how a `card_marked_done` entry ended the card. */
+  readonly card_resolution?: string;
   readonly type:
     | "comment"
     | "instruction"
@@ -2689,8 +2700,7 @@ export interface CardiganClient {
     result: string,
     attachments: string[],
     idempotencyKey: string,
-    /** C-503: the story summary the person confirmed against. */
-    storySummaryEntryId?: string,
+    options?: MarkDoneOptions,
   ): Promise<void>;
   /** C-503: confirm the story proposal version the person saw. */
   confirmStoryProposal(
@@ -3972,8 +3982,9 @@ export class HttpCardiganClient implements CardiganClient {
     result: string,
     attachments: string[],
     idempotencyKey: string,
-    storySummaryEntryId?: string,
+    options: MarkDoneOptions = {},
   ): Promise<void> {
+    const { storySummaryEntryId, resolution } = options;
     await this.write(
       projectId,
       `cards/${encodeURIComponent(cardId)}/mark-done`,
@@ -3983,6 +3994,7 @@ export class HttpCardiganClient implements CardiganClient {
         ...(storySummaryEntryId
           ? { story_summary_entry_id: storySummaryEntryId }
           : {}),
+        ...(resolution ? { resolution } : {}),
       },
       idempotencyKey,
     );
