@@ -430,12 +430,17 @@ function rmTargetsSafe(
   const bound = new Set<string>();
   // Single-quoted words are not expanded by the shell; they stay unjudgeable.
   // zsh reads `$x:h` and `$x[1,2]` as modifiers and subscripts: unexpanded.
+  // V-3636: the whole name is matched (no lookahead to backtrack from), so
+  // an unbound `$Tx[…]` never shrinks to a bound `$T`.
   const expand = (word: string) =>
     word.startsWith("'")
       ? word
       : word.replace(
-          /\$([A-Za-z_][A-Za-z0-9_]*)(?![[:])/gu,
-          (ref, name: string) => vars.get(name) ?? ref,
+          /\$([A-Za-z_][A-Za-z0-9_]*)/gu,
+          (ref, name: string, at: number, whole: string) =>
+            /^[[:]/u.test(whole.slice(at + ref.length))
+              ? ref
+              : (vars.get(name) ?? ref),
         );
   // `\rm`, `"rm"` and `/bin/rm` all run rm.
   // macOS file systems are case-insensitive: `RM` runs rm there.

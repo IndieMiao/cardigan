@@ -454,6 +454,16 @@ describe("C-860: the Run's own worker temporary directory, literal variables and
       "construct_unsupported",
     ],
     [`T=${T}/x; rm -rf $T:h`, "construct_unsupported"],
+    // V-3636: an unbound longer name never falls back to a bound prefix.
+    [`T=${T}/sub/; cd ..; rm -rf $Tx[a-z]*`, "construct_unsupported"],
+    [`T=${T}/sub/; rm -rf $Tx[a-z]*`, "construct_unsupported"],
+    [`T=${T}/sub/; rm -rf "$Tx[a-z]*"`, "construct_unsupported"],
+    [`T=${T}/sub/; rm -rf $Tx:h`, "construct_unsupported"],
+    [`T=${T}; rm -rf $Tx/y`, "construct_unsupported"],
+    [
+      `T=${T}; for d in a; do rm -rf "$T/$dd[1]"; done`,
+      "construct_unsupported",
+    ],
     [`T=${T}; for d in =ls; do rm -rf $d; done`, "construct_unsupported"],
     // An expanded program name is still judged.
     [`R=rm; T=${T}; rm -rf $T/x; $R -rf /etc`, "target_outside_run"],
