@@ -2773,6 +2773,45 @@
           }
         }
       }
+    },
+    {
+      "id": "zhang-zeduan",
+      "name": "张择端",
+      "novel": "历史人物",
+      "bio": "北宋画家（约活跃于 11 世纪末至 12 世纪初），《清明上河图》作者，出处《东京梦华录》所载汴京风貌与图卷本身；擅长界画与市井风俗题材，以精细笔法描绘城市全景与百业人物。sensen-godot 项目中担任 3D 美术。",
+      "background": "#7E93A1",
+      "files": {
+        "full": {
+          "path": "zhang-zeduan/full.webp",
+          "sha256": "4912ca580a26eb0e1169236ae5f9083fa017a4ceb90d2eddf449abd3bbafd20e",
+          "bytes": 34948,
+          "width": 768,
+          "height": 1152
+        },
+        "head": {
+          "64": {
+            "path": "zhang-zeduan/head-64.webp",
+            "sha256": "1f0bae38c962fafe63ad4a4fda94930ce6601682830e154c7b546212cb7e6808",
+            "bytes": 1008,
+            "width": 64,
+            "height": 64
+          },
+          "128": {
+            "path": "zhang-zeduan/head-128.webp",
+            "sha256": "b7b3228f67d82396e135dc3e9b526669b4ec2f609d340df9917dd39e0db8e4b4",
+            "bytes": 2544,
+            "width": 128,
+            "height": 128
+          },
+          "256": {
+            "path": "zhang-zeduan/head-256.webp",
+            "sha256": "97b1899374fb1959e97d83fb465a0664ee661f7fed4bee8fcbd7b885fc62709f",
+            "bytes": 6948,
+            "width": 256,
+            "height": 256
+          }
+        }
+      }
     }
   ]
 }
