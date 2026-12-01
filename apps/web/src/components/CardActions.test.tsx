@@ -56,9 +56,12 @@ test.each(
         onSaved={() => {}}
       />,
     );
-    if (mode === "edit")
+    if (mode === "edit") {
       fireEvent.click(screen.getByRole("button", { name: "编辑" }));
-    else
+      fireEvent.change(screen.getByLabelText("标题"), {
+        target: { value: "新标题" },
+      });
+    } else
       await selectMenu(
         /^更多卡片操作$/,
         mode === "cancel" ? "取消卡片…" : "标记被取代…",
@@ -174,6 +177,116 @@ test.each([false, true])(
     expect(within(nav).queryByRole("button", { name: "写评论" })).toBeNull();
   },
 );
+
+test("C-858 a title-only edit enables saving and sends only the title", async () => {
+  const card = cardDetail().card;
+  const updateCard = vi.fn<CardiganClient["updateCard"]>(async () => {});
+  render(
+    <CardActions
+      card={card}
+      client={fakeClient({ updateCard })}
+      projectId="p-1"
+      onSaved={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  const save = screen.getByRole("button", {
+    name: "保存修改",
+  }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("标题"), {
+    target: { value: "只改标题" },
+  });
+  expect(save.disabled).toBe(false);
+  fireEvent.click(save);
+  await screen.findByText("卡片已更新。");
+  expect(updateCard).toHaveBeenCalledWith(
+    "p-1",
+    card.id,
+    { title: "只改标题" },
+    expect.any(String),
+  );
+});
+
+test("C-858 a story card without criteria saves a title change", async () => {
+  const card = {
+    ...cardDetail().card,
+    template_id: "story",
+    acceptance_criteria: [],
+    story: {},
+  };
+  const updateCard = vi.fn<CardiganClient["updateCard"]>(async () => {});
+  render(
+    <CardActions
+      card={card}
+      client={fakeClient({ updateCard })}
+      projectId="p-1"
+      onSaved={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  fireEvent.change(screen.getByLabelText("标题"), {
+    target: { value: "需求卡新标题" },
+  });
+  const save = screen.getByRole("button", {
+    name: "保存修改",
+  }) as HTMLButtonElement;
+  expect(save.disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "添加验收标准" }));
+  fireEvent.click(screen.getByRole("button", { name: "删除验收标准 1" }));
+  expect(save.disabled).toBe(false);
+  fireEvent.click(save);
+  await screen.findByText("卡片已更新。");
+  expect(updateCard).toHaveBeenCalledWith(
+    "p-1",
+    card.id,
+    { title: "需求卡新标题" },
+    expect.any(String),
+  );
+});
+
+test("C-858 a normal card with every criterion emptied cannot be saved and says why", async () => {
+  const card = { ...cardDetail().card, acceptance_criteria: ["唯一标准"] };
+  const updateCard = vi.fn<CardiganClient["updateCard"]>(async () => {});
+  render(
+    <CardActions
+      card={card}
+      client={fakeClient({ updateCard })}
+      projectId="p-1"
+      onSaved={() => {}}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+  fireEvent.change(screen.getByLabelText("标题"), {
+    target: { value: "新标题" },
+  });
+  fireEvent.change(screen.getByLabelText("验收标准 1"), {
+    target: { value: " " },
+  });
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "删除验收标准 1",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  const save = screen.getByRole("button", {
+    name: "保存修改",
+  }) as HTMLButtonElement;
+  expect(save.disabled).toBe(true);
+  expect(
+    screen
+      .getByRole("group", { name: "验收标准" })
+      .getAttribute("aria-describedby"),
+  ).toBe(screen.getByText("至少需要一条验收标准").id);
+  fireEvent.submit(save.form as HTMLFormElement);
+  expect(updateCard).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("验收标准 1"), {
+    target: { value: "唯一标准" },
+  });
+  expect(screen.queryByText("至少需要一条验收标准")).toBeNull();
+  expect(save.disabled).toBe(false);
+});
 
 test("K2 cancellation requires a second action, can be dismissed, and sends the reason", async () => {
   let detail = cardDetail();
@@ -683,9 +796,12 @@ test.each([
         cardId="C-1"
       />,
     );
-    if (entry === "编辑")
+    if (entry === "编辑") {
       fireEvent.click(await screen.findByRole("button", { name: entry }));
-    else {
+      fireEvent.change(screen.getByLabelText("标题"), {
+        target: { value: "新标题" },
+      });
+    } else {
       await screen.findByRole("button", { name: "更多卡片操作" });
       await selectMenu(/^更多卡片操作$/, entry);
     }
@@ -713,6 +829,9 @@ test.each([
     expect(key).toMatch(/^[0-9a-f-]{36}$/u);
     if (operation === "update") {
       fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+      fireEvent.change(screen.getByLabelText("标题"), {
+        target: { value: "再改标题" },
+      });
       fireEvent.click(screen.getByRole("button", { name: "保存修改" }));
       await screen.findByText("卡片已更新。");
       expect(

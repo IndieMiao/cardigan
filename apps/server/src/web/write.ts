@@ -236,7 +236,8 @@ const cardUpdate = z
     high_risk: z.boolean().optional(),
     title: text.optional(),
     goal: text.optional(),
-    acceptance_criteria: z.array(text).min(1).optional(),
+    // C-858: whether a card may have no criteria is its template's rule.
+    acceptance_criteria: z.array(text).optional(),
     priority: z.number().int().min(0).max(4).optional(),
     risk_tags: z
       .array(z.enum(["security", "permission", "numeric_rule"]))
@@ -1564,7 +1565,7 @@ export async function serveWrite(
         parsed(
           cardUpdate,
           body,
-          "请填写非空标题、目标、至少一条验收标准及有效的数字优先级。",
+          "请填写非空标题、目标、验收标准及有效的数字优先级。",
         ),
       );
       output = run(context, (s, a, ports) =>

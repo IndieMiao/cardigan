@@ -1900,11 +1900,12 @@ export interface CardReadOptions {
   readonly at?: string;
 }
 
+/** C-858: only the edited fields are sent; at least one is present. */
 export interface CardUpdateInput {
-  readonly title: string;
-  readonly goal: string;
-  readonly acceptance_criteria: readonly string[];
-  readonly priority: number;
+  readonly title?: string;
+  readonly goal?: string;
+  readonly acceptance_criteria?: readonly string[];
+  readonly priority?: number;
 }
 
 export interface DecisionHistoryRecord extends DecisionView {

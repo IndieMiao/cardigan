@@ -1084,6 +1084,51 @@ test("K2 rejects empty fields and manual progress without partial changes", asyn
   }
 });
 
+test("C-858 a title-only update leaves the other fields alone and records one card update", async () => {
+  const before = s.state().cards.find((card) => card.id === s.card.id);
+  const timeline = s.state().timeline.length;
+  const response = await request(cardPath("update"), { title: "只改标题" });
+  expect(response.status).toBe(200);
+  const after = s.state().cards.find((card) => card.id === s.card.id);
+  expect(after).toEqual({ ...before, title: "只改标题" });
+  expect(s.state().events.at(-1)).toMatchObject({
+    type: "card_updated",
+    actor: { kind: "human" },
+  });
+  expect(s.state().timeline).toHaveLength(timeline + 1);
+});
+
+test("C-858 a story card saves an empty criteria list while a dev card refuses it", async () => {
+  s.store().uow.run((tx) =>
+    tx.cards.put(s.project.project_id, {
+      ...s.card,
+      template: "story",
+      template_version: 1,
+      acceptance_criteria: [],
+      story: {},
+    }),
+  );
+  expect(
+    await request(cardPath("update"), {
+      title: "需求卡新标题",
+      acceptance_criteria: [],
+    }),
+  ).toMatchObject({ status: 200 });
+  expect(s.state().cards.find((card) => card.id === s.card.id)).toMatchObject({
+    title: "需求卡新标题",
+    acceptance_criteria: [],
+  });
+  s.store().uow.run((tx) => tx.cards.put(s.project.project_id, s.card));
+  const before = snapshot();
+  expect(
+    await request(cardPath("update"), {
+      title: "普通卡新标题",
+      acceptance_criteria: [],
+    }),
+  ).toMatchObject({ status: 400 });
+  expect(snapshot()).toBe(before);
+});
+
 test("independent review conclusions cannot be injected through HTTP card updates", async () => {
   const before = snapshot();
   for (const status of ["passed", "failed"])
