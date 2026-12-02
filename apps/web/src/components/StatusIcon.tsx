@@ -63,6 +63,8 @@ const shapes = {
 
 type StatusShape = keyof typeof shapes;
 const statusShapes = {
+  // C-869: the story lane; dots stand for the child cards doing the work.
+  story: "dispatched",
   waiting_delivery: "pending",
   manual_assign: "paused",
   backlog: "backlog",

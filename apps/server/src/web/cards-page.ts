@@ -28,6 +28,13 @@ const statuses = [
   "done",
   "cancelled",
 ];
+/**
+ * C-869: unfinished story cards form their own board lane and list group, so
+ * the execution lanes, their counts and pages hold only cards doing the work.
+ * The card's own status is unchanged; finished stories return to done/cancelled.
+ */
+export const STORY_LANE = "story";
+const cardLanes = [STORY_LANE, ...statuses];
 
 /** C-816: every custom, copied or unresolved template is one filter value.
  * Template ids never start with "_", so it cannot collide with a real id. */
@@ -88,8 +95,16 @@ function templateFilterIndex(
   };
 }
 
+/** C-869: finished (done or cancelled) children of a story card, out of all. */
+export interface StoryListProgress {
+  readonly finished: number;
+  readonly total: number;
+}
+
 /** Explicit allowlist: new detail/check fields must not silently grow list rows. */
-export function cardSummary(card: CardListView) {
+export function cardSummary(
+  card: CardListView & { readonly story_progress?: StoryListProgress },
+) {
   const {
     id,
     title,
@@ -149,6 +164,7 @@ export function cardSummary(card: CardListView) {
     ...(merge_stage ? { merge_stage } : {}),
     ...(merge_solo !== undefined ? { merge_solo } : {}),
     ...(checking ? { checking } : {}),
+    ...(card.story_progress ? { story_progress: card.story_progress } : {}),
   };
 }
 export function readCardsPage(
@@ -167,7 +183,7 @@ export function readCardsPage(
   const selectedStatuses = (params.get("status") || "")
     .split(",")
     .filter(Boolean);
-  if (selectedStatuses.some((s) => !statuses.includes(s)))
+  if (selectedStatuses.some((s) => !cardLanes.includes(s)))
     throw new HttpRejection(400, "validation_failed", "卡片状态无效");
   const requestedPage = Number(params.get("page") || 1);
   if (!Number.isSafeInteger(requestedPage) || requestedPage < 1)
@@ -200,11 +216,13 @@ export function readCardsPage(
     const fromCards = "cards c LEFT JOIN derived ON derived.id = c.id";
     const effectiveStatus =
       "COALESCE(json_extract(derived.value, '$.status'), json_extract(c.doc, '$.status'))";
+    // The lane a card is filtered, counted and paged by (C-869).
+    const cardLane = `CASE WHEN json_type(c.doc, '$.story') = 'object' AND ${effectiveStatus} NOT IN ('done','cancelled') THEN '${STORY_LANE}' ELSE ${effectiveStatus} END`;
     const queue = readWorkbenchQueue(store, tx);
     const where = ["c.project_id = ?"];
     const args: SQLInputValue[] = [project];
     if (selectedStatuses.length) {
-      where.push(inIds(effectiveStatus));
+      where.push(inIds(cardLane));
       args.push(JSON.stringify(selectedStatuses));
     }
     const q = (params.get("q") || "").trim().toLowerCase();
@@ -287,7 +305,7 @@ export function readCardsPage(
     const predicate = where.join(" AND ");
     const totals = store.database
       .prepare(
-        `${withDerived}SELECT ${effectiveStatus} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${effectiveStatus}`,
+        `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`,
       )
       .all(derived, ...args);
     const total = totals.reduce((n, r) => n + Number(r.n), 0);
@@ -313,7 +331,7 @@ export function readCardsPage(
       const conditions = [...where];
       const bound = [...args];
       if (lane) {
-        conditions.push(`${effectiveStatus} = ?`);
+        conditions.push(`${cardLane} = ?`);
         bound.push(lane);
       }
       if (requestedIds) {
@@ -359,7 +377,7 @@ export function readCardsPage(
         };
     };
     if (board)
-      for (const lane of selectedStatuses.length ? selectedStatuses : statuses)
+      for (const lane of selectedStatuses.length ? selectedStatuses : cardLanes)
         load(lane);
     else load();
     const ids = selected.map((r) => r.id);
@@ -391,9 +409,26 @@ export function readCardsPage(
         readPrecheckAttempts(store, project, missingPrecheckTargets(state)),
       ).map((c) => [c.id, c]),
     );
+    // Same counting as the story detail: children by their stored status.
+    const storyProgress = new Map<string, StoryListProgress>(
+      store.database
+        .prepare(
+          `SELECT p.id AS id,
+            (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id) AS total,
+            (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id AND json_extract(k.doc, '$.status') IN ('done','cancelled')) AS finished
+          FROM cards p WHERE p.project_id = ? AND ${inIds("p.id")} AND json_type(p.doc, '$.story') = 'object'`,
+        )
+        .all(project, JSON.stringify(ids))
+        .map((r) => [
+          String(r.id),
+          { finished: Number(r.finished), total: Number(r.total) },
+        ]),
+    );
     const cards = ids.flatMap((id) => {
       const c = views.get(id);
-      return c ? [c] : [];
+      if (!c) return [];
+      const progress = storyProgress.get(id);
+      return [progress ? { ...c, story_progress: progress } : c];
     });
     return {
       project_id: project,

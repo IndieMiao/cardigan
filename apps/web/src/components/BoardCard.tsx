@@ -142,6 +142,10 @@ export function BoardCard({
   const signal = signals[0];
   const complete =
     card.progress.total > 0 && card.progress.completed === card.progress.total;
+  // C-869: a story card's progress is its children, finished of all.
+  const story = card.story_progress;
+  const storyComplete =
+    !!story && story.total > 0 && story.finished === story.total;
   const queuedAhead = card.queued_runs?.length
     ? Math.min(...card.queued_runs.map((run) => run.ahead))
     : null;
@@ -196,12 +200,19 @@ export function BoardCard({
         <CardMergeTip card={card} projectId={projectId} />
         <PriorityBadge value={card.priority} />
         {display.progress &&
-          badge(
-            `进度：${card.progress.completed}/${card.progress.total}${complete ? "，全部完成" : ""}`,
-            <ProgressPie {...card.progress} />,
-            `${card.progress.completed}/${card.progress.total}`,
-            complete ? "board-card-complete" : "",
-          )}
+          (story
+            ? badge(
+                `子卡：已结束 ${story.finished}/${story.total}${storyComplete ? "，全部结束" : ""}`,
+                <ProgressPie completed={story.finished} total={story.total} />,
+                `子卡 ${story.finished}/${story.total}`,
+                storyComplete ? "board-card-complete" : "",
+              )
+            : badge(
+                `进度：${card.progress.completed}/${card.progress.total}${complete ? "，全部完成" : ""}`,
+                <ProgressPie {...card.progress} />,
+                `${card.progress.completed}/${card.progress.total}`,
+                complete ? "board-card-complete" : "",
+              ))}
         {queuedAhead !== null &&
           badge(
             queuedAhead === 0

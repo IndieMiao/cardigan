@@ -219,13 +219,14 @@ test("Shift+wheel reaches the right end on a phone-width board without hijacking
   expect(strip.scrollLeft).toBe(0);
 });
 
-test("U6a every status column renders as one child of the single board strip", () => {
+test("U6a every lane (需求 first, then each status) renders as one child of the single board strip", () => {
   renderBoard();
   expect(screen.queryByText(/空列默认收起/)).toBeNull();
   const strip = document.querySelector(".board");
   expect(strip).toBeTruthy();
   const columns = [...document.querySelectorAll(".board-column")];
-  expect(columns).toHaveLength(7);
+  expect(columns).toHaveLength(8);
+  expect(columns[0]?.getAttribute("data-status")).toBe("story");
   for (const column of columns) expect(column.parentElement).toBe(strip);
 });
 

@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { type CardiganClient, describeError } from "./api.js";
 import type { BoardLanes } from "./components/Board.js";
-import { cardStatusLabel } from "./status.js";
+import { cardStatusLabel, STORY_LANE } from "./status.js";
 import { useResource } from "./useResource.js";
 
 interface LaneState {
@@ -14,6 +14,23 @@ interface LaneState {
   readonly failed: Readonly<
     Record<string, { collapsed: boolean; message: string }>
   >;
+}
+
+/**
+ * C-869: the server keeps folds for card statuses only, so the story lane's
+ * fold stays in this browser (same interaction, same empty-lane default).
+ */
+export const storyLaneKey = (projectId: string) =>
+  `cardigan.cards.story-lane.${projectId}`;
+function readStoryLane(projectId: string): BoardLanes {
+  try {
+    const value = window.localStorage.getItem(storyLaneKey(projectId));
+    return value === "true" || value === "false"
+      ? { [STORY_LANE]: value === "true" }
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 const empty = (projectId: string): LaneState => ({
@@ -62,15 +79,36 @@ export function useBoardLanes(
       ),
     [projectId],
   );
+  const [storyLane, setStoryLane] = useState(() => ({
+    projectId,
+    lanes: readStoryLane(projectId),
+  }));
+  const localLanes =
+    storyLane.projectId === projectId
+      ? storyLane.lanes
+      : readStoryLane(projectId);
   const versions = useRef(new Map<string, number>());
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const lanes: BoardLanes = {
     ...preferences.data?.board_collapsed_lanes,
     ...state.confirmed,
     ...state.optimistic,
+    ...localLanes,
   };
   const setLane = useCallback(
     (status: string, collapsed: boolean) => {
+      if (status === STORY_LANE) {
+        setStoryLane({ projectId, lanes: { [STORY_LANE]: collapsed } });
+        try {
+          window.localStorage.setItem(
+            storyLaneKey(projectId),
+            String(collapsed),
+          );
+        } catch {
+          /* Optional preference: the fold still applies on this page. */
+        }
+        return;
+      }
       const key = `${projectId}\u0000${status}`;
       const version = (versions.current.get(key) ?? 0) + 1;
       versions.current.set(key, version);

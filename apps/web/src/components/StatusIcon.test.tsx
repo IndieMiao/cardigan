@@ -20,7 +20,7 @@ const groups = {
     "not_provisioned",
     "waiting_delivery",
   ],
-  dispatched: ["dispatched", "acked", "belled"],
+  dispatched: ["dispatched", "acked", "belled", "story"],
   progress: ["in_progress", "running", "provisioning"],
   review: [
     "review",

@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { CardListItem } from "../api.js";
 import type { CardDisplay } from "../card-display.js";
-import { BOARD_STATUSES, cardStatusLabel } from "../status.js";
+import { BOARD_LANES, cardLane, cardStatusLabel } from "../status.js";
 import { useBoardPan } from "../useBoardPan.js";
 import { BoardCard } from "./BoardCard.js";
 import { BoardDependencies } from "./BoardDependencies.js";
@@ -251,8 +251,8 @@ export function Board({
           // biome-ignore lint/a11y/noNoninteractiveTabindex: A scroll region needs keyboard scrolling.
           tabIndex={0}
         >
-          {BOARD_STATUSES.map((status) => {
-            const column = cards.filter((c) => c.status === status),
+          {BOARD_LANES.map((status) => {
+            const column = cards.filter((c) => cardLane(c) === status),
               heldCount =
                 remote?.lanes[status]?.held_total ??
                 column.filter((c) => c.hold).length,
