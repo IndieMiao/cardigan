@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { hasBatchFailureEvidence } from "@cardigan/domain";
 import { expect, test, vi } from "vitest";
 import type { CheckRequest } from "./check-executor.js";
 import {
@@ -74,7 +75,11 @@ const job = (id: number): GithubJob => ({
     conclusion: "success",
   })),
 });
-function setup(count = 10, checkRequest: CheckRequest = request) {
+function setup(
+  count = 10,
+  checkRequest: CheckRequest = request,
+  options: { stepSettleWaitMs?: number; stepSettleIntervalMs?: number } = {},
+) {
   let now = start;
   let runs = Array.from({ length: count }, (_, index) => identity(index + 1));
   const client = {
@@ -95,6 +100,7 @@ function setup(count = 10, checkRequest: CheckRequest = request) {
     waitForLogRetry,
     client: client as never,
     now: () => now,
+    ...options,
   });
   const finished = vi.fn();
   for (const run of runs)
@@ -1062,3 +1068,145 @@ test("C-658: generic provider diagnostics still never reach the log failure", as
   expect(error).toMatchObject({ category: "auth" });
   expect((error as { detail?: string }).detail).toBeUndefined();
 });
+
+// C-873: GitHub's jobs API can lag a completed run by a few seconds.
+const lagging = (id: number, index = 14, status = "in_progress"): GithubJob => {
+  const good = job(id);
+  return {
+    ...good,
+    steps: good.steps.map((step, i) =>
+      i === index
+        ? { ...step, status, conclusion: null as unknown as string }
+        : step,
+    ),
+  };
+};
+test("C-873: a step still settling after the run completed is re-read, then passes", async () => {
+  const f = setup(1);
+  f.complete();
+  f.client.jobs.mockResolvedValueOnce([lagging(1)]);
+  const result = f.poller.poll(external(1));
+  let settled = false;
+  void result.then(() => {
+    settled = true;
+  });
+  await f.poller.tick();
+  expect(f.client.jobs).toHaveBeenCalledOnce();
+  expect(settled).toBe(false);
+  expect(f.finished).not.toHaveBeenCalled();
+  // Not before the settle interval, even though ticks keep coming.
+  f.advance(GITHUB_POLL_DEFAULTS.stepSettleIntervalMs - 1);
+  await f.poller.tick();
+  expect(f.client.jobs).toHaveBeenCalledOnce();
+  // The settle interval is shorter than the regular list interval.
+  expect(GITHUB_POLL_DEFAULTS.stepSettleIntervalMs).toBeLessThan(
+    GITHUB_POLL_DEFAULTS.pollIntervalMs,
+  );
+  f.advance(1);
+  await f.poller.tick();
+  expect(f.client.jobs).toHaveBeenCalledTimes(2);
+  expect(await result).toMatchObject({ status: "passed" });
+  expect(f.finished).toHaveBeenCalledOnce();
+});
+test.each([
+  ["step running", () => lagging(1)],
+  ["step without conclusion", () => lagging(1, 14, "completed")],
+  [
+    "job running",
+    () => ({ ...job(1), status: "in_progress", conclusion: null }),
+  ],
+] as const)(
+  "C-873: %s past the bound ends interrupted with a clear reason, never failed",
+  async (_label, lag) => {
+    const f = setup(1);
+    f.complete();
+    f.client.jobs.mockImplementation(async () => [lag() as GithubJob]);
+    const result = f.poller.poll(external(1));
+    let settled = false;
+    void result.then(() => {
+      settled = true;
+    });
+    await f.poller.tick();
+    const bound = GITHUB_POLL_DEFAULTS.stepSettleWaitMs;
+    const interval = GITHUB_POLL_DEFAULTS.stepSettleIntervalMs;
+    for (let waited = interval; waited < bound; waited += interval) {
+      f.advance(interval);
+      await f.poller.tick();
+      expect(settled).toBe(false);
+    }
+    expect(f.client.jobs).toHaveBeenCalledTimes(bound / interval);
+    f.advance(interval);
+    await f.poller.tick();
+    const final = await result;
+    // Interrupted: not passed and dispatched again, but never batch failure
+    // evidence that could make a merge batch name a culprit card.
+    expect(final.status).toBe("interrupted");
+    expect(hasBatchFailureEvidence({ status: final.status } as never)).toBe(
+      false,
+    );
+    expect(final.reason).toContain("GitHub 检查步骤合同不符，拒绝通过");
+    expect(final.reason).toContain(`等待 ${bound / 1000} 秒后步骤状态仍未完成`);
+    expect(final.checks).toEqual([]);
+    expect(f.finished).toHaveBeenCalledOnce();
+    // The diagnostic is the failure log; no job log is downloaded.
+    const lines: string[] = [];
+    await f.poller.fetchFailureLog(external(1), () => (text) => {
+      lines.push(text);
+    });
+    expect(lines.join("")).toContain("步骤状态仍未完成");
+    expect(f.client.jobLog).not.toHaveBeenCalled();
+  },
+);
+test("C-873: the settle bound and interval are configurable", async () => {
+  const f = setup(1, request, {
+    stepSettleWaitMs: 4_000,
+    stepSettleIntervalMs: 2_000,
+  });
+  f.complete();
+  f.client.jobs.mockImplementation(async () => [lagging(1)]);
+  const result = f.poller.poll(external(1));
+  await f.poller.tick();
+  f.advance(2_000);
+  await f.poller.tick();
+  f.advance(2_000);
+  await f.poller.tick();
+  expect(f.client.jobs).toHaveBeenCalledTimes(3);
+  expect(await result).toMatchObject({
+    status: "interrupted",
+    reason: expect.stringContaining("等待 4 秒后步骤状态仍未完成"),
+  });
+  const now = setup(1, request, { stepSettleWaitMs: 0 });
+  now.complete();
+  now.client.jobs.mockResolvedValueOnce([lagging(1)]);
+  const immediate = now.poller.poll(external(1));
+  await now.poller.tick();
+  expect((await immediate).status).toBe("interrupted");
+});
+test.each([
+  ["numbering gap", { number: 99 }],
+  ["unknown status", { status: "unknown" }],
+  ["unknown conclusion", { status: "completed", conclusion: "neutral" }],
+  ["renamed", { name: "Other" }],
+] as const)(
+  "C-873: a real contract error (%s) is still rejected at once, even while another step settles",
+  async (_label, change) => {
+    const f = setup(1);
+    f.complete();
+    const lag = lagging(1, 15);
+    f.client.jobs.mockResolvedValueOnce([
+      {
+        ...lag,
+        steps: lag.steps.map((step, i) =>
+          i === 3 ? { ...step, ...change } : step,
+        ),
+      },
+    ]);
+    const result = f.poller.poll(external(1));
+    await f.poller.tick();
+    expect(await result).toMatchObject({
+      status: "failed",
+      reason: expect.stringContaining("GitHub 检查步骤合同不符，拒绝通过"),
+    });
+    expect(f.client.jobs).toHaveBeenCalledOnce();
+  },
+);

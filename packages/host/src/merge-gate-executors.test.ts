@@ -563,6 +563,12 @@ test("D3: parses GitHub entries with private App key metadata, without reading k
     { queue_wait_ms: 1.5 },
     { queue_wait_ms: 2147483648 },
     { queue_wait_ms: "10800000" },
+    { step_settle_wait_ms: -1 },
+    { step_settle_wait_ms: 1.5 },
+    { step_settle_wait_ms: 3_600_001 },
+    { step_settle_wait_ms: "120000" },
+    { step_settle_interval_ms: 0 },
+    { step_settle_interval_ms: 600_001 },
     { failure_excerpt_bytes: 4097 },
     { branch_retention_ms: 0 },
     { branch_retention_ms: 1.5 },
@@ -599,6 +605,17 @@ test("D3: parses GitHub entries with private App key metadata, without reading k
     },
   });
   expect(config.forExecutor?.("github")).not.toHaveProperty("stepContract");
+  // C-873: unset settle options leave the parsed executor (and so existing
+  // fingerprints) unchanged; set ones are carried to the poller.
+  expect(config.forExecutor?.("github")).not.toHaveProperty("stepSettleWaitMs");
+  expect(config.forExecutor?.("github")).not.toHaveProperty(
+    "stepSettleIntervalMs",
+  );
+  expect(
+    (
+      await load({ step_settle_wait_ms: 0, step_settle_interval_ms: 5_000 })
+    ).forExecutor?.("github"),
+  ).toMatchObject({ stepSettleWaitMs: 0, stepSettleIntervalMs: 5_000 });
   expect(
     (
       await load({

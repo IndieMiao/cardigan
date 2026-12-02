@@ -203,12 +203,12 @@ test.each([
   "tail_nan",
   "tail_infinity",
   "tail_string",
-  "step_running",
+  "step_status",
   "step_conclusion",
   "job_attempt",
   "job_sha",
   "job_run",
-  "job_running",
+  "job_status",
   "job_name",
   "job_missing",
   "job_extra",
@@ -242,12 +242,12 @@ test.each([
     tail_string: "29",
   };
   if (mode in badNumbers) at(steps, 15).number = badNumbers[mode] as number;
-  if (mode === "step_running") at(steps, 15).status = "in_progress";
+  if (mode === "step_status") at(steps, 15).status = "unknown";
   if (mode === "step_conclusion") at(steps, 15).conclusion = "neutral";
   if (mode === "job_attempt") at(jobs, 0).run_attempt = 2;
   if (mode === "job_sha") at(jobs, 0).head_sha = "d".repeat(40);
   if (mode === "job_run") at(jobs, 0).run_id++;
-  if (mode === "job_running") at(jobs, 0).status = "in_progress";
+  if (mode === "job_status") at(jobs, 0).status = "unknown";
   if (mode === "job_name") at(jobs, 0).name = "other";
   if (mode === "job_missing") jobs.pop();
   if (mode === "job_extra") jobs.push({ ...at(jobs, 0) });
@@ -259,6 +259,33 @@ test.each([
     reason: expect.stringContaining("合同不符"),
   });
 });
+
+test.each([
+  "step_running",
+  "step_no_conclusion",
+  "job_running",
+  "job_no_conclusion",
+])(
+  "C-873: diagnosis reports %s as not yet settled, not a contract failure",
+  async (mode) => {
+    const f = fixture();
+    const job = at(f.jobs, 0);
+    const steps = job.steps.map((step) => ({ ...step }));
+    const jobs = [{ ...job, steps }];
+    if (mode === "step_running")
+      Object.assign(at(steps, 14), { status: "in_progress", conclusion: null });
+    if (mode === "step_no_conclusion") at(steps, 14).conclusion = null;
+    if (mode === "job_running")
+      Object.assign(at(jobs, 0), { status: "in_progress", conclusion: null });
+    if (mode === "job_no_conclusion") at(jobs, 0).conclusion = null;
+    f.client.jobs.mockResolvedValueOnce(jobs);
+    expect(await f.inspect()).toMatchObject({
+      status: "executor_unreachable",
+      checks: [],
+      reason: expect.stringContaining("步骤状态尚未补齐"),
+    });
+  },
+);
 
 test("C-529: a different job attempt never supplies a log locator", async () => {
   const f = fixture(samples[1]);

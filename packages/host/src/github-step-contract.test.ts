@@ -293,27 +293,45 @@ describe("C-592: configured step contract", () => {
     ["job run", { run_id: RUN_ID + 1 }],
     ["job attempt", { run_attempt: 2 }],
     ["job head", { head_sha: "d".repeat(40) }],
-    ["job status", { status: "in_progress" }],
+    ["job status", { status: "unknown" }],
   ] as const)("rejects a mismatched %s", async (_label, overrides) => {
     expect(
       await inspect(jobOf(SENSEN_MAIN, SENSEN_POST, {}, overrides), SENSEN),
     ).toMatchObject(rejected);
   });
 
-  test("rejects non-contiguous main numbering or incomplete steps", async () => {
+  test("rejects non-contiguous main numbering or unknown step state", async () => {
     const job = jobOf(SENSEN_MAIN, SENSEN_POST);
     const gap = {
       ...job,
       steps: job.steps.map((s, i) => (i === 3 ? { ...s, number: 99 } : s)),
     };
     expect(await inspect(gap, SENSEN)).toMatchObject(rejected);
+    const unknown = {
+      ...job,
+      steps: job.steps.map((s, i) =>
+        i === 2 ? { ...s, status: "unknown", conclusion: null } : s,
+      ),
+    };
+    expect(await inspect(unknown, SENSEN)).toMatchObject(rejected);
+    const neutral = {
+      ...job,
+      steps: job.steps.map((s, i) =>
+        i === 2 ? { ...s, conclusion: "neutral" } : s,
+      ),
+    };
+    expect(await inspect(neutral, SENSEN)).toMatchObject(rejected);
+    // C-873: a step still running is GitHub lag, judged by the poller later.
     const running = {
       ...job,
       steps: job.steps.map((s, i) =>
         i === 2 ? { ...s, status: "in_progress", conclusion: null } : s,
       ),
     };
-    expect(await inspect(running, SENSEN)).toMatchObject(rejected);
+    expect(await inspect(running, SENSEN)).toMatchObject({
+      status: "executor_unreachable",
+      reason: expect.stringContaining("步骤状态尚未补齐"),
+    });
   });
 
   test("run identity mismatch is still unavailable before steps are read", async () => {
