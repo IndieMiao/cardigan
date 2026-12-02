@@ -14,9 +14,33 @@ export type TemplateWorkItem = {
   | { readonly kind: "produce"; readonly target_work_item_key?: never }
   | { readonly kind: "verify"; readonly target_work_item_key?: string }
 );
+/**
+ * C-868: shape keys a project template may pick as its icon. The Workbench
+ * draws exactly these shapes; builtin templates keep the shape of their id.
+ */
+export const CARD_TEMPLATE_ICONS = [
+  "dev",
+  "product",
+  "integration",
+  "fast_patch",
+  "design",
+  "artifact",
+  "general",
+  "story",
+  "ui",
+  "release",
+  "frame",
+  "custom",
+] as const;
+export type CardTemplateIcon = (typeof CARD_TEMPLATE_ICONS)[number];
+export function isCardTemplateIcon(value: unknown): value is CardTemplateIcon {
+  return (CARD_TEMPLATE_ICONS as readonly unknown[]).includes(value);
+}
 export interface CardTemplateDefinition {
   readonly id: string;
   readonly title: string;
+  /** C-868: optional shape key; unset shows the custom hexagon. */
+  readonly icon?: CardTemplateIcon;
   readonly description: string;
   readonly requires_repo: boolean;
   readonly merge: "none" | "confirm" | "auto";

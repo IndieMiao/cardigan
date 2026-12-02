@@ -161,8 +161,10 @@ export const CARD_LEGEND_GROUPS: readonly {
           kind === "dev"
             ? "内置开发卡 v2 在看板和列表省略；历史 v1 仍显示。详情页始终显示。"
             : kind === "custom"
-              ? "自定义、未识别或资料缺失时始终显示；缺失版本提示“版本未记录”。"
-              : "—",
+              ? "自定义模板未设图标、未识别或资料缺失时始终显示；缺失版本提示“版本未记录”。"
+              : kind === "frame"
+                ? "自定义模板图标设为画框时；自定义模板也可选用上面的形状。"
+                : "—",
         selectors: [`.template-marker [data-template-glyph="${kind}"]`],
       })),
       {

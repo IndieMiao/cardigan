@@ -1,3 +1,4 @@
+import { type CardTemplateIcon, isCardTemplateIcon } from "@cardigan/domain";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CardTemplateInfo, CardView } from "../api.js";
@@ -40,13 +41,36 @@ export const TEMPLATE_GLYPHS = {
     shape: "夹板",
     path: "M5 4H3v14h14V4h-2M7 2h6v4H7ZM6 10h8m-8 4h5",
   },
+  story: {
+    name: "需求卡",
+    shape: "对话气泡",
+    path: "M3 3h14v11H9l-4 4v-4H3ZM7 8.5h.01m2.99 0h.01m2.99 0h.01",
+  },
+  ui: {
+    name: "界面卡",
+    shape: "浏览器窗口",
+    path: "M2 3h16v14H2Zm0 4h16M5 5h.01M8 5h.01",
+  },
+  release: {
+    name: "打包发布",
+    shape: "带向上箭头的包裹",
+    path: "M3 7h14v11H3Zm0 0 2-4h10l2 4m-7 9v-6m-2.5 2.5L10 10l2.5 2.5",
+  },
+  frame: {
+    name: "画框",
+    shape: "画框",
+    path: "M2 2h16v16H2Zm3 3h10v10H5Zm0 8 3-3 2 2 2-2 3 3",
+  },
   custom: {
     name: "自定义或未知模板",
     shape: "六边形内框",
     path: "m10 2 7 4v8l-7 4-7-4V6ZM7 7h6v6H7Z",
   },
-} as const;
-type Glyph = keyof typeof TEMPLATE_GLYPHS;
+} as const satisfies Record<
+  CardTemplateIcon,
+  { name: string; shape: string; path: string }
+>;
+type Glyph = CardTemplateIcon;
 
 export function TemplateGlyph({ kind }: { kind: Glyph }) {
   return (
@@ -78,10 +102,14 @@ export function templateIdentity(
       ? info
       : undefined;
   const builtin = matched?.builtin === true;
+  // C-868: builtins draw their own id; a project template draws the icon it
+  // registered; anything unknown or unset falls back to the custom hexagon.
   const kind: Glyph =
     builtin && card.template && Object.hasOwn(TEMPLATE_GLYPHS, card.template)
       ? (card.template as Glyph)
-      : "custom";
+      : matched && !builtin && isCardTemplateIcon(matched.icon)
+        ? matched.icon
+        : "custom";
   const name =
     matched?.title ||
     (card.template ? `未识别模板（${card.template}）` : "未知模板");

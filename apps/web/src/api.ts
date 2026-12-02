@@ -296,6 +296,8 @@ export interface CardTemplateInfo {
   readonly title: string;
   readonly version: number;
   readonly builtin: boolean;
+  /** C-868: a project template's shape key; older servers omit it. */
+  readonly icon?: string;
 }
 
 /**
@@ -1946,6 +1948,8 @@ export interface DecisionHistoryPage {
 export interface TemplateDefinition {
   id: string;
   title: string;
+  /** C-868: kept on edit so a form update does not drop the shape. */
+  icon?: string;
   description: string;
   requires_repo: boolean;
   merge: "none" | "confirm" | "auto";

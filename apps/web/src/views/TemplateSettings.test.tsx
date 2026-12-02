@@ -196,7 +196,11 @@ test("create and edit forms validate current drafts, display server reasons and 
       new ApiError(400, "validation_failed", "角色 coder 未登记或已停用"),
     )
     .mockResolvedValue(custom);
-  await open({ ...api([custom]), validateTemplate, manageTemplate });
+  await open({
+    ...api([{ ...custom, icon: "frame" }]),
+    validateTemplate,
+    manageTemplate,
+  });
   fireEvent.click(screen.getByRole("button", { name: "新建模板" }));
   await screen.findByText("模板标题不能为空");
   expect(
@@ -277,7 +281,8 @@ test("create and edit forms validate current drafts, display server reasons and 
   await waitFor(() => expect(manageTemplate).toHaveBeenCalledTimes(3));
   expect(manageTemplate.mock.calls[2]?.[1]).toMatchObject({
     action: "update",
-    definition: { title: "编辑标题" },
+    // C-868: the form keeps a registered icon it does not edit.
+    definition: { title: "编辑标题", icon: "frame" },
   });
 });
 

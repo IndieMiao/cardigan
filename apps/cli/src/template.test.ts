@@ -285,3 +285,22 @@ test("CLI can parent a card without implying a dependency", async () => {
     status: "todo",
   });
 });
+
+test("C-868: show, set icon and update gives a project template the frame shape; unknown shapes are refused", async () => {
+  expect(await run(["template", "copy", "general", "art"])).toBe(0);
+  expect(await run(["template", "show", "art"])).toBe(0);
+  const shown = JSON.parse(output.join("\n"));
+  const file = join(dataDir, "art.json");
+  writeFileSync(file, JSON.stringify({ ...shown, icon: "frame" }));
+  expect(await run(["template", "update", "--file", file])).toBe(0);
+  expect(await run(["template", "show", "art"])).toBe(0);
+  expect(JSON.parse(output.join("\n"))).toMatchObject({
+    id: "art",
+    version: 2,
+    icon: "frame",
+    builtin: false,
+  });
+  writeFileSync(file, JSON.stringify({ ...shown, icon: "star" }));
+  expect(await run(["template", "update", "--file", file])).toBe(2);
+  expect(errors.at(-1)).toContain("模板图标只能是");
+});
