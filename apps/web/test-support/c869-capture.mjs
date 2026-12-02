@@ -119,15 +119,6 @@ for (const stage of ["before", "after"]) {
         await delay(50);
       }
     };
-    const press = async (key, code, windowsVirtualKeyCode) => {
-      for (const type of ["keyDown", "keyUp"])
-        await send("Input.dispatchKeyEvent", {
-          type,
-          key,
-          code,
-          windowsVirtualKeyCode,
-        });
-    };
     const settle = async (preserveFocus = false) => {
       await run(async (keep) => {
         if (!keep) document.activeElement?.blur();
@@ -296,9 +287,8 @@ for (const stage of ["before", "after"]) {
           await open("board", false, theme);
           await settle();
           await run(() =>
-            document.querySelector('[aria-label="折叠需求列"]').focus(),
+            document.querySelector('[aria-label="折叠需求列"]').click(),
           );
-          await press("Enter", "Enter", 13);
           await until(
             "!!document.querySelector('[aria-label=\"展开需求列\"]')",
           );
@@ -307,11 +297,10 @@ for (const stage of ["before", "after"]) {
           await shot("folded-1440-light.png");
           await open("list", false, theme);
           await run(() =>
-            document.querySelector('[aria-label^="状态："]').focus(),
+            document.querySelector('[aria-label^="状态："]').click(),
           );
-          await press("Enter", "Enter", 13);
           await until(
-            "!!document.querySelector('[role=checkbox], [role=menuitemcheckbox], [role=listbox]')",
+            "!!document.querySelector('input[type=checkbox], [role=checkbox], [role=menuitemcheckbox]')",
           );
           await settle(true);
           await shot("status-filter-1440-light.png");
