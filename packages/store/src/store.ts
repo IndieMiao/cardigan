@@ -1231,7 +1231,9 @@ export class Store {
           params.assignment_id,
           params.key,
           request_hash,
-          JSON.stringify(value),
+          // C-875: an undefined reply has no JSON text and SQLite cannot bind
+          // it; record it as null so the operation commits and replays.
+          JSON.stringify(value) ?? "null",
           this.#clock.now(),
         );
       return {
