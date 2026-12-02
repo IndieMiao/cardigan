@@ -147,6 +147,14 @@ export class ArtifactUploads {
     )
       throw missing();
     g.busy = true;
+    // C-872: a request that closes without its whole body can never publish.
+    // Free its slot as soon as it closes, not after the temporary file is
+    // removed and closed: a worker that retries right after the 408 or its
+    // own disconnect must not be refused as "Another artifact upload is pending".
+    const abandon = () => {
+      if (!req.complete) this.grants.delete(id);
+    };
+    req.once("close", abandon);
     try {
       const p = g.manifest;
       if (this.currentRun(ctx, p) !== g.run) throw missing();
@@ -180,6 +188,7 @@ export class ArtifactUploads {
           });
       }
     } finally {
+      req.off("close", abandon);
       this.grants.delete(id);
     }
   }
