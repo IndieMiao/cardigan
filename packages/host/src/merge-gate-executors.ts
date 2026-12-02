@@ -43,6 +43,16 @@ export interface GithubMergeGateExecutor {
   readonly waitStartMs?: number;
   /** Bound GitHub runs may wait for a runner independently of discovery. */
   readonly queueWaitMs?: number;
+  /** C-873: how long a completed run may report unsettled job steps. */
+  readonly stepSettleWaitMs?: number;
+  /** C-873: re-read interval while those steps settle. */
+  readonly stepSettleIntervalMs?: number;
+  /**
+   * C-873: the host operator verified that every baseline workflow of this
+   * executor has no continue-on-error, so a successful job implies each
+   * started step succeeded. Cardigan's own workflow needs no such entry.
+   */
+  readonly jobConclusionAuthoritative?: boolean;
   readonly failureExcerptBytes?: number;
   /** C-592: expected job step shape; absent keeps Cardigan's own workflow. */
   readonly stepContract?: GithubStepContract;
@@ -159,6 +169,9 @@ async function parseExecutor(
             "rest_budget_per_hour",
             "wait_start_ms",
             "queue_wait_ms",
+            "step_settle_wait_ms",
+            "step_settle_interval_ms",
+            "job_conclusion_authoritative",
             "failure_excerpt_bytes",
             "step_contract",
             "type",
@@ -178,6 +191,11 @@ async function parseExecutor(
       typeof entry.scoped_checks !== "boolean"
     )
       fail("scoped_checks 必须是布尔值");
+    if (
+      entry.job_conclusion_authoritative !== undefined &&
+      typeof entry.job_conclusion_authoritative !== "boolean"
+    )
+      fail("job_conclusion_authoritative 必须是布尔值");
     if (!validGithubRepo(entry.repo) || !validGithubWorkflow(entry.workflow))
       fail("GitHub 仓库或 workflow 路径无效");
     if (
@@ -261,6 +279,30 @@ async function parseExecutor(
         2147483647,
         "queue_wait_ms 无效",
       ),
+      // C-873: present only when configured so existing executor
+      // fingerprints (probe jobs, journals) stay unchanged.
+      ...(entry.step_settle_wait_ms === undefined
+        ? {}
+        : {
+            stepSettleWaitMs: integer(
+              entry.step_settle_wait_ms,
+              GITHUB_POLL_DEFAULTS.stepSettleWaitMs,
+              0,
+              60 * 60_000,
+              "step_settle_wait_ms 无效",
+            ),
+          }),
+      ...(entry.step_settle_interval_ms === undefined
+        ? {}
+        : {
+            stepSettleIntervalMs: integer(
+              entry.step_settle_interval_ms,
+              GITHUB_POLL_DEFAULTS.stepSettleIntervalMs,
+              1,
+              10 * 60_000,
+              "step_settle_interval_ms 无效",
+            ),
+          }),
       failureExcerptBytes: integer(
         entry.failure_excerpt_bytes,
         GITHUB_POLL_DEFAULTS.failureExcerptBytes,
@@ -269,6 +311,9 @@ async function parseExecutor(
         "failure_excerpt_bytes 无效",
       ),
       ...(entry.scoped_checks === true ? { scopedChecks: true } : {}),
+      ...(entry.job_conclusion_authoritative === true
+        ? { jobConclusionAuthoritative: true }
+        : {}),
       ...(stepContract ? { stepContract } : {}),
       repo: entry.repo as string,
       workflow: entry.workflow as string,

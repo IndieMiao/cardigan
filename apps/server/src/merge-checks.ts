@@ -1741,6 +1741,15 @@ export class MergeChecks {
           ? { pollIntervalMs: config.pollIntervalMs }
           : {}),
         ...(config.queueWaitMs ? { queueWaitMs: config.queueWaitMs } : {}),
+        ...(config.stepSettleWaitMs !== undefined
+          ? { stepSettleWaitMs: config.stepSettleWaitMs }
+          : {}),
+        ...(config.stepSettleIntervalMs
+          ? { stepSettleIntervalMs: config.stepSettleIntervalMs }
+          : {}),
+        ...(config.jobConclusionAuthoritative
+          ? { jobConclusionAuthoritative: true }
+          : {}),
         ...(config.stepContract ? { stepContract: config.stepContract } : {}),
       });
       shared = { client, poller, retryAt: 0 };

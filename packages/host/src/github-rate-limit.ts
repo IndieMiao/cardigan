@@ -4,6 +4,9 @@ export const GITHUB_POLL_DEFAULTS = {
   restBudgetPerHour: 2_000,
   waitStartMs: 15 * 60_000,
   queueWaitMs: 3 * 60 * 60_000,
+  /** C-873: GitHub may report a completed run before its job steps settle. */
+  stepSettleWaitMs: 2 * 60_000,
+  stepSettleIntervalMs: 10_000,
   failureExcerptBytes: 4 * 1024,
 } as const;
 

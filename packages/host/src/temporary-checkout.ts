@@ -51,6 +51,8 @@ export interface CheckoutResult {
   }[];
   readonly cleanup_errors: readonly string[];
   readonly reason?: string;
+  /** C-873: host-written basis appended to a passed check's summary. */
+  readonly note?: string;
   readonly manual_attention?: boolean;
   /** Trusted GitHub binding, independent of candidate output and signed storage URLs. */
   readonly logSource?: { readonly url: string; readonly jobId?: number };
