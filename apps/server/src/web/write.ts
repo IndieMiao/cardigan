@@ -129,6 +129,8 @@ const templateDefinition = z
   .object({
     id: z.string(),
     title: z.string(),
+    // C-868: the domain limits it to the shapes the Workbench draws.
+    icon: z.string().optional(),
     description: z.string(),
     requires_repo: z.boolean(),
     merge: z.enum(["none", "confirm", "auto"]),

@@ -59,6 +59,7 @@ function definition(t: TemplateDefinition): TemplateDefinition {
   return {
     id: t.id,
     title: t.title,
+    ...(t.icon === undefined ? {} : { icon: t.icon }),
     description: t.description,
     requires_repo: t.requires_repo,
     merge: t.merge,

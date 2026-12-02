@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest";
 import type { Actor, WorkItem } from "../entities.js";
 import {
   artifactCardTemplate,
+  builtinCardTemplateVersions,
+  CARD_TEMPLATE_ICONS,
   type CardTemplateDefinition,
   developmentCardTemplate,
   generalCardTemplate,
@@ -215,6 +217,11 @@ describe("template validation contracts", () => {
       "unknown completion reviewer",
       { completion: { mode: "review", reviewer: "role:absent" } },
     ],
+    // C-868: icons are limited to the shapes the Workbench draws.
+    ["unknown icon", { icon: "star" as never }],
+    ["blank icon", { icon: "" as never }],
+    ["non-text icon", { icon: 3 as never }],
+    ["null icon", { icon: null as never }],
   ])("rejects %s atomically", (_label, patch) => {
     const state = initial(),
       before = JSON.parse(JSON.stringify(state));
@@ -360,6 +367,74 @@ test("copy, update, deactivate, activate and rollback append versions and preser
   expect(state.card_templates).toHaveLength(5);
   expect(value(create(state, "notes")).data.template_version).toBe(5);
   expect(state.cards[0]?.template_version).toBe(1);
+});
+
+test("C-868: a template icon is stored, kept by deactivate, copy and rollback, and cleared by an update without it", () => {
+  const clock = ports();
+  let state = initial();
+  const added = value(
+    manageCardTemplate(
+      state,
+      human,
+      {
+        action: "add",
+        definition: { ...definition, id: "art", icon: "frame" },
+      },
+      clock,
+    ),
+  );
+  state = apply(state, added);
+  expect(added.data.icon).toBe("frame");
+  for (const icon of CARD_TEMPLATE_ICONS)
+    expect(
+      manageCardTemplate(
+        state,
+        human,
+        { action: "update", definition: { ...added.data, icon } },
+        clock,
+      ).ok,
+    ).toBe(true);
+  const inactive = value(
+    manageCardTemplate(
+      state,
+      human,
+      { action: "deactivate", template_id: "art" },
+      clock,
+    ),
+  );
+  state = apply(state, inactive);
+  expect(inactive.data.icon).toBe("frame");
+  const copy = value(
+    manageCardTemplate(
+      state,
+      human,
+      { action: "copy", template_id: "art", new_id: "art-copy" },
+      clock,
+    ),
+  );
+  expect(copy.data.icon).toBe("frame");
+  const { icon: _icon, ...plain } = added.data;
+  const cleared = value(
+    manageCardTemplate(
+      state,
+      human,
+      { action: "update", definition: plain },
+      clock,
+    ),
+  );
+  state = apply(state, cleared);
+  expect(cleared.data).not.toHaveProperty("icon");
+  const rollback = value(
+    manageCardTemplate(
+      state,
+      human,
+      { action: "rollback", template_id: "art", version: 1 },
+      clock,
+    ),
+  );
+  expect(rollback.data).toMatchObject({ version: 4, icon: "frame" });
+  // Builtins carry no icon: the Workbench draws them by their own id.
+  expect(builtinCardTemplateVersions.filter((t) => "icon" in t)).toEqual([]);
 });
 
 test("create uses the selected version, validates roles, repo and acceptance, and defaults to dev", () => {

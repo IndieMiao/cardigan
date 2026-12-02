@@ -761,3 +761,38 @@ test("C-612: template items may depend on earlier items through the web entry to
   expect(await check(["b"])).toMatchObject({ valid: false });
   expect(await check(["missing"])).toMatchObject({ valid: false });
 });
+
+test("C-868: the web entry stores a template icon and rejects shapes the Workbench does not draw", async () => {
+  const check = async (icon: unknown) =>
+    (
+      await write(
+        "/card-templates/validate",
+        { action: "add", definition: { ...definition(), icon } },
+        null,
+      )
+    ).json;
+  expect(await check("frame")).toEqual({ valid: true, reason: null });
+  expect(await check("star")).toMatchObject({
+    valid: false,
+    reason: expect.stringContaining("模板图标只能是"),
+  });
+  expect(
+    (
+      await write("/card-templates", {
+        action: "add",
+        definition: { ...definition(), icon: 3 },
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await write("/card-templates", {
+        action: "add",
+        definition: definition({ icon: "frame" }),
+      })
+    ).json,
+  ).toMatchObject({ id: "custom", version: 1, icon: "frame" });
+  expect((await read("/card-templates/custom")).json).toMatchObject({
+    template: { id: "custom", icon: "frame" },
+  });
+});

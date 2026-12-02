@@ -21,6 +21,8 @@ test("template metadata follows each card's exact version across full, summary, 
       ...developmentCardTemplate,
       id: "custom",
       title: "旧版自定义名称",
+      // C-868: the bound version's icon travels with the row.
+      icon: "frame" as const,
       version: 3,
       builtin: false,
       status: "inactive" as const,
@@ -30,8 +32,9 @@ test("template metadata follows each card's exact version across full, summary, 
       const base = tx.cards.get(project_id, "C-1" as CardId);
       if (!base) throw new Error("Missing fixture");
       tx.card_templates.put(project_id, historical);
+      const { icon: _icon, ...latest } = historical;
       tx.card_templates.put(project_id, {
-        ...historical,
+        ...latest,
         version: 4,
         title: "最新名称不能覆盖历史",
         status: "active",
@@ -77,6 +80,7 @@ test("template metadata follows each card's exact version across full, summary, 
           title: t.title,
           version: t.version,
           builtin: t.builtin,
+          ...(t.icon === undefined ? {} : { icon: t.icon }),
         });
         expect(row?.template_version).toBe(t.version);
         expect(

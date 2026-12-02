@@ -4,6 +4,7 @@ import type {
   Attachment,
   Author,
   CardId,
+  CardTemplateIcon,
   CardView,
   CommandState,
   ContextObservation,
@@ -395,6 +396,7 @@ export interface CardListView extends WebCardView {
     readonly title: string;
     readonly version: number;
     readonly builtin: boolean;
+    readonly icon?: CardTemplateIcon;
   } | null;
   readonly queued_runs?: readonly RunQueuePosition[];
   readonly produce_owners: readonly WebAuthorView[];
@@ -510,6 +512,7 @@ export function cardListViews(
               title: template.title,
               version: template.version,
               builtin: template.builtin,
+              ...(template.icon === undefined ? {} : { icon: template.icon }),
             }
           : null,
         ...(queue.some(

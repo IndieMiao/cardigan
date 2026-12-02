@@ -1,4 +1,10 @@
 // @vitest-environment jsdom
+
+import {
+  builtinCardTemplatesForFlow,
+  builtinCardTemplateVersions,
+  CARD_TEMPLATE_ICONS,
+} from "@cardigan/domain";
 import {
   act,
   cleanup,
@@ -213,6 +219,85 @@ test("all builtin shapes have legend coverage; old, custom and missing templates
       },
     ).label,
   ).toBe(`模板：${"长名称".repeat(50)} · v3`);
+});
+
+test("C-868: every builtin template has its own shape and no two shapes match", () => {
+  const ids = [
+    ...new Set(
+      [...builtinCardTemplateVersions, ...builtinCardTemplatesForFlow(5)].map(
+        (t) => t.id,
+      ),
+    ),
+  ];
+  expect(ids.sort()).toEqual(
+    [
+      "artifact",
+      "design",
+      "dev",
+      "fast_patch",
+      "general",
+      "integration",
+      "product",
+      "release",
+      "story",
+      "ui",
+    ].sort(),
+  );
+  const kinds = ids.map(
+    (id) =>
+      templateIdentity(
+        { template: id, template_version: 1 },
+        { id, title: id, version: 1, builtin: true },
+      ).kind,
+  );
+  expect(kinds).toEqual(ids);
+  expect(kinds).not.toContain("custom");
+  expect(Object.keys(TEMPLATE_GLYPHS).sort()).toEqual(
+    [...CARD_TEMPLATE_ICONS].sort(),
+  );
+  const glyphs = Object.values(TEMPLATE_GLYPHS);
+  for (const key of ["path", "shape", "name"] as const)
+    expect(new Set(glyphs.map((g) => g[key])).size).toBe(glyphs.length);
+});
+
+test("C-868: a project template shows its registered icon and falls back to the hexagon", () => {
+  const art = { id: "art", title: "美术卡", version: 2, builtin: false };
+  const at = (icon?: string, version = 2) =>
+    templateIdentity(
+      { template: "art", template_version: version },
+      icon === undefined ? art : { ...art, icon },
+    );
+  expect(at("frame")).toMatchObject({ kind: "frame", name: "美术卡" });
+  expect(at("story").kind).toBe("story");
+  expect(at().kind).toBe("custom");
+  for (const icon of ["star", "", "constructor", "toString"])
+    expect(at(icon).kind).toBe("custom");
+  // Only the version the card is bound to may lend its icon.
+  expect(at("frame", 1).kind).toBe("custom");
+  // A builtin keeps the shape of its own id, whatever icon it carries.
+  expect(
+    templateIdentity(
+      { template: "general", template_version: 1 },
+      {
+        id: "general",
+        title: "通用任务",
+        version: 1,
+        builtin: true,
+        icon: "frame",
+      },
+    ).kind,
+  ).toBe("general");
+  render(
+    <TemplateMarker
+      card={{ template: "art", template_version: 2 }}
+      info={{ ...art, icon: "frame" }}
+    />,
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "模板：美术卡 · v2" })
+      .querySelector('[data-template-glyph="frame"]'),
+  ).toBeTruthy();
 });
 
 test("hover, focus and tap expose the name without duplicate screen-reader descriptions or opening the card", () => {

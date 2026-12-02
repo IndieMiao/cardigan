@@ -7,7 +7,9 @@ import {
   activeTemplateRole,
   builtinCardTemplatesForFlow,
   builtinCardTemplateVersions,
+  CARD_TEMPLATE_ICONS,
   cardTemplate,
+  isCardTemplateIcon,
   latestCardTemplate,
 } from "../templates.js";
 import { transition } from "../transitions.js";
@@ -68,6 +70,11 @@ export function validateCardTemplate(
     "模板编号只能含小写字母、数字和短横线",
   );
   text(definition.title, "模板标题");
+  ensure(
+    definition.icon === undefined || isCardTemplateIcon(definition.icon),
+    "validation_failed",
+    `模板图标只能是 ${CARD_TEMPLATE_ICONS.join("、")} 之一`,
+  );
   ensure(
     typeof definition.description === "string" &&
       typeof definition.requires_repo === "boolean" &&
@@ -294,6 +301,7 @@ export function manageCardTemplate(
     const template: CardTemplate = {
       id,
       title: definition.title,
+      ...(definition.icon === undefined ? {} : { icon: definition.icon }),
       description: definition.description,
       requires_repo: definition.requires_repo,
       merge: definition.merge,

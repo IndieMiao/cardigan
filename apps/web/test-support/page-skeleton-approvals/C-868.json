@@ -1,0 +1,74 @@
+{
+  "capacity-1440-dark.png": {
+    "hash": "ac5943cf990a9a2ca0a9f27b48d7d2f1ad48bb082a5945701e891611e88b4eae",
+    "replaces": [
+      "e2e02793f21136e1a6b4b5d996840ee87e09d5a76679df71ba0a2dfcc2325cee"
+    ]
+  },
+  "capacity-1440-light.png": {
+    "hash": "2be24a2af8c25fcbcc5005b90a4e18736be7b6753b936090ff8360af754374f7",
+    "replaces": [
+      "b72bc6b45d53bd3f313e81cbcb1c22a68988db1505905c59d67b40c1519ea509"
+    ]
+  },
+  "filter-1440-dark.png": {
+    "hash": "433b133b3fb33511b9c20bdb96178cb78768f18cb0116952c14b7c0aeb39174e",
+    "replaces": [
+      "5ab595454ab7eba17d88a642704dd8b587255b2c3d9aed90b298218e1dd9396e"
+    ]
+  },
+  "filter-1440-light.png": {
+    "hash": "f95fa26e620664cf7aba8522c4b1aa8b32d85d566bab0ae2cc8d0f36b34960d8",
+    "replaces": [
+      "6a6e373a883cd209d68b743f2fc9c92aa85892d15814d9aaa2233d68d5e1d3f3"
+    ]
+  },
+  "grouped-1440-dark.png": {
+    "hash": "e606c2179836d91fe51587f7451baf45ddcede5c3f3e3334eab94abdd67c230f",
+    "replaces": [
+      "3b896279b4a0bf0bcbf644ce5c8a90da37fb89c3ab4be9707005daff86baa056"
+    ]
+  },
+  "grouped-1440-light.png": {
+    "hash": "c24fd9a2e7829289705f21ebaf1e4b9cf2163e6ae750ad2f7bc9548fa7b5002f",
+    "replaces": [
+      "aa31d3745a32ef6d4e04d84b19c0c743089e3b677067c3ad15ade0212d93fc94"
+    ]
+  },
+  "list-1440-dark.png": {
+    "hash": "15851e8e52b21991b841b0002d5916448869351e1f8b013845a14988b0fdd7c0",
+    "replaces": [
+      "fb75e8538836bbf303df20f9c984a1026943be49bf2ea2c398ff8bae4d2859a1"
+    ]
+  },
+  "list-1440-light.png": {
+    "hash": "c459e1378c438bba1b65484a9a6b0733c4062cd0245bc496d301f028f8b217c2",
+    "replaces": [
+      "510e59c02cff97b54f30d7794a33a528b3c0012ab1d00ebc56640aeec1ab4f9b"
+    ]
+  },
+  "minimal-1440-dark.png": {
+    "hash": "ee2b40b0597a41fca861a9b95f7a847d9e920d79d98d1992983390c93b433fb2",
+    "replaces": [
+      "92a873227e76c70011597317792f8277a8b148e93dc33cee61364cabae30d86c"
+    ]
+  },
+  "minimal-1440-light.png": {
+    "hash": "030c7a59057a139a05d296ed4238d7beb928dc19229a1a26d5bc3ad96e724dcd",
+    "replaces": [
+      "85e1cf657224f961d0613cd02470cb587c8c131f5521db43a30aacf797e944fe"
+    ]
+  },
+  "minimal-390-dark.png": {
+    "hash": "3232ec5eed3772a7c5628d43e7c6a010c3d58a5d7d1a5abcd76dd1de754b4df4",
+    "replaces": [
+      "f58905cbba633a972cc9f3b11dab0c6df25d4f6f7c6211361245fcfb07f5e25b"
+    ]
+  },
+  "minimal-390-light.png": {
+    "hash": "0ca888410d35222e1fc0cb8150e88903e975459d5dc9d85bcff61533eb3ce782",
+    "replaces": [
+      "c2032cc15fd6dc43a6db46b1be8fe380ffaa9bdf3f334f0458e57e9cfb16e01f"
+    ]
+  }
+}
