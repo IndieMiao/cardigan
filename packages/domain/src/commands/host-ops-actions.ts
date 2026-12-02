@@ -2,6 +2,7 @@ import { assignmentDependenciesAllowStart } from "../card-dependencies.js";
 import {
   assignmentCardHeld,
   assignmentCardId,
+  cardHoldFences,
   runnableQueuedRun,
   standingRunDormant,
 } from "../card-hold.js";
@@ -718,7 +719,9 @@ export function finishHostOpsAction(
       (!wait || reviewDiscussionInstruction(wait, trigger, d.state)) &&
       a.status !== "released" &&
       hasRunTarget(a, d.state) &&
-      (!card || (!card.hold && !["done", "cancelled"].includes(card.status))) &&
+      (!card ||
+        (!cardHoldFences(a, card) &&
+          !["done", "cancelled"].includes(card.status))) &&
       (a.status === "active" || action.tool === "host_ops_restart_standing_pm")
     ) {
       ensure(action.snapshot, "invariant_violation", "Missing launch snapshot");

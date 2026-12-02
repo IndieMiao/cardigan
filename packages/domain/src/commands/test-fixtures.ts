@@ -9,6 +9,7 @@ import type {
 } from "../entities.js";
 import { toolNames } from "../entities.js";
 import type { Result } from "../errors.js";
+import { HOST_OPS_ROLE_TOOLS } from "../host-ops.js";
 import {
   type FormattedIdKind,
   formatId,
@@ -238,5 +239,23 @@ export function convergent(state: CommandState, workItemId: string) {
     pass_conditions: [
       { description: "The required check passes", basis: "AC1" },
     ],
+  };
+}
+
+/**
+ * C-871: add a standing host_ops identity. Unlike the standing PM, who owns
+ * lifting a hold, it is still fenced by a card hold.
+ */
+export function withStandingHostOps(state: CommandState, n = 11): CommandState {
+  const { work_item_id: _work, ...base } = assignment(n, "host_ops");
+  return {
+    ...state,
+    assignments: [...state.assignments, { ...base, scope: "standing" }],
+    roles: state.roles.some((r) => r.role_id === "host_ops")
+      ? state.roles
+      : [
+          ...state.roles,
+          { ...role("host_ops"), allowed_tools: HOST_OPS_ROLE_TOOLS },
+        ],
   };
 }

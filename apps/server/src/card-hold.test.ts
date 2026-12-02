@@ -200,15 +200,15 @@ test("host launch rejects a held queued Run before runtime or credential side ef
 });
 
 /** Read on the bell stream through MCP so the original send window is actually receipted. */
-async function readPmCard(
+async function readOwnerCard(
   f: ReturnType<typeof recoveryFixture>,
-  pm: ReturnType<typeof f.pm>,
+  owner: ReturnType<typeof f.hostOps>,
   card_id: typeof f.target.card.id,
 ) {
   const token = f.store.issueToken({
     project_id: f.project,
-    assignment_id: pm.id,
-    role: { role_version: pm.role_version, allowed_tools: ["get_updates"] },
+    assignment_id: owner.id,
+    role: { role_version: owner.role_version, allowed_tools: ["get_updates"] },
   }).token;
   const server = createMcpServer({
     store: f.store,
@@ -235,16 +235,16 @@ async function readPmCard(
   }
 }
 
-test("a standing PM retains held queued work while dispatching another card, then resumes the original Run", async () => {
+test("a standing host_ops retains held queued work while dispatching another card, then resumes the original Run", async () => {
   const f = recoveryFixture();
   try {
-    const pm = f.pm();
-    f.session(pm);
-    const pmWakes = () =>
+    const owner = f.hostOps();
+    f.session(owner);
+    const ownerWakes = () =>
       vi
         .mocked(f.runtime.wake)
         .mock.calls.filter(
-          ([ref]) => ref.terminal_ref === f.refFor(pm).terminal_ref,
+          ([ref]) => ref.terminal_ref === f.refFor(owner).terminal_ref,
         );
     const second = f.create();
     const third = f.create();
@@ -254,7 +254,11 @@ test("a standing PM retains held queued work while dispatching another card, the
         postComment(
           s,
           a,
-          { card_id, body: `@${pm.id} Please inspect`, mentions: [pm.id] },
+          {
+            card_id,
+            body: `@${owner.id} Please inspect`,
+            mentions: [owner.id],
+          },
           p,
         ),
       );
@@ -270,7 +274,7 @@ test("a standing PM retains held queued work while dispatching another card, the
         s,
         a,
         {
-          assignment_id: pm.id,
+          assignment_id: owner.id,
           trigger_event_id: trigger.id,
           model: "fixture",
           agent_cli_version: "fixture",
@@ -294,24 +298,26 @@ test("a standing PM retains held queued work while dispatching another card, the
     await dispatcher.tick();
     const current = f
       .state()
-      .runs.find((r) => r.assignment_id === pm.id && r.status === "dispatched");
+      .runs.find(
+        (r) => r.assignment_id === owner.id && r.status === "dispatched",
+      );
     expect(current).toBeDefined();
     expect(current?.id).not.toBe(queued.id);
     expect(f.state().runs.find((r) => r.id === queued.id)).toMatchObject({
       status: "queued",
-      assignment_id: pm.id,
+      assignment_id: owner.id,
       trigger_event_id: trigger.id,
     });
-    expect(pmWakes()).toHaveLength(1);
+    expect(ownerWakes()).toHaveLength(1);
     f.apply((s, a, p) =>
       updateCard(s, a, { card_id: f.target.card.id, hold: null }, p),
     );
     await dispatcher.tick();
-    expect(pmWakes()).toHaveLength(1);
+    expect(ownerWakes()).toHaveLength(1);
     if (!current) throw new Error("Missing dispatched Run");
     f.apply(
       (s, a, p) => acknowledgeRun(s, a, { run_id: current.id }, p),
-      f.actorFor(pm),
+      f.actorFor(owner),
     );
     // A is runnable again, but the next B comment belongs to the existing B Run.
     for (const card of [second.card, f.target.card]) {
@@ -319,7 +325,7 @@ test("a standing PM retains held queued work while dispatching another card, the
       expect(
         f.store.ackEvents({
           ...stream,
-          assignment_id: pm.id,
+          assignment_id: owner.id,
           up_to_seq: f.store.getUpdates(stream).latest_seq,
         }).ok,
       ).toBe(true);
@@ -328,7 +334,7 @@ test("a standing PM retains held queued work while dispatching another card, the
     const unrelated = comment(third.card.id).event_seq;
     const row = (card = second.card.id, sequence = seq) =>
       f.store
-        .listNotifications({ project_id: f.project, assignment_id: pm.id })
+        .listNotifications({ project_id: f.project, assignment_id: owner.id })
         .find((n) => n.card_id === card && n.seq === sequence);
     const at = (id: typeof queued.id) =>
       f.state().runs.find((r) => r.id === id);
@@ -336,26 +342,26 @@ test("a standing PM retains held queued work while dispatching another card, the
     const runIds = () =>
       f
         .state()
-        .runs.filter((r) => r.assignment_id === pm.id)
+        .runs.filter((r) => r.assignment_id === owner.id)
         .map((r) => r.id);
     const originalRuns = runIds();
     await dispatcher.tick(); // Business start and cursor ACK are not an application-level bell receipt.
     expect(row()?.status).toBe("pending");
-    expect(pmWakes()).toHaveLength(1);
-    await readPmCard(f, pm, second.card.id);
+    expect(ownerWakes()).toHaveLength(1);
+    await readOwnerCard(f, owner, second.card.id);
     const receipt = at(current.id)?.bell_delivery;
     expect(receipt?.card_id).toBe(second.card.id);
     expect(receipt?.received_at).toBeDefined();
-    f.working.add(f.refFor(pm).terminal_ref);
+    f.working.add(f.refFor(owner).terminal_ref);
     await dispatcher.tick();
-    expect(pmWakes()).toHaveLength(1);
+    expect(ownerWakes()).toHaveLength(1);
     expect(row()?.status).toBe("pending");
-    f.working.delete(f.refFor(pm).terminal_ref);
+    f.working.delete(f.refFor(owner).terminal_ref);
     await dispatcher.tick();
     await dispatcher.tick();
-    expect(pmWakes()).toHaveLength(2);
-    expect(pmWakes()[1]?.[1]).toContain(
-      `card=${second.card.id} asg=${pm.id} run=${current.id} `,
+    expect(ownerWakes()).toHaveLength(2);
+    expect(ownerWakes()[1]?.[1]).toContain(
+      `card=${second.card.id} asg=${owner.id} run=${current.id} `,
     );
     expect(row()).toMatchObject({
       status: "belled",
@@ -381,15 +387,15 @@ test("a standing PM retains held queued work while dispatching another card, the
           },
           p,
         ),
-      f.actorFor(pm),
+      f.actorFor(owner),
     );
     await dispatcher.tick();
     expect(f.state().runs.find((r) => r.id === queued.id)?.status).toBe(
       "dispatched",
     );
-    expect(pmWakes()).toHaveLength(3);
-    expect(pmWakes()[2]?.[1]).toContain(
-      `card=${f.target.card.id} asg=${pm.id} run=${queued.id} `,
+    expect(ownerWakes()).toHaveLength(3);
+    expect(ownerWakes()[2]?.[1]).toContain(
+      `card=${f.target.card.id} asg=${owner.id} run=${queued.id} `,
     );
     expect(at(queued.id)?.bell_delivery?.card_id).toBe(f.target.card.id);
   } finally {
@@ -402,15 +408,15 @@ test.each(["runtime_not_found", "tool_catalog_changed"] as const)(
   async (reason) => {
     const f = recoveryFixture();
     try {
-      const pm = f.pm();
-      f.session(pm);
+      const owner = f.hostOps();
+      f.session(owner);
       f.comment();
       const trigger = f
         .state()
         .events.findLast((e) => e.type === "comment_posted");
       if (!trigger) throw new Error("Missing trigger");
       const params = {
-        assignment_id: pm.id,
+        assignment_id: owner.id,
         model: "fixture",
         agent_cli_version: "fixture",
       };
@@ -421,7 +427,7 @@ test.each(["runtime_not_found", "tool_catalog_changed"] as const)(
         updateCard(s, a, { card_id: f.target.card.id, hold }, p),
       );
       const run = f.apply((s, a, p) => queueRun(s, a, params, p));
-      const previous = f.refFor(pm);
+      const previous = f.refFor(owner);
       const fresh = { ...previous, terminal_ref: "replacement-session" };
       vi.mocked(f.runtime.resume_or_replace).mockResolvedValue({
         ok: true,
@@ -444,7 +450,7 @@ test.each(["runtime_not_found", "tool_catalog_changed"] as const)(
           },
           {
             project: f.project,
-            assignment_id: pm.id,
+            assignment_id: owner.id,
             run,
             actor: { kind: "system", project_id: f.project },
             replacement: { previous, reason },
@@ -496,7 +502,7 @@ test.each(["runtime_not_found", "tool_catalog_changed"] as const)(
         f.state().events.findLast((e) => e.type === "session_replaced")
           ?.payload,
       ).toMatchObject({
-        assignment_id: pm.id,
+        assignment_id: owner.id,
         run_id: run.id,
         old_runtime_ref: previous,
         reason,
@@ -510,15 +516,15 @@ test.each(["runtime_not_found", "tool_catalog_changed"] as const)(
 test("a recovered standing task keeps its source through routing, host launch and cached dispatch", async () => {
   const f = recoveryFixture();
   try {
-    const pm = f.pm();
-    f.session(pm);
+    const owner = f.hostOps();
+    f.session(owner);
     const second = f.create();
     const queueFor = (card_id: typeof f.target.card.id) => {
       f.apply((s, a, p) =>
         postComment(
           s,
           a,
-          { card_id, body: "Inspect source", mentions: [pm.id] },
+          { card_id, body: "Inspect source", mentions: [owner.id] },
           p,
         ),
       );
@@ -531,7 +537,7 @@ test("a recovered standing task keeps its source through routing, host launch an
           s,
           a,
           {
-            assignment_id: pm.id,
+            assignment_id: owner.id,
             trigger_event_id: trigger.id,
             model: "fixture",
             agent_cli_version: "fixture",
@@ -546,7 +552,12 @@ test("a recovered standing task keeps its source through routing, host launch an
     );
     const original = queueFor(second.card.id);
     f.apply((s, a, p) =>
-      dispatchRun(s, a, { run_id: original.id, runtime_ref: f.refFor(pm) }, p),
+      dispatchRun(
+        s,
+        a,
+        { run_id: original.id, runtime_ref: f.refFor(owner) },
+        p,
+      ),
     );
     f.skipEvents();
     const system = { kind: "system" as const, project_id: f.project };
@@ -595,7 +606,7 @@ test("a recovered standing task keeps its source through routing, host launch an
     expect(routeEvent({ event, snapshot: f.state() }).notifications).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          recipient: { kind: "assignment", assignment_id: pm.id },
+          recipient: { kind: "assignment", assignment_id: owner.id },
           card_id: second.card.id,
           event_id: event.id,
           seq: event.seq,
@@ -623,7 +634,12 @@ test("a recovered standing task keeps its source through routing, host launch an
             secrets: {},
           },
         },
-        { project: f.project, assignment_id: pm.id, actor: system, run: next },
+        {
+          project: f.project,
+          assignment_id: owner.id,
+          actor: system,
+          run: next,
+        },
       ),
     ).rejects.toBeInstanceOf(RunTargetDeferred);
     expect(f.runtime.provision).not.toHaveBeenCalled();
@@ -643,9 +659,75 @@ test("a recovered standing task keeps its source through routing, host launch an
     expect(
       vi
         .mocked(startRun)
-        .mock.calls.filter(([job]) => job.assignment.id === pm.id)
+        .mock.calls.filter(([job]) => job.assignment.id === owner.id)
         .map(([job]) => job.run.id),
     ).toEqual([next.id]);
+  } finally {
+    f.close();
+  }
+});
+
+test("C-871: a held card still wakes the standing PM through the Dispatcher, never its work item", async () => {
+  const f = recoveryFixture();
+  try {
+    const pm = f.pm();
+    f.session(pm);
+    f.skipEvents();
+    const wakesOf = (a: { id: string }) =>
+      vi
+        .mocked(f.runtime.wake)
+        .mock.calls.filter(
+          ([ref]) =>
+            ref.terminal_ref ===
+            f.refFor(f.state().assignments.find((x) => x.id === a.id) ?? pm)
+              .terminal_ref,
+        );
+    f.apply((s, a, p) =>
+      updateCard(s, a, { card_id: f.target.card.id, hold }, p),
+    );
+    // The owner's @mention and an ordinary comment for the card's work item.
+    f.apply((s, a, p) =>
+      postComment(
+        s,
+        a,
+        {
+          card_id: f.target.card.id,
+          body: `@${pm.id} 请解除暂停`,
+          mentions: [pm.id],
+        },
+        p,
+      ),
+    );
+    f.comment();
+    const dispatcher = new Dispatcher(f.options);
+    await dispatcher.tick();
+    const run = f
+      .state()
+      .runs.find((r) => r.assignment_id === pm.id && r.status === "dispatched");
+    expect(run).toBeDefined();
+    expect(wakesOf(pm)).toHaveLength(1);
+    expect(wakesOf(pm)[0]?.[1]).toContain(
+      `card=${f.target.card.id} asg=${pm.id} run=${run?.id} `,
+    );
+    // The card's own work item stays fenced while the hold is set.
+    expect(wakesOf(f.target.assignment)).toHaveLength(0);
+    expect(
+      f
+        .notes()
+        .some((n) => n.card_id === f.target.card.id && n.status === "pending"),
+    ).toBe(true);
+    if (!run) throw new Error("Missing PM Run");
+    f.apply(
+      (s, a, p) => acknowledgeRun(s, a, { run_id: run.id }, p),
+      f.actorFor(pm),
+    );
+    // The domain contract covers the PM's own release; here the release
+    // proves the fenced work item resumes on the next tick.
+    f.apply((s, a, p) =>
+      updateCard(s, a, { card_id: f.target.card.id, hold: null }, p),
+    );
+    await dispatcher.tick();
+    expect(wakesOf(f.target.assignment)).toHaveLength(1);
   } finally {
     f.close();
   }

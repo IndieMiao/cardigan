@@ -40,6 +40,7 @@ import {
   isStandingPm,
   launchSettings,
   newPmNotification,
+  notificationCardHeld,
   obsoleteDispatchAttention,
   parkedPauseRepair,
   pendingPrecheckConflict,
@@ -2129,7 +2130,7 @@ export class Dispatcher {
           this.owner(n, state) === owner.id &&
           !covered(n, state, owner.id) &&
           !notificationBlocked(state, n.event_id, owner.id) &&
-          !state.cards.some((c) => c.id === n.card_id && c.hold),
+          !notificationCardHeld(owner, state.cards, n.card_id),
       );
   }
   private waitForTurn(
@@ -2565,9 +2566,7 @@ export class Dispatcher {
         !assignmentDependenciesAllowStart(state, a) ||
         assignmentCardHeld(a, state, waiting?.trigger_event_id) ||
         (a.scope === "standing" &&
-          notes.some((n) =>
-            state.cards.some((c) => c.id === n.card_id && !!c.hold),
-          ))
+          notes.some((n) => notificationCardHeld(a, state.cards, n.card_id)))
       )
         return skip("dependency_or_hold");
       // A delivery may have been superseded while runtime/snapshot IO was in flight.
@@ -3164,7 +3163,7 @@ export class Dispatcher {
           n.status === "pending" &&
           !covered(n, state, owner.id) &&
           !notificationBlocked(state, n.event_id, owner.id) &&
-          !state.cards.some((c) => c.id === n.card_id && !!c.hold),
+          !notificationCardHeld(owner, state.cards, n.card_id),
       )
     );
   }

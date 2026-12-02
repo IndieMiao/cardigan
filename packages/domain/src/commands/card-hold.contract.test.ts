@@ -21,6 +21,7 @@ import {
   now,
   ports,
   value,
+  withStandingHostOps,
 } from "./test-fixtures.js";
 
 const required = <T>(value: T | undefined): T => {
@@ -256,11 +257,19 @@ test("hold follows the owned card, not another card's dependency event; standing
   expect(
     assignmentCardHeld(required(other.assignments[0]), other, event?.id),
   ).toBe(false);
-  const standing = required(
-    other.assignments.find((a) => a.scope === "standing"),
+  const withOps = withStandingHostOps(other);
+  const ops = required(
+    withOps.assignments.find((a) => a.role_id === "host_ops"),
   );
-  expect(assignmentCardHeld(standing, other, event?.id)).toBe(true);
-  expect(assignmentCardHeld(standing, other)).toBe(false);
+  expect(assignmentCardHeld(ops, withOps, event?.id)).toBe(true);
+  expect(assignmentCardHeld(ops, withOps)).toBe(false);
+  // C-871: the standing PM owns lifting the hold, so it is never fenced by it.
+  const pm = required(
+    withOps.assignments.find(
+      (a) => a.scope === "standing" && a.role_id === "pm",
+    ),
+  );
+  expect(assignmentCardHeld(pm, withOps, event?.id)).toBe(false);
 });
 
 test("human completion of a general card waits for explicit hold release", () => {
@@ -300,7 +309,8 @@ test("human completion of a general card waits for explicit hold release", () =>
 
 test("a standing patrol may queue beside held card work but never beside an executing Run", () => {
   const io = ports();
-  let state = fixture();
+  // C-871: a hold still fences standing host_ops; the standing PM is exempt.
+  let state = withStandingHostOps(fixture());
   const changed = value(
     updateCard(state, human, { card_id, title: "Card task" }, io),
   );
@@ -310,7 +320,7 @@ test("a standing patrol may queue beside held card work but never beside an exec
       state,
       human,
       {
-        assignment_id: id("assignment", 4),
+        assignment_id: id("assignment", 11),
         trigger_event_id: required(changed.events[0]).id,
         model: "fixture",
         agent_cli_version: "fixture",
@@ -322,7 +332,7 @@ test("a standing patrol may queue beside held card work but never beside an exec
   state = apply(state, value(updateCard(state, human, { card_id, hold }, io)));
   const system = { kind: "system" as const, project_id: state.project_id };
   const params = {
-    assignment_id: id("assignment", 4),
+    assignment_id: id("assignment", 11),
     model: "fixture",
     agent_cli_version: "fixture",
   };
@@ -350,7 +360,12 @@ test("a standing patrol may queue beside held card work but never beside an exec
   state = apply(
     state,
     value(
-      acknowledgeRun(state, actor(4, "pm"), { run_id: patrol.data.id }, io),
+      acknowledgeRun(
+        state,
+        actor(11, "host_ops"),
+        { run_id: patrol.data.id },
+        io,
+      ),
     ),
   );
   expect(state.runs.find((r) => r.id === original.data.id)).toEqual(
@@ -362,11 +377,18 @@ test("a standing patrol may queue beside held card work but never beside an exec
   expect(queueRun(state, system, params, io).ok).toBe(false);
 });
 
-test.each([false, true])(
-  "preparation successor keeps standing source hold (already held=%s)",
-  (heldBefore) => {
+test.each([
+  { heldBefore: false, subject: 11 },
+  { heldBefore: true, subject: 11 },
+  { heldBefore: false, subject: 4 },
+  { heldBefore: true, subject: 4 },
+])(
+  "preparation successor keeps standing source hold (already held=$heldBefore, A-$subject)",
+  ({ heldBefore, subject }) => {
     const io = ports();
-    let state = fixture();
+    // C-871: A-11 is standing host_ops (fenced); A-4 is the exempt standing PM.
+    const pm = subject === 4;
+    let state = withStandingHostOps(fixture());
     const system = { kind: "system" as const, project_id: state.project_id };
     const change = value(
       updateCard(state, human, { card_id, title: "Preparation source" }, io),
@@ -377,7 +399,7 @@ test.each([false, true])(
         state,
         system,
         {
-          assignment_id: id("assignment", 4),
+          assignment_id: id("assignment", subject),
           trigger_event_id: required(change.events[0]).id,
           model: "fixture",
           agent_cli_version: "fixture",
@@ -419,7 +441,7 @@ test.each([false, true])(
         io,
       ),
     );
-    if (heldBefore) {
+    if (heldBefore && !pm) {
       expect(effect.data).toBeUndefined();
       return;
     }
@@ -437,10 +459,11 @@ test.each([false, true])(
         return legacy;
       }),
     };
-    state = apply(
-      state,
-      value(updateCard(state, human, { card_id, hold }, io)),
-    );
+    if (!heldBefore)
+      state = apply(
+        state,
+        value(updateCard(state, human, { card_id, hold }, io)),
+      );
     // Isolate the hold from the preparation backoff: both are independent gates.
     const later = {
       ...io,
@@ -461,7 +484,8 @@ test.each([false, true])(
         },
         later,
       ).ok,
-    ).toBe(false);
+    ).toBe(pm);
+    if (pm) return;
     state = apply(
       state,
       value(updateCard(state, human, { card_id, hold: null }, later)),
