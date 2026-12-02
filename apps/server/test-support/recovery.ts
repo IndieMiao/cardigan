@@ -102,17 +102,17 @@ export function recoveryFixture(machine_id = "local", migrationsDir?: string) {
       f.actorFor(target.assignment),
     );
   };
-  const pm = () =>
+  const standing = (role_id: "pm" | "host_ops") =>
     f.store.uow.run((tx) => {
       const role = getRoleVersion(tx, f.project, "coder");
       if (!role) throw new Error("Missing role");
-      if (!getRoleVersion(tx, f.project, "pm"))
+      if (!getRoleVersion(tx, f.project, role_id))
         writeRole(
           tx,
           f.project,
           {
             ...role,
-            role_id: "pm",
+            role_id,
             kind: "standing",
             capabilities: ["manage"],
           },
@@ -121,7 +121,7 @@ export function recoveryFixture(machine_id = "local", migrationsDir?: string) {
       const a = {
         id: tx.ids.next(f.project, "assignment"),
         scope: "standing" as const,
-        role_id: "pm",
+        role_id,
         role_version: 1,
         status: "active" as const,
         runtime_state: "not_provisioned" as const,
@@ -133,6 +133,9 @@ export function recoveryFixture(machine_id = "local", migrationsDir?: string) {
       tx.assignments.put(f.project, a);
       return a;
     });
+  const pm = () => standing("pm");
+  /** C-871: a standing identity a card hold still fences (the PM is exempt). */
+  const hostOps = () => standing("host_ops");
   /** Opt in to owner-bound evidence: these terminals carry this Assignment's
    * labels. Mirrors the adapter: a live terminal that is not idle/done is unknown. */
   const ownTerminals = () => {
@@ -190,6 +193,7 @@ export function recoveryFixture(machine_id = "local", migrationsDir?: string) {
     latest,
     complete,
     pm,
+    hostOps,
     notes: () =>
       f.store.listNotifications({
         project_id: f.project,

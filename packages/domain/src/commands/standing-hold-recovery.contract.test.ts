@@ -22,16 +22,15 @@ import { finishRun } from "./runtime.js";
 import {
   actor,
   apply,
-  assignment,
   fixture,
   human,
   id,
   ports,
-  role,
   value,
+  withStandingHostOps,
 } from "./test-fixtures.js";
 
-function setup() {
+function setup(subject: "host_ops" | "pm" = "host_ops") {
   const io = ports();
   let state = fixture();
   const commit = <T>(effect: CommandEffect<T>): T => {
@@ -39,19 +38,23 @@ function setup() {
     return effect.data;
   };
   const system: Actor = { kind: "system", project_id: state.project_id };
-  const { work_item_id: _work, ...ops } = assignment(10, "host_ops");
-  state = {
-    ...state,
-    assignments: [...state.assignments, { ...ops, scope: "standing" }],
-    roles: [
-      ...state.roles,
-      { ...role("host_ops"), allowed_tools: HOST_OPS_ROLE_TOOLS },
-    ],
-  };
+  // C-871: the standing PM is exempt from a hold; standing host_ops is not.
+  // A-10 performs host operations, A-11 owns the held standing queue.
+  state = withStandingHostOps(withStandingHostOps(state, 10), 11);
+  const owned = subject === "pm" ? 4 : 11;
+  if (subject === "pm")
+    state = {
+      ...state,
+      assignments: state.assignments.map((a) =>
+        a.id === id("assignment", 4) && a.scope === "standing"
+          ? { ...a, standing_mode: "ops" as const }
+          : a,
+      ),
+    };
   const caller: Actor = {
     kind: "assignment",
     project_id: state.project_id,
-    assignment_id: ops.id,
+    assignment_id: id("assignment", 10),
     role_id: "host_ops",
     role_version: 1,
     capabilities: [],
@@ -69,7 +72,7 @@ function setup() {
   const trigger = changed.events[0];
   if (!trigger) throw new Error("Missing trigger");
   const params = {
-    assignment_id: id("assignment", 4),
+    assignment_id: id("assignment", owned),
     model: "fixture",
     agent_cli_version: "fixture",
   };
@@ -124,6 +127,7 @@ function setup() {
     io,
     system,
     caller,
+    owner: actor(owned, subject),
     commit,
     held,
     params,
@@ -156,173 +160,37 @@ function setup() {
   };
 }
 
-test.each([
-  { executing: false, released: false },
-  { executing: false, released: true },
-  { executing: true, released: false },
-  { executing: true, released: true },
-])(
-  "automatic PM recovery retains dormant work (executing=$executing, released=$released)",
-  ({ executing, released }) => {
-    const f = setup();
-    const active = executing ? f.dispatch(f.queue()) : undefined;
-    if (active)
-      f.commit(
-        value(
-          acknowledgeRun(
-            f.state(),
-            actor(4, "pm"),
-            { run_id: active.id },
-            f.io,
-          ),
-        ),
-      );
-    if (released) f.release();
-    const source = f.state();
-    const owner = source.assignments.find(
-      (a) => a.id === f.params.assignment_id,
-    );
-    if (owner?.scope !== "standing") throw new Error("Missing standing owner");
-    const pm = {
-      ...owner,
-      standing_mode: "ops" as const,
-      runtime_state: "unknown" as const,
-      runtime_ref: f.ref,
-    };
-    const state = {
-      ...source,
-      assignments: source.assignments.map((a) => (a.id === pm.id ? pm : a)),
-      runs: source.runs.map((r) =>
-        r.id === active?.id ? { ...r, status: "unknown" as const } : r,
-      ),
-    };
-    const proof = {
-      assignment: pm,
-      runs: state.runs.filter((r) => r.assignment_id === pm.id),
-      held_run_ids: state.runs
-        .filter((r) => heldStandingRun(pm, r, state))
-        .map((r) => r.id),
-      exited: true,
-    };
-    expect(pmRecoveryEligible(state, pm)).toBe(executing);
-    const unconfirmed = value(
-      recoverStandingPm(state, f.system, { ...proof, exited: false }, f.io),
-    );
-    expect(unconfirmed.data).toBe(false);
-    expect(unconfirmed.changes).toEqual([]);
-    if (executing) {
-      const stale = value(
-        recoverStandingPm(
-          state,
-          f.system,
-          {
-            ...proof,
-            held_run_ids: released ? [f.held.id] : [],
-          },
-          f.io,
-        ),
-      );
-      expect(stale.data).toBe(false);
-      expect(stale.changes).toEqual([]);
-    }
-    const result = value(recoverStandingPm(state, f.system, proof, f.io));
-    expect(result.data).toBe(executing);
-    const next = apply(state, result);
-    expect(next.runs.find((r) => r.id === f.held.id)).toEqual(f.held);
-    expect(next.cards).toEqual(state.cards);
-    expect(next.work_items).toEqual(state.work_items);
-    if (active) {
-      expect(next.runs.find((r) => r.id === active.id)?.status).toBe(
-        "cancelled",
-      );
-      expect(next.assignments.find((a) => a.id === pm.id)).toMatchObject({
-        runtime_ref: null,
-        runtime_state: "idle",
-      });
-      expect(
-        result.events.filter((e) => e.type === "standing_pm_recovered"),
-      ).toHaveLength(1);
-    } else {
-      expect(result.changes).toEqual([]);
-      expect(result.events).toEqual([]);
-    }
-  },
-);
-
-test.each(["host_ops_restart_standing_pm", "host_ops_cancel_run"] as const)(
-  "%s settles the running patrol while preserving held queued identity",
-  (tool) => {
-    const f = setup();
-    const patrol = f.dispatch(f.queue());
-    f.commit(
-      value(
-        acknowledgeRun(f.state(), actor(4, "pm"), { run_id: patrol.id }, f.io),
-      ),
-    );
-    const p = {
-      tool,
-      target_id:
-        tool === "host_ops_cancel_run" ? patrol.id : f.params.assignment_id,
-      reason: "recover session",
-      snapshot: f.params,
-    };
-    expect(
-      value(prepareHostOpsAction(f.state(), f.caller, p)).data.run?.id,
-    ).toBe(patrol.id);
-    const action = f.commit(
-      value(beginHostOpsAction(f.state(), f.caller, p, f.io)),
-    );
-    const result = f.commit(
-      value(finishHostOpsAction(f.state(), f.system, action.action_id, f.io)),
-    );
-    expect(f.state().runs.find((r) => r.id === f.held.id)).toEqual(f.held);
-    expect(f.state().runs.find((r) => r.id === patrol.id)?.status).toBe(
-      "cancelled",
-    );
-    expect(
-      f.state().assignments.find((a) => a.id === f.params.assignment_id)
-        ?.runtime_ref,
-    ).toBeNull();
-    if (tool === "host_ops_restart_standing_pm") {
-      expect(result.run?.status).toBe("queued");
-      expect(result.run?.id).not.toBe(f.held.id);
-      expect(result.run?.trigger_event_id).toBe(result.event.id);
-      const restart = f
-        .state()
-        .events.find((e) => e.type === "standing_session_restarted");
-      expect(restart?.payload).toMatchObject({ cancelled_run_ids: [] });
-    } else expect(result.run).toBeUndefined();
-  },
-);
-
-test.each(["held", "before", "during"] as const)(
-  "idle restart preserves queued identity with hold release %s",
-  (release) => {
-    const f = setup();
-    const p = {
-      tool: "host_ops_restart_standing_pm" as const,
-      target_id: f.params.assignment_id,
-      reason: "refresh idle session",
-      snapshot: f.params,
-    };
-    if (release === "before") f.release();
-    expect(
-      value(prepareHostOpsAction(f.state(), f.caller, p)).data.run?.id,
-    ).toBe(release === "before" ? f.held.id : undefined);
-    const action = f.commit(
-      value(beginHostOpsAction(f.state(), f.caller, p, f.io)),
-    );
-    if (release === "during") f.release();
-    const result = f.commit(
-      value(finishHostOpsAction(f.state(), f.system, action.action_id, f.io)),
-    );
-    expect(f.state().runs.find((r) => r.id === f.held.id)).toEqual(f.held);
-    if (release !== "held") {
-      expect(result.run).toEqual(f.held);
-      f.dispatch(f.held);
-    } else expect(result.run?.id).not.toBe(f.held.id);
-  },
-);
+test("host_ops_cancel_run settles the running patrol while preserving held queued identity", () => {
+  const f = setup();
+  const patrol = f.dispatch(f.queue());
+  f.commit(
+    value(acknowledgeRun(f.state(), f.owner, { run_id: patrol.id }, f.io)),
+  );
+  const p = {
+    tool: "host_ops_cancel_run" as const,
+    target_id: patrol.id,
+    reason: "recover session",
+    snapshot: f.params,
+  };
+  expect(value(prepareHostOpsAction(f.state(), f.caller, p)).data.run?.id).toBe(
+    patrol.id,
+  );
+  const action = f.commit(
+    value(beginHostOpsAction(f.state(), f.caller, p, f.io)),
+  );
+  const result = f.commit(
+    value(finishHostOpsAction(f.state(), f.system, action.action_id, f.io)),
+  );
+  expect(f.state().runs.find((r) => r.id === f.held.id)).toEqual(f.held);
+  expect(f.state().runs.find((r) => r.id === patrol.id)?.status).toBe(
+    "cancelled",
+  );
+  expect(
+    f.state().assignments.find((a) => a.id === f.params.assignment_id)
+      ?.runtime_ref,
+  ).toBeNull();
+  expect(result.run).toBeUndefined();
+});
 
 test("dispatch recovery settles confirmed exit and preserves paused work for its later dispatch", () => {
   const f = setup();
@@ -556,9 +424,7 @@ function recoverTask(
       ),
     );
   }
-  f.commit(
-    value(acknowledgeRun(f.state(), actor(4, "pm"), { run_id: run.id }, f.io)),
-  );
+  f.commit(value(acknowledgeRun(f.state(), f.owner, { run_id: run.id }, f.io)));
   const action = f.commit(
     value(
       beginHostOpsAction(
@@ -580,7 +446,7 @@ function recoverTask(
   ).run;
 }
 
-test.each(["automatic", "host_ops"] as const)(
+test.each(["automatic"] as const)(
   "%s successor follows later source hold/release while other standing work proceeds",
   (mode) => {
     const f = setup();
@@ -629,15 +495,13 @@ test.each(["automatic", "host_ops"] as const)(
     ).toBe(false);
     const patrol = f.dispatch(f.queue());
     f.commit(
-      value(
-        acknowledgeRun(f.state(), actor(4, "pm"), { run_id: patrol.id }, f.io),
-      ),
+      value(acknowledgeRun(f.state(), f.owner, { run_id: patrol.id }, f.io)),
     );
     f.commit(
       value(
         finishRun(
           f.state(),
-          actor(4, "pm"),
+          f.owner,
           {
             run_id: patrol.id,
             outcome: "completed",
@@ -659,7 +523,7 @@ test.each(["automatic", "host_ops"] as const)(
   },
 );
 
-test.each(["automatic", "host_ops"] as const)(
+test.each(["automatic"] as const)(
   "%s completes confirmed exit without queuing new work when the source is held during stop",
   (mode) => {
     const f = setup();
@@ -691,44 +555,6 @@ test.each(["automatic", "host_ops"] as const)(
     const event = resumed.events[0];
     if (!event) throw new Error("Missing resume trigger");
     f.dispatch(f.queue(event.id));
-  },
-);
-
-test.each(["automatic", "host_ops"] as const)(
-  "mixed legacy recovery chain beginning with %s retains only its own card",
-  (first) => {
-    const f = setup();
-    const original = sourceTask(f);
-    const one = recoverTask(f, original, first);
-    if (!one) throw new Error("Missing first successor");
-    f.legacyEvents();
-    const two = recoverTask(
-      f,
-      one,
-      first === "automatic" ? "host_ops" : "automatic",
-    );
-    if (!two) throw new Error("Missing second successor");
-    f.legacyEvents();
-    holdSource(f, true);
-    const owner = f.state().assignments.find((a) => a.id === two.assignment_id);
-    if (!owner) throw new Error("Missing owner");
-    expect(assignmentCardId(owner, f.state(), two.trigger_event_id)).toBe(
-      id("card", 2),
-    );
-    expect(
-      dispatchRun(
-        f.state(),
-        f.system,
-        { run_id: two.id, runtime_ref: f.ref },
-        f.io,
-      ).ok,
-    ).toBe(false);
-    holdSource(f, false);
-    expect(assignmentCardHeld(owner, f.state(), two.trigger_event_id)).toBe(
-      false,
-    );
-    f.dispatch(two);
-    expect(f.state().runs.find((r) => r.id === f.held.id)).toEqual(f.held);
   },
 );
 
@@ -781,4 +607,88 @@ test.each([
   expect(
     assignmentCardId(owner, { ...state, events }, next.trigger_event_id),
   ).toBeUndefined();
+});
+
+test.each(["automatic", "host_ops"] as const)(
+  "C-871: a standing PM's held-card work survives a recovery chain beginning with %s and lifts the hold",
+  (first) => {
+    const f = setup("pm");
+    const card = id("card", 1);
+    const pm = () => {
+      const a = f
+        .state()
+        .assignments.find((x) => x.id === f.params.assignment_id);
+      if (!a) throw new Error("Missing PM");
+      return a;
+    };
+    expect(f.state().cards.find((c) => c.id === card)?.hold).toBeDefined();
+    expect(assignmentCardId(pm(), f.state(), f.held.trigger_event_id)).toBe(
+      card,
+    );
+    expect(assignmentCardHeld(pm(), f.state(), f.held.trigger_event_id)).toBe(
+      false,
+    );
+    expect(heldStandingRun(pm(), f.held, f.state())).toBe(false);
+    // The held card's own work is not parked: both recovery paths requeue it.
+    const one = recoverTask(f, f.held, first);
+    if (!one) throw new Error("Missing first successor");
+    f.legacyEvents();
+    const two = recoverTask(
+      f,
+      one,
+      first === "automatic" ? "host_ops" : "automatic",
+    );
+    if (!two) throw new Error("Missing second successor");
+    f.legacyEvents();
+    expect(assignmentCardId(pm(), f.state(), two.trigger_event_id)).toBe(card);
+    expect(assignmentCardHeld(pm(), f.state(), two.trigger_event_id)).toBe(
+      false,
+    );
+    f.dispatch(two);
+    f.commit(
+      value(acknowledgeRun(f.state(), f.owner, { run_id: two.id }, f.io)),
+    );
+    f.commit(
+      value(
+        updateCard(f.state(), f.owner, { card_id: card, hold: null }, f.io),
+      ),
+    );
+    expect(f.state().cards.find((c) => c.id === card)?.hold).toBeUndefined();
+  },
+);
+
+test("C-871: a standing PM's recovery treats held-card queued work as ordinary dormant work", () => {
+  const f = setup("pm");
+  const source = f.state();
+  const owner = source.assignments.find((a) => a.id === f.params.assignment_id);
+  if (owner?.scope !== "standing") throw new Error("Missing standing owner");
+  const pm = {
+    ...owner,
+    runtime_state: "unknown" as const,
+    runtime_ref: f.ref,
+  };
+  const state = {
+    ...source,
+    assignments: source.assignments.map((a) => (a.id === pm.id ? pm : a)),
+  };
+  expect(
+    state.runs.filter((r) => heldStandingRun(pm, r, state)).map((r) => r.id),
+  ).toEqual([]);
+  // Pure queued work is never a reason to restart, held card or not.
+  expect(pmRecoveryEligible(state, pm)).toBe(false);
+  const result = value(
+    recoverStandingPm(
+      state,
+      f.system,
+      {
+        assignment: pm,
+        runs: state.runs.filter((r) => r.assignment_id === pm.id),
+        held_run_ids: [],
+        exited: true,
+      },
+      f.io,
+    ),
+  );
+  expect(result.data).toBe(false);
+  expect(result.changes).toEqual([]);
 });

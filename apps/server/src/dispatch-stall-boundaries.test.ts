@@ -2872,3 +2872,33 @@ test.each(["local", "dirty", "single", "darwin"] as const)(
     }
   },
 );
+
+test("C-871: a standing PM's stalled bell on a held card stays restartable", async () => {
+  const f = setup();
+  const pm = f.pm();
+  const card = f.target.card;
+  f.store.uow.run((tx) =>
+    tx.cards.put(f.project, {
+      ...card,
+      hold: {
+        set_by: "human",
+        reason: "等 C-2 合并",
+        resume_condition: "C-2 已合并",
+        set_at: f.clock.now(),
+      },
+    }),
+  );
+  f.skipEvents();
+  const bell = f.event("comment_posted", {}, pm, card.id);
+  f.advance(610_000);
+  const rows = (await f.view()).dispatch_stalls.filter(
+    (s) => s.assignment_id === pm.id,
+  );
+  // SEN-C-329: this row used to say card_held, so nobody could restart it.
+  expect(rows).toMatchObject([{ kind: "standing_backlog", can_restart: true }]);
+  expect(
+    f.store
+      .listNotifications({ project_id: f.project, assignment_id: pm.id })
+      .find((n) => n.event_id === bell.id)?.card_id,
+  ).toBe(card.id);
+});

@@ -74,6 +74,13 @@ function setup(withHeld = true, executing = true) {
       ),
     );
   hold(true);
+  // C-871: a hold no longer fences the standing PM, so its held-card queue
+  // and another execution only coexist in data written before the change.
+  // Recreate that state: set the queue aside while the execution starts.
+  if (waiting && executing)
+    f.store.uow.run((tx) =>
+      tx.runs.put(f.project, { ...waiting, status: "cancelled" }),
+    );
   const active = executing ? queue(f.create().card.id) : undefined;
   if (active) {
     f.apply(
@@ -94,10 +101,13 @@ function setup(withHeld = true, executing = true) {
       tx.runs.put(f.project, { ...run, status: "unknown" });
     });
   }
+  if (waiting && executing)
+    f.store.uow.run((tx) => tx.runs.put(f.project, waiting));
   const before = f.state();
   const owner = before.assignments.find((a) => a.id === pm.id);
   if (!owner) throw new Error("Missing owner");
-  if (waiting) expect(heldStandingRun(owner, waiting, before)).toBe(true);
+  // The legacy held-card queue is ordinary dormant work for the exempt PM.
+  if (waiting) expect(heldStandingRun(owner, waiting, before)).toBe(false);
   vi.mocked(f.runtime.status).mockResolvedValue({
     ok: true,
     value: { process: "exited", agent: "done", observed_seq: 2 },
@@ -278,20 +288,11 @@ test.each([
         };
       });
     await f.recover();
-    if (mode === "released_during") {
-      expect(f.recovered()).toHaveLength(0);
-      expect(f.state().runs.find((r) => r.id === f.active?.id)?.status).toBe(
-        "unknown",
-      );
-      expect(f.state().runs.find((r) => r.id === f.waiting?.id)).toEqual(
-        f.waiting,
-      );
-    }
+    // C-871: the PM's queue is never held, so a release during the exit
+    // observation changes no recovery input and the first recovery stands.
     if (mode === "released_after") f.hold(false);
     await f.recover();
-    expect(f.runtime.status).toHaveBeenCalledTimes(
-      mode === "released_during" ? 2 : 1,
-    );
+    expect(f.runtime.status).toHaveBeenCalledTimes(1);
     expect(f.runtime.status).toHaveBeenCalledWith(f.refFor(f.pm));
     expect(f.recovered()).toHaveLength(1);
     expect(f.state().runs.find((r) => r.id === f.active?.id)?.status).toBe(
@@ -316,11 +317,12 @@ test.each([
       f.state().cards.find((c) => c.id === f.target.card.id)?.hold !==
         undefined,
     ).toBe(mode === "held");
+    // Even on a still-held card the PM's original queue is dispatched.
     expect(f.state().runs.find((r) => r.id === f.waiting?.id)).toMatchObject({
       ...f.waiting,
-      status: mode === "held" ? "queued" : "dispatched",
+      status: "dispatched",
     });
-    if (mode !== "held") expect(starts[0]?.[0].run.id).toBe(f.waiting.id);
+    expect(starts[0]?.[0].run.id).toBe(f.waiting.id);
   },
 );
 

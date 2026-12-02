@@ -403,14 +403,7 @@ test.each([
           },
         }),
       );
-      if (sourceCard) {
-        await dispatcher.tick();
-        expect(start()).toHaveLength(0);
-        expect(f.state().runs.find((r) => r.id === queued.id)?.status).toBe(
-          "queued",
-        );
-        f.store.uow.run((tx) => tx.cards.put(f.project, card));
-      }
+      // C-871: the source card stays held; it never fences the standing PM.
       const competing = f.event("fixture_notice", {}, pm, otherCard);
       await dispatcher.tick();
       expect(start()).toHaveLength(1);

@@ -1,4 +1,4 @@
-import { assignmentCardId } from "../card-hold.js";
+import { assignmentCardId, cardHoldFences } from "../card-hold.js";
 import type {
   Actor,
   Assignment,
@@ -113,7 +113,7 @@ function settleTarget(d: CommandDraft, run: Run): Target | undefined {
   const item =
     a.scope === "work_item" ? d.get("work_items", a.work_item_id) : undefined;
   if (
-    card?.hold ||
+    cardHoldFences(a, card) ||
     a.external ||
     a.status !== "active" ||
     run.status !== "cancelled" ||

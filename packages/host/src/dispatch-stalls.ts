@@ -8,6 +8,7 @@ import {
   assignmentMisfit,
   type CardId,
   type CommandState,
+  cardHoldExempt,
   decisionFollowupBlocked,
   type Event,
   eventById,
@@ -248,7 +249,9 @@ export function dispatchStallCauses(
       const parent = card && cards.get(card);
       if (parent && ["done", "cancelled"].includes(parent.status))
         return "closed_card";
-      if (parent?.hold || assignmentCardHeld(a, state)) return "card_held";
+      // C-871: a hold never fences the standing PM who must lift it.
+      if ((parent?.hold && !cardHoldExempt(a)) || assignmentCardHeld(a, state))
+        return "card_held";
       if (stoppedByHuman(state.events, a.id)) return "human_stopped";
       if (a.role_upgrade || (a.idle_retirement && !transfer))
         return "session_maintenance";

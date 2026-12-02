@@ -1,6 +1,7 @@
 import type { CommandState } from "./commands/core.js";
 import type { Assignment, Card, Event, Run, WorkItem } from "./entities.js";
 import { eventById } from "./event-index.js";
+import { isStandingPm } from "./run-capacity.js";
 import { queuedRun, runById, runsOf } from "./run-index.js";
 import { parkedPauseRepair } from "./shared-review-wake.js";
 
@@ -100,12 +101,40 @@ export function runnableQueuedRun(
 // Store publishes immutable arrays; writes and rollbacks use their own snapshots.
 const heldCards = new WeakMap<readonly Card[], ReadonlySet<string>>();
 
+/**
+ * C-871: a hold stops a card's own work, never the standing PM (Office/Ops)
+ * who owns lifting it. Its bells, @mentions, watch and decision wakes from a
+ * held card dispatch as usual; work items and host_ops keep the hold fence.
+ */
+export const cardHoldExempt = (assignment: Assignment): boolean =>
+  isStandingPm(assignment);
+
+/** Whether `card`'s hold stops this owner's recovery successor or dispatch. */
+export const cardHoldFences = (
+  assignment: Assignment,
+  card: Card | undefined,
+): boolean => !!card?.hold && !cardHoldExempt(assignment);
+
+/** A pending notification from a held card that this owner must not receive yet. */
+export function notificationCardHeld(
+  owner: Assignment,
+  cards: readonly Card[],
+  cardId: string | null | undefined,
+): boolean {
+  return (
+    !!cardId &&
+    !cardHoldExempt(owner) &&
+    cards.some((c) => c.id === cardId && !!c.hold)
+  );
+}
+
 /** Read from the current transaction snapshot at each execution boundary. */
 export function assignmentCardHeld(
   assignment: Assignment,
   state: HoldState,
   triggerEventId?: string,
 ): boolean {
+  if (cardHoldExempt(assignment)) return false;
   let held = heldCards.get(state.cards);
   if (!held) {
     held = new Set(state.cards.filter((c) => c.hold).map((c) => c.id));

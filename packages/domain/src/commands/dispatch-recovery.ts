@@ -1,4 +1,8 @@
-import { assignmentCardId, standingRunDormant } from "../card-hold.js";
+import {
+  assignmentCardId,
+  cardHoldFences,
+  standingRunDormant,
+} from "../card-hold.js";
 import type { Actor, Run, RuntimeRef } from "../entities.js";
 import { eventById, eventsOfType } from "../event-index.js";
 import { hostOpsPending } from "../host-ops.js";
@@ -228,7 +232,7 @@ export function recoverDispatch(
       );
     } else if (
       a.status !== "active" ||
-      (card?.hold && run.status === "queued") ||
+      (cardHoldFences(a, card) && run.status === "queued") ||
       run.started_at ||
       (!["dispatched"].includes(run.status) &&
         !startupFailed &&
@@ -387,7 +391,7 @@ export function recoverDispatch(
       if (
         finished(run) ||
         !targetCurrent ||
-        card?.hold ||
+        cardHoldFences(a, card) ||
         (exitRecovery && !c3ExitCandidate(state, run)) ||
         a.status !== "active" ||
         !hasRunTarget(a, d.state) ||

@@ -8,6 +8,7 @@ import {
   type Card,
   type CommandState,
   cardDependencyDispatchOrder,
+  cardHoldExempt,
   type Decision,
   type Delivery,
   type DispatchOrder,
@@ -588,9 +589,10 @@ export class CandidateIndex {
         skip(!owner ? "missing_recipient" : "notification_blocked");
         continue;
       }
+      const standing = assignmentIndex(state.assignments).first.get(owner);
       if (
-        assignmentIndex(state.assignments).first.get(owner)?.scope ===
-          "standing" &&
+        standing?.scope === "standing" &&
+        !cardHoldExempt(standing) &&
         n.card_id &&
         cardIndex(state.cards).get(n.card_id)?.hold
       ) {
