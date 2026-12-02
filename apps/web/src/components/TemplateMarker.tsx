@@ -44,7 +44,7 @@ export const TEMPLATE_GLYPHS = {
   story: {
     name: "需求卡",
     shape: "对话气泡",
-    path: "M3 3h14v11H9l-4 4v-4H3ZM7 8.5h.01m2.99 0h.01m2.99 0h.01",
+    path: "M3 3h14v11H9l-4 4v-4H3Zm3 5.5h1m2.5 0h1m2.5 0h1",
   },
   ui: {
     name: "界面卡",
@@ -59,7 +59,7 @@ export const TEMPLATE_GLYPHS = {
   frame: {
     name: "画框",
     shape: "画框",
-    path: "M2 2h16v16H2Zm3 3h10v10H5Zm0 8 3-3 2 2 2-2 3 3",
+    path: "M2 2h16v16H2Zm3 3h10v10H5Z",
   },
   custom: {
     name: "自定义或未知模板",
