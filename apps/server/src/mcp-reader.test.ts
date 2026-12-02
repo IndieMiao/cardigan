@@ -94,9 +94,15 @@ test("C-648: worker refusals keep their domain code and never write", async () =
 test("C-648: a failed worker rejects its pending read and the next read starts a new one", async () => {
   const { actor, f, reader, context } = fixture();
   await reader.projectSnapshot(context(), {});
+  const worker = (
+    reader as unknown as {
+      worker: { terminate(): unknown; removeAllListeners(e: string): unknown };
+    }
+  ).worker;
+  // C-870: drop the worker's reply so the read is still pending when the
+  // worker exits, however quickly a small database answers it.
+  worker.removeAllListeners("message");
   const pending = reader.projectSnapshot(context(), {});
-  const worker = (reader as unknown as { worker: { terminate(): unknown } })
-    .worker;
   await worker.terminate();
   await expect(pending).rejects.toThrow("参考资料读取失败。");
   expect(await reader.projectSnapshot(context(), {})).toEqual(
