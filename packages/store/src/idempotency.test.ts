@@ -194,3 +194,30 @@ test("a rolled-back operation stores no idempotency row", () => {
     ).toMatchObject({ ok: true, value: { value: "retried", replayed: false } });
   });
 });
+
+// C-875: JSON.stringify(undefined) is undefined, which SQLite refused as the
+// response parameter and rolled the whole operation back.
+test("an undefined reply is recorded and replayed as null", () => {
+  withTempStore((store) => {
+    let calls = 0;
+    const run = () =>
+      store.runIdempotent(
+        {
+          project_id,
+          assignment_id: assignment().id,
+          key: "fictional-undefined",
+          request: { message: "hello" },
+        },
+        () => {
+          calls += 1;
+          return undefined;
+        },
+      );
+    expect(run()).toEqual({
+      ok: true,
+      value: { value: undefined, replayed: false },
+    });
+    expect(run()).toEqual({ ok: true, value: { value: null, replayed: true } });
+    expect(calls).toBe(1);
+  });
+});

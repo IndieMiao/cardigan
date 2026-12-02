@@ -206,7 +206,9 @@ export function setMergeWindow(
       "Only the human may close a sensitive card's window",
     );
     const old = mergeWindows(state.events).find((w) => w.card_id === card.id);
-    if (!!old?.open === p.open) return old;
+    // C-875: closing a card that never had a window is a no-op; return null,
+    // not undefined, so the idempotent reply can be recorded and replayed.
+    if (!!old?.open === p.open) return old ?? null;
     const window: MergeWindow = {
       card_id: card.id,
       open: p.open,
