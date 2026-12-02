@@ -399,8 +399,14 @@ export async function createMergeCheckLog(input: {
               ),
               CHECK_SUMMARY_LIMIT,
             );
-      const baseSummary = recoveredSummary
-        ? boundedCheckSummary(checkSummary, recoveredSummary)
+      const notes = [
+        ...(result.status === "passed" && result.note
+          ? [filter.redact(redactMetadata(result.note))]
+          : []),
+        ...(recoveredSummary ? [recoveredSummary] : []),
+      ];
+      const baseSummary = notes.length
+        ? boundedCheckSummary(checkSummary, ...notes)
         : checkSummary;
       // This link is constructed solely from the verified run and numeric job id,
       // never from log text, a Location header or an exception message.

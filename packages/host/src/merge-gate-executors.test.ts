@@ -569,6 +569,8 @@ test("D3: parses GitHub entries with private App key metadata, without reading k
     { step_settle_wait_ms: "120000" },
     { step_settle_interval_ms: 0 },
     { step_settle_interval_ms: 600_001 },
+    { job_conclusion_authoritative: "true" },
+    { job_conclusion_authoritative: 1 },
     { failure_excerpt_bytes: 4097 },
     { branch_retention_ms: 0 },
     { branch_retention_ms: 1.5 },
@@ -616,6 +618,19 @@ test("D3: parses GitHub entries with private App key metadata, without reading k
       await load({ step_settle_wait_ms: 0, step_settle_interval_ms: 5_000 })
     ).forExecutor?.("github"),
   ).toMatchObject({ stepSettleWaitMs: 0, stepSettleIntervalMs: 5_000 });
+  expect(config.forExecutor?.("github")).not.toHaveProperty(
+    "jobConclusionAuthoritative",
+  );
+  expect(
+    (await load({ job_conclusion_authoritative: false })).forExecutor?.(
+      "github",
+    ),
+  ).toEqual(config.forExecutor?.("github"));
+  expect(
+    (await load({ job_conclusion_authoritative: true })).forExecutor?.(
+      "github",
+    ),
+  ).toMatchObject({ jobConclusionAuthoritative: true });
   expect(
     (
       await load({

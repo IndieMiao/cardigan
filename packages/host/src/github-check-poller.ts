@@ -164,6 +164,12 @@ const unsettledState = (status: unknown, conclusion: unknown) =>
   status === "completed"
     ? conclusion === null || conclusion === undefined || conclusion === ""
     : typeof status === "string" && PENDING_STATUSES.has(status);
+const contractRejection = (result: CheckoutResult) =>
+  result.reason?.startsWith(GITHUB_CONTRACT_REJECTED) === true;
+const completeListed = (jobs: readonly GithubJob[]) =>
+  jobs.length === 1 &&
+  Array.isArray(jobs[0]?.steps) &&
+  jobs[0].steps.at(-1)?.name === GITHUB_COMPLETE_STEP;
 const MAX_SHOWN_NAME = 120;
 /** GitHub step names come from the baseline workflow; bound them for display. */
 const shown = (name: unknown): string =>
@@ -193,6 +199,11 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
       stepSettleWaitMs?: number;
       /** C-873: re-read interval while they settle. */
       stepSettleIntervalMs?: number;
+      /**
+       * C-873: a configured contract's workflows were verified to have no
+       * continue-on-error. Cardigan's own workflow (no contract) has none.
+       */
+      jobConclusionAuthoritative?: boolean;
       /** C-592: the executor's configured job shape; absent keeps Cardigan's. */
       stepContract?: GithubStepContract | undefined;
     },
@@ -554,8 +565,7 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
       jobs,
       this.options.stepContract,
     );
-    const result =
-      "unsettled" in mapped ? this.settle(state, run, mapped) : mapped;
+    const result = this.settle(state, run, jobs, mapped);
     if (!result) return;
     state.failedJob = result.logSource?.jobId;
     if (state.failedJob && result.checks.length && jobs[0])
@@ -567,16 +577,28 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
     this.close(state, result);
   }
   /**
-   * C-873: keep a completed run whose job steps have not settled, re-reading
-   * at the settle interval. Past the bound, end it as interrupted: the check
-   * is not passed and is dispatched again, but GitHub's lag is never failure
-   * evidence that could make a merge batch name a culprit card.
+   * C-873: GitHub may list a completed run's steps before they settle. Settled
+   * means every step has a conclusion and, after an unsettled read, "Complete
+   * job" is listed too. Until the bound, re-read at the settle interval; a
+   * real contract rejection is final at once. Past the bound, see
+   * {@link unsettledAtBound}.
    */
   private settle(
     state: Pending,
     run: GithubRun,
-    pending: GithubStepsUnsettled,
+    jobs: readonly GithubJob[],
+    mapped: CheckoutResult | GithubStepsUnsettled,
   ): CheckoutResult | undefined {
+    const unsettled = "unsettled" in mapped;
+    // Once steps were seen unsettled, "Complete job" must also be listed;
+    // a run read settled at once is judged as before.
+    if (
+      !unsettled &&
+      (contractRejection(mapped) ||
+        state.settlingSince === undefined ||
+        completeListed(jobs))
+    )
+      return mapped;
     const now = this.now();
     state.settlingSince ??= now;
     const waited = now - state.settlingSince;
@@ -592,11 +614,79 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
       return undefined;
     }
     state.settleAt = undefined;
+    // "Complete job" is optional in every contract; concluded steps decide.
+    if (!unsettled) return mapped;
+    return this.unsettledAtBound(state, run, jobs, mapped, waited);
+  }
+  /**
+   * Past the bound, with steps still unsettled:
+   * - job concluded success, the workflow has no continue-on-error, and every
+   *   unsettled step had started: a started step of a successful job
+   *   succeeded. Judge by the job conclusion and say so in the summary.
+   * - job concluded otherwise: reject as a contract mismatch (failed).
+   * - otherwise (job unsettled, step never started, or no verified workflow):
+   *   end interrupted. The check is not passed and is dispatched again, but
+   *   GitHub's lag is never failure evidence for a merge batch culprit.
+   */
+  private unsettledAtBound(
+    state: Pending,
+    run: GithubRun,
+    jobs: readonly GithubJob[],
+    pending: GithubStepsUnsettled,
+    waited: number,
+  ): CheckoutResult {
+    const lag = `等待 ${Math.round(waited / 1000)} 秒后步骤状态仍未完成（${pending.unsettled}）`;
+    const job = jobs[0];
+    const authoritative =
+      this.options.stepContract === undefined ||
+      this.options.jobConclusionAuthoritative === true;
+    if (
+      job?.status === "completed" &&
+      job.conclusion === "success" &&
+      run.conclusion === "success" &&
+      authoritative &&
+      job.steps.every(
+        (step) =>
+          !unsettledState(step.status, step.conclusion) ||
+          step.status === "in_progress" ||
+          step.status === "completed",
+      )
+    ) {
+      const inferred = mapGithubCheckResult(
+        state.request,
+        run,
+        [
+          {
+            ...job,
+            steps: job.steps.map((step) =>
+              unsettledState(step.status, step.conclusion)
+                ? { ...step, status: "completed", conclusion: "success" }
+                : step,
+            ),
+          },
+        ],
+        this.options.stepContract,
+      );
+      if (!("unsettled" in inferred))
+        return {
+          ...inferred,
+          note: `${lag}；作业结论为 success 且检查工作流无 continue-on-error，已开始的未补齐步骤按作业结论判为成功`,
+        };
+    }
+    if (
+      job?.status === "completed" &&
+      !unsettledState(job.status, job.conclusion) &&
+      job.conclusion !== "success"
+    )
+      return {
+        ...rejected(`${lag}，作业结论为 ${shown(job.conclusion)}`),
+        logSource: { url: run.html_url, jobId: job.id },
+      };
     return {
       status: "interrupted",
       checks: [],
       cleanup_errors: [],
-      reason: `${GITHUB_CONTRACT_REJECTED}：等待 ${Math.round(waited / 1000)} 秒后步骤状态仍未完成（${pending.unsettled}）`,
+      reason: `${GITHUB_CONTRACT_REJECTED}：${lag}`,
       logSource: { url: run.html_url },
     };
   }

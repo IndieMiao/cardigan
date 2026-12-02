@@ -226,6 +226,9 @@ export class GithubProbe implements ProbeAdapter {
           ...(config.stepSettleIntervalMs
             ? { stepSettleIntervalMs: config.stepSettleIntervalMs }
             : {}),
+          ...(config.jobConclusionAuthoritative
+            ? { jobConclusionAuthoritative: true }
+            : {}),
           ...(config.stepContract ? { stepContract: config.stepContract } : {}),
         });
         const publication = new AbortController();

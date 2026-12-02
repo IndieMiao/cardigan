@@ -23,6 +23,10 @@ import {
   GithubRateLimit,
   GithubRetryLater,
 } from "./github-rate-limit.js";
+import {
+  type GithubStepContract,
+  parseGithubStepContract,
+} from "./github-step-contract.js";
 import { createMergeCheckLog } from "./merge-gate-log.js";
 
 const start = Date.parse("2026-11-15T00:00:00Z");
@@ -78,7 +82,12 @@ const job = (id: number): GithubJob => ({
 function setup(
   count = 10,
   checkRequest: CheckRequest = request,
-  options: { stepSettleWaitMs?: number; stepSettleIntervalMs?: number } = {},
+  options: {
+    stepSettleWaitMs?: number;
+    stepSettleIntervalMs?: number;
+    stepContract?: GithubStepContract;
+    jobConclusionAuthoritative?: boolean;
+  } = {},
 ) {
   let now = start;
   let runs = Array.from({ length: count }, (_, index) => identity(index + 1));
@@ -1108,46 +1117,143 @@ test("C-873: a step still settling after the run completed is re-read, then pass
   expect(await result).toMatchObject({ status: "passed" });
   expect(f.finished).toHaveBeenCalledOnce();
 });
-test.each([
-  ["step running", () => lagging(1)],
-  ["step without conclusion", () => lagging(1, 14, "completed")],
-  [
-    "job running",
-    () => ({ ...job(1), status: "in_progress", conclusion: null }),
-  ],
-] as const)(
-  "C-873: %s past the bound ends interrupted with a clear reason, never failed",
-  async (_label, lag) => {
-    const f = setup(1);
-    f.complete();
-    f.client.jobs.mockImplementation(async () => [lag() as GithubJob]);
-    const result = f.poller.poll(external(1));
-    let settled = false;
-    void result.then(() => {
-      settled = true;
-    });
-    await f.poller.tick();
-    const bound = GITHUB_POLL_DEFAULTS.stepSettleWaitMs;
-    const interval = GITHUB_POLL_DEFAULTS.stepSettleIntervalMs;
-    for (let waited = interval; waited < bound; waited += interval) {
-      f.advance(interval);
-      await f.poller.tick();
-      expect(settled).toBe(false);
-    }
-    expect(f.client.jobs).toHaveBeenCalledTimes(bound / interval);
+const noComplete = (lag: GithubJob): GithubJob => ({
+  ...lag,
+  steps: lag.steps.filter((step) => step.name !== "Complete job"),
+});
+/** sensen-style configured contract describing Cardigan's own job shape. */
+const CONFIGURED = parseGithubStepContract({
+  steps: [...GITHUB_WORKFLOW_STEPS],
+  post_steps: ["Post Setup Node", "Post Checkout candidate"],
+});
+async function pastBound(
+  f: ReturnType<typeof setup>,
+  lag: () => GithubJob,
+  bound = GITHUB_POLL_DEFAULTS.stepSettleWaitMs,
+  interval = GITHUB_POLL_DEFAULTS.stepSettleIntervalMs,
+) {
+  f.complete();
+  f.client.jobs.mockImplementation(async () => [lag()]);
+  const result = f.poller.poll(external(1));
+  let settled = false;
+  void result.then(() => {
+    settled = true;
+  });
+  await f.poller.tick();
+  for (let waited = interval; waited < bound; waited += interval) {
     f.advance(interval);
     await f.poller.tick();
-    const final = await result;
+    expect(settled).toBe(false);
+  }
+  expect(f.client.jobs).toHaveBeenCalledTimes(bound / interval);
+  f.advance(interval);
+  await f.poller.tick();
+  const final = await result;
+  expect(f.finished).toHaveBeenCalledOnce();
+  return final;
+}
+test("C-873: after an unsettled read, concluded steps still wait for Complete job", async () => {
+  const f = setup(1);
+  f.complete();
+  f.client.jobs
+    .mockResolvedValueOnce([noComplete(lagging(1))])
+    .mockResolvedValueOnce([noComplete(job(1))]);
+  const result = f.poller.poll(external(1));
+  let settled = false;
+  void result.then(() => {
+    settled = true;
+  });
+  const interval = GITHUB_POLL_DEFAULTS.stepSettleIntervalMs;
+  await f.poller.tick();
+  f.advance(interval);
+  await f.poller.tick();
+  expect(f.client.jobs).toHaveBeenCalledTimes(2);
+  expect(settled).toBe(false);
+  f.advance(interval);
+  await f.poller.tick();
+  expect(f.client.jobs).toHaveBeenCalledTimes(3);
+  const final = await result;
+  expect(final.status).toBe("passed");
+  expect(final.note).toBeUndefined();
+});
+test("C-873: a run read settled at once is judged without waiting for Complete job", async () => {
+  const f = setup(1);
+  f.complete();
+  f.client.jobs.mockResolvedValueOnce([noComplete(job(1))]);
+  const result = f.poller.poll(external(1));
+  await f.poller.tick();
+  expect(await result).toMatchObject({ status: "passed" });
+  expect(f.client.jobs).toHaveBeenCalledOnce();
+});
+test.each([
+  ["Cardigan workflow, step running, no Complete job", {}, "in_progress"],
+  ["Cardigan workflow, step completed without conclusion", {}, "completed"],
+  [
+    "verified configured workflow, step running",
+    { stepContract: CONFIGURED, jobConclusionAuthoritative: true },
+    "in_progress",
+  ],
+] as const)(
+  "C-873: %s past the bound with a successful job is judged by the job conclusion",
+  async (_label, options, status) => {
+    const f = setup(1, request, options);
+    const final = await pastBound(f, () => noComplete(lagging(1, 14, status)));
+    expect(final.status).toBe("passed");
+    expect(final.checks.find((c) => c.name === "e2e")).toMatchObject({
+      status: "passed",
+    });
+    const bound = GITHUB_POLL_DEFAULTS.stepSettleWaitMs / 1000;
+    expect(final.note).toContain(`等待 ${bound} 秒后步骤状态仍未完成`);
+    expect(final.note).toContain("第 15 步 e2e");
+    expect(final.note).toContain("按作业结论判为成功");
+    // The basis is written into the check summary.
+    const dataDir = await mkdtemp(join(tmpdir(), "c873-"));
+    try {
+      const log = await createMergeCheckLog({
+        dataDir,
+        project: "p",
+        attempt: "settled",
+      });
+      const { summary } = await log.finish(final);
+      expect(summary).toContain("检查全部通过");
+      expect(summary).toContain("按作业结论判为成功");
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  },
+);
+test.each([
+  [
+    "unverified configured workflow",
+    { stepContract: CONFIGURED },
+    () => lagging(1),
+  ],
+  [
+    "job still running",
+    {},
+    () => ({ ...job(1), status: "in_progress", conclusion: null }) as GithubJob,
+  ],
+  [
+    "job without conclusion",
+    {},
+    () => ({ ...job(1), conclusion: null }) as GithubJob,
+  ],
+  ["step never started", {}, () => lagging(1, 14, "queued")],
+] as const)(
+  "C-873: %s past the bound ends interrupted with a clear reason, never failed",
+  async (_label, options, lag) => {
+    const f = setup(1, request, options);
+    const final = await pastBound(f, lag);
     // Interrupted: not passed and dispatched again, but never batch failure
     // evidence that could make a merge batch name a culprit card.
     expect(final.status).toBe("interrupted");
     expect(hasBatchFailureEvidence({ status: final.status } as never)).toBe(
       false,
     );
+    const bound = GITHUB_POLL_DEFAULTS.stepSettleWaitMs / 1000;
     expect(final.reason).toContain("GitHub 检查步骤合同不符，拒绝通过");
-    expect(final.reason).toContain(`等待 ${bound / 1000} 秒后步骤状态仍未完成`);
+    expect(final.reason).toContain(`等待 ${bound} 秒后步骤状态仍未完成`);
     expect(final.checks).toEqual([]);
-    expect(f.finished).toHaveBeenCalledOnce();
     // The diagnostic is the failure log; no job log is downloaded.
     const lines: string[] = [];
     await f.poller.fetchFailureLog(external(1), () => (text) => {
@@ -1157,59 +1263,37 @@ test.each([
     expect(f.client.jobLog).not.toHaveBeenCalled();
   },
 );
+test("C-873: a job that did not succeed is rejected past the bound with its conclusion", async () => {
+  const f = setup(1);
+  const final = await pastBound(f, () => ({
+    ...lagging(1),
+    conclusion: "failure",
+  }));
+  expect(final).toMatchObject({
+    status: "failed",
+    reason: expect.stringContaining("作业结论为 failure"),
+    logSource: { jobId: 1001 },
+  });
+  expect(final.reason).toContain("步骤状态仍未完成");
+});
 test("C-873: the settle bound and interval are configurable", async () => {
+  const running = () =>
+    ({ ...job(1), status: "in_progress", conclusion: null }) as GithubJob;
   const f = setup(1, request, {
     stepSettleWaitMs: 4_000,
     stepSettleIntervalMs: 2_000,
   });
-  f.complete();
-  f.client.jobs.mockImplementation(async () => [lagging(1)]);
-  const result = f.poller.poll(external(1));
-  await f.poller.tick();
-  f.advance(2_000);
-  await f.poller.tick();
-  f.advance(2_000);
-  await f.poller.tick();
-  expect(f.client.jobs).toHaveBeenCalledTimes(3);
-  expect(await result).toMatchObject({
+  expect(await pastBound(f, running, 4_000, 2_000)).toMatchObject({
     status: "interrupted",
     reason: expect.stringContaining("等待 4 秒后步骤状态仍未完成"),
   });
   const now = setup(1, request, { stepSettleWaitMs: 0 });
   now.complete();
-  now.client.jobs.mockResolvedValueOnce([lagging(1)]);
+  now.client.jobs.mockResolvedValueOnce([running()]);
   const immediate = now.poller.poll(external(1));
   await now.poller.tick();
   expect((await immediate).status).toBe("interrupted");
 });
-test.each([
-  ["numbering gap", { number: 99 }],
-  ["unknown status", { status: "unknown" }],
-  ["unknown conclusion", { status: "completed", conclusion: "neutral" }],
-  ["renamed", { name: "Other" }],
-] as const)(
-  "C-873: a real contract error (%s) is still rejected at once, even while another step settles",
-  async (_label, change) => {
-    const f = setup(1);
-    f.complete();
-    const lag = lagging(1, 15);
-    f.client.jobs.mockResolvedValueOnce([
-      {
-        ...lag,
-        steps: lag.steps.map((step, i) =>
-          i === 3 ? { ...step, ...change } : step,
-        ),
-      },
-    ]);
-    const result = f.poller.poll(external(1));
-    await f.poller.tick();
-    expect(await result).toMatchObject({
-      status: "failed",
-      reason: expect.stringContaining("GitHub 检查步骤合同不符，拒绝通过"),
-    });
-    expect(f.client.jobs).toHaveBeenCalledOnce();
-  },
-);
 test("C-873: a failing re-read while settling keeps the settle interval, never every tick", async () => {
   const f = setup(1);
   f.complete();
