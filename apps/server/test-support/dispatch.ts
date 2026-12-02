@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -19,7 +19,34 @@ import {
   type RuntimeRef,
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
-import { getRoleVersion, Store, writeRole } from "@cardigan/store";
+import {
+  DEFAULT_DB_FILE,
+  getRoleVersion,
+  Store,
+  writeRole,
+} from "@cardigan/store";
+
+const START = Date.parse("2030-01-01T00:00:00.000Z");
+// C-870: migrating a fresh database costs ~0.7 s of CPU and ~90 fsyncs. Files
+// that open several fixtures paid that per case, and on a loaded CI runner a
+// case could exceed its 5 s timeout before reaching its own assertions. Migrate
+// once per test module with the fixture's start time, keep only the bytes, and
+// give every fixture its own copy; reopening it finds nothing to migrate.
+let migrated: Buffer | undefined;
+function migratedDatabase(): Buffer {
+  if (migrated) return migrated;
+  const template = mkdtempSync(join(tmpdir(), "cg-dispatch-template-"));
+  try {
+    Store.open({
+      dataDir: template,
+      clock: { now: () => new Date(START).toISOString() },
+    }).close();
+    migrated = readFileSync(join(template, DEFAULT_DB_FILE));
+  } finally {
+    rmSync(template, { recursive: true, force: true });
+  }
+  return migrated;
+}
 
 export function dispatchFixture(
   machine_id = "local",
@@ -28,7 +55,10 @@ export function dispatchFixture(
   migrationsDir?: string,
 ) {
   const dataDir = mkdtempSync(join(tmpdir(), "cg-dispatch-"));
-  let time = Date.parse("2030-01-01T00:00:00.000Z");
+  // A custom migration set is exercised as given, from an empty database.
+  if (!migrationsDir)
+    writeFileSync(join(dataDir, DEFAULT_DB_FILE), migratedDatabase());
+  let time = START;
   const clock = { now: () => new Date(time).toISOString() },
     project = "p-dispatch" as never;
   const store = Store.open({
