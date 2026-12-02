@@ -1,0 +1,26 @@
+{
+  "board-1440-dark.png": {
+    "hash": "be6f6f8f201b0d376b078b22c7092dff6550536064df80201a4e0534da1f4e4f",
+    "replaces": [
+      "3d2ccaf82d7352a5ae1c58fcf7fcd6304cf5ce16a7f3231cb6cd715d3a96c887"
+    ]
+  },
+  "board-1440-light.png": {
+    "hash": "584ef58fa1302d2ae349f36201b530b3baca5e0d42c0c2755b47c356b546d5df",
+    "replaces": [
+      "3d0edbaa85c36df3e996ea3dccb3704e5ae1b8301d0cc49964897a4dd271077a"
+    ]
+  },
+  "board-390-dark.png": {
+    "hash": "d4bbc473efdaaa34a2e9018313c09a0a0a82cd9f3496ecb18686c3d301a3340d",
+    "replaces": [
+      "f52df4413412c8693796e9f0114045ae014304439d2e5e086fa10da28e7c6d1d"
+    ]
+  },
+  "board-390-light.png": {
+    "hash": "06640095ba0d26232e105d9f0ca4ebd3e54099da994424c9b400b815347f3320",
+    "replaces": [
+      "7e1c0c4410d385443d4390512d7843f5a7a1869d40975f73d59f8781bd3e32b3"
+    ]
+  }
+}
