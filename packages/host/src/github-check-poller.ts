@@ -349,7 +349,8 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
       (state) =>
         !state.terminal &&
         state.settleAt !== undefined &&
-        this.now() >= state.settleAt,
+        this.now() >= state.settleAt &&
+        (!state.retry || this.now() >= state.retry.retryAt),
     );
     if (this.now() < this.next && !settling) return Promise.resolve();
     this.next =
@@ -357,11 +358,17 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
       (this.options.pollIntervalMs ?? GITHUB_POLL_DEFAULTS.pollIntervalMs);
     const active = [...this.pending.values()].filter(
       (state) =>
-        !state.terminal &&
-        (!state.retry || this.now() >= state.retry.retryAt) &&
-        (state.settleAt === undefined || this.now() >= state.settleAt),
+        !state.terminal && (!state.retry || this.now() >= state.retry.retryAt),
     );
     if (!active.length) return Promise.resolve();
+    // A failed or still pending re-read must not make every later tick skip
+    // the regular list interval; a successful one sets this again.
+    for (const state of active)
+      if (state.settleAt !== undefined)
+        state.settleAt =
+          this.now() +
+          (this.options.stepSettleIntervalMs ??
+            GITHUB_POLL_DEFAULTS.stepSettleIntervalMs);
     // A cancel acknowledgement is not terminal evidence. Join its bounded IO
     // for shutdown, but never make it a prerequisite for this or the next list.
     return githubDeadline(async (signal) => {

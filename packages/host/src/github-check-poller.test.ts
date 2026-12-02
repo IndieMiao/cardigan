@@ -1210,3 +1210,26 @@ test.each([
     expect(f.client.jobs).toHaveBeenCalledOnce();
   },
 );
+test("C-873: a failing re-read while settling keeps the settle interval, never every tick", async () => {
+  const f = setup(1);
+  f.complete();
+  f.client.jobs.mockResolvedValueOnce([lagging(1)]);
+  const result = f.poller.poll(external(1));
+  await f.poller.tick();
+  expect(f.client.pollRuns).toHaveBeenCalledTimes(1);
+  const interval = GITHUB_POLL_DEFAULTS.stepSettleIntervalMs;
+  f.client.jobs.mockRejectedValueOnce(new GithubExecutorError("api"));
+  f.advance(interval);
+  await f.poller.tick();
+  expect(f.client.pollRuns).toHaveBeenCalledTimes(2);
+  // Scheduler ticks every few seconds; none may list before the interval.
+  for (let i = 0; i < 3; i++) {
+    f.advance(interval / 4);
+    await f.poller.tick();
+  }
+  expect(f.client.pollRuns).toHaveBeenCalledTimes(2);
+  f.advance(interval / 4);
+  await f.poller.tick();
+  expect(f.client.pollRuns).toHaveBeenCalledTimes(3);
+  expect(await result).toMatchObject({ status: "passed" });
+});
