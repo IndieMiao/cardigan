@@ -5,8 +5,8 @@ import { redactLaunchText } from "./launch-redaction.js";
 
 /**
  * C-852: an interactive confirmation an Agent CLI is stopped at.
- * - `dangerous_rm`: Claude Code asks before an rm whose target it cannot
- *   resolve statically (even in bypass permissions mode).
+ * - `dangerous_rm`: Claude Code asks before an rm (or rmdir, C-865) whose
+ *   target it cannot resolve statically (even in bypass permissions mode).
  * - `command_permission`: any other Claude Code "Do you want to proceed?".
  * - `trust_folder`: Claude Code / Codex folder trust (C-823).
  * - `codex_command`: Codex "Would you like to run the following command?".
@@ -62,6 +62,8 @@ const DASHED = /^╌+$/u;
 const MENU_FOOTER =
   /^(?:esc to cancel|enter to confirm|tab to amend|press enter)/iu;
 const SELECT = /^[❯›>]\s*/u;
+/** C-865: Claude Code titles the rmdir variant "Dangerous rmdir operation". */
+const DANGEROUS_TITLE = /^dangerous rm(?:dir)? operation\b/iu;
 
 function lines(screen: string) {
   return screen
@@ -106,9 +108,7 @@ export function agentConfirmation(
         /^(?:bash command|bash)$/iu.test(l),
       );
       const block = header >= 0 ? before.slice(header + 1) : [];
-      const dangerous = block.some((l) =>
-        /^dangerous rm operation\b/iu.test(l),
-      );
+      const dangerous = block.some((l) => DANGEROUS_TITLE.test(l));
       const dashes = block.flatMap((l, i) => (DASHED.test(l) ? [i] : []));
       const [open, close] = dashes;
       const delimited = open !== undefined && close !== undefined;
@@ -118,7 +118,7 @@ export function agentConfirmation(
             .slice(
               0,
               dangerous
-                ? block.findIndex((l) => /^dangerous rm operation\b/iu.test(l))
+                ? block.findIndex((l) => DANGEROUS_TITLE.test(l))
                 : block.length,
             )
             .filter((l) => !DASHED.test(l));
@@ -399,9 +399,26 @@ const VARIABLE_SETTERS = new Set([
   ...["vared", "zparseopts", ".", "for"],
 ]);
 const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/su;
+/** C-865: find actions that delete, run a command or write a file. */
+const FIND_ACTIONS = new Set([
+  ...["-delete", "-exec", "-execdir", "-ok", "-okdir"],
+  ...["-fprint", "-fprint0", "-fprintf", "-fls"],
+]);
+/** Never confirmed in a find: symlink following and other inputs. */
+const FIND_REFUSED = new Set([
+  ...[...FIND_ACTIONS].filter((a) => a !== "-delete"),
+  ...["-L", "-H", "-follow", "-files0-from"],
+]);
+/** `rmdir` options that keep it to the named directory (no `-p`). */
+const RMDIR_OPTIONS = new Set([
+  "-v",
+  "--verbose",
+  "--ignore-fail-on-non-empty",
+]);
 
 /**
- * Whether every rm in `command` deletes only below the Run's own roots.
+ * Whether every rm, rmdir and `find -delete` (C-865) in `command` deletes
+ * only below the Run's own roots.
  * Claude Code asks about the rm alone (bypass mode runs everything else), so
  * other segments are not judged; they only move the working directory.
  *
@@ -463,6 +480,91 @@ function rmTargetsSafe(
         ],
   );
 
+  /** One rm, rmdir or `find -delete` target: a verdict refuses it. */
+  const target = (word: string): ConfirmationSafety | undefined => {
+    if (/[<>]/u.test(word)) return unsupported;
+    const absolute = resolveWord(word, null, roots);
+    if (absolute === "unsupported") return unsupported;
+    const verdicts =
+      absolute !== "unknown_cwd"
+        ? [absolute]
+        : cwds.map((base) =>
+            base === "unknown"
+              ? "unknown_cwd"
+              : base === "outside"
+                ? "outside"
+                : "within" in base
+                  ? relativeEscapes(word)
+                    ? "outside"
+                    : base.within ===
+                          bare(posix.normalize(roots.worktree ?? "")) &&
+                        !bare(posix.normalize(word)).includes("/") &&
+                        GLOB.test(word)
+                      ? "top_wildcard"
+                      : "inside"
+                  : resolveWord(word, base.at, roots),
+          );
+    // Outside or unjudgeable first, then the worktree-top wildcard.
+    for (const r of verdicts) {
+      if (r === "unknown_cwd")
+        return { safe: false, reason: "relative_target_unknown_cwd" };
+      if (r === "unsupported") return unsupported;
+      if (r === "outside" || (typeof r === "object" && r.path === r.root))
+        return { safe: false, reason: "target_outside_run" };
+    }
+    if (
+      verdicts.some(
+        (r) =>
+          r === "top_wildcard" ||
+          (typeof r === "object" && worktreeTop(r.path, roots)),
+      )
+    )
+      return { safe: false, reason: "worktree_top_level_wildcard" };
+    if (
+      verdicts.some(
+        (r) => typeof r === "object" && tmpdirTopUnverified(r.path, r.root),
+      )
+    )
+      return { safe: false, reason: "tmpdir_top_level_unverified" };
+    targets++;
+    return;
+  };
+
+  /**
+   * C-865: `find <start> … -delete` deletes below its one starting point, so
+   * that point is judged as an rm target. Refused: no or several starting
+   * points, a leading option other than `-P`, symlink following (`-L`, `-H`,
+   * `-follow`), actions that run commands or write files, and any word that
+   * may still expand (a variable other than a leading `$TMPDIR`, an unquoted
+   * wildcard), since it could become an action or another starting point.
+   */
+  const findTarget = (
+    words: readonly string[],
+  ): ConfirmationSafety | undefined => {
+    const args = words.slice(1);
+    const plain: string[] = [];
+    for (const w of args) {
+      const quoted = /^(['"]).*\1$/su.test(w);
+      const inner = quoted ? w.slice(1, -1) : w;
+      if (/['"\\<>]/u.test(inner)) return unsupported;
+      if (w.startsWith("'") && inner.includes("$")) return unsupported;
+      if (/[$`]/u.test(inner.replace(/^\$TMPDIR(?![A-Za-z0-9_])/u, "")))
+        return unsupported;
+      if (!quoted && /[*?[\]~]/u.test(inner)) return unsupported;
+      plain.push(inner);
+    }
+    if (plain.some((w) => FIND_REFUSED.has(w))) return unsupported;
+    if (!plain.includes("-delete")) return;
+    let i = 0;
+    while (plain[i] === "-P") i++;
+    const starts: string[] = [];
+    for (; i < plain.length && !/^[-!(),]/u.test(plain[i] ?? ""); i++)
+      starts.push(args[i] as string);
+    const [start] = starts;
+    if (start === undefined || starts.length > 1) return unsupported;
+    return target(start);
+  };
+
   /** One simple command; a verdict ends the judgement. */
   const judge = (raw: readonly string[]): ConfirmationSafety | undefined => {
     if (bound.size) {
@@ -494,6 +596,13 @@ function rmTargetsSafe(
     if (!program) return;
     if (words.slice(1).some((w) => ["rm", "rmdir"].includes(name(w) ?? "")))
       return unsupported;
+    // C-865: find's deleting or command-running actions anywhere but in a
+    // plain `find` (`nice find … -delete`, `gfind`, …) are not judged.
+    if (
+      program !== "find" &&
+      words.slice(1).some((w) => FIND_ACTIONS.has(w.replace(/['"\\]/gu, "")))
+    )
+      return unsupported;
     if (program === "cd") {
       const dest = words[1];
       if (!dest || words.length > 2 || dest.startsWith("-")) {
@@ -523,6 +632,7 @@ function rmTargetsSafe(
       }
       return;
     }
+    if (program === "find") return findTarget(words);
     if (program !== "rm" && program !== "rmdir") return;
     let options = true;
     for (const word of words.slice(1)) {
@@ -530,52 +640,13 @@ function rmTargetsSafe(
         options = false;
         continue;
       }
-      if (options && word.startsWith("-")) continue;
-      if (/[<>]/u.test(word)) return unsupported;
-      const absolute = resolveWord(word, null, roots);
-      if (absolute === "unsupported") return unsupported;
-      const verdicts =
-        absolute !== "unknown_cwd"
-          ? [absolute]
-          : cwds.map((base) =>
-              base === "unknown"
-                ? "unknown_cwd"
-                : base === "outside"
-                  ? "outside"
-                  : "within" in base
-                    ? relativeEscapes(word)
-                      ? "outside"
-                      : base.within ===
-                            bare(posix.normalize(roots.worktree ?? "")) &&
-                          !bare(posix.normalize(word)).includes("/") &&
-                          GLOB.test(word)
-                        ? "top_wildcard"
-                        : "inside"
-                    : resolveWord(word, base.at, roots),
-            );
-      // Outside or unjudgeable first, then the worktree-top wildcard.
-      for (const r of verdicts) {
-        if (r === "unknown_cwd")
-          return { safe: false, reason: "relative_target_unknown_cwd" };
-        if (r === "unsupported") return unsupported;
-        if (r === "outside" || (typeof r === "object" && r.path === r.root))
-          return { safe: false, reason: "target_outside_run" };
+      if (options && word.startsWith("-")) {
+        // C-865: `rmdir -p` also removes the target's parents.
+        if (program === "rmdir" && !RMDIR_OPTIONS.has(word)) return unsupported;
+        continue;
       }
-      if (
-        verdicts.some(
-          (r) =>
-            r === "top_wildcard" ||
-            (typeof r === "object" && worktreeTop(r.path, roots)),
-        )
-      )
-        return { safe: false, reason: "worktree_top_level_wildcard" };
-      if (
-        verdicts.some(
-          (r) => typeof r === "object" && tmpdirTopUnverified(r.path, r.root),
-        )
-      )
-        return { safe: false, reason: "tmpdir_top_level_unverified" };
-      targets++;
+      const verdict = target(word);
+      if (verdict) return verdict;
     }
     return;
   };
@@ -641,7 +712,8 @@ function rmTargetsSafe(
 
 /**
  * C-852: whether a host operator may answer this confirmation with Enter.
- * Only a Claude Code dangerous-rm prompt whose every rm target lies strictly
+ * Only a Claude Code dangerous-rm prompt whose every rm, rmdir and
+ * `find -delete` target (C-865) lies strictly
  * inside the Run's private TMPDIR, its own run `temporary` directory (C-860)
  * or its worktree, or a folder-trust prompt
  * for the Assignment's own worktree, with the affirmative option highlighted.
@@ -692,14 +764,14 @@ export function confirmationRefusalText(reason: string) {
     (
       {
         kind_not_confirmable:
-          "只代按 Claude Code 的 Dangerous rm 确认和本工作区的信任文件夹确认，其它确认框交 PM",
+          "只代按 Claude Code 的 Dangerous rm（含 rmdir）确认和本工作区的信任文件夹确认，其它确认框交 PM",
         command_unreadable: "屏幕上读不全命令原文，判定不了",
         selection_not_yes: "确认框当前选中的不是“Yes”，不代按",
         construct_unsupported:
-          "命令里有判定不了的写法（命令替换、没在命令里用字面量赋值的变量、引号、管道传给 rm 等）",
-        no_rm_target: "命令里找不到 rm 的目标",
+          "命令里有判定不了的写法（命令替换、没在命令里用字面量赋值的变量、引号、管道传给 rm、rmdir -p、find 跟随链接或多个起点、find -exec 等）",
+        no_rm_target: "命令里找不到 rm、rmdir 或 find -delete 的目标",
         target_outside_run:
-          "rm 的目标不在本 Run 的临时目录或工作区内（或就是根目录本身）",
+          "删除目标不在本 Run 的临时目录或工作区内（或就是根目录本身）",
         relative_target_unknown_cwd:
           "rm 用了相对路径，且命令里没有先 cd 到本 Run 的临时目录或工作区，判定不了",
         folder_not_worktree: "要信任的目录不是该指派的工作区",

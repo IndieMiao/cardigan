@@ -555,3 +555,120 @@ describe("Claude Code 2.1.330 screens", () => {
     expect(agentConfirmation(`${TRUST_YES}\n${IDLE}`)).toBeUndefined();
   });
 });
+
+describe("C-865: rmdir and find -delete targets", () => {
+  const own = {
+    assignment_id: "A-1081",
+    worktree:
+      "/Users/cardigan-workers/sensen-godot/worktrees/sensen-godot/A-1081",
+    run_temporary:
+      "/Users/cardigan-workers/sensen-godot/runs/sensen-godot/A-1081/temporary",
+  };
+  const T = own.run_temporary;
+  // Claude Code titles this one "Dangerous rmdir operation".
+  const rmdirScreen = (command: string) =>
+    [
+      " Bash command",
+      " Clean QA scratch directories",
+      "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+      ` ${command}`,
+      "╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+      " │ Dangerous rmdir operation on '$TMPDIR/$d': Claude Code can't resolve this target",
+      "",
+      " Do you want to proceed?",
+      " ❯ 1. Yes",
+      "   2. No",
+      "",
+      " Esc to cancel · Tab to amend",
+    ].join("\n");
+  const judge = (command: string) => {
+    const found = agentConfirmation(rmdirScreen(command));
+    if (!found) throw new Error("not recognised");
+    return confirmationSafety(found, own);
+  };
+  // SEN-H-187: a tester cleaning its own TMPDIR.
+  const original =
+    'for d in qa-cur apk-d926 apk-qa926; do find "$TMPDIR/$d" -mindepth 1 -delete && rmdir "$TMPDIR/$d"; done; ls $TMPDIR | head -50';
+  test("the Dangerous rmdir title is a dangerous_rm confirmation", () => {
+    expect(agentConfirmation(rmdirScreen(original))).toMatchObject({
+      kind: "dangerous_rm",
+      raw: original,
+      delimited: true,
+      selected_yes: true,
+    });
+  });
+  test("SEN-H-187: the original command is confirmable", () => {
+    expect(judge(original)).toEqual({ safe: true });
+  });
+  test.each([
+    ["rmdir $TMPDIR/qa-cur"],
+    ["rmdir -v -- $TMPDIR/qa-cur"],
+    [`find ${T}/shots -delete`],
+    [`find -P ${T}/shots -type f -name '*.png' -delete`],
+    [`T=${T}; find "$T/shots" -mindepth 1 -delete; rmdir "$T/shots"`],
+    ["cd build && find out -mindepth 1 -delete"],
+    ["find $TMPDIR/x -mindepth 1 ! -name keep -delete"],
+    // A find that deletes nothing is not judged.
+    ["find / -name core -print; rm -f $TMPDIR/w/x"],
+  ])("safe: %s", (command) => {
+    expect(judge(command)).toEqual({ safe: true });
+  });
+  test.each([
+    // The root itself, outside the Run, another Assignment, `..`.
+    ["find / -delete", "target_outside_run"],
+    ["find / -mindepth 1 -delete", "target_outside_run"],
+    ["find /etc -name x -delete", "target_outside_run"],
+    ["find $TMPDIR -mindepth 1 -delete", "target_outside_run"],
+    ["find $TMPDIR/.. -delete", "target_outside_run"],
+    ["find $TMPDIR/x/.. -mindepth 1 -delete", "target_outside_run"],
+    ['find "$TMPDIR/../x" -delete', "target_outside_run"],
+    ["rmdir $TMPDIR/..", "target_outside_run"],
+    ["rmdir $TMPDIR", "target_outside_run"],
+    [`rmdir ${T}`, "target_outside_run"],
+    [
+      `rmdir $TMPDIR/x ${T.replace("A-1081", "A-1082")}/x`,
+      "target_outside_run",
+    ],
+    [
+      `find ${T.replace("A-1081", "A-1082")}/x -mindepth 1 -delete`,
+      "target_outside_run",
+    ],
+    [original.replace("apk-qa926", ".."), "target_outside_run"],
+    ["cd /etc; find . -delete", "target_outside_run"],
+    ["find ../x -delete", "target_outside_run"],
+    ["find $TMPDIR/etc -delete", "tmpdir_top_level_unverified"],
+    // Several starting points, none, symlink following.
+    ["find $TMPDIR/a $TMPDIR/b -delete", "construct_unsupported"],
+    ["find $TMPDIR/a / -delete", "construct_unsupported"],
+    ["find -delete", "construct_unsupported"],
+    ["find -name x -delete", "construct_unsupported"],
+    ["find -L $TMPDIR/a -delete", "construct_unsupported"],
+    ["find -H $TMPDIR/a -delete", "construct_unsupported"],
+    ["find $TMPDIR/a -follow -delete", "construct_unsupported"],
+    ["find $TMPDIR/a -L -delete", "construct_unsupported"],
+    ["find -x $TMPDIR/a -delete", "construct_unsupported"],
+    ["find $TMPDIR/* -delete", "construct_unsupported"],
+    ["find $TMPDIR/a -name *.png -delete", "construct_unsupported"],
+    ["find $TMPDIR/a -files0-from /tmp/list -delete", "construct_unsupported"],
+    // Words that may still expand into an action or a starting point.
+    ["find $TMPDIR/a $X", "construct_unsupported"],
+    ["find $HOME/a -delete", "construct_unsupported"],
+    ["find '$TMPDIR/a' -delete", "construct_unsupported"],
+    ['for d in a; do find "$TMPDIR/$e" -delete; done', "construct_unsupported"],
+    // Commands run or files written by find, or its actions elsewhere.
+    ["find $TMPDIR/a -exec rm -rf /etc +", "construct_unsupported"],
+    ["find $TMPDIR/a -execdir true +", "construct_unsupported"],
+    ["find $TMPDIR/a -fprint /etc/passwd", "construct_unsupported"],
+    ["rm -f $TMPDIR/w/x; nice find / -delete", "construct_unsupported"],
+    ["rm -f $TMPDIR/w/x; gfind / -delete", "construct_unsupported"],
+    ["rm -f $TMPDIR/w/x; FIND / -delete", "target_outside_run"],
+    ["rm -f $TMPDIR/w/x; /usr/bin/find / -delete", "target_outside_run"],
+    // rmdir -p also removes the parents.
+    ["rmdir -p $TMPDIR/a/b", "construct_unsupported"],
+    ["rmdir --parents $TMPDIR/a/b", "construct_unsupported"],
+    ["rmdir -vp $TMPDIR/a/b", "construct_unsupported"],
+    ["find $TMPDIR/a -name x", "no_rm_target"],
+  ])("unsafe: %s", (command, reason) => {
+    expect(judge(command)).toEqual({ safe: false, reason });
+  });
+});
