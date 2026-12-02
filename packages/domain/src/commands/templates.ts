@@ -319,6 +319,15 @@ export function manageCardTemplate(
     return template;
   });
 }
+/**
+ * C-863: the end types a person may record when marking a card done.
+ * `superseded` keeps its own command (`supersedeCard`).
+ */
+export const MARK_DONE_RESOLUTIONS = ["done", "wontdo", "duplicate"] as const;
+export type MarkDoneResolution = (typeof MARK_DONE_RESOLUTIONS)[number];
+const isMarkDoneResolution = (value: unknown): value is MarkDoneResolution =>
+  (MARK_DONE_RESOLUTIONS as readonly unknown[]).includes(value);
+
 export function markCardDone(
   state: CommandState,
   actor: Actor,
@@ -326,6 +335,11 @@ export function markCardDone(
     card_id: CardId;
     result: string;
     attachments?: readonly AttachmentId[];
+    /**
+     * C-863: the card's end type; omitted records `done` as before. Only
+     * done, wontdo and duplicate; superseded goes through `supersedeCard`.
+     */
+    resolution?: string;
     /**
      * C-503: the story summary the person compared against. When given, the
      * story must still carry exactly this summary and every child must have
@@ -358,6 +372,12 @@ export function markCardDone(
       "该模板不允许人标记完成",
     );
     text(p.result, "完成结果");
+    const resolution = p.resolution ?? "done";
+    ensure(
+      isMarkDoneResolution(resolution),
+      "validation_failed",
+      "结束类型只能是 done、wontdo 或 duplicate；被取代请用“标记被取代”",
+    );
     if (card.story) {
       const item = d
         .list("work_items")
@@ -390,7 +410,7 @@ export function markCardDone(
     const next = {
       ...card,
       status: unwrap(transition("card", card.status, "human_mark_done")),
-      resolution: "done" as const,
+      resolution,
     };
     d.put("cards", next);
     d.emit(
@@ -400,6 +420,7 @@ export function markCardDone(
         card_id: card.id,
         result: p.result.trim(),
         attachments: p.attachments ?? [],
+        resolution,
       },
       { type: "status_change", body: p.result.trim() },
     );

@@ -397,6 +397,15 @@ test("HTTP template and mark-done calls encode IDs and send operation-specific i
     result: "已确认",
     attachments: ["F-1"],
   });
+  // C-863: the chosen end type rides along; without one the body is unchanged.
+  await client.markCardDone("a/b", "C-1", "与其它卡重复", [], "dup-key", {
+    resolution: "duplicate",
+  });
+  expect(JSON.parse(fetcher.mock.calls[6]?.[1]?.body as string)).toEqual({
+    result: "与其它卡重复",
+    attachments: [],
+    resolution: "duplicate",
+  });
 });
 
 test("manual validation retry immediately replaces the error with shared progress", async () => {

@@ -475,6 +475,35 @@ test("markCardDone requires human, the pinned completion mode, a result and succ
   ).toBe(false);
 });
 
+test("C-863: markCardDone records the chosen end type; omitted stays done; superseded and unknown values are refused", () => {
+  const created = value(create(initial()));
+  const state = apply(initial(), created);
+  const p = { card_id: created.data.id, result: "需求过时，不再做" };
+  for (const resolution of ["done", "wontdo", "duplicate"]) {
+    const done = value(
+      markCardDone(state, human, { ...p, resolution }, ports()),
+    );
+    expect(done.data).toMatchObject({ status: "done", resolution });
+    expect(done.events[0]).toMatchObject({
+      type: "card_marked_done",
+      payload: { result: p.result, resolution },
+    });
+    expect(apply(state, done).cards.at(-1)?.resolution).toBe(resolution);
+  }
+  const legacy = value(markCardDone(state, human, p, ports()));
+  expect(legacy.data.resolution).toBe("done");
+  expect(legacy.events[0]?.payload).toMatchObject({ resolution: "done" });
+  for (const resolution of ["superseded", "cancelled", "", "WONTDO"]) {
+    const refused = markCardDone(state, human, { ...p, resolution }, ports());
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.code).toBe("validation_failed");
+  }
+  // An end type does not open the command to Agents.
+  expect(
+    markCardDone(state, actor(), { ...p, resolution: "wontdo" }, ports()).ok,
+  ).toBe(false);
+});
+
 test("completion and employee separation use the card's pinned custom primary and reviewer keys", async () => {
   const template = {
     ...developmentCardTemplate,

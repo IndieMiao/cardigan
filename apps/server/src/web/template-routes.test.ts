@@ -475,6 +475,65 @@ test("mark done exposes domain eligibility, requires result, enforces same-card 
   ).toMatchObject({ error: { message: "该模板不允许人标记完成" } });
 });
 
+test("C-863: mark done records an optional end type; superseded and unknown values are refused; the timeline names it", async () => {
+  const timelineOf = async (id: string) =>
+    (
+      (await read(`/cards/${id}`)).json as {
+        timeline: { event_type?: string; card_resolution?: string }[];
+      }
+    ).timeline.find((e) => e.event_type === "card_marked_done");
+  const refused = makeCard();
+  for (const resolution of ["superseded", "cancelled", "", 1, null]) {
+    const response = await write(`/cards/${refused.id}/mark-done`, {
+      result: "完成",
+      resolution,
+    });
+    expect(response.status).toBe(400);
+  }
+  expect(
+    (
+      await write(`/cards/${refused.id}/mark-done`, {
+        result: "完成",
+        resolution: "superseded",
+      })
+    ).json,
+  ).toMatchObject({
+    error: {
+      code: "validation_failed",
+      message:
+        "结束类型只能是 done、wontdo 或 duplicate；被取代请用“标记被取代”",
+    },
+  });
+  expect((await read(`/cards/${refused.id}`)).json).toMatchObject({
+    card: { status: refused.status },
+    mark_done: { allowed: true },
+  });
+  for (const resolution of ["wontdo", "duplicate", "done"]) {
+    const card = makeCard();
+    const done = await write(`/cards/${card.id}/mark-done`, {
+      result: "需求过时，不再做",
+      resolution,
+    });
+    expect(done.json).toMatchObject({ status: "done", resolution });
+    expect(
+      h.store.uow
+        .read((tx) => tx.events.listAfter(project, card.id, 0))
+        .find((e) => e.type === "card_marked_done")?.payload,
+    ).toMatchObject({ result: "需求过时，不再做", resolution });
+    expect(await timelineOf(card.id)).toMatchObject({
+      card_resolution: resolution,
+    });
+  }
+  // An old request without an end type is recorded as done.
+  const legacy = makeCard();
+  expect(
+    (await write(`/cards/${legacy.id}/mark-done`, { result: "完成" })).json,
+  ).toMatchObject({ status: "done", resolution: "done" });
+  expect(await timelineOf(legacy.id)).toMatchObject({
+    card_resolution: "done",
+  });
+});
+
 test("required work must be accepted or passed; optional work does not block human completion", async () => {
   await write("/card-templates", {
     action: "add",

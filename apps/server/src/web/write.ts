@@ -1486,6 +1486,8 @@ export async function serveWrite(
               attachments: z.array(z.string()).optional(),
               // C-503: the story summary the person confirmed against.
               story_summary_entry_id: entryId.optional(),
+              // C-863: the end type; the domain allows done, wontdo, duplicate.
+              resolution: z.string().optional(),
             })
             .strict(),
           body,

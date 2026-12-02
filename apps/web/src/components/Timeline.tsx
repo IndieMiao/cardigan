@@ -10,7 +10,7 @@ import {
   attachmentTarget,
   entryAttachmentRefs,
 } from "../attachment-refs.js";
-import { eventLabel } from "../events.js";
+import { eventLabel, markedDoneLabel } from "../events.js";
 import { renderMarkdown } from "../markdown.js";
 import { linkableReferences, linkifyReferences } from "../refs.js";
 import { statusLabel } from "../status.js";
@@ -324,7 +324,10 @@ export function Timeline({
               const label =
                 first.event_type === "assignment_released" && group.length > 1
                   ? `释放了 ${group.length} 个 Assignment`
-                  : `${eventLabel(first.event_type ?? "")}${group.length > 1 ? `（${group.length} 条）` : ""}`;
+                  : first.event_type === "card_marked_done" &&
+                      group.length === 1
+                    ? markedDoneLabel(first.card_resolution)
+                    : `${eventLabel(first.event_type ?? "")}${group.length > 1 ? `（${group.length} 条）` : ""}`;
               const uploaded = attachments.filter((a) =>
                 group.some((entry) => entry.attachment_id === a.id),
               );

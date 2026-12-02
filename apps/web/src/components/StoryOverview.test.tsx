@@ -749,7 +749,7 @@ test("after every child ended and the summary arrived, the person confirms the s
     [],
     expect.any(String),
     // V-2625: the server checks the summary the person saw is still current.
-    "C-1#9",
+    { storySummaryEntryId: "C-1#9" },
   );
 });
 
@@ -950,8 +950,8 @@ test("V-2637: after a stale summary is refused, the refreshed summary can be con
   fireEvent.click(button);
   await waitFor(() => expect(markCardDone).toHaveBeenCalledTimes(2));
   const calls = markCardDone.mock.calls as unknown as unknown[][];
-  expect(calls[0]?.[5]).toBe("C-1#9");
-  expect(calls[1]?.[5]).toBe("C-1#10");
+  expect(calls[0]?.[5]).toEqual({ storySummaryEntryId: "C-1#9" });
+  expect(calls[1]?.[5]).toEqual({ storySummaryEntryId: "C-1#10" });
   // A different summary is a different confirmation: a new idempotency key.
   expect(calls[1]?.[4]).not.toBe(calls[0]?.[4]);
 });

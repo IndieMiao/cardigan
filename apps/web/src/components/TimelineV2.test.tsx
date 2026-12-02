@@ -500,6 +500,38 @@ test("human completion results render literally, including Markdown, references 
   expect(content?.classList.contains("markdown")).toBe(false);
 });
 
+test("C-863: a completion entry names the end type it recorded", () => {
+  show(
+    (
+      [
+        ["C-1#2", 2, "wontdo"],
+        ["C-1#4", 4, "duplicate"],
+        ["C-1#6", 6, "done"],
+        ["C-1#8", 8, undefined],
+      ] as const
+    ).flatMap(([entryId, seq, resolution]) => [
+      timelineEntry({
+        id: entryId,
+        event_seq: seq,
+        type: "status_change",
+        event_type: "card_marked_done",
+        author: "human",
+        body: "需求过时，不再做",
+        ...(resolution ? { card_resolution: resolution } : {}),
+      }),
+      // A comment between keeps the completions apart.
+      timelineEntry({ id: `${entryId}c`, event_seq: seq + 1, body: "备注" }),
+    ]),
+  );
+  for (const label of [
+    "标记了卡片完成（结束类型：不再做）",
+    "标记了卡片完成（结束类型：重复）",
+    "标记了卡片完成（结束类型：已完成）",
+    "标记了卡片完成",
+  ])
+    expect(screen.getByText(label, { exact: true })).toBeTruthy();
+});
+
 test("C-822: a human action's entries say who handles it now, as Needs You does", () => {
   show([
     timelineEntry({
