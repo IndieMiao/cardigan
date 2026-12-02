@@ -33,6 +33,7 @@ import {
   PRODUCER_PLAIN_CHANGE_RULE,
   REVIEW_CONVERGENCE_RULES,
   REVIEWER_PRE_MERGE_CHECK_RULE,
+  SHELL_TEMP_CLEANUP_RULE,
 } from "./role-pack.js";
 
 const launch = { harness: "codex", launch_profile_ref: "fixture" } as const;
@@ -708,6 +709,22 @@ test("C-162: every default role says when request_human_action must hold the mer
             `- ${MERGE_RULE}`,
         `${role}: ${line}`,
       ).toBe(true);
+  }
+});
+
+test("C-866: every default role cleans temp files only by a named $TMPDIR subdirectory", () => {
+  for (const phrase of [
+    '`rm -rf "$TMPDIR/<字面量名字>"`',
+    "不要对 `$TMPDIR` 本身执行 rm、rmdir 或 `find -delete`",
+    "`-maxdepth 1`",
+    "没赋值的变量",
+    "删不掉就留着，不反复尝试",
+  ])
+    expect(SHELL_TEMP_CLEANUP_RULE).toContain(phrase);
+  for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[]) {
+    const body = instructionsFor(role);
+    expect(body.split(SHELL_TEMP_CLEANUP_RULE).length - 1, role).toBe(1);
+    expect(corePromptFor(role), role).toContain(`- ${SHELL_TEMP_CLEANUP_RULE}`);
   }
 });
 
