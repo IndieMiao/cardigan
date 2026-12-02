@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   mkdir,
   mkdtemp,
@@ -9,10 +10,10 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { request, Server } from "node:http";
+import { type IncomingMessage, request, Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type {
@@ -34,6 +35,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { runAgentTool } from "../test-support/agent-tools.js";
+import { ArtifactUploads } from "./artifact-uploads.js";
 import { MAX_STORED_ATTACHMENT_BYTES } from "./attachment-limits.js";
 import {
   fileAttachmentStore,
@@ -42,6 +44,7 @@ import {
   mcpBodyTooLargeMessage,
   sha256,
 } from "./attachments.js";
+import { authenticate } from "./auth.js";
 import { downloadAttachment } from "./download-attachment.js";
 import { memoryLogger } from "./log.js";
 import { type RunningServer, startMcpServer } from "./server.js";
@@ -2231,3 +2234,54 @@ test("only an admitted artifact with byte progress can outlive the ordinary body
     await server.close();
   }
 }, 15_000);
+
+test("C-872: an abandoned artifact upload frees its slot when the request closes, before file cleanup", async () => {
+  const uploads = new ArtifactUploads(dataDir);
+  const identity = authenticate(store, coderToken);
+  if (!identity.ok) throw Error("Fixture token rejected");
+  const context = { store, identity: identity.value };
+  const file = Buffer.alloc(24, 42);
+  const manifest = {
+    ...streamTarget,
+    artifact_size: file.length,
+    sha256: sha256(file),
+  } as Parameters<ArtifactUploads["reserve"]>[2];
+  const slot = (key: string) => {
+    const reserved = uploads.reserve(context, key, manifest);
+    if (!("upload_query" in reserved)) throw Error("Expected an upload grant");
+    return new URLSearchParams(reserved.upload_query).get("artifact_upload");
+  };
+  const id = slot("abandoned-stream");
+  if (!id) throw Error("Missing grant id");
+  const body = new PassThrough();
+  const req = Object.assign(body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-length": String(file.length),
+    },
+    complete: false,
+  }) as unknown as IncomingMessage;
+  const accepted = uploads.accept(id, req, context, () => undefined);
+  const directory = join(dataDir, "artifacts");
+  body.write(file.subarray(0, 1));
+  await vi.waitFor(async () =>
+    expect(await readdir(directory)).toHaveLength(1),
+  );
+  expect(() => slot("second-stream")).toThrow(
+    "Another artifact upload is pending",
+  );
+  let settled = false;
+  void accepted
+    .catch(() => undefined)
+    .finally(() => {
+      settled = true;
+    });
+  body.destroy();
+  await once(body, "close");
+  // Removing and closing the temporary file still waits on the thread pool.
+  expect(settled).toBe(false);
+  expect(slot("retry-stream")).not.toBe(id);
+  await expect(accepted).rejects.toThrow();
+  expect(await readdir(directory)).toEqual([]);
+  expect(counts().attachments).toBe(0);
+});
