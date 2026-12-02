@@ -71,7 +71,7 @@ import { CardDetailPage } from "../lazy-pages.js";
 import { guardLeave } from "../leave-guard.js";
 import { routeHash, useRouteFilters } from "../route.js";
 import { inSnapshotGroup, SNAPSHOT_GROUPS } from "../snapshot-groups.js";
-import { BOARD_STATUSES, cardStatusLabel } from "../status.js";
+import { BOARD_LANES, cardLane, cardStatusLabel } from "../status.js";
 import { useBoardLanes } from "../useBoardLanes.js";
 import { useResource } from "../useResource.js";
 
@@ -119,7 +119,7 @@ function filteredCards(
     template = filters.template ?? "";
   const matched = cards.filter(
     (card) =>
-      (selected.size === 0 || selected.has(card.status)) &&
+      (selected.size === 0 || selected.has(cardLane(card))) &&
       inSnapshotGroup(card, filters.overview ?? "") &&
       (template === "" ||
         templateFilterOption(card, card.template_info).value === template) &&
@@ -304,7 +304,7 @@ export function CardListPage({
         // removes deleted/moved rows and backfills gaps when SSE was missed.
         for (const status of Object.keys(previous.page.lanes ?? {})) {
           const wanted = previous.page.cards.filter(
-            (c) => c.status === status,
+            (c) => cardLane(c) === status,
           ).length;
           const seen = new Set<string>();
           let cursor = received.lanes?.[status]?.next_cursor;
@@ -313,7 +313,7 @@ export function CardListPage({
             !document.hidden &&
             cursor &&
             !seen.has(cursor) &&
-            received.cards.filter((c) => c.status === status).length < wanted
+            received.cards.filter((c) => cardLane(c) === status).length < wanted
           ) {
             seen.add(cursor);
             const next = await client.cards(
@@ -435,7 +435,7 @@ export function CardListPage({
   const activeFilters = filterKeys(view).some(
     (key) => key !== "sort" && Boolean(filters[key]),
   );
-  const statusOptions = BOARD_STATUSES.map((status) => ({
+  const statusOptions = BOARD_LANES.map((status) => ({
     value: status,
     label: cardStatusLabel(status),
   }));
@@ -881,7 +881,7 @@ function CardTable({
         </TableHeader>
         <GroupedTableBody
           rows={cards}
-          groupBy={grouping === "status" ? (card) => card.status : undefined}
+          groupBy={grouping === "status" ? cardLane : undefined}
           groupName={(group) => cardStatusLabel(group.id)}
           columns={
             (narrow ? 2 : 3) +
@@ -947,7 +947,9 @@ function CardTable({
               )}
               {display.progress && (
                 <TableCell>
-                  {card.progress.completed}/{card.progress.total}
+                  {card.story_progress
+                    ? `子卡 ${card.story_progress.finished}/${card.story_progress.total}`
+                    : `${card.progress.completed}/${card.progress.total}`}
                 </TableCell>
               )}
               {display.updated && (

@@ -1,4 +1,4 @@
-import type { CardStatus, NextOwnerItem } from "./api.js";
+import type { CardListItem, CardStatus, NextOwnerItem } from "./api.js";
 
 /**
  * Status vocabulary for the board (development plan §8.7: 按状态分列; M5 plan
@@ -18,6 +18,23 @@ export const BOARD_STATUSES: readonly CardStatus[] = [
   "cancelled",
 ];
 
+/**
+ * C-869: unfinished story cards sit in their own lane (board column, list
+ * group and status filter value) instead of the execution lanes. The card's
+ * own status is unchanged; a finished story is back in done/cancelled.
+ */
+export const STORY_LANE = "story";
+export const BOARD_LANES: readonly string[] = [STORY_LANE, ...BOARD_STATUSES];
+export function cardLane(
+  card: Pick<CardListItem, "status" | "story_progress">,
+): string {
+  return card.story_progress &&
+    card.status !== "done" &&
+    card.status !== "cancelled"
+    ? STORY_LANE
+    : card.status;
+}
+
 export const CARD_STATUS_LABELS: Readonly<Record<CardStatus, string>> = {
   backlog: "待整理",
   todo: "待开始",
@@ -29,6 +46,7 @@ export const CARD_STATUS_LABELS: Readonly<Record<CardStatus, string>> = {
 };
 
 export const STATUS_LABELS = {
+  [STORY_LANE]: "需求",
   waiting_delivery: "等待新交付",
   manual_assign: "手动派活",
   ...CARD_STATUS_LABELS,

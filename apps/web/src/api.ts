@@ -260,6 +260,7 @@ export interface CardListItem
     | "base_branch"
     | "created_at"
     | "related_cards"
+    | "story_progress"
   > {
   readonly template_info?: CardTemplateInfo | null;
   /** Legacy full-list responses may include prose; the board requests summaries. */
@@ -286,6 +287,11 @@ export interface CardListItem
   >[];
   readonly attachment_count?: number;
   readonly progress: { readonly completed: number; readonly total: number };
+  /** C-869: story cards only; finished (done or cancelled) children of all. */
+  readonly story_progress?: {
+    readonly finished: number;
+    readonly total: number;
+  };
   readonly updated_at: string;
   readonly roles: readonly string[];
 }

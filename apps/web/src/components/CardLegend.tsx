@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { CardListItem, CardStatus } from "../api.js";
 import { DEFAULT_CARD_DISPLAY } from "../card-display.js";
-import { BOARD_STATUSES } from "../status.js";
+import { BOARD_STATUSES, STORY_LANE } from "../status.js";
 import {
   BOARD_CARD_SIGNALS,
   BoardCard,
@@ -56,11 +56,12 @@ const signal = (kind: BoardCardSignalKind) => (
     {BOARD_CARD_SIGNALS.find((item) => item.kind === kind)?.text}
   </BoardCardSignal>
 );
-const progress = (completed: number, total: number) => (
+const progress = (completed: number, total: number, prefix = "") => (
   <span
     className={`board-card-badge${completed === total && total > 0 ? " board-card-complete" : ""}`}
   >
     <ProgressPie completed={completed} total={total} />
+    {prefix}
     {completed}/{total}
   </span>
 );
@@ -122,13 +123,22 @@ export const CARD_LEGEND_GROUPS: readonly {
   },
   {
     title: "状态图标",
-    rows: BOARD_STATUSES.map((status) => ({
-      id: `status-${status}`,
-      element: <StatusTag status={status} />,
-      meaning: statusDescriptions[status][0],
-      when: statusDescriptions[status][1],
-      selectors: [`.status-${status}`],
-    })),
+    rows: [
+      {
+        id: `status-${STORY_LANE}`,
+        element: <StatusTag status={STORY_LANE} />,
+        meaning: "靛蓝色点线圆，看板最左侧的“需求”列。",
+        when: "没结束的需求卡放在这一列和列表的“需求”分组，不进执行各列及其计数；需求卡自身状态不变，结束后回到“已完成”或“已取消”。",
+        selectors: [`.status-${STORY_LANE}`],
+      },
+      ...BOARD_STATUSES.map((status) => ({
+        id: `status-${status}`,
+        element: <StatusTag status={status} />,
+        meaning: statusDescriptions[status][0],
+        when: statusDescriptions[status][1],
+        selectors: [`.status-${status}`],
+      })),
+    ],
   },
   {
     title: "优先级",
@@ -199,6 +209,13 @@ export const CARD_LEGEND_GROUPS: readonly {
           ".board-progress",
           ".board-card-badge:has(.board-progress)",
         ],
+      },
+      {
+        id: "story-progress",
+        element: progress(1, 2, "子卡 "),
+        meaning: "需求卡显示子卡进度：已结束的子卡数/子卡总数。",
+        when: "需求卡开启“显示 → 进度”时；完成或取消的子卡都算已结束。",
+        selectors: ['[aria-label^="子卡："]'],
       },
       {
         id: "progress-complete",
