@@ -4,6 +4,7 @@ import type {
   Event,
   PlatformBlocker,
   Review,
+  Run,
   WorkItem,
 } from "../entities.js";
 import { eventsOfType, eventsOfTypes } from "../event-index.js";
@@ -31,6 +32,7 @@ import { closedResumeTarget, deferResume } from "./resume-attention.js";
 import { resumeBlockReason, resumeWork } from "./resumption.js";
 import { resumeStandbyWaits, standbyStatus } from "./standby-waits.js";
 import { stoppedByHuman } from "./stop-state.js";
+import { waitOverdue } from "./wait-overdue.js";
 
 const payload = (e: Event) => e.payload as Record<string, unknown>;
 /**
@@ -60,6 +62,56 @@ const checkTypes = {
 };
 
 export const DEFAULT_CONFLICT_MAX_RESUMES = 3;
+/** C-874: remind PM Ops once a wait that will not resume by itself is this old. */
+export const DEFAULT_WAIT_REMINDER_MS = 60 * 60_000;
+
+/**
+ * C-874: the owner's pending Run wait. The latest Run that ended (status
+ * `completed`, whether its outcome was `completed` or `blocked`) carries it,
+ * unless a later Run ran to its own end. Later Runs that were cancelled or
+ * failed (stopped, reclaimed, never started) do not supersede it; an
+ * unfinished later Run means it is not pending now.
+ */
+function pendingRunWait(runs: readonly Run[]) {
+  const ordered = runs.toSorted(
+    (a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)),
+  );
+  for (const r of ordered) {
+    if (r.status === "completed")
+      return r.wait_for ? { run: r, wait: r.wait_for } : undefined;
+    if (r.status !== "cancelled" && r.status !== "failed") return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * C-874: a wait the system will not resume by itself (its automatic
+ * allowance is used or disabled). Tell PM Ops once its condition is met, or
+ * once it has waited `reminderMs`, instead of skipping it silently.
+ */
+function noteDisabledWait(
+  d: CommandDraft,
+  item: WorkItem,
+  condition: ResumeCondition,
+  evidence: string | undefined,
+  since: string | undefined,
+  reminderMs: number,
+) {
+  const what = `${condition.kind} ${condition.target_id}`;
+  if (evidence)
+    deferResume(
+      d,
+      item,
+      `自动恢复已停用，等待条件 ${what} 已满足，系统不再自动唤起负责人`,
+      evidence,
+    );
+  else if (waitOverdue(d.now, since, reminderMs))
+    deferResume(
+      d,
+      item,
+      `自动恢复已停用，等待 ${what} 已超过 ${Math.round(reminderMs / 60_000)} 分钟`,
+    );
+}
 
 export function pendingBaselineConflict(d: CommandDraft, item: WorkItem) {
   return pendingPrecheckConflict(d.state.events, item, d.state.project_id);
@@ -524,10 +576,18 @@ export function resumeWorkWaits(
     baseline?: { branch: string; sha: string };
     conflict_max_resumes?: number;
     precheck_failure_limit?: number;
+    /** C-874: reminder age of a wait that will not resume by itself. */
+    wait_reminder_ms?: number;
   },
   ports: CommandPorts,
 ) {
   return command(state, actor, "resume_work_waits", ports, (d) => {
+    const reminderMs = p.wait_reminder_ms ?? DEFAULT_WAIT_REMINDER_MS;
+    ensure(
+      Number.isSafeInteger(reminderMs) && reminderMs > 0,
+      "validation_failed",
+      "等待提醒时限须为正整数毫秒",
+    );
     const failureLimit = p.precheck_failure_limit ?? 2;
     ensure(
       Number.isSafeInteger(failureLimit) && failureLimit > 0,
@@ -574,7 +634,8 @@ export function resumeWorkWaits(
         (a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)),
       )[0];
       const blocker = item.reported_blocker;
-      const wait = last?.status === "completed" ? last.wait_for : undefined;
+      const pending = pendingRunWait(runs);
+      const wait = pending?.wait;
       const conflictWait =
         conflict &&
         (blocker
@@ -658,8 +719,17 @@ export function resumeWorkWaits(
         !authorWait &&
         !conflictWait &&
         (blocker?.auto_resume_disabled || autoResumeUsed(d, item, condition))
-      )
+      ) {
+        noteDisabledWait(
+          d,
+          item,
+          condition,
+          evidence,
+          blocker ? blocker.reported_at : pending?.run.finished_at,
+          reminderMs,
+        );
         continue;
+      }
       let recovery:
         | { attempt_id: string; head_sha: string; retry: number }
         | undefined;
@@ -757,12 +827,21 @@ export function resumeWorkWaits(
         },
         { type: "system", body, work_item_id: item.id },
       );
-      if (last && wait)
-        d.put("runs", { ...last, wait_for: { ...wait, resumed_by: event.id } });
+      // The wait belongs to the Run that registered it, not to a later
+      // cancelled or failed one.
+      if (pending)
+        d.put("runs", {
+          ...pending.run,
+          wait_for: { ...pending.wait, resumed_by: event.id },
+        });
       resumed.push(item.id);
     }
     resumed.push(
-      ...resumeStandbyWaits(d, (c, item) => satisfied(d, c, p.baseline, item)),
+      ...resumeStandbyWaits(
+        d,
+        (c, item) => satisfied(d, c, p.baseline, item),
+        reminderMs,
+      ),
     );
     notifyEvidenceUnblocked(d);
     if (resumed.length)

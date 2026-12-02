@@ -30,8 +30,16 @@ export type IdleSessionStopRequest = Extract<
   { trigger: "host_ops" }
 > & { readonly tool: "host_ops_stop_assignment" };
 
-/** Which positive evidence showed the session idle. */
-export type IdleStopBasis = "agent_done" | "agent_exited" | "bound_idle_prompt";
+/**
+ * Which positive evidence showed the session idle. C-874 `session_gone`: the
+ * terminal was already gone from the runtime and the exit was proven without
+ * closing anything.
+ */
+export type IdleStopBasis =
+  | "agent_done"
+  | "agent_exited"
+  | "bound_idle_prompt"
+  | "session_gone";
 
 export type IdleSessionStop =
   | { readonly outcome: "settled"; readonly basis: IdleStopBasis }
@@ -62,6 +70,15 @@ const refused = (reason: string): IdleSessionStop => ({
  *   right before closing).
  * Anything else (working, blocked, a turn, a draft or confirmation on
  * screen, unobserved) keeps the session.
+ *
+ * C-874: a terminal the runtime no longer has (hc `not_found`) or reports
+ * finished is not refused outright: under the same locks and domain guard the
+ * exit is proven independently (`stoppedSessionExited`: local kernel receipt
+ * proof, or remote terminal gone plus the worker showing no process of the
+ * registered launch) and the session is settled without closing anything,
+ * even if a Run was left unfinished on it. A terminal still listed alive, a
+ * process still present, an unreachable worker or an unregistered launch
+ * keeps the reference (`exit_unconfirmed:*`).
  */
 export async function stopIdleSession(
   store: Store,
@@ -78,11 +95,19 @@ export async function stopIdleSession(
   const ref = a.runtime_ref;
   if (!ref) return refused("no_session");
   const proof = deps.proof ?? workerProof;
+  const read = () => runtime.status(ref).catch(() => undefined);
   const observe = async () => {
-    const s = await runtime.status(ref).catch(() => undefined);
+    const s = await read();
     return s?.ok ? s.value : undefined;
   };
-  const status = await observe();
+  const first = await read();
+  if (
+    first?.ok
+      ? first.value.process === "exited"
+      : first?.error.code === "runtime_not_found"
+  )
+    return settleGoneSession(store, project, a, runtime, clock, request, deps);
+  const status = first?.ok ? first.value : undefined;
   if (!status) return refused("terminal_unobserved");
   if (status.process !== "alive") return refused("terminal_not_live");
   const unlock = await tryHostOpsLock(store, project, a.id);
@@ -192,6 +217,97 @@ export async function stopIdleSession(
     }
   } catch {
     console.error("Idle session could not be stopped");
+    return refused("failed");
+  } finally {
+    await unlock();
+  }
+}
+
+/**
+ * C-874: the session's terminal is already gone. Never closes or signals
+ * anything; it only settles the session once its exit is proven, re-reading
+ * the domain guard (with the proven-exit basis) before and after the proof.
+ */
+async function settleGoneSession(
+  store: Store,
+  project: ProjectId,
+  a: Assignment,
+  runtime: UnresponsiveRuntime,
+  clock: Clock,
+  request: IdleSessionStopRequest,
+  deps: {
+    readonly execution?: ExecutionConfig | undefined;
+    readonly proof?: UnresponsiveProof | undefined;
+  },
+): Promise<IdleSessionStop> {
+  const ref = a.runtime_ref;
+  if (!ref) return refused("no_session");
+  const proven: IdleSessionStopRequest = {
+    ...request,
+    exit_basis: "terminal_gone",
+  };
+  const unlock = await tryHostOpsLock(store, project, a.id);
+  if (!unlock) return refused("locked");
+  try {
+    const unlockLaunch = await tryHostOpsLock(store, project, a.id, "launch");
+    if (!unlockLaunch) return refused("locked");
+    try {
+      const current = () =>
+        store.uow.read((tx) => {
+          const state = loadCommandState(tx, project);
+          const owner = state.assignments.find((v) => v.id === a.id);
+          if (!owner || !isDeepStrictEqual(owner.runtime_ref, ref))
+            return { reason: "session_changed" } as const;
+          const blocker = unresponsiveReleaseBlocker(state, owner, proven);
+          if (blocker) return { reason: blocker } as const;
+          if (unfinishedBellAttempts(store.database, project, a.id).length)
+            return { reason: "delivery_in_progress" } as const;
+          return { state, owner } as const;
+        });
+      const before = current();
+      if ("reason" in before) return refused(before.reason);
+      // The same positive proof as after an ordinary close: the local
+      // receipt's process group, or the remote terminal gone together with
+      // the worker showing no process of the registered launch.
+      const proof = deps.proof ?? workerProof;
+      if (
+        !(await proof.sessionGone(runtime, before.state, before.owner, ref))
+      ) {
+        // Say which half is missing (read-only) when the worker can tell.
+        const verdict =
+          ref.machine_id === "local"
+            ? "unproven"
+            : await sessionExitProof(
+                before.state,
+                before.owner,
+                runtime,
+                deps.execution,
+              ).catch(() => "unproven" as const);
+        return refused(
+          `exit_unconfirmed:${verdict === "exited" ? "unproven" : verdict}`,
+        );
+      }
+      const checked = current();
+      if ("reason" in checked) return refused(checked.reason);
+      return store.uow.run((tx) => {
+        const effect = releaseUnresponsiveSession(
+          loadCommandState(tx, project),
+          { kind: "system", project_id: project },
+          a.id,
+          ref,
+          proven,
+          { ids: tx.ids, clock },
+        );
+        if (!effect.ok) return refused("session_changed");
+        persistEffect(tx, project, effect.value);
+        revokeRetiredTokens(tx, project, a.id);
+        return { outcome: "settled", basis: "session_gone" } as const;
+      });
+    } finally {
+      await unlockLaunch();
+    }
+  } catch {
+    console.error("Gone session could not be settled");
     return refused("failed");
   } finally {
     await unlock();
