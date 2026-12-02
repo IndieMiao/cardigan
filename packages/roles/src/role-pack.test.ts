@@ -718,6 +718,8 @@ test("C-866: every default role cleans temp files only by a named $TMPDIR subdir
     "不要对 `$TMPDIR` 本身执行 rm、rmdir 或 `find -delete`",
     "`-maxdepth 1`",
     "没赋值的变量",
+    "删目录前先 `cd` 回工作区根目录",
+    "不要删当前所在目录或它的上级",
     "删不掉就留着，不反复尝试",
   ])
     expect(SHELL_TEMP_CLEANUP_RULE).toContain(phrase);

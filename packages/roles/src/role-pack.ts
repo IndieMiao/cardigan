@@ -72,7 +72,7 @@ export const NO_DEVICE_EMULATOR_RULE =
  * subdirectory of $TMPDIR is auto-confirmed; $TMPDIR itself never is.
  */
 export const SHELL_TEMP_CLEANUP_RULE =
-  '临时文件放在 `$TMPDIR` 下的子目录里，收尾只删具体子目录：`rm -rf "$TMPDIR/<字面量名字>"`。不要对 `$TMPDIR` 本身执行 rm、rmdir 或 `find -delete`（包括 `-maxdepth 1` 删顶层文件），路径里不要用没赋值的变量。清理不是必须的，删不掉就留着，不反复尝试。';
+  '临时文件放在 `$TMPDIR` 下的子目录里，收尾只删具体子目录：`rm -rf "$TMPDIR/<字面量名字>"`。不要对 `$TMPDIR` 本身执行 rm、rmdir 或 `find -delete`（包括 `-maxdepth 1` 删顶层文件），路径里不要用没赋值的变量。删目录前先 `cd` 回工作区根目录，不要删当前所在目录或它的上级。清理不是必须的，删不掉就留着，不反复尝试。';
 
 /** V12b: choose a card template before creating a card (p2v-12 plan §2.1). */
 export const PM_TEMPLATE_RULES = [
