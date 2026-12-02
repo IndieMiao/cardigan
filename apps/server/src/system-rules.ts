@@ -26,6 +26,7 @@ import {
   retryPreparationAfterDeployment,
   type SystemReviewLimitOutcome,
   settleCardWatches,
+  settleVerifiedDeliveries,
   systemCompleteCard,
   validRoleRulePaths,
   validSystemReviewLimitMax,
@@ -215,6 +216,13 @@ export function runSystemRules(
           w.status === "todo",
       )
         ? refreshRequiredVerifiers(current, actor, ports)
+        : undefined,
+    // C-864: deliveries left waiting on a cancelled or now optional verifier.
+    (current, ports) =>
+      current.deliveries.some(
+        (v) => v.status === "submitted" && v.kind !== "card_completion",
+      )
+        ? settleVerifiedDeliveries(current, actor, ports)
         : undefined,
     (current, ports) =>
       current.deliveries.length &&
