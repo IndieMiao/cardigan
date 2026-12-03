@@ -1271,8 +1271,9 @@ test("C-647: a restart that changes the workflow still rejects the bound run", a
     ...f.options,
     config: { ...config, maxConcurrent: 16, workflow: "other.yml" },
   });
+  // C-876: rejected as an unproven resume, not reported as security.
   await expect(restored.dispatch(f.request)).rejects.toMatchObject({
-    category: "security",
+    category: "resume_unproven",
   });
   expect(f.client.dispatch).toHaveBeenCalledOnce();
   expect(f.push).toHaveBeenCalledOnce();

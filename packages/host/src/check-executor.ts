@@ -31,11 +31,20 @@ export class CheckExecutorUnavailable extends Error {
       | "security"
       | "recovery_incomplete"
       | "dispatch_unknown"
-      | "card_busy",
+      | "card_busy"
+      | "resume_unproven",
   ) {
     super(`Check executor unavailable: ${category}`);
   }
 }
+/**
+ * C-876: a restart could not prove the run an earlier server started for this
+ * attempt (repository, workflow or credentials changed). Not an executor
+ * outage or a security finding: the attempt ends interrupted and is queued
+ * again; the earlier run is cancelled by journal maintenance.
+ */
+export const GITHUB_RESUME_UNPROVEN =
+  "server 重启后无法接回在途的 GitHub 检查运行（执行器的仓库、工作流或凭据配置已变），重新排队";
 /** Trusted host requests only; prechecks never become merge-check records. */
 export interface CheckRequest extends Omit<CheckoutInput, "execution"> {
   readonly mergeTier?: "card" | "batch";
@@ -243,6 +252,15 @@ export async function runCheckExecutor(
     return result;
   } catch (error) {
     if (!(error instanceof CheckExecutorUnavailable)) throw error;
+    if (error.category === "resume_unproven") {
+      diagnostic(GITHUB_RESUME_UNPROVEN);
+      return {
+        status: "interrupted",
+        checks: [],
+        cleanup_errors: [],
+        reason: GITHUB_RESUME_UNPROVEN,
+      };
+    }
     const reason = `检查执行器不可用：${error.category}${error.diagnostic ? ` (${error.diagnostic})` : ""}${error.dispatch ? `（${formatDispatchUnknown(error.dispatch)}）` : ""}`;
     diagnostic(reason);
     return {

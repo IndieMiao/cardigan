@@ -159,6 +159,12 @@ class StaleCheckTarget extends CheckExecutorSuspended {}
 /** C-609: fixed summary when central main moved under a queued or running check. */
 export const MERGE_CHECK_BASELINE_MOVED =
   "中心 main 已前进，候选已改变，按新基线重新检查";
+/**
+ * C-876: a check an earlier server started could not be re-attached after a
+ * restart because its candidate changed; say so instead of a bare interruption.
+ */
+export const MERGE_CHECK_RESTART_CHANGED =
+  "server 重启后未能接回检查（候选已改变），重新排队";
 /** C-647: capacity is kept for higher-ranked work that still waits for a slot. */
 const PRIORITY_WAIT = "等待更高优先级的检查先取得名额";
 
@@ -895,7 +901,7 @@ export class MergeChecks {
   private async interrupt(
     task: Task,
     check: MergeCheckView,
-    reason?: "baseline",
+    reason?: "baseline" | "restart",
   ) {
     // A queued attempt has no writer; preserve any existing crashed-attempt log.
     try {
@@ -926,7 +932,9 @@ export class MergeChecks {
         summary:
           reason === "baseline"
             ? MERGE_CHECK_BASELINE_MOVED
-            : "检查中断或候选已改变，重新排队",
+            : reason === "restart"
+              ? MERGE_CHECK_RESTART_CHANGED
+              : "检查中断或候选已改变，重新排队",
         log_ref: `${check.attempt_id}.log`,
       },
       true,
@@ -1035,8 +1043,11 @@ export class MergeChecks {
         latest.executor?.type === "github" &&
         latest.executor.name === task.settings.executor.name &&
         (sameCandidate || this.resumableGithubRun(task, latest, candidate))
-      )
+      ) {
+        // Re-attached: a later interruption is no longer a restart's.
+        this.seen.add(latest.attempt_id);
         return latest;
+      }
       await this.interrupt(
         task,
         latest,
@@ -1044,7 +1055,10 @@ export class MergeChecks {
           candidate.previous_sha !== undefined &&
           latest.base_sha !== candidate.previous_sha
           ? "baseline"
-          : undefined,
+          : // C-876: only an earlier server's attempt is unseen here.
+            !this.seen.has(latest.attempt_id)
+            ? "restart"
+            : undefined,
       );
     }
     if (
