@@ -2,6 +2,7 @@ import { deriveCardStatus } from "../derived.js";
 import type { Employee, EmployeeActivity } from "../employee.js";
 import type * as E from "../entities.js";
 import type { DomainError, ErrorCode, Result } from "../errors.js";
+import { appendEvents } from "../event-index.js";
 import { HOST_OPS_FORBIDDEN_TOOLS, hostOpsPending } from "../host-ops.js";
 import type * as I from "../ids.js";
 import type { Member } from "../member.js";
@@ -12,6 +13,8 @@ import { assignmentExternalError } from "../standing.js";
 import { storyProgress, storyTerminal } from "../story.js";
 import type { CardTemplate } from "../templates.js";
 import { transition } from "../transitions.js";
+import { dependencyReadyActivations } from "./dependency-activation.js";
+import { workCompleted } from "./work-status.js";
 
 export interface CommandEntities {
   machines: E.Machine;
@@ -736,6 +739,71 @@ export class CommandDraft {
   }
 }
 
+/**
+ * C-877: when this command completed a work item, a todo producer depending on
+ * it whose own Run is already live advances along its normal workflow, as
+ * `activeWork` would have done had the Run started after the dependency.
+ */
+function activateDependencyReadyWork(d: CommandDraft, state: CommandState) {
+  const before = stateIndex(state.work_items);
+  const completed = d.changes.flatMap((change) => {
+    if (change.collection !== "work_items") return [];
+    const item = change.entity;
+    const previous = before.get(item.id);
+    return workCompleted(item) && !(previous && workCompleted(previous))
+      ? [item]
+      : [];
+  });
+  if (!completed.length) return;
+  let events: readonly E.Event[] | undefined;
+  const allEvents = () =>
+    (events ??= d.events.length
+      ? appendEvents(state.events, d.events)
+      : state.events);
+  const activations = dependencyReadyActivations({
+    completed,
+    work_items: d.list("work_items"),
+    runs: d.list("runs"),
+    events: allEvents(),
+    assignment: (id) => d.list("assignments").find((a) => a.id === id),
+    card: (id) => d.list("cards").find((c) => c.id === id),
+    card_dependencies: () => ({
+      cards: d.list("cards"),
+      events: allEvents(),
+      card_templates: [
+        ...(d.ports?.templates ?? []),
+        ...d.list("card_templates"),
+      ],
+      work_items: d.list("work_items"),
+      deliveries: d.list("deliveries"),
+    }),
+  });
+  for (const { item, assignment, run, completed: done } of activations) {
+    const next = d.move(d.move(item, "dependencies_met"), "run_started");
+    d.put("work_items", next);
+    d.emit(
+      "work_item_dependencies_met",
+      item.card_id,
+      {
+        work_item_id: item.id,
+        assignment_id: assignment.id,
+        run_id: run.id,
+        completed_dependencies: [...done],
+        previous_status: item.status,
+        status: next.status,
+      },
+      {
+        type: "system",
+        author: "system",
+        body: `${item.id} 的前置 ${done.join("、")} 已完成；${assignment.id} 的 ${run.id} 仍在运行，${item.id} 已转为进行中。`,
+        work_item_id: item.id,
+        run_id: run.id,
+      },
+      { kind: "system", project_id: state.project_id },
+    );
+  }
+}
+
 export function command<T>(
   state: CommandState,
   actor: E.Actor,
@@ -747,6 +815,7 @@ export function command<T>(
   return attempt(() => {
     const draft = new CommandDraft(state, actor, tool, ports);
     const data = operation(draft);
+    activateDependencyReadyWork(draft, state);
     const cards = new Set(
       draft.changes.flatMap((change) =>
         change.collection === "work_items" ? [change.entity.card_id] : [],

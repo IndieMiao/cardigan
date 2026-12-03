@@ -160,6 +160,7 @@ function note(
       "6.4/review reuse invalidated",
       "6.4/work item resumed",
       "C-769/review rejection withdrawn",
+      "C-877/dependencies met after run",
     ].includes(rule)
   ) {
     return;
@@ -1931,6 +1932,45 @@ function routeReadiness(input: RouteInput, draft: Draft): void {
 }
 
 /** §6.4: a Run that produced nothing (no delivery, blocker or decision). */
+/**
+ * C-877: a producer's Run that started before the dependencies finished
+ * leaves the item todo. If the dependencies completed while that Run was
+ * live but the item was not activated (for example, the Run was already
+ * finishing), the dependency bell was consumed by that Run; once it ends,
+ * wake the owner again so a new Run starts and activates the item.
+ */
+function routeDependencyReadyAfterRun(
+  input: RouteInput,
+  draft: Draft,
+  owner: Assignment,
+  run_id: string | undefined,
+): void {
+  if (owner.scope !== "work_item") return;
+  const item = itemOf(input, owner.work_item_id);
+  if (
+    item?.kind !== "produce" ||
+    item.status !== "todo" ||
+    item.assignment_id !== owner.id ||
+    !item.depends_on.length ||
+    !canStartWork({ item, work_items: input.snapshot.work_items }) ||
+    input.snapshot.runs.some(
+      (r) =>
+        r.assignment_id === owner.id &&
+        r.id !== run_id &&
+        !["completed", "failed", "cancelled"].includes(r.status),
+    )
+  )
+    return;
+  noteAssignment(
+    input,
+    draft,
+    item,
+    "dependency",
+    "C-877/dependencies met after run",
+    `${item.id} 的依赖已全部完成，可以开工`,
+  );
+}
+
 function routeRunFinished(input: RouteInput, draft: Draft): void {
   if (payloadObject(input.event.payload).wait_for) return;
   const outcome = payloadString(input.event.payload, "outcome");
@@ -1960,6 +2000,8 @@ function routeRunFinished(input: RouteInput, draft: Draft): void {
       );
     return;
   }
+  if (outcome === "completed" && owner?.scope === "work_item")
+    routeDependencyReadyAfterRun(input, draft, owner, run_id);
   if (outcome === "completed" && owner?.scope === "work_item") {
     const item = itemOf(input, owner.work_item_id);
     const conflict =

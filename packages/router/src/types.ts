@@ -65,6 +65,7 @@ export type NotificationKind =
 export type RuleId =
   | "6.4/card dependencies"
   | "C-851/dependencies changed"
+  | "C-877/dependencies met after run"
   | "C-853/dependency cancelled"
   | "C-763/card watch"
   | "C-769/review rejection withdrawn"
