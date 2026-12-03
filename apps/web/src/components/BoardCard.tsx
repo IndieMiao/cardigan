@@ -22,6 +22,7 @@ import { MergeBatchCard } from "./layout/MergeBatchLayout.js";
 import { highlightBatch } from "./MergeBatch.js";
 import { PriorityBadge } from "./Priority.js";
 import { StatusIcon } from "./StatusIcon.js";
+import { StoryFilterButton } from "./StoryFilterButton.js";
 import { TemplateMarker } from "./TemplateMarker.js";
 import { Tooltip } from "./Tooltip.js";
 
@@ -117,11 +118,17 @@ export function BoardCard({
   projectId,
   display,
   onOpenCard,
+  storyFilter,
+  onFilterStory,
 }: {
   card: CardListItem;
   projectId: string;
   display: CardDisplay;
   onOpenCard?: ((cardId: string, trigger: HTMLElement) => void) | undefined;
+  /** C-879: the story the cards page is narrowed to, if any. */
+  storyFilter?: string | undefined;
+  /** C-879: toggle "only this story and its children"; story cards only. */
+  onFilterStory?: ((storyId: string) => void) | undefined;
 }) {
   const href = routeHash({ kind: "card", projectId, cardId: card.id });
   const openCard = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -288,6 +295,15 @@ export function BoardCard({
           )}
         {display.reason &&
           badge(`原因：${card.why}`, <BoardCardIcon name="reason" />)}
+        {story && onFilterStory && (
+          <StoryFilterButton
+            projectId={projectId}
+            storyId={card.id}
+            active={storyFilter === card.id}
+            onSelect={onFilterStory}
+            className={boardCardStyles.storyFilter}
+          />
+        )}
         {signal && (
           <DetailsTip lines={signals.map(({ line }) => line)}>
             <BoardCardSignal

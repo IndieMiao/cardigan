@@ -6,6 +6,7 @@ export {
   Copy as CopyIcon,
   Download as DownloadIcon,
   Ellipsis as MoreHorizontalIcon,
+  ListFilter as FilterIcon,
   Scan as FitIcon,
   TriangleAlert as AlertIcon,
   X as CloseIcon,

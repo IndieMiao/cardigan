@@ -162,6 +162,8 @@ export function Board({
   onLaneChange,
   display,
   onOpenCard,
+  storyFilter,
+  onFilterStory,
   resetKey = "",
   remote,
 }: {
@@ -172,6 +174,9 @@ export function Board({
   onLaneChange: (status: string, collapsed: boolean) => void;
   display: CardDisplay;
   onOpenCard?: (cardId: string, trigger: HTMLElement) => void;
+  /** C-879: the story the page is narrowed to, and its toggle. */
+  storyFilter?: string | undefined;
+  onFilterStory?: ((storyId: string) => void) | undefined;
   /** Only filtering/sorting resets batches, not live refresh or the drawer. */
   resetKey?: string;
   remote?: RemoteBoard | undefined;
@@ -368,6 +373,8 @@ export function Board({
                                 projectId={projectId}
                                 display={display}
                                 onOpenCard={onOpenCard}
+                                storyFilter={storyFilter}
+                                onFilterStory={onFilterStory}
                               />
                             </li>
                           ))}
@@ -385,6 +392,8 @@ export function Board({
                                       projectId={projectId}
                                       display={display}
                                       onOpenCard={onOpenCard}
+                                      storyFilter={storyFilter}
+                                      onFilterStory={onFilterStory}
                                     />
                                   </li>
                                 ))}

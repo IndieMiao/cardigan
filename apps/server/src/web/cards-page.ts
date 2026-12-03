@@ -129,6 +129,7 @@ export function cardSummary(
     progress,
     updated_at,
     roles,
+    parent_card_id,
     dependency,
     early_start,
     merge_stage,
@@ -159,6 +160,7 @@ export function cardSummary(
     progress,
     updated_at,
     roles,
+    ...(parent_card_id ? { parent_card_id } : {}),
     ...(dependency ? { dependency } : {}),
     ...(early_start ? { early_start } : {}),
     ...(merge_stage ? { merge_stage } : {}),
@@ -200,6 +202,7 @@ export function readCardsPage(
       params.get("next") || "",
       params.get("overview") || "",
       params.get("template") || "",
+      params.get("parent") || "",
     ]);
   const scope = makeScope(selectedStatuses);
   const cursor = decodeCursor(params.get("cursor"), scope);
@@ -244,6 +247,12 @@ export function readCardsPage(
         "EXISTS (SELECT 1 FROM work_items w WHERE w.project_id = c.project_id AND w.card_id = c.id AND json_extract(w.doc, '$.role_id') = ?)",
       );
       args.push(role);
+    }
+    // C-879: one story card and its children (stories are two levels deep).
+    const parent = params.get("parent") || "";
+    if (parent) {
+      where.push("(c.id = ? OR json_extract(c.doc, '$.parent_card_id') = ?)");
+      args.push(parent, parent);
     }
     const next = params.get("next") || "";
     const overview = params.get("overview") || "";

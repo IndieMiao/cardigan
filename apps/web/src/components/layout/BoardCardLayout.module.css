@@ -62,6 +62,15 @@
     margin-block-end: calc(var(--ui-space-3) * -1);
     border-radius: var(--ui-radius) 0 calc(var(--radius) - var(--ui-stroke)) 0;
   }
+  /* C-879: the story filter sits at the row's right end, before a signal,
+     without making the metadata row taller than its text. */
+  .card .storyFilter {
+    margin-inline-start: auto;
+    margin-block: calc((var(--ui-leading-xs) - var(--ui-control)) / 2);
+  }
+  .card .storyFilter ~ .signal {
+    margin-inline-start: 0;
+  }
   .card .signal:focus-visible {
     outline-offset: calc(var(--ui-focus-width) * -2);
   }

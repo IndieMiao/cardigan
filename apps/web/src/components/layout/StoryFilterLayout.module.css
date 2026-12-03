@@ -1,0 +1,24 @@
+@layer legacy, theme, base, components, utilities;
+
+@layer components {
+  .inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+  }
+  .inline > :global([data-ui="button"]) {
+    margin-block: calc((var(--ui-leading-xs) - var(--ui-control)) / 2);
+  }
+  .heading {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+    margin: 0 0 var(--ui-space-3);
+  }
+  .heading > .title {
+    margin: 0;
+  }
+  .heading > :global([data-ui="button"]) {
+    margin-block: calc((var(--ui-leading-section) - var(--ui-control)) / 2);
+  }
+}
