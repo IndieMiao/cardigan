@@ -34,11 +34,42 @@ export interface GithubCheckContext {
   /** Called with validated public identity, before onReady. May persist a domain running record. */
   readonly onExternalRun?: (run: ExternalGithubRun) => void;
 }
+/**
+ * C-876: the executor fields that name a remote dispatch: where it runs, the
+ * workflow, and the credentials and bot it runs as. Polling, admission,
+ * result mapping and cleanup are host policy (allow-list, so a new policy
+ * field never changes identity): a restart that also changes them must still
+ * prove and re-attach the run it already started.
+ */
+function dispatchIdentityConfig(config: GithubMergeGateExecutor) {
+  return {
+    name: config.name,
+    type: config.type,
+    repo: config.repo,
+    workflow: config.workflow,
+    appId: config.appId,
+    installationId: config.installationId,
+    privateKeyFile: config.privateKeyFile,
+    botLogin: config.botLogin,
+    ...(config.scopedChecks ? { scopedChecks: true } : {}),
+  };
+}
+/** Digest of journal keys written before C-876: the whole executor config. */
+function legacyDispatchConfig(config: GithubMergeGateExecutor) {
+  // Cleanup policy is not dispatch identity; preserve existing durable keys.
+  const dispatchConfig = { ...config };
+  delete dispatchConfig.branchRetentionMs;
+  delete dispatchConfig.queueWaitMs;
+  // Result mapping policy (C-592), not dispatch identity.
+  delete dispatchConfig.stepContract;
+  if (dispatchConfig.scopedChecks === false) delete dispatchConfig.scopedChecks;
+  return dispatchConfig;
+}
 export function githubDispatchIdentity(
   request: CheckRequest,
   context: GithubCheckContext,
   config: GithubMergeGateExecutor,
-  abandonedKey?: string,
+  knownKey?: string,
 ) {
   if (!request.attempt) throw new GithubExecutorError("security");
   const inputs = {
@@ -51,31 +82,26 @@ export function githubDispatchIdentity(
     ...(config.scopedChecks ? githubCheckScope(request) : {}),
     ...(request.workflowInputs ? { files: request.workflowInputs.files } : {}),
   };
-  // Cleanup policy is not dispatch identity; preserve existing durable keys.
-  const dispatchConfig = { ...config };
-  delete dispatchConfig.branchRetentionMs;
-  delete dispatchConfig.queueWaitMs;
-  // Result mapping policy (C-592), not dispatch identity.
-  delete dispatchConfig.stepContract;
-  if (dispatchConfig.scopedChecks === false) delete dispatchConfig.scopedChecks;
-  const digest = (candidate: GithubMergeGateExecutor) =>
+  const digest = (...identity: unknown[]) =>
     createHash("sha256")
       .update(
         JSON.stringify([
-          candidate,
+          ...identity,
           request.project,
           context.baselineBranch,
           inputs,
         ]),
       )
       .digest("hex");
-  const key = digest(dispatchConfig);
-  // C-308 predates a capacity change. Prove the historical digest exactly;
-  // only the local admission limit can vary, never the workflow, credentials or inputs.
-  if (abandonedKey && key !== abandonedKey) {
+  const key = digest("v2", dispatchIdentityConfig(config));
+  // A journal key written before C-876 hashed the whole config. Prove it
+  // exactly against the current config; only the local admission limit
+  // (C-308/C-647) may differ, never the workflow, credentials or inputs.
+  if (knownKey && key !== knownKey) {
+    const legacy = legacyDispatchConfig(config);
     for (let n = 1; n <= MAX_EXECUTOR_CONCURRENCY; n++)
-      if (digest({ ...dispatchConfig, maxConcurrent: n }) === abandonedKey)
-        return { inputs, key: abandonedKey };
+      if (digest({ ...legacy, maxConcurrent: n }) === knownKey)
+        return { inputs, key: knownKey };
   }
   return { inputs, key };
 }

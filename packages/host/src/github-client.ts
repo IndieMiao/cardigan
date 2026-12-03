@@ -29,7 +29,9 @@ export type GithubFailureCategory =
   | "security"
   | "recovery_incomplete"
   | "dispatch_unknown"
-  | "card_busy";
+  | "card_busy"
+  /** C-876: an earlier server's run of this attempt cannot be proven after a restart. */
+  | "resume_unproven";
 /** Only fixed categories escape a credential/API boundary, never cause/body/URL. */
 export class GithubExecutorError extends CheckExecutorUnavailable {
   constructor(category: GithubFailureCategory) {

@@ -171,21 +171,22 @@ export class GithubCheckExecutor implements CheckExecutor {
         request.signal?.aborted
       )
         throw new GithubExecutorError("security");
-      // C-647: a restart may also change the local admission limit (for
-      // example max_concurrent 1 -> 16). Resuming this attempt's own durable
-      // intent proves its historical key; workflow, credentials and inputs
-      // must still match exactly.
-      const known =
-        abandoned?.key ??
-        this.options.journal
-          .unfinished()
-          .find(
-            (intent) =>
-              intent.project === request.project &&
-              intent.card === context.card &&
-              intent.attempt === request.attempt &&
-              intent.executor === this.options.config.name,
-          )?.key;
+      // C-647/C-876: a restart may also change host policy (admission limit,
+      // polling, result mapping). Resuming this attempt's own durable intent
+      // proves its historical key; workflow, credentials and inputs must
+      // still match exactly.
+      const own = abandoned
+        ? undefined
+        : this.options.journal
+            .unfinished()
+            .find(
+              (intent) =>
+                intent.project === request.project &&
+                intent.card === context.card &&
+                intent.attempt === request.attempt &&
+                intent.executor === this.options.config.name,
+            );
+      const known = abandoned?.key ?? own?.key;
       const { inputs, key } = githubDispatchIdentity(
         request,
         context,
@@ -200,6 +201,17 @@ export class GithubCheckExecutor implements CheckExecutor {
           abandoned.attempt !== request.attempt)
       )
         throw new GithubExecutorError("security");
+      // C-876: an earlier server's run of this exact candidate whose executor
+      // identity no longer matches is never reused; say so instead of
+      // "security". A different candidate for the same attempt stays security.
+      if (own && own.key !== key)
+        throw new GithubExecutorError(
+          own.candidate?.sha === request.sha &&
+            own.candidate.ref ===
+              `refs/heads/ci/${context.card}/${context.delivery}/${request.attempt}`
+            ? "resume_unproven"
+            : "security",
+        );
       const id = `${request.project}/${request.attempt}`;
       const existing = this.pending.get(id);
       if (existing) {

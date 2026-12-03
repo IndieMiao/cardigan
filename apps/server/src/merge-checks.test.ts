@@ -546,15 +546,20 @@ test.each(["queued", "running"] as const)(
     await c.gate.tick([f.project_id]);
     expect(check()?.status).toBe("passed");
     expect(check()?.attempt_id).not.toBe(identity.attempt_id);
+    // C-876: an attempt left by an earlier server names the restart.
+    const { MERGE_CHECK_RESTART_INTERRUPTED } = await import(
+      "./merge-checks.js"
+    );
     expect(
       f
         .state()
-        .events.some(
+        .events.filter(
           (e) =>
             e.type === "merge_check_finished" &&
             (e.payload as { status: string }).status === "interrupted",
-        ),
-    ).toBe(true);
+        )
+        .map((e) => (e.payload as { summary?: string }).summary),
+    ).toEqual([MERGE_CHECK_RESTART_INTERRUPTED]);
   },
 );
 
@@ -8096,6 +8101,57 @@ test("C-647: without the queue a restart re-attaches the running check when only
   }
 });
 
+test.each([
+  ["job_conclusion_authoritative", { jobConclusionAuthoritative: true }],
+  ["step settle", { stepSettleWaitMs: 90_000, stepSettleIntervalMs: 5_000 }],
+  [
+    "poll interval and budget",
+    { pollIntervalMs: 7_000, restBudgetPerHour: 900 },
+  ],
+] as const)(
+  "C-876: a restart that also changes the %s setting re-attaches the running GitHub check instead of failing it as security",
+  async (_name, change) => {
+    const h = await parallelGithub(1);
+    const first = h.create();
+    await first.schedule([h.f.project_id]);
+    await h.running(0);
+    const before = h.check(0);
+    first.stop();
+    await first.idle();
+    h.c.setConfig({
+      ...h.c.options.configuration.forProject(),
+      executor: { ...h.config, maxConcurrent: 2, ...change },
+    } as ProjectMergeGate);
+    const next = h.create();
+    try {
+      await next.schedule([h.f.project_id]);
+      await vi.waitFor(() =>
+        expect(h.client.run.mock.calls.length).toBeGreaterThanOrEqual(2),
+      );
+      expect(h.check(0)).toMatchObject({
+        attempt_id: before.attempt_id,
+        status: "running",
+      });
+      h.finish(0);
+      await next.schedule([h.f.project_id]);
+      await vi.waitFor(() => expect(h.check(0).status).toBe("passed"));
+      expect(h.check(0)).toMatchObject({
+        attempt_id: before.attempt_id,
+        external_run: before.external_run,
+      });
+      expect(h.client.dispatch).toHaveBeenCalledTimes(1);
+      expect(h.client.cancel).not.toHaveBeenCalled();
+      expect(interruptedAttempts(h)).toEqual([]);
+      expect(
+        h.f.state().events.some((e) => e.type === "merge_executor_unreachable"),
+      ).toBe(false);
+      expect(h.c.errors).not.toHaveBeenCalled();
+    } finally {
+      next.stop();
+      await next.idle();
+    }
+  },
+);
 test("C-647: without the queue a restart with a changed tree still interrupts and checks again", async () => {
   const h = await parallelGithub(1);
   const first = h.create();
@@ -8122,6 +8178,59 @@ test("C-647: without the queue a restart with a changed tree still interrupts an
       }),
     ]);
     expect(h.check(0)).toMatchObject({ tree_sha: "f".repeat(40) });
+    // C-876: the interruption names the restart, not a bare interruption.
+    const { MERGE_CHECK_RESTART_INTERRUPTED } = await import(
+      "./merge-checks.js"
+    );
+    expect(interruptedAttempts(h)[0]?.payload).toMatchObject({
+      summary: MERGE_CHECK_RESTART_INTERRUPTED,
+    });
+  } finally {
+    next.stop();
+    await next.idle();
+  }
+});
+
+test("C-876: a restart whose executor credentials changed ends the running check as a restart interruption, not security, and checks again", async () => {
+  const h = await parallelGithub(1);
+  const { GITHUB_RESUME_UNPROVEN } = await import("@cardigan/host");
+  const first = h.create();
+  await first.schedule([h.f.project_id]);
+  await h.running(0);
+  const before = h.check(0);
+  first.stop();
+  await first.idle();
+  h.c.setConfig({
+    ...h.c.options.configuration.forProject(),
+    executor: { ...h.config, maxConcurrent: 2, privateKeyFile: "/other.pem" },
+  } as ProjectMergeGate);
+  const next = h.create();
+  try {
+    await next.schedule([h.f.project_id]);
+    await vi.waitFor(() =>
+      expect(interruptedAttempts(h).map((e) => e.payload)).toEqual([
+        expect.objectContaining({ attempt_id: before.attempt_id }),
+      ]),
+    );
+    const summary = (
+      required(interruptedAttempts(h)[0]).payload as { summary: string }
+    ).summary;
+    expect(summary).toContain(GITHUB_RESUME_UNPROVEN);
+    expect(summary).not.toContain("security");
+    expect(
+      h.f.state().events.some((e) => e.type === "merge_executor_unreachable"),
+    ).toBe(false);
+    // The earlier run is never reused: maintenance cancels it and a new
+    // attempt is queued behind its reservation.
+    await (await next.schedule([h.f.project_id])).done;
+    await vi.waitFor(() =>
+      expect(h.client.cancel.mock.calls.map((c) => c[0])).toContain(
+        before.external_run?.run_id,
+      ),
+    );
+    expect(h.check(0).attempt_id).not.toBe(before.attempt_id);
+    expect(h.check(0).status).toBe("queued");
+    expect(h.client.dispatch).toHaveBeenCalledTimes(1);
   } finally {
     next.stop();
     await next.idle();

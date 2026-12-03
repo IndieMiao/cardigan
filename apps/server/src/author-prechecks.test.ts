@@ -1896,6 +1896,38 @@ test("C-773: after a restart a bound precheck whose GitHub run is still going re
   }
 });
 
+test("C-876: a restart that also turns on job_conclusion_authoritative re-attaches the bound precheck instead of failing it as security", async () => {
+  const { x, client, remote, resumed, reserve } =
+    await boundAfterRestart("running");
+  x.settings.executor = {
+    ...x.settings.executor,
+    jobConclusionAuthoritative: true,
+    stepSettleWaitMs: 90_000,
+  } as typeof x.settings.executor;
+  const reads = client.run.mock.calls.length;
+  try {
+    const round = await resumed.schedule([x.f.project_id]);
+    await vi.waitFor(() =>
+      expect(client.run.mock.calls.length).toBeGreaterThan(reads),
+    );
+    x.advance();
+    await (await resumed.schedule([x.f.project_id])).done;
+    expect(x.check().status).toBe("running");
+    remote.complete = true;
+    x.advance();
+    await resumed.schedule([x.f.project_id]);
+    await round.done;
+    expect(x.check().status).toBe("passed");
+    expect(x.check().summary).not.toContain("security");
+    expect(reserve).not.toHaveBeenCalled();
+    expect(client.dispatch).toHaveBeenCalledOnce();
+    expect(client.cancel).not.toHaveBeenCalled();
+    expect(x.errors).toEqual([]);
+  } finally {
+    resumed.stop();
+    await resumed.idle();
+  }
+});
 test("C-773: a queued precheck that never dispatched keeps the existing wait until the stale limit, then ends without any dispatch or run lookup", async () => {
   const { x, options, client } = await setupGithubPrechecks();
   const { defaultPrecheckStaleAfterMs } = await import("./author-prechecks.js");
