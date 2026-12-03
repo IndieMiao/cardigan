@@ -914,6 +914,63 @@ test("§7.1/S4 a finished work-item Run is PM Ops' business, never its own bell"
   expect(recipients(result)).toEqual(["pm_ops"]);
 });
 
+test("C-877 a producer Run that ends with its item todo and dependencies met wakes its own Assignment again", () => {
+  const route = (
+    options: {
+      dependency?: "accepted" | "delivered";
+      status?: "todo" | "in_progress";
+      other?: "queued" | "completed";
+      outcome?: "completed" | "failed";
+    } = {},
+  ) =>
+    routeEvent({
+      event: event(
+        "run_finished",
+        { run_id: "R-1", outcome: options.outcome ?? "completed" },
+        { seq: 9, actor: agent("A-1") },
+      ),
+      snapshot: snapshot({
+        work_items: [
+          workItem("W-0", { status: options.dependency ?? "accepted" }),
+          workItem("W-1", {
+            assignment_id: "A-1",
+            depends_on: ["W-0"],
+            status: options.status ?? "todo",
+          }),
+        ],
+        runs: [
+          run("R-1", { assignment_id: "A-1" }),
+          ...(options.other
+            ? [run("R-2", { assignment_id: "A-1", status: options.other })]
+            : []),
+        ],
+      }),
+    });
+  const woken = route();
+  expect(rules(woken)).toEqual([
+    "C-877/dependencies met after run",
+    "6.4/run finished without output",
+  ]);
+  expect(recipients(woken)).toEqual(["assignment:A-1", "pm_ops"]);
+  expect(woken.notifications[0]).toMatchObject({
+    kind: "dependency",
+    work_item_id: "W-1",
+  });
+  // Unmet dependency, already started, another unfinished Run, or a failure:
+  // only the existing PM Ops notice.
+  for (const options of [
+    { dependency: "delivered" as const },
+    { status: "in_progress" as const },
+    { other: "queued" as const },
+    { outcome: "failed" as const },
+  ])
+    expect(recipients(route(options))).toEqual(["pm_ops"]);
+  expect(recipients(route({ other: "completed" }))).toEqual([
+    "assignment:A-1",
+    "pm_ops",
+  ]);
+});
+
 test("§7.1/S4 a standing PM's own finished Run never rings it again", () => {
   // PM Ops ends a working turn (completed, with a conclusion) and nothing was
   // delivered: that is its normal work, not the §7.2 exception.
