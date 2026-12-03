@@ -474,7 +474,8 @@ export function CardListPage({
   const storyFilter = filters[STORY_FILTER] || undefined;
   const clearStory = () => setFilters(storyReturnFilters(projectId, filters));
   // Changing the filter re-renders the board (and unmounts the tag), so focus
-  // returns to the story's own entry, or else the toolbar's first field.
+  // returns to the story's own entry, or else the toolbar's first field. Set
+  // only by a click, it is used by the render that click causes.
   const pageRef = useRef<HTMLElement>(null);
   const refocus = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -491,7 +492,7 @@ export function CardListPage({
         ".ui-filter-field button, .ui-filter-field input",
       )
     )?.focus();
-  }, [storyFilter]);
+  });
   const filterStory = (storyId: string) => {
     refocus.current = storyId;
     if (storyFilter === storyId) return clearStory();
