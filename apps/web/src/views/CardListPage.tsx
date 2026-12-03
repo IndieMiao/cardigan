@@ -28,6 +28,7 @@ import { DisplayMenu } from "../components/DisplayMenu.js";
 import { Drawer } from "../components/Drawer.js";
 import { NextOwners } from "../components/EmployeeIdentity.js";
 import { FilterSelect } from "../components/FilterSelect.js";
+import { FilterTag } from "../components/FilterTag.js";
 import {
   EmptyState,
   IdTag,
@@ -37,6 +38,7 @@ import {
 import { GroupedTableBody } from "../components/GroupedTableBody.js";
 import { IdBadge } from "../components/IdTag.js";
 import { cardDetailDrawerClassName } from "../components/layout/CardDetailLayout.js";
+import { StoryFilterInline } from "../components/layout/StoryFilterLayout.js";
 import type { MenuItem } from "../components/Menu.js";
 import { MultiSelect } from "../components/MultiSelect.js";
 import { PageLoader } from "../components/PageLoader.js";
@@ -49,6 +51,7 @@ import {
   RefreshGroup,
 } from "../components/RefreshGroup.js";
 import { RequestFeedback } from "../components/RequestFeedback.js";
+import { StoryFilterButton } from "../components/StoryFilterButton.js";
 import {
   CUSTOM_TEMPLATE_FILTER,
   TEMPLATE_GLYPHS,
@@ -72,6 +75,12 @@ import { guardLeave } from "../leave-guard.js";
 import { routeHash, useRouteFilters } from "../route.js";
 import { inSnapshotGroup, SNAPSHOT_GROUPS } from "../snapshot-groups.js";
 import { BOARD_LANES, cardLane, cardStatusLabel } from "../status.js";
+import {
+  rememberStoryReturn,
+  STORY_FILTER,
+  storyFilterRoute,
+  storyReturnFilters,
+} from "../story-filter.js";
 import { useBoardLanes } from "../useBoardLanes.js";
 import { useResource } from "../useResource.js";
 
@@ -116,9 +125,11 @@ function filteredCards(
   // C-816: the board's columns are the statuses; only the list filters them.
   const selected = new Set(view === "list" ? statusesOf(filters.status) : []),
     q = (filters.q ?? "").trim().toLocaleLowerCase(),
-    template = filters.template ?? "";
+    template = filters.template ?? "",
+    parent = filters[STORY_FILTER] ?? "";
   const matched = cards.filter(
     (card) =>
+      (parent === "" || card.id === parent || card.parent_card_id === parent) &&
       (selected.size === 0 || selected.has(cardLane(card))) &&
       inSnapshotGroup(card, filters.overview ?? "") &&
       (template === "" ||
@@ -140,8 +151,8 @@ function filteredCards(
 /** Old links may still carry `next`/`role` (and `status` on the board). */
 const filterKeys = (view: "board" | "list") =>
   view === "list"
-    ? ["status", "q", "template", "sort", "overview"]
-    : ["q", "template", "sort", "overview"];
+    ? ["status", "q", "template", "sort", "overview", STORY_FILTER]
+    : ["q", "template", "sort", "overview", STORY_FILTER];
 function readRefresh(key: string) {
   try {
     const raw = localStorage.getItem(key);
@@ -459,6 +470,37 @@ export function CardListPage({
     lastTrigger.current = trigger ?? null;
     setFilters({ ...filters, card: cardId });
   };
+  // C-879: narrow to one story and its children; clearing restores the view.
+  const storyFilter = filters[STORY_FILTER] || undefined;
+  const clearStory = () => setFilters(storyReturnFilters(projectId, filters));
+  // Changing the filter re-renders the board (and unmounts the tag), so focus
+  // returns to the story's own entry, or else the toolbar's first field. Set
+  // only by a click, it is used by the render that click causes.
+  const pageRef = useRef<HTMLElement>(null);
+  const refocus = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const storyId = refocus.current;
+    if (storyId === undefined) return;
+    refocus.current = undefined;
+    const root = pageRef.current;
+    (
+      (storyId &&
+        root?.querySelector<HTMLElement>(
+          `[aria-label$=" ${CSS.escape(storyId)} 和子卡"]`,
+        )) ||
+      root?.querySelector<HTMLElement>(
+        ".ui-filter-field button, .ui-filter-field input",
+      )
+    )?.focus();
+  });
+  const filterStory = (storyId: string) => {
+    refocus.current = storyId;
+    if (storyFilter === storyId) return clearStory();
+    rememberStoryReturn(projectId, storyId, filters);
+    setFilters({
+      ...storyFilterRoute(projectId, storyId, filters).filters,
+    });
+  };
   const closeCard = () => {
     const next = { ...filters };
     delete next.card;
@@ -469,6 +511,7 @@ export function CardListPage({
   );
   return (
     <section
+      ref={pageRef}
       className={`cards-page ui-workspace${view === "board" ? " cards-page-board" : ""}`}
       aria-label="卡片"
     >
@@ -522,6 +565,24 @@ export function CardListPage({
       )}
       <PageToolbar
         fields={[
+          ...(storyFilter
+            ? [
+                {
+                  key: STORY_FILTER,
+                  label: "需求",
+                  render: () => (
+                    <FilterTag
+                      label="需求"
+                      value={storyFilter}
+                      onClear={() => {
+                        refocus.current = "";
+                        clearStory();
+                      }}
+                    />
+                  ),
+                },
+              ]
+            : []),
           ...(filters.overview
             ? [{ key: "overview", label: "概览", options: SNAPSHOT_GROUPS }]
             : []),
@@ -677,6 +738,8 @@ export function CardListPage({
               onLaneChange={boardLanes.setLane}
               display={display}
               onOpenCard={openCard}
+              storyFilter={storyFilter}
+              onFilterStory={filterStory}
             />
           )
         ) : cards.length > 0 ? (
@@ -687,6 +750,8 @@ export function CardListPage({
             projectId={projectId}
             display={display}
             onOpenCard={openCard}
+            storyFilter={storyFilter}
+            onFilterStory={filterStory}
             sort={filters.sort ?? "updated"}
             onSort={(sort) => setFilters({ ...filters, sort, page: "1" })}
           />
@@ -835,6 +900,8 @@ function CardTable({
   projectId,
   display,
   onOpenCard,
+  storyFilter,
+  onFilterStory,
 }: {
   readonly cards: readonly CardListItem[];
   readonly grouping: CardGrouping;
@@ -843,8 +910,20 @@ function CardTable({
   readonly projectId: string;
   readonly display: CardDisplay;
   readonly onOpenCard: (cardId: string, trigger: HTMLElement) => void;
+  readonly storyFilter: string | undefined;
+  readonly onFilterStory: (storyId: string) => void;
 }) {
   const narrow = useNarrowCardTable();
+  // C-879: next to 子卡 n/m, or after the title when 进度 is hidden.
+  const storyButton = (card: CardListItem) =>
+    card.story_progress?.total ? (
+      <StoryFilterButton
+        projectId={projectId}
+        storyId={card.id}
+        active={storyFilter === card.id}
+        onSelect={onFilterStory}
+      />
+    ) : null;
   return (
     <section
       className="card-table-scroll"
@@ -933,6 +1012,7 @@ function CardTable({
                       {card.title}
                     </a>
                   </Tooltip>
+                  {!display.progress && storyButton(card)}
                 </div>
               </TableCell>
               <TableCell>
@@ -947,9 +1027,14 @@ function CardTable({
               )}
               {display.progress && (
                 <TableCell>
-                  {card.story_progress
-                    ? `子卡 ${card.story_progress.finished}/${card.story_progress.total}`
-                    : `${card.progress.completed}/${card.progress.total}`}
+                  {card.story_progress ? (
+                    <StoryFilterInline>
+                      {`子卡 ${card.story_progress.finished}/${card.story_progress.total}`}
+                      {storyButton(card)}
+                    </StoryFilterInline>
+                  ) : (
+                    `${card.progress.completed}/${card.progress.total}`
+                  )}
                 </TableCell>
               )}
               {display.updated && (

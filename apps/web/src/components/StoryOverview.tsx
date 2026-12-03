@@ -5,7 +5,8 @@ import {
   type CardiganClient,
   describeWriteError,
 } from "../api.js";
-import { routeHash } from "../route.js";
+import { parseRoute, routeHash } from "../route.js";
+import { rememberStoryReturn, storyFilterRoute } from "../story-filter.js";
 import { useResource } from "../useResource.js";
 import { LongContent, StatusTag, Time } from "./Foundation.js";
 import { IdBadge } from "./IdTag.js";
@@ -17,9 +18,11 @@ import {
 } from "./layout/CardDetailLayout.js";
 import { ChecklistActions, ChecklistAlert } from "./layout/ChecklistLayout.js";
 import { DependencyGraphFacts } from "./layout/DependencyGraphLayout.js";
+import { StoryFilterHeading } from "./layout/StoryFilterLayout.js";
 import { Markdown, MarkdownBody } from "./Operations.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { STORY_RESOLUTION_LABELS } from "./StoryDiscussion.js";
+import { StoryFilterButton } from "./StoryFilterButton.js";
 import { StoryProposalSection } from "./StoryProposal.js";
 import { Button } from "./ui/button.js";
 import { Skeleton } from "./ui/skeleton.js";
@@ -104,6 +107,24 @@ export function StoryOverview({
 }
 
 /**
+ * C-879: open the cards page narrowed to this story and its children. From
+ * the cards page's drawer the page keeps its view and the drawer closes; the
+ * filter's tag later restores what was there.
+ */
+function showStoryCards(projectId: string, storyId: string) {
+  const current = parseRoute(window.location.hash);
+  const filters =
+    current?.kind === "cards" && current.projectId === projectId
+      ? (current.filters ?? {})
+      : {};
+  if (current?.kind === "cards")
+    rememberStoryReturn(projectId, storyId, filters);
+  window.location.hash = routeHash(
+    storyFilterRoute(projectId, storyId, filters),
+  );
+}
+
+/**
  * C-771: the children as a list (design Q-1320 §4.2): id, title and status of
  * each, in the order the story records them.
  */
@@ -126,7 +147,18 @@ function StoryChildren({
   if (!children.length) return null;
   return (
     <section className="card-purpose" aria-label="子卡进度">
-      <h2>子卡进度</h2>
+      <StoryFilterHeading
+        action={
+          <StoryFilterButton
+            link
+            projectId={projectId}
+            storyId={story.id}
+            onSelect={(storyId) => showStoryCards(projectId, storyId)}
+          />
+        }
+      >
+        子卡进度
+      </StoryFilterHeading>
       <DetailCardList aria-label="子卡">
         {children.map((child) => (
           <DetailCardRow
