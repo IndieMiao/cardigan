@@ -546,15 +546,20 @@ test.each(["queued", "running"] as const)(
     await c.gate.tick([f.project_id]);
     expect(check()?.status).toBe("passed");
     expect(check()?.attempt_id).not.toBe(identity.attempt_id);
+    // C-876: an attempt left by an earlier server names the restart.
+    const { MERGE_CHECK_RESTART_INTERRUPTED } = await import(
+      "./merge-checks.js"
+    );
     expect(
       f
         .state()
-        .events.some(
+        .events.filter(
           (e) =>
             e.type === "merge_check_finished" &&
             (e.payload as { status: string }).status === "interrupted",
-        ),
-    ).toBe(true);
+        )
+        .map((e) => (e.payload as { summary?: string }).summary),
+    ).toEqual([MERGE_CHECK_RESTART_INTERRUPTED]);
   },
 );
 
@@ -8174,9 +8179,11 @@ test("C-647: without the queue a restart with a changed tree still interrupts an
     ]);
     expect(h.check(0)).toMatchObject({ tree_sha: "f".repeat(40) });
     // C-876: the interruption names the restart, not a bare interruption.
-    const { MERGE_CHECK_RESTART_CHANGED } = await import("./merge-checks.js");
+    const { MERGE_CHECK_RESTART_INTERRUPTED } = await import(
+      "./merge-checks.js"
+    );
     expect(interruptedAttempts(h)[0]?.payload).toMatchObject({
-      summary: MERGE_CHECK_RESTART_CHANGED,
+      summary: MERGE_CHECK_RESTART_INTERRUPTED,
     });
   } finally {
     next.stop();

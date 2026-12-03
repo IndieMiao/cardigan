@@ -161,10 +161,11 @@ export const MERGE_CHECK_BASELINE_MOVED =
   "中心 main 已前进，候选已改变，按新基线重新检查";
 /**
  * C-876: a check an earlier server started could not be re-attached after a
- * restart because its candidate changed; say so instead of a bare interruption.
+ * restart (its candidate changed, or the executor cannot outlive the server);
+ * say so instead of a bare interruption.
  */
-export const MERGE_CHECK_RESTART_CHANGED =
-  "server 重启后未能接回检查（候选已改变），重新排队";
+export const MERGE_CHECK_RESTART_INTERRUPTED =
+  "server 重启后未能接回这次检查，重新排队";
 /** C-647: capacity is kept for higher-ranked work that still waits for a slot. */
 const PRIORITY_WAIT = "等待更高优先级的检查先取得名额";
 
@@ -933,7 +934,7 @@ export class MergeChecks {
           reason === "baseline"
             ? MERGE_CHECK_BASELINE_MOVED
             : reason === "restart"
-              ? MERGE_CHECK_RESTART_CHANGED
+              ? MERGE_CHECK_RESTART_INTERRUPTED
               : "检查中断或候选已改变，重新排队",
         log_ref: `${check.attempt_id}.log`,
       },
