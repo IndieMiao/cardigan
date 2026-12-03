@@ -316,6 +316,12 @@ for (const stage of ["before", "after"]) {
         await until("location.hash.includes('parent=C-8')");
         result.afterEntryClick = await route();
         assert(!result.afterEntryClick.hash.includes("card="), key);
+        if (mode !== "detail")
+          assert.equal(
+            result.afterEntryClick.focus,
+            "取消只看 C-8 和子卡",
+            key,
+          );
       }
       record.pointer[key] = result;
     };

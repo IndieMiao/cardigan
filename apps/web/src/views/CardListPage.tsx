@@ -473,19 +473,27 @@ export function CardListPage({
   // C-879: narrow to one story and its children; clearing restores the view.
   const storyFilter = filters[STORY_FILTER] || undefined;
   const clearStory = () => setFilters(storyReturnFilters(projectId, filters));
-  // The tag unmounts when cleared; keyboard focus moves to the first field.
+  // Changing the filter re-renders the board (and unmounts the tag), so focus
+  // returns to the story's own entry, or else the toolbar's first field.
   const pageRef = useRef<HTMLElement>(null);
-  const focusToolbar = useRef(false);
+  const refocus = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!focusToolbar.current || storyFilter) return;
-    focusToolbar.current = false;
-    pageRef.current
-      ?.querySelector<HTMLElement>(
+    const storyId = refocus.current;
+    if (storyId === undefined) return;
+    refocus.current = undefined;
+    const root = pageRef.current;
+    (
+      (storyId &&
+        root?.querySelector<HTMLElement>(
+          `[aria-label$=" ${CSS.escape(storyId)} 和子卡"]`,
+        )) ||
+      root?.querySelector<HTMLElement>(
         ".ui-filter-field button, .ui-filter-field input",
       )
-      ?.focus();
+    )?.focus();
   }, [storyFilter]);
   const filterStory = (storyId: string) => {
+    refocus.current = storyId;
     if (storyFilter === storyId) return clearStory();
     rememberStoryReturn(projectId, storyId, filters);
     setFilters({
@@ -566,7 +574,7 @@ export function CardListPage({
                       label="需求"
                       value={storyFilter}
                       onClear={() => {
-                        focusToolbar.current = true;
+                        refocus.current = "";
                         clearStory();
                       }}
                     />

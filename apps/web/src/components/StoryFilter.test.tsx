@@ -102,11 +102,10 @@ test("the board's story card narrows to the story and its children; the toolbar 
   expect(cards.mock.lastCall?.[2]).toMatchObject({ q: "", template: "" });
   // No drawer opened.
   expect(filters()).not.toHaveProperty("card");
-  expect(
-    screen
-      .getByRole("button", { name: "取消只看 C-1 和子卡" })
-      .getAttribute("aria-pressed"),
-  ).toBe("true");
+  const pressed = screen.getByRole("button", { name: "取消只看 C-1 和子卡" });
+  expect(pressed.getAttribute("aria-pressed")).toBe("true");
+  // The board re-renders; focus stays on the story's entry.
+  expect(document.activeElement).toBe(pressed);
   // The toolbar shows 需求 C-1 ×, first, and no separate filter row.
   const tag = screen.getByRole("button", { name: "清除筛选：需求 C-1" });
   expect(tag.textContent).toBe("需求C-1");
@@ -152,6 +151,9 @@ test("pressing the active story's button clears the filter the same way", async 
     ),
   );
   expect(filters()).toEqual({ view: "list", q: "卡片" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "只看 C-1 和子卡" }),
+  );
 });
 
 test("with 进度 hidden the list keeps the entry after the story's title", async () => {
