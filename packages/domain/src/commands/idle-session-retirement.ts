@@ -224,6 +224,14 @@ export type UnresponsiveRelease =
       readonly reason: string;
       /** host_ops_cancel_run: also cancel this Run when it never started. */
       readonly run_id?: RunId;
+      /**
+       * C-874 (host_ops_stop_assignment only): the host found the terminal
+       * already gone from the runtime and the worker (or the local kernel)
+       * shows no process of this launch, so the session provably exited
+       * without this stop closing anything. A Run left unfinished on that
+       * dead session no longer keeps it.
+       */
+      readonly exit_basis?: "terminal_gone";
     }
   /**
    * C-759: the last turn of this session ended, its CLI reports `done`, and
@@ -352,7 +360,12 @@ export function unresponsiveReleaseBlocker(
     )
       return "run_changed";
     // C-759: a stop only ends a session whose previous turn already ended.
-    if (p.tool === "host_ops_stop_assignment" && !sessionTurnEnded(state, a))
+    // C-874: unless the host proved that session already exited.
+    if (
+      p.tool === "host_ops_stop_assignment" &&
+      p.exit_basis !== "terminal_gone" &&
+      !sessionTurnEnded(state, a)
+    )
       return "run_busy";
     return undefined;
   }
@@ -437,7 +450,16 @@ export function releaseUnresponsiveSession(
         "validation_failed",
         "Invalid stalled session release",
       );
-    else text(p.reason, "reason");
+    else {
+      text(p.reason, "reason");
+      ensure(
+        p.exit_basis === undefined ||
+          (p.exit_basis === "terminal_gone" &&
+            p.tool === "host_ops_stop_assignment"),
+        "validation_failed",
+        "Invalid exit basis",
+      );
+    }
     const a = d.get("assignments", id);
     ensure(
       JSON.stringify(canonicalSessionFacts(a.runtime_ref)) ===
@@ -500,15 +522,17 @@ export function releaseUnresponsiveSession(
     const handoff =
       p.trigger === "turn_done"
         ? `${a.id}（${a.machine_id}）上一轮已结束、会话空闲（${p.idle_basis === "bound_idle_prompt" ? "停在空输入框" : "done"}），排队的 ${p.queued_run_id} ${Math.round(p.waited_ms / 60_000)} 分钟仍未开始，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-        : p.trigger === "host_ops" && p.tool === "host_ops_stop_assignment"
-          ? `主机运维 ${p.requested_by} 请求停止空闲会话：${a.id}（${a.machine_id}）上一轮已结束、会话空闲，已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-          : p.trigger === "retirement_withdrawn"
-            ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
-            : p.trigger === "system_turn"
-              ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-              : p.trigger === "host_ops"
-                ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
-                : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
+        : p.trigger === "host_ops" && p.exit_basis === "terminal_gone"
+          ? `主机运维 ${p.requested_by} 请求停止会话：${a.id}（${a.machine_id}）的终端在运行时中已不存在，该指派登记的进程也已不在，系统确认旧会话已退出并结案回收${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+          : p.trigger === "host_ops" && p.tool === "host_ops_stop_assignment"
+            ? `主机运维 ${p.requested_by} 请求停止空闲会话：${a.id}（${a.machine_id}）上一轮已结束、会话空闲，已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+            : p.trigger === "retirement_withdrawn"
+              ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
+              : p.trigger === "system_turn"
+                ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+                : p.trigger === "host_ops"
+                  ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                  : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
     const replaced = d.emit(
       "session_replaced",
       card,
@@ -552,6 +576,7 @@ export function releaseUnresponsiveSession(
               requested_by: p.requested_by,
               tool: p.tool,
               ...(p.run_id ? { run_id: p.run_id } : {}),
+              ...(p.exit_basis ? { exit_basis: p.exit_basis } : {}),
             }
           : {}),
         probe_invalid: streak,

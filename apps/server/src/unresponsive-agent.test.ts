@@ -684,3 +684,161 @@ test("C-838: the editor never stops a session with a Run in flight or a reported
   expect(g.observe_prompt).not.toHaveBeenCalled();
   for (const x of [f, g]) expect(x.runtime.release).not.toHaveBeenCalled();
 });
+
+// C-874 (sensen C-301, A-1132 on mac-mini, 4 hours): a stop closed the
+// terminal but could not prove the exit, so the reference stayed. Later the
+// terminal was gone and no process was left, yet Host Ops stop refused it
+// (terminal_unobserved) and restart refused the handed-off retirement:
+// only a human `stop --hold` plus `start` got it moving again.
+function goneTerminal(processGone: boolean) {
+  let gone = processGone;
+  const f = stalls("worker", {
+    unresponsiveProof: {
+      agent: async () => "unknown",
+      sessionGone: async () => gone,
+    },
+  });
+  const owner = () =>
+    f.state().assignments.find((a) => a.id === f.target.assignment.id)!;
+  const ref = owner().runtime_ref!;
+  const ownerId = owner().id;
+  const original = vi.mocked(f.runtime.status).getMockImplementation()!;
+  let missing: "runtime_not_found" | "runtime_unavailable" =
+    "runtime_not_found";
+  vi.mocked(f.runtime.status).mockImplementation(async (r) =>
+    r.terminal_ref === ref.terminal_ref
+      ? { ok: false, error: { code: missing, message: "fixture" } }
+      : original(r),
+  );
+  // A Run left unfinished on the dead session and a handed-off retirement.
+  const run = f.apply((s, a, p) =>
+    queueRun(
+      s,
+      a,
+      {
+        assignment_id: ownerId,
+        model: "fixture",
+        agent_cli_version: "fixture",
+      },
+      p,
+    ),
+  ) as Run;
+  f.apply((s, a, p) =>
+    dispatchRun(s, a, { run_id: run.id, runtime_ref: ref }, p),
+  );
+  const current = owner();
+  f.store.uow.run((tx) =>
+    tx.assignments.put(f.project, {
+      ...current,
+      idle_retirement: {
+        phase: "stopping",
+        handoff: true,
+        runtime_ref: ref,
+        started_at: f.clock.now(),
+        threshold_minutes: 30,
+        failures: 1,
+      },
+    } as Assignment),
+  );
+  const stop = (reason = "终端已不存在，worker 上无该指派进程") =>
+    f.service.tools.execute(f.context, "host_ops_stop_assignment", {
+      target_id: owner().id,
+      reason,
+      idempotency_key: `stop:${owner().id}:${reason}`,
+    });
+  const restart = () =>
+    f.service.tools.execute(f.context, "host_ops_restart_assignment", {
+      target_id: owner().id,
+      reason: "stuck",
+      idempotency_key: `restart:${owner().id}`,
+    });
+  return {
+    ...f,
+    owner,
+    ref,
+    run,
+    stop,
+    restart,
+    set processGone(value: boolean) {
+      gone = value;
+    },
+    set missing(value: "runtime_not_found" | "runtime_unavailable") {
+      missing = value;
+    },
+  };
+}
+
+test("C-874: Host Ops stop settles a session whose terminal is not found and whose process is proven gone; new work starts a new session", async () => {
+  const f = goneTerminal(true);
+  // The deadlock this replaces: restart refuses the handed-off retirement.
+  await expect(f.restart()).rejects.toMatchObject({
+    message: expect.stringContaining("回收已移交"),
+  });
+  const result = await f.stop();
+  expect(result).toMatchObject({
+    assignment_id: f.owner().id,
+    result: "session_stopped",
+    basis: "session_gone",
+    message: expect.stringContaining("原终端已不存在"),
+  });
+  // Nothing to close: the terminal was already gone.
+  expect(f.runtime.release).not.toHaveBeenCalled();
+  expect(f.owner()).toMatchObject({ runtime_ref: null });
+  expect(f.owner().idle_retirement).toBeUndefined();
+  expect(f.state().runs.find((r) => r.id === f.run.id)?.status).toBe(
+    "cancelled",
+  );
+  expect(
+    f
+      .state()
+      .events.filter((e) => e.type === "session_replaced")
+      .map((e) => e.payload),
+  ).toMatchObject([
+    {
+      trigger: "host_ops",
+      tool: "host_ops_stop_assignment",
+      exit_basis: "terminal_gone",
+      cancelled_run_ids: [f.run.id],
+      old_runtime_ref: f.ref,
+    },
+  ]);
+  // Idempotent replay.
+  expect(await f.stop()).toEqual(result);
+  // No human hold/start: the next legal wake gets a new session.
+  const ownerId = f.owner().id;
+  f.apply((s, a, p) =>
+    queueRun(
+      s,
+      a,
+      {
+        assignment_id: ownerId,
+        model: "fixture",
+        agent_cli_version: "fixture",
+      },
+      p,
+    ),
+  );
+  await new Dispatcher(f.options).tick([f.project]);
+  expect(f.options.startRun).toHaveBeenCalledOnce();
+});
+
+test("C-874: a missing terminal whose process is not proven gone, or an unreadable terminal, keeps the session", async () => {
+  const f = goneTerminal(false);
+  await expect(f.stop()).rejects.toMatchObject({
+    code: "illegal_transition",
+    message: expect.stringContaining("未能证实会话退出"),
+  });
+  expect(f.owner().runtime_ref).toEqual(f.ref);
+  expect(f.owner().idle_retirement).toBeDefined();
+  expect(f.state().runs.find((r) => r.id === f.run.id)?.status).toBe(
+    "dispatched",
+  );
+  // An unreachable runtime proves nothing about the terminal.
+  const g = goneTerminal(true);
+  g.missing = "runtime_unavailable";
+  await expect(g.stop()).rejects.toMatchObject({
+    message: expect.stringContaining("读不到终端状态"),
+  });
+  expect(g.owner().runtime_ref).toEqual(g.ref);
+  for (const x of [f, g]) expect(x.runtime.release).not.toHaveBeenCalled();
+});

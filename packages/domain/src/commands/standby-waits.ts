@@ -6,6 +6,7 @@ import { transition } from "../transitions.js";
 import type { ResumeCondition, StandbyWait } from "../work-wait.js";
 import { type CommandDraft, ensure } from "./core.js";
 import { stoppedByHuman } from "./stop-state.js";
+import { waitOverdue } from "./wait-overdue.js";
 
 /**
  * C-789: waits that do not change a work item's state. A delivered or
@@ -153,6 +154,7 @@ function deferStandby(
   item: WorkItem,
   wait: StandbyWait,
   reason: string,
+  evidence?: string,
 ) {
   if (
     eventsOfType(d.state.events, "work_item_resume_deferred").some(
@@ -165,7 +167,9 @@ function deferStandby(
     )
   )
     return;
-  const body = `${item.id} 的等待条件已满足，但未能唤起负责人：${reason}。请 PM 核查。`;
+  const body = evidence
+    ? `${item.id} 的等待条件已满足，但未能唤起负责人：${reason}。请 PM 核查。`
+    : `${item.id}（${item.status}）的等待未能自动恢复：${reason}。请 PM 核查。`;
   d.emit(
     "work_item_resume_deferred",
     item.card_id,
@@ -173,6 +177,7 @@ function deferStandby(
       work_item_id: item.id,
       assignment_id: item.assignment_id ?? null,
       reason,
+      ...(evidence ? { evidence } : {}),
       standby: true,
       requested_by: "system",
       body,
@@ -207,6 +212,7 @@ function deliveredSince(d: CommandDraft, item: WorkItem, at: string) {
 export function resumeStandbyWaits(
   d: CommandDraft,
   satisfied: (c: ResumeCondition, item: WorkItem) => string | undefined,
+  reminderMs: number,
 ): string[] {
   const resumed: string[] = [];
   for (const item of d.list("work_items")) {
@@ -229,13 +235,37 @@ export function resumeStandbyWaits(
       continue;
     }
     const condition = wait.condition;
-    if (!condition || wait.auto_resume_disabled) continue;
     const guard = standbyGuard(d, item);
+    if (!condition || wait.auto_resume_disabled) {
+      // C-874: never woken by the system, so never silent either: PM Ops
+      // hears once the condition is met, or once it has waited too long.
+      // The registering Run (or a stop in progress) must have ended first.
+      if (guard === "已有未结束的 Run" || guard === "Run 正在停止") continue;
+      const evidence = condition && satisfied(condition, item);
+      if (evidence)
+        deferStandby(
+          d,
+          item,
+          wait,
+          `自动恢复已停用，等待条件 ${condition.kind} ${condition.target_id} 已满足，系统不再自动唤起负责人`,
+          evidence,
+        );
+      else if (waitOverdue(d.now, wait.registered_at, reminderMs))
+        deferStandby(
+          d,
+          item,
+          wait,
+          `${condition ? `自动恢复已停用，等待 ${condition.kind} ${condition.target_id}` : "等待交 PM 处理"}，已超过 ${Math.round(reminderMs / 60_000)} 分钟`,
+        );
+      continue;
+    }
     if (guard) {
       // Durable obstacles need PM once; transient ones (own Run, stop in
       // progress, hold, role upgrade, host operation) just wait.
-      if (DURABLE_GUARDS.has(guard) && satisfied(condition, item))
-        deferStandby(d, item, wait, guard);
+      if (DURABLE_GUARDS.has(guard)) {
+        const evidence = satisfied(condition, item);
+        if (evidence) deferStandby(d, item, wait, guard, evidence);
+      }
       continue;
     }
     const evidence = satisfied(condition, item);

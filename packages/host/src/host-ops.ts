@@ -1162,7 +1162,9 @@ export class HostOpsService {
       result: "session_stopped" as const,
       basis: outcome.basis,
       message:
-        "已停止上一轮已结束的空闲会话：关闭终端、确认退出并结算；工作区、分支和排队的工作保留，系统按受管入口新起会话。",
+        outcome.basis === "session_gone"
+          ? "原终端已不存在，该指派登记的进程也已不在：已确认旧会话退出并结案回收；工作区、分支和排队的工作保留，系统按受管入口新起会话。"
+          : "已停止上一轮已结束的空闲会话：关闭终端、确认退出并结算；工作区、分支和排队的工作保留，系统按受管入口新起会话。",
     };
   }
   /**
@@ -2940,8 +2942,18 @@ export function idleStopRefusalText(reason: string) {
     return `${AGENT_UNKNOWN_REFUSAL}${AGENT_UNKNOWN_NEXT_STEPS}`;
   if (reason.startsWith("agent_"))
     return `Agent 不是空闲状态（${reason.slice(6)}），不关闭终端。下一步：等这一轮结束后重试本工具；会话停在确认框或输入框有草稿时，请 PM 在卡上点名该指派处理。`;
-  if (reason.startsWith("exit_unconfirmed"))
-    return "已关闭终端但未能证实会话退出，保留终端引用，不另起会话";
+  if (reason.startsWith("exit_unconfirmed")) {
+    // C-874: say which half of the exit proof is missing.
+    const why = (
+      {
+        terminal_alive: "原终端仍在运行",
+        process_alive: "worker 上仍有该指派登记的进程",
+        unreachable: "worker 暂时无法连接",
+        unproven: "没有可核对的进程登记，无法用进程证明它已退出",
+      } as Record<string, string>
+    )[reason.slice("exit_unconfirmed:".length)];
+    return `终端已关闭或已不存在，但未能证实会话退出${why ? `（${why}）` : ""}，保留终端引用，不另起会话`;
+  }
   return reason;
 }
 

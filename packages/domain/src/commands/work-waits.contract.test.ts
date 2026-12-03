@@ -213,6 +213,19 @@ test.each(cases)(
     block(condition);
     finish();
     expect(item()?.reported_blocker?.auto_resume_disabled).toBe(true);
+    // C-874: not resumed again, but PM Ops hears once that it is met.
+    const disabled = scan();
+    expect(disabled.data).toEqual([]);
+    expect(disabled.events.map((e) => [e.type, e.payload])).toEqual([
+      [
+        "work_item_resume_deferred",
+        expect.objectContaining({
+          work_item_id: work,
+          reason: expect.stringContaining("自动恢复已停用"),
+        }),
+      ],
+    ]);
+    expect(item()?.status).toBe("blocked");
     expect(scan().events).toEqual([]);
   },
 );
