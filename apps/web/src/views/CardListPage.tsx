@@ -473,6 +473,18 @@ export function CardListPage({
   // C-879: narrow to one story and its children; clearing restores the view.
   const storyFilter = filters[STORY_FILTER] || undefined;
   const clearStory = () => setFilters(storyReturnFilters(projectId, filters));
+  // The tag unmounts when cleared; keyboard focus moves to the first field.
+  const pageRef = useRef<HTMLElement>(null);
+  const focusToolbar = useRef(false);
+  useEffect(() => {
+    if (!focusToolbar.current || storyFilter) return;
+    focusToolbar.current = false;
+    pageRef.current
+      ?.querySelector<HTMLElement>(
+        ".ui-filter-field button, .ui-filter-field input",
+      )
+      ?.focus();
+  }, [storyFilter]);
   const filterStory = (storyId: string) => {
     if (storyFilter === storyId) return clearStory();
     rememberStoryReturn(projectId, storyId, filters);
@@ -490,6 +502,7 @@ export function CardListPage({
   );
   return (
     <section
+      ref={pageRef}
       className={`cards-page ui-workspace${view === "board" ? " cards-page-board" : ""}`}
       aria-label="卡片"
     >
@@ -552,7 +565,10 @@ export function CardListPage({
                     <FilterTag
                       label="需求"
                       value={storyFilter}
-                      onClear={clearStory}
+                      onClear={() => {
+                        focusToolbar.current = true;
+                        clearStory();
+                      }}
                     />
                   ),
                 },
@@ -891,7 +907,7 @@ function CardTable({
   const narrow = useNarrowCardTable();
   // C-879: next to 子卡 n/m, or after the title when 进度 is hidden.
   const storyButton = (card: CardListItem) =>
-    card.story_progress ? (
+    card.story_progress?.total ? (
       <StoryFilterButton
         projectId={projectId}
         storyId={card.id}

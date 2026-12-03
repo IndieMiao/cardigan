@@ -295,7 +295,7 @@ export function BoardCard({
           )}
         {display.reason &&
           badge(`原因：${card.why}`, <BoardCardIcon name="reason" />)}
-        {story && onFilterStory && (
+        {!!story?.total && onFilterStory && (
           <StoryFilterButton
             projectId={projectId}
             storyId={card.id}

@@ -80,8 +80,10 @@ test("the board's story card narrows to the story and its children; the toolbar 
   );
   await screen.findByRole("region", { name: "需求" });
   expect(shown()).toEqual(["C-1", "C-2", "C-5", "C-7", "C-8", "C-9"]);
-  // Only story cards have the entry; it is a toggle, not a link to the card.
+  // Only story cards with children have the entry; it is a toggle, not a
+  // link to the card.
   expect(screen.queryByRole("button", { name: "只看 C-5 和子卡" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "只看 C-2 和子卡" })).toBeNull();
   const entry = screen.getByRole("button", { name: "只看 C-1 和子卡" });
   expect(entry.getAttribute("aria-pressed")).toBe("false");
   expect(entry.closest(".board-card-meta")).toBeTruthy();
@@ -111,8 +113,11 @@ test("the board's story card narrows to the story and its children; the toolbar 
   expect(tag.querySelector("svg")).toBeTruthy();
   expect(tag.closest(".ui-filter-field")?.previousElementSibling).toBeNull();
 
+  tag.focus();
   await act(async () => fireEvent.click(tag));
   expect(filters()).toEqual({ view: "board", q: "卡片", sort: "id" });
+  // The tag is gone; keyboard focus moves to the toolbar's first field.
+  expect(document.activeElement).toBe(screen.getByLabelText("类型：全部"));
   await waitFor(() =>
     expect(shown()).toEqual(["C-1", "C-2", "C-5", "C-7", "C-8", "C-9"]),
   );

@@ -63,8 +63,12 @@
     border-radius: var(--ui-radius) 0 calc(var(--radius) - var(--ui-stroke)) 0;
   }
   /* C-879: the story filter sits at the row's right end, before a signal,
-     without making the metadata row taller than its text. */
+     without making the metadata row taller than its text; it must take the
+     click, not the card link underneath. */
   .card .storyFilter {
+    /* Above the whole-card link's ::after, like the badges in this row. */
+    position: relative;
+    z-index: 1;
     margin-inline-start: auto;
     margin-block: calc((var(--ui-leading-xs) - var(--ui-control)) / 2);
   }

@@ -10,7 +10,10 @@
 // - compare-{board,list,detail}-*: before | after; compare-filtered-*:
 //   cards page before | board filtered to C-8, same width and theme.
 // c879-measurements.json: entry, tag and row boxes, type, toolbar control
-// heights, page scroll width; the after stage asserts the filtered cards.
+// heights, page scroll width; the after stage asserts the filtered cards, and
+// (`pointer`) that the entries and tag are hit by elementFromPoint at their
+// centre and corners and that real mouse clicks set or clear the filter
+// without opening a card.
 //
 // CHROMIUM_PATH=<chrome> FONTCONFIG_FILE=apps/web/test-support/page-skeleton-fonts.conf \
 //   node apps/web/test-support/c879-capture.mjs <new dir>
@@ -235,7 +238,87 @@ for (const stage of ["before", "after"]) {
             })),
         };
       });
-    const record = { stage, scenes: {} };
+    const record = { stage, scenes: {}, pointer: {} };
+    // C-879 review: the entries must take a real pointer, not the card link
+    // under them. Hit-test the centre and four inner corners, then click the
+    // centre with CDP mouse events and check where the route went.
+    const entrySelector = {
+      board: '.board-card[data-card-id="C-8"] [aria-label$="C-8 和子卡"]',
+      "board-filtered":
+        '.board-card[data-card-id="C-8"] [aria-label$="C-8 和子卡"]',
+      list: '.card-table [aria-label$="C-8 和子卡"]',
+      "list-filtered": '.card-table [aria-label$="C-8 和子卡"]',
+      detail: '[aria-label="子卡进度"] [aria-label$="C-8 和子卡"]',
+    };
+    const hits = (selector) =>
+      run((sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        el.scrollIntoView({ block: "center", inline: "center" });
+        const r = el.getBoundingClientRect();
+        return [
+          [r.left + r.width / 2, r.top + r.height / 2],
+          [r.left + 3, r.top + 3],
+          [r.right - 3, r.top + 3],
+          [r.left + 3, r.bottom - 3],
+          [r.right - 3, r.bottom - 3],
+        ].map(([x, y]) => {
+          const hit = document.elementFromPoint(x, y);
+          return {
+            x: Math.round(x),
+            y: Math.round(y),
+            ok: !!hit && (hit === el || el.contains(hit)),
+            hit: hit
+              ? `${hit.tagName.toLowerCase()}${typeof hit.className === "string" && hit.className ? `.${hit.className.trim().split(/\s+/).join(".")}` : ""}`
+              : null,
+          };
+        });
+      }, selector);
+    const click = async ([{ x, y }]) => {
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      for (const type of ["mousePressed", "mouseReleased"])
+        await send("Input.dispatchMouseEvent", {
+          type,
+          x,
+          y,
+          button: "left",
+          clickCount: 1,
+        });
+    };
+    const route = () =>
+      run(() => ({
+        hash: decodeURIComponent(location.hash),
+        focus: document.activeElement?.getAttribute("aria-label") ?? null,
+      }));
+    const pointer = async (mode, key) => {
+      const result = {};
+      const entry = await hits(entrySelector[mode]);
+      assert(entry, `${key}: entry missing`);
+      assert(
+        entry.every((p) => p.ok),
+        `${key}: entry not hit ${JSON.stringify(entry)}`,
+      );
+      result.entry = entry;
+      if (mode.endsWith("filtered")) {
+        const tag = await hits('[aria-label="清除筛选：需求 C-8"]');
+        assert(
+          tag?.every((p) => p.ok),
+          `${key}: tag not hit ${JSON.stringify(tag)}`,
+        );
+        result.tag = tag;
+        await click(tag);
+        await until("!location.hash.includes('parent=')");
+        result.afterTagClick = await route();
+        assert(!result.afterTagClick.hash.includes("card="), key);
+        assert.equal(result.afterTagClick.focus, "类型：全部", key);
+      } else {
+        await click(entry);
+        await until("location.hash.includes('parent=C-8')");
+        result.afterEntryClick = await route();
+        assert(!result.afterEntryClick.hash.includes("card="), key);
+      }
+      record.pointer[key] = result;
+    };
     const scenes = [
       ["board", "#/p/p-1/cards?view=board"],
       ["list", "#/p/p-1/cards?view=list"],
@@ -288,6 +371,8 @@ for (const stage of ["before", "after"]) {
           }
           record.scenes[`${mode}-${width}-${theme}`] = metrics;
           await shot(`${mode}-${stage}-${width}-${theme}.png`);
+          if (stage === "after")
+            await pointer(mode, `${mode}-${width}-${theme}`);
         }
       }
     report.stages.push(record);
