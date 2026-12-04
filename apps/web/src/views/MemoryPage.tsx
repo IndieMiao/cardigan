@@ -26,10 +26,12 @@ import {
   keyGroup,
   localDate,
   MEMORY_KIND_LABELS,
+  MEMORY_LAYER_OPTIONS,
   MEMORY_LOAD_LABELS,
   MEMORY_NEW_ENTRY,
   type MemoryClient,
   type MemoryListItem,
+  type MemoryScope,
   memoryMatches,
 } from "../memory-api.js";
 import { routeHash, useRouteFilters } from "../route.js";
@@ -71,11 +73,23 @@ function filterRows(
   });
 }
 
+const LAYERS: readonly MemoryScope[] = [
+  "project",
+  "role",
+  "global",
+  "employee",
+];
+
 /**
  * C-885: the project memory page (`#/p/<project>/memory`). 总览 lists every
  * entry grouped by key prefix with filters and search; 待处理 gathers what
  * waits for the owner; an entry opens in a drawer to read, compare versions
  * and edit. The owner's changes take effect at once as new versions.
+ *
+ * C-883: 总览 switches between the layers (`layer`: project, a role's layer,
+ * global, an employee's notes; `ref` picks the role or employee). The list,
+ * drawer and edits all address the chosen layer. 预览 merges the four layers
+ * for the chosen role (and optionally an employee) like the launch does.
  */
 export function MemoryPage({
   projectId,
@@ -84,7 +98,7 @@ export function MemoryPage({
   projectId: string;
   client?: MemoryClient;
 }) {
-  const client = useMemo(
+  const base = useMemo(
     () => given ?? httpMemory(projectId),
     [given, projectId],
   );
@@ -96,17 +110,50 @@ export function MemoryPage({
     filters.view === "preview" || filters.view === "pending"
       ? filters.view
       : "overview";
-  const loadList = useCallback(() => client.list(), [client]);
-  const loadProposals = useCallback(() => client.proposals(), [client]);
-  const loadRoles = useCallback(() => client.roles(), [client]);
+  const loadRoles = useCallback(() => base.roles(), [base]);
+  const loadLayers = useCallback(() => base.layers(), [base]);
   const [writes, setWrites] = useState(0);
+  const roles = useResource(loadRoles);
+  const layers = useResource(loadLayers, writes);
+  const roleOptions = (roles.data ?? []).map((r) => ({
+    value: r.role_id,
+    label: r.display_name,
+  }));
+  const employeeOptions = (layers.data?.employees ?? []).map((e) => ({
+    value: e.id,
+    label: e.name,
+  }));
+  const layer: MemoryScope = (LAYERS as readonly string[]).includes(
+    filters.layer ?? "",
+  )
+    ? (filters.layer as MemoryScope)
+    : "project";
+  const ref =
+    layer === "role"
+      ? filters.ref || roleOptions[0]?.value || ""
+      : layer === "employee"
+        ? filters.ref || employeeOptions[0]?.value || ""
+        : "";
+  // A role or employee layer needs its owner before anything can be read.
+  const waitingRef = (layer === "role" || layer === "employee") && !ref;
+  const client = useMemo(
+    () =>
+      layer === "project" ? base : base.layer({ scope: layer, scope_ref: ref }),
+    [base, layer, ref],
+  );
+  const loadList = useCallback(
+    () =>
+      waitingRef ? Promise.resolve({ entries: [], version: 0 }) : client.list(),
+    [client, waitingRef],
+  );
+  const loadProposals = useCallback(() => base.proposals(), [base]);
   const list = useResource(loadList, writes);
   const proposals = useResource(loadProposals, writes);
-  const roles = useResource(loadRoles);
   const reload = useCallback(() => {
     list.refresh();
     proposals.refresh();
-  }, [list.refresh, proposals.refresh]);
+    layers.refresh();
+  }, [list.refresh, proposals.refresh, layers.refresh]);
   const [interval, setRefreshInterval] = useRefreshInterval(
     `cardigan.memory.refresh.${projectId}`,
     list.pending,
@@ -145,6 +192,17 @@ export function MemoryPage({
     remember();
     setFilters({ ...filters, entry: key });
   };
+  // C-883: a preview row opens its entry in the layer it comes from.
+  const openLayerEntry = (key: string, from: MemoryScope) => {
+    remember();
+    const next: Record<string, string> = { ...filters, entry: key };
+    if (from === "project") delete next.layer;
+    else next.layer = from;
+    if (from === "role") next.ref = previewRole;
+    else if (from === "employee") next.ref = filters.employee ?? "";
+    else delete next.ref;
+    setFilters(next);
+  };
   const closeEntry = () => {
     const next = { ...filters };
     delete next.entry;
@@ -160,21 +218,35 @@ export function MemoryPage({
       filters.capability ||
       filters.q,
   );
-  const roleOptions = (roles.data ?? []).map((r) => ({
-    value: r.role_id,
-    label: r.display_name,
-  }));
+  // Options come from every layer, so the preview can pick role-layer ones.
+  const everyEntry = layers.data
+    ? [
+        ...layers.data.project,
+        ...layers.data.role,
+        ...layers.data.global,
+        ...layers.data.employee,
+      ]
+    : entries;
   const capabilityOptions = [
     ...new Set(
-      entries.flatMap((item) => item.current?.applies_to.capabilities ?? []),
+      everyEntry.flatMap((item) => item.current?.applies_to.capabilities ?? []),
     ),
   ]
     .sort()
     .map((value) => ({ value, label: value }));
   const today = localDate();
-  const waiting = pendingCount(proposals.data?.proposals ?? [], entries, today);
+  // 待处理 is about the project layer, whichever layer the overview shows.
+  const projectEntries =
+    layer === "project" ? entries : (layers.data?.project ?? []);
+  const waiting = pendingCount(
+    proposals.data?.proposals ?? [],
+    projectEntries,
+    today,
+  );
   const tagOptions = [
-    ...new Set(entries.flatMap((item) => item.current?.applies_to.tags ?? [])),
+    ...new Set(
+      everyEntry.flatMap((item) => item.current?.applies_to.tags ?? []),
+    ),
   ]
     .sort()
     .map((value) => ({ value, label: value }));
@@ -199,6 +271,38 @@ export function MemoryPage({
       />
     ),
   });
+  // C-883: the layer switch and, for a role or employee layer, whose layer.
+  const layerField = {
+    key: "layer",
+    label: "层级",
+    render: (value: string, setValue: (value: string) => void) => (
+      <FilterSelect
+        label="层级"
+        value={value || "project"}
+        options={MEMORY_LAYER_OPTIONS}
+        onChange={(next) => setValue(next === "project" ? "" : next)}
+        required
+      />
+    ),
+  };
+  const refField =
+    layer === "role" || layer === "employee"
+      ? [
+          {
+            key: "ref",
+            label: layer === "role" ? "角色" : "员工",
+            render: (value: string, setValue: (value: string) => void) => (
+              <FilterSelect
+                label={layer === "role" ? "角色" : "员工"}
+                value={value || ref}
+                options={layer === "role" ? roleOptions : employeeOptions}
+                onChange={setValue}
+                required
+              />
+            ),
+          },
+        ]
+      : [];
   const search = {
     key: "q",
     label: "搜索",
@@ -246,6 +350,8 @@ export function MemoryPage({
         fields={
           view === "overview"
             ? [
+                layerField,
+                ...refField,
                 select("kind", "类型", kindOptions),
                 select("status", "状态", statusOptions),
                 select("role", "角色", roleOptions),
@@ -255,13 +361,25 @@ export function MemoryPage({
             : view === "preview"
               ? [
                   select("role", "角色", roleOptions, true),
+                  select("employee", "员工", employeeOptions),
                   select("capability", "能力", capabilityOptions),
                   select("tag", "标签", tagOptions),
                 ]
               : []
         }
         values={filters}
-        onChange={(next) => setFilters({ ...next, view: filters.view ?? "" })}
+        onChange={(next) => {
+          const values: Record<string, string> = {
+            ...next,
+            view: filters.view ?? "",
+          };
+          // Another layer: its owner and open entry belong to the old one.
+          if ((next.layer ?? "") !== (filters.layer ?? "")) {
+            delete values.ref;
+            delete values.entry;
+          }
+          setFilters(values);
+        }}
       >
         <RefreshGroup
           interval={interval}
@@ -294,22 +412,23 @@ export function MemoryPage({
           {rows.length > 0 && <MemoryTable rows={rows} onOpen={openEntry} />}
         </>
       )}
-      {view === "preview" && list.data && roles.data && (
+      {view === "preview" && layers.data && roles.data && (
         <MemoryPreview
-          entries={entries}
+          layers={layers.data}
           role={previewRole}
           capability={filters.capability ?? ""}
           tag={filters.tag ?? ""}
-          onOpen={openEntry}
+          employee={filters.employee ?? ""}
+          onOpen={openLayerEntry}
         />
       )}
       {view === "pending" && (
         <MemoryPending
-          client={client}
+          client={base}
           proposals={proposals}
-          entries={entries}
+          entries={projectEntries}
           today={today}
-          onOpen={openEntry}
+          onOpen={(key) => openLayerEntry(key, "project")}
           onChanged={changed}
         />
       )}

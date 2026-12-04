@@ -615,3 +615,159 @@ test("C-885 待处理: proposals for PM and the owner, due reviews and stale pro
   });
   expect(memory.calls).toEqual(["confirm MR-4"]);
 });
+
+// ------------------------------------------------------------- C-883 layers
+
+const coderLayer = { scope: "role", scope_ref: "coder" } as const;
+const globalLayer = { scope: "global", scope_ref: "" } as const;
+
+function layered(): FakeMemory {
+  const memory = fakeMemory({
+    now: "2026-01-01T00:00:00.000Z",
+    employees: [{ id: "E-1", name: "赵云", role_id: "coder" }],
+  });
+  const put = (
+    key: string,
+    summary: string,
+    space?: typeof coderLayer | typeof globalLayer,
+    kind = "rule",
+  ) =>
+    memory.edit(
+      { key, kind, title: key, summary, body: "", load: "pinned" },
+      { kind: "owner" },
+      space,
+    );
+  put("release/version", "项目口径");
+  put("release/version", "角色口径", coderLayer);
+  put("review/lint", "先跑 lint", coderLayer);
+  put("naming", "提交信息用英文", globalLayer);
+  memory.note("E-1", {
+    key: "release/version",
+    title: "我的",
+    summary: "我的口径",
+    body: "",
+    load: "pinned",
+  });
+  memory.note("E-1", {
+    key: "my/build",
+    title: "构建",
+    summary: "先 tsc -b",
+    body: "",
+    load: "pinned",
+  });
+  memory.calls.length = 0;
+  return memory;
+}
+
+test("C-883 层级: the overview switches to a role's layer, global and an employee's notes", async () => {
+  const memory = layered();
+  window.location.hash = "#/p/p-1/memory";
+  const view = render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("release/version");
+  expect(screen.getByRole("combobox", { name: "层级：项目" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "review/lint" })).toBeNull();
+  view.unmount();
+
+  // The role layer of the first role by default (开发).
+  window.location.hash = "#/p/p-1/memory?layer=role";
+  const role = render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("review/lint");
+  expect(screen.getByRole("combobox", { name: "角色：开发" })).toBeTruthy();
+  await rowOf("release/version");
+  expect(screen.queryByRole("button", { name: "naming" })).toBeNull();
+  role.unmount();
+
+  window.location.hash = "#/p/p-1/memory?layer=global";
+  const global = render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("naming");
+  expect(screen.queryByRole("button", { name: "review/lint" })).toBeNull();
+  global.unmount();
+
+  window.location.hash = "#/p/p-1/memory?layer=employee&ref=E-1";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("my/build");
+  expect(screen.getByRole("combobox", { name: "员工：赵云" })).toBeTruthy();
+  expect(memory.calls).toEqual([]);
+});
+
+test("C-883 层级: a new entry in the role layer is written to that layer only", async () => {
+  const memory = layered();
+  window.location.hash = "#/p/p-1/memory?layer=role&ref=coder";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("review/lint");
+  fireEvent.click(screen.getByRole("button", { name: "新建记忆" }));
+  const drawer = await screen.findByRole("dialog", { name: "新建记忆" });
+  fireEvent.change(within(drawer).getByLabelText("键"), {
+    target: { value: "review/tests" },
+  });
+  fireEvent.change(within(drawer).getByLabelText("标题"), {
+    target: { value: "测试" },
+  });
+  fireEvent.change(within(drawer).getByLabelText("摘要"), {
+    target: { value: "交付前跑相关测试" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "创建" }));
+  expect(
+    await screen.findByRole("dialog", { name: /review\/tests/u }),
+  ).toBeTruthy();
+  expect(memory.calls).toEqual(["save review/tests base=null"]);
+  expect(
+    (await memory.layer(coderLayer).detail("review/tests")).entry,
+  ).toMatchObject({ scope: "role", scope_ref: "coder" });
+  await expect(memory.detail("review/tests")).rejects.toThrow();
+});
+
+test("C-883 预览: four layers merged for a role (and an employee), overridden and conflicts shown", async () => {
+  const memory = layered();
+  window.location.hash = "#/p/p-1/memory?view=preview&role=coder&employee=E-1";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const preview = await screen.findByRole("region", { name: "角色预览" });
+  const launch = within(preview).getByRole("rowgroup", { name: "启动常驻" });
+  expect(
+    within(launch)
+      .getAllByRole("row")
+      .map((row) => [
+        row.querySelector("button")?.textContent,
+        row.querySelector("[data-label=层级]")?.textContent,
+      ]),
+  ).toEqual([
+    ["release/version", "项目层"],
+    ["review/lint", "角色层"],
+    ["naming", "全局层"],
+    ["my/build", "员工笔记"],
+  ]);
+  expect(launch.textContent).toContain(
+    '- review/lint r1（角色层）："先跑 lint"',
+  );
+  expect(
+    within(within(preview).getByRole("rowgroup", { name: "被覆盖" }))
+      .getAllByRole("row")
+      .map((row) => row.querySelector("[data-label=层级]")?.textContent),
+  ).toEqual(["角色层", "员工笔记"]);
+  expect(
+    screen.getByText(
+      "层级冲突：E-1 的员工笔记 release/version 与项目层已确认的规则同键，笔记不加载，请核对后撤下或改键",
+    ),
+  ).toBeTruthy();
+
+  // Same selection as the launch: the domain merge over the same layers.
+  const layers = await memory.layers();
+  expect(
+    memoryPreview(layers, "coder", "", "", "E-1").pinned.selected.map(
+      (s) => s.line,
+    ),
+  ).toEqual([
+    '- release/version r1："项目口径"',
+    '- review/lint r1（角色层）："先跑 lint"',
+    '- naming r1（全局层）："提交信息用英文"',
+    '- my/build r1（员工笔记）："先 tsc -b"',
+  ]);
+
+  // A role-layer row opens the entry in its layer.
+  fireEvent.click(within(launch).getByRole("button", { name: "review/lint" }));
+  expect(
+    await screen.findByRole("dialog", { name: /review\/lint/u }),
+  ).toBeTruthy();
+  expect(window.location.hash).toContain("layer=role");
+  expect(window.location.hash).toContain("ref=coder");
+});

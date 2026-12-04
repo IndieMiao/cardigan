@@ -6,20 +6,25 @@ import {
   type MemoryAsset,
   type MemoryDetail,
   type MemoryEventRecord,
+  type MemoryListItem,
   type MemoryPlan,
   type MemoryPrincipal,
   type MemoryProposalInput,
   type MemorySnapshot,
+  type MemorySpace,
   type MemoryWriteResult,
+  memoryProjectConflicts,
   proposeMemoryChange,
   type Result,
   rollbackMemory,
   setMemoryOwnerConfirm,
   setMemoryRetired,
+  writeEmployeeNote,
 } from "@cardigan/domain";
 import { ApiError } from "../api.js";
 import type {
   MemoryClient,
+  MemoryLayerEmployee,
   MemoryRole,
   MemorySaveInput,
 } from "../memory-api.js";
@@ -29,6 +34,8 @@ import type {
  * screenshot fixtures. Every write goes through the same domain transitions
  * the store uses (editMemory, decideMemoryAsOwner, rollbackMemory, …), so
  * versions, stale proposals and refusals behave as on the host; no network.
+ * C-883: every layer (`layer(space)` binds a client to one), employee notes
+ * written by the employee (`note`), and the `layers()` overview.
  */
 export interface FakeMemory extends MemoryClient {
   /** Writes in order, e.g. `save art/palette base=2`. */
@@ -42,6 +49,12 @@ export interface FakeMemory extends MemoryClient {
   edit(
     input: Omit<MemoryProposalInput, "scope" | "scope_ref">,
     principal?: MemoryPrincipal,
+    space?: MemorySpace,
+  ): void;
+  /** C-883: an employee writes their own note. */
+  note(
+    employee_id: string,
+    input: Omit<MemoryProposalInput, "scope" | "scope_ref">,
   ): void;
   /** Overrides the clock of later writes. */
   at(now: string): void;
@@ -54,6 +67,7 @@ export function fakeMemory(
   options: {
     readonly now?: string;
     readonly roles?: readonly MemoryRole[];
+    readonly employees?: readonly MemoryLayerEmployee[];
     readonly assetHref?: (id: string) => string;
   } = {},
 ): FakeMemory {
@@ -82,8 +96,12 @@ export function fakeMemory(
           result.error.code,
           result.error.message,
         );
-  const snapshot = (key: string): MemorySnapshot =>
-    entries.get(key) ?? { entry: undefined, revisions: [] };
+  const PROJECT_SPACE: MemorySpace = { scope: "project", scope_ref: PROJECT };
+  /** Entries are kept per layer: `scope|scope_ref|key`. */
+  const slot = (space: MemorySpace, key: string) =>
+    `${space.scope}|${space.scope_ref}|${key}`;
+  const snapshot = (slotKey: string): MemorySnapshot =>
+    entries.get(slotKey) ?? { entry: undefined, revisions: [] };
   const ids = () => ({
     entry_id: `MEM-${entryN + 1}`,
     revision_id: `MR-${revisionN + 1}`,
@@ -110,21 +128,42 @@ export function fakeMemory(
     };
   };
   const input = (
+    space: MemorySpace,
     key: string,
     rest: Omit<MemoryProposalInput, "scope" | "scope_ref" | "key">,
   ): MemoryProposalInput => ({
     ...rest,
     key,
-    scope: "project",
-    scope_ref: PROJECT,
+    scope: space.scope,
+    scope_ref: space.scope_ref,
   });
+  const listOf = (space: { scope: string; scope_ref: string | null }) =>
+    [...entries.values()]
+      .filter(
+        (s) =>
+          s.entry &&
+          s.entry.scope === space.scope &&
+          (space.scope_ref === null || s.entry.scope_ref === space.scope_ref),
+      )
+      .sort((a, b) => (a.entry?.key ?? "").localeCompare(b.entry?.key ?? ""))
+      .map((s): MemoryListItem => {
+        const open = s.revisions.filter((r) => r.status === "proposed");
+        return {
+          entry: s.entry as NonNullable<MemorySnapshot["entry"]>,
+          current: currentMemoryRevision(s) ?? null,
+          open_proposals: open.length,
+          owner_pending: open.filter((r) => r.review_stage === "owner").length,
+        };
+      });
   const keyOf = (revisionId: string) => {
     for (const [key, s] of entries)
       if (s.revisions.some((r) => r.id === revisionId)) return key;
     return fail(404, "not_found", "没有这条记忆提议");
   };
-  const existing = (key: string) =>
-    entries.has(key) ? snapshot(key) : fail(404, "not_found", "没有这条记忆");
+  const existing = (slotKey: string) =>
+    entries.has(slotKey)
+      ? snapshot(slotKey)
+      : fail(404, "not_found", "没有这条记忆");
   const settle = <T>(value: T) => Promise.resolve(structuredClone(value));
   const attempt = <T>(action: () => T): Promise<T> => {
     try {
@@ -134,204 +173,268 @@ export function fakeMemory(
     }
   };
 
+  const bind = (space: MemorySpace): MemoryClient => {
+    const at = (key: string) => slot(space, key);
+    return {
+      list: () =>
+        settle({
+          entries: listOf(space),
+          version: seq,
+        }),
+      detail: (key) =>
+        attempt((): MemoryDetail => {
+          const s = existing(at(key));
+          const entry = s.entry as NonNullable<MemorySnapshot["entry"]>;
+          return {
+            entry,
+            current: currentMemoryRevision(s) ?? null,
+            revisions: [...s.revisions].reverse(),
+            assets: assets.filter((a) => a.entry_id === entry.id),
+          };
+        }),
+      proposals: () =>
+        settle({
+          proposals: [...entries.values()].flatMap((s) =>
+            s.revisions
+              .filter((r) => r.status === "proposed" || r.status === "stale")
+              .map((revision) => ({
+                entry: s.entry as NonNullable<MemorySnapshot["entry"]>,
+                revision,
+                current: currentMemoryRevision(s) ?? null,
+                assets: assets.filter((a) => a.entry_id === s.entry?.id),
+              })),
+          ),
+        }),
+      events: (since) =>
+        settle({ events: events.filter((e) => e.seq > since) }),
+      save: (key, body: MemorySaveInput) =>
+        attempt(() => {
+          calls.push(`save ${key} base=${body.base_revision}`);
+          const { base_revision, ...rest } = body;
+          const current =
+            currentMemoryRevision(snapshot(at(key)))?.number ?? null;
+          if (current !== base_revision)
+            fail(
+              409,
+              "stale_target",
+              current === null
+                ? "这条记忆已被别人创建或还没有生效的版本，请先查看最新内容"
+                : `这条记忆已被别人改到 r${current}，请先查看最新版本`,
+            );
+          return apply(
+            at(key),
+            checked(
+              editMemory(snapshot(at(key)), input(space, key, rest), {
+                project_id: PROJECT,
+                principal: OWNER,
+                ids: ids(),
+                now,
+              }),
+            ),
+          );
+        }),
+      retire: (key, reason) =>
+        attempt(() => {
+          calls.push(`retire ${key}`);
+          return apply(
+            at(key),
+            checked(
+              setMemoryRetired(existing(at(key)), true, {
+                principal: OWNER,
+                now,
+                reason,
+              }),
+            ),
+          );
+        }),
+      restore: (key) =>
+        attempt(() => {
+          calls.push(`restore ${key}`);
+          return apply(
+            at(key),
+            checked(
+              setMemoryRetired(existing(at(key)), false, {
+                principal: OWNER,
+                now,
+              }),
+            ),
+          );
+        }),
+      rollback: (key, revisionId) =>
+        attempt(() => {
+          calls.push(`rollback ${key} ${revisionId}`);
+          return apply(
+            at(key),
+            checked(
+              rollbackMemory(
+                existing(at(key)),
+                { target_revision_id: revisionId },
+                { principal: OWNER, revision_id: ids().revision_id, now },
+              ),
+            ),
+          );
+        }),
+      setOwnerConfirm: (key, value) =>
+        attempt(() => {
+          calls.push(`owner-confirm ${key} ${value}`);
+          return apply(
+            at(key),
+            checked(
+              setMemoryOwnerConfirm(existing(at(key)), value, {
+                principal: OWNER,
+                now,
+              }),
+            ),
+          );
+        }),
+      decide: (revisionId, verdict) =>
+        attempt(() => {
+          calls.push(`${verdict} ${revisionId}`);
+          const slotKey = keyOf(revisionId);
+          return apply(
+            slotKey,
+            checked(
+              decideMemoryAsOwner(
+                snapshot(slotKey),
+                { revision_id: revisionId, verdict },
+                { principal: OWNER, now },
+              ),
+            ),
+          );
+        }),
+      upload: (key, file) =>
+        attempt(() => {
+          calls.push(`upload ${key} ${file.filename}`);
+          const entry = existing(at(key)).entry as NonNullable<
+            MemorySnapshot["entry"]
+          >;
+          const asset: MemoryAsset = {
+            id: `MA-${assets.length + 1}`,
+            entry_id: entry.id,
+            sha256: "0".repeat(64),
+            size: Math.floor((file.base64.length * 3) / 4),
+            mime: file.mime,
+            filename: file.filename,
+            created_at: now,
+            created_by: { kind: "human" },
+          };
+          assets.push(asset);
+          return { asset };
+        }),
+      assetHref:
+        options.assetHref ??
+        ((id) => `/api/projects/${PROJECT}/memory/assets/${id}`),
+      roles: () =>
+        settle(
+          options.roles ?? [
+            { role_id: "coder", display_name: "开发" },
+            { role_id: "design_director", display_name: "设计总监" },
+            { role_id: "reviewer", display_name: "代码审核" },
+          ],
+        ),
+      layer: (next) => bind(next),
+      layers: () =>
+        settle(
+          (() => {
+            const employees = options.employees ?? [];
+            const role = listOf({ scope: "role", scope_ref: null });
+            const employee = listOf({ scope: "employee", scope_ref: null });
+            const project = listOf(PROJECT_SPACE);
+            const global = listOf({ scope: "global", scope_ref: "" });
+            const byRef = (items: readonly MemoryListItem[]) => {
+              const out = new Map<string, MemoryListItem[]>();
+              for (const item of items)
+                out.set(item.entry.scope_ref, [
+                  ...(out.get(item.entry.scope_ref) ?? []),
+                  item,
+                ]);
+              return out;
+            };
+            return {
+              project,
+              role,
+              global,
+              employee,
+              employees,
+              conflicts: memoryProjectConflicts({
+                project,
+                global,
+                roles: byRef(role),
+                employees: [...byRef(employee)].map(([employee_id, notes]) => ({
+                  employee_id,
+                  role_id:
+                    employees.find((e) => e.id === employee_id)?.role_id ?? "",
+                  notes,
+                })),
+              }),
+            };
+          })(),
+        ),
+    };
+  };
+
   const client: FakeMemory = {
+    ...bind(PROJECT_SPACE),
     calls,
     at: (value) => {
       now = value;
     },
     propose: (principal, raw) => {
       const { key, ...rest } = raw;
+      const slotKey = slot(PROJECT_SPACE, key);
       apply(
-        key,
+        slotKey,
         checked(
-          proposeMemoryChange(snapshot(key), input(key, rest), {
-            project_id: PROJECT,
-            principal,
-            ids: ids(),
-            now,
-          }),
-        ),
-      );
-    },
-    edit: (raw, principal = OWNER) => {
-      const { key, ...rest } = raw;
-      apply(
-        key,
-        checked(
-          editMemory(snapshot(key), input(key, rest), {
-            project_id: PROJECT,
-            principal,
-            ids: ids(),
-            now,
-          }),
-        ),
-      );
-    },
-    list: () =>
-      settle({
-        entries: [...entries.values()]
-          .filter((s) => s.entry)
-          .sort((a, b) =>
-            (a.entry?.key ?? "").localeCompare(b.entry?.key ?? ""),
-          )
-          .map((s) => {
-            const open = s.revisions.filter((r) => r.status === "proposed");
-            return {
-              entry: s.entry as NonNullable<MemorySnapshot["entry"]>,
-              current: currentMemoryRevision(s) ?? null,
-              open_proposals: open.length,
-              owner_pending: open.filter((r) => r.review_stage === "owner")
-                .length,
-            };
-          }),
-        version: seq,
-      }),
-    detail: (key) =>
-      attempt((): MemoryDetail => {
-        const s = existing(key);
-        const entry = s.entry as NonNullable<MemorySnapshot["entry"]>;
-        return {
-          entry,
-          current: currentMemoryRevision(s) ?? null,
-          revisions: [...s.revisions].reverse(),
-          assets: assets.filter((a) => a.entry_id === entry.id),
-        };
-      }),
-    proposals: () =>
-      settle({
-        proposals: [...entries.values()].flatMap((s) =>
-          s.revisions
-            .filter((r) => r.status === "proposed" || r.status === "stale")
-            .map((revision) => ({
-              entry: s.entry as NonNullable<MemorySnapshot["entry"]>,
-              revision,
-              current: currentMemoryRevision(s) ?? null,
-              assets: assets.filter((a) => a.entry_id === s.entry?.id),
-            })),
-        ),
-      }),
-    events: (since) => settle({ events: events.filter((e) => e.seq > since) }),
-    save: (key, body: MemorySaveInput) =>
-      attempt(() => {
-        calls.push(`save ${key} base=${body.base_revision}`);
-        const { base_revision, ...rest } = body;
-        const current = currentMemoryRevision(snapshot(key))?.number ?? null;
-        if (current !== base_revision)
-          fail(
-            409,
-            "stale_target",
-            current === null
-              ? "这条记忆已被别人创建或还没有生效的版本，请先查看最新内容"
-              : `这条记忆已被别人改到 r${current}，请先查看最新版本`,
-          );
-        return apply(
-          key,
-          checked(
-            editMemory(snapshot(key), input(key, rest), {
+          proposeMemoryChange(
+            snapshot(slotKey),
+            input(PROJECT_SPACE, key, rest),
+            {
               project_id: PROJECT,
-              principal: OWNER,
+              principal,
               ids: ids(),
               now,
-            }),
+            },
           ),
-        );
-      }),
-    retire: (key, reason) =>
-      attempt(() => {
-        calls.push(`retire ${key}`);
-        return apply(
-          key,
-          checked(
-            setMemoryRetired(existing(key), true, {
-              principal: OWNER,
-              now,
-              reason,
-            }),
-          ),
-        );
-      }),
-    restore: (key) =>
-      attempt(() => {
-        calls.push(`restore ${key}`);
-        return apply(
-          key,
-          checked(
-            setMemoryRetired(existing(key), false, { principal: OWNER, now }),
-          ),
-        );
-      }),
-    rollback: (key, revisionId) =>
-      attempt(() => {
-        calls.push(`rollback ${key} ${revisionId}`);
-        return apply(
-          key,
-          checked(
-            rollbackMemory(
-              existing(key),
-              { target_revision_id: revisionId },
-              { principal: OWNER, revision_id: ids().revision_id, now },
-            ),
-          ),
-        );
-      }),
-    setOwnerConfirm: (key, value) =>
-      attempt(() => {
-        calls.push(`owner-confirm ${key} ${value}`);
-        return apply(
-          key,
-          checked(
-            setMemoryOwnerConfirm(existing(key), value, {
-              principal: OWNER,
-              now,
-            }),
-          ),
-        );
-      }),
-    decide: (revisionId, verdict) =>
-      attempt(() => {
-        calls.push(`${verdict} ${revisionId}`);
-        const key = keyOf(revisionId);
-        return apply(
-          key,
-          checked(
-            decideMemoryAsOwner(
-              snapshot(key),
-              { revision_id: revisionId, verdict },
-              { principal: OWNER, now },
-            ),
-          ),
-        );
-      }),
-    upload: (key, file) =>
-      attempt(() => {
-        calls.push(`upload ${key} ${file.filename}`);
-        const entry = existing(key).entry as NonNullable<
-          MemorySnapshot["entry"]
-        >;
-        const asset: MemoryAsset = {
-          id: `MA-${assets.length + 1}`,
-          entry_id: entry.id,
-          sha256: "0".repeat(64),
-          size: Math.floor((file.base64.length * 3) / 4),
-          mime: file.mime,
-          filename: file.filename,
-          created_at: now,
-          created_by: { kind: "human" },
-        };
-        assets.push(asset);
-        return { asset };
-      }),
-    assetHref:
-      options.assetHref ??
-      ((id) => `/api/projects/${PROJECT}/memory/assets/${id}`),
-    roles: () =>
-      settle(
-        options.roles ?? [
-          { role_id: "coder", display_name: "开发" },
-          { role_id: "design_director", display_name: "设计总监" },
-          { role_id: "reviewer", display_name: "代码审核" },
-        ],
-      ),
+        ),
+      );
+    },
+    edit: (raw, principal = OWNER, space = PROJECT_SPACE) => {
+      const { key, ...rest } = raw;
+      const slotKey = slot(space, key);
+      apply(
+        slotKey,
+        checked(
+          editMemory(snapshot(slotKey), input(space, key, rest), {
+            project_id: PROJECT,
+            principal,
+            ids: ids(),
+            now,
+          }),
+        ),
+      );
+    },
+    note: (employee_id, raw) => {
+      const { key, ...rest } = raw;
+      const space: MemorySpace = { scope: "employee", scope_ref: employee_id };
+      const slotKey = slot(space, key);
+      apply(
+        slotKey,
+        checked(
+          writeEmployeeNote(snapshot(slotKey), input(space, key, rest), {
+            project_id: PROJECT,
+            principal: {
+              kind: "agent",
+              assignment_id: "A-1",
+              role_id: "coder",
+              employee_id,
+            },
+            ids: ids(),
+            now,
+            usage: { entries: 0, chars: 0 },
+          }),
+        ),
+      );
+    },
   };
   return client;
 }
