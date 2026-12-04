@@ -1,3 +1,4 @@
+import { useNarrow } from "./ExecutionContent.js";
 import { InboxIcon, ListIcon, PreviewIcon } from "./ui/icons.js";
 import { ViewSwitch } from "./ViewSwitch.js";
 
@@ -5,7 +6,8 @@ export type MemoryView = "overview" | "preview" | "pending";
 
 /**
  * C-885: the memory page's three views, in the card page's switch style.
- * Short labels keep the right group within a 390px toolbar.
+ * Narrow screens (≤760px) show the icons only, with the names as tooltips,
+ * so the right group stays within a 390px content column.
  */
 export function MemoryViewSwitch({
   value,
@@ -14,11 +16,12 @@ export function MemoryViewSwitch({
   value: MemoryView;
   onChange: (value: MemoryView) => void;
 }) {
+  const narrow = useNarrow();
   return (
     <ViewSwitch
       label="视图"
       value={value}
-      showLabel
+      showLabel={!narrow}
       onChange={(next) =>
         onChange(next === "preview" || next === "pending" ? next : "overview")
       }
