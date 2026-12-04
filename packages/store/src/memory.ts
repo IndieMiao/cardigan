@@ -6,6 +6,7 @@ import {
   type DomainError,
   decideMemoryAsOwner,
   editMemory,
+  MEMORY_LAYER_ORDER,
   type MemoryAsset,
   type MemoryAssetInput,
   type MemoryAuthor,
@@ -1046,8 +1047,9 @@ export function getMemory(
 
 /**
  * Case-insensitive search over the confirmed content of active entries
- * (key, title, summary, body, tags). Every whitespace-separated term must
- * match; title and key hits rank first.
+ * (key, title, summary, body, tags) of the given layers. Every
+ * whitespace-separated term must match; title and key hits rank first, then
+ * the layers in load order (project, role, global, employee).
  */
 export function searchMemory(
   store: Store,
@@ -1085,7 +1087,13 @@ export function searchMemory(
     });
   }
   return hits
-    .sort((a, b) => b.score - a.score || (a.entry.key < b.entry.key ? -1 : 1))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        MEMORY_LAYER_ORDER.indexOf(a.entry.scope) -
+          MEMORY_LAYER_ORDER.indexOf(b.entry.scope) ||
+        (a.entry.key < b.entry.key ? -1 : 1),
+    )
     .slice(0, limit)
     .map(({ score: _score, ...hit }) => hit);
 }
