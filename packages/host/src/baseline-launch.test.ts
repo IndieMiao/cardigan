@@ -15,7 +15,12 @@ import type {
   Runtime,
   WorkItem,
 } from "@cardigan/domain";
-import { queueRun, updateCard } from "@cardigan/domain";
+import {
+  GIT_IDENTITY_CLEARED_EVENT,
+  GIT_IDENTITY_CLEARED_LIMITS,
+  queueRun,
+  updateCard,
+} from "@cardigan/domain";
 import { CentralRepositoryService } from "@cardigan/git-service";
 import { CentralGitTransport } from "@cardigan/git-transport";
 import { parseLaunchConfig, START_FILE_NAME } from "@cardigan/roles";
@@ -149,6 +154,9 @@ async function fixture() {
   vi.spyOn(AgentGitTransport.prototype, "resolveCommit").mockResolvedValue(
     latest,
   );
+  const clearIdentity = vi
+    .spyOn(AgentGitTransport.prototype, "clearCommitIdentity")
+    .mockResolvedValue([]);
   const push = vi
     .spyOn(CentralGitTransport.prototype, "pushBaseline")
     .mockResolvedValue(undefined);
@@ -212,6 +220,7 @@ async function fixture() {
     push,
     provision,
     central,
+    clearIdentity,
     close: async () => {
       store.close();
       await rm(root, { recursive: true, force: true });
@@ -267,6 +276,60 @@ test.each(["fix", "followup"] as const)(
     }
   },
 );
+
+test("C-888: identity keys removed from the shared clone become a system finding on the card", async () => {
+  const s = await fixture();
+  try {
+    const leftovers = [
+      { key: "user.name", value: "后裔·森" },
+      { key: "user.email", value: `${"x".repeat(300)}@cardigan.invalid` },
+    ];
+    s.clearIdentity.mockResolvedValueOnce(leftovers);
+    const run = { ...s.run, kind: "fix" as const };
+    s.host.store.uow.run((tx) => tx.runs.put(project, run));
+    // The launch path prepares the worktree and records what it removed.
+    await launchRun(s.host, {
+      project,
+      assignment_id: s.assignment.id,
+      actor: s.actor,
+      run,
+      first_prompt: "[bell] kind=fix",
+    });
+    expect(s.clearIdentity).toHaveBeenCalledWith(
+      join(s.host.execution.agentRoot, "repos", project),
+    );
+    const recorded = () =>
+      s.host.store.uow.read((tx) =>
+        tx.events
+          .listAfter(project, "C-1" as never, 0)
+          .filter((e) => e.type === GIT_IDENTITY_CLEARED_EVENT),
+      );
+    expect(recorded()).toHaveLength(1);
+    const [event] = recorded();
+    expect(event).toMatchObject({
+      card_id: "C-1",
+      actor: { kind: "system" },
+      payload: { assignment_id: "A-1", work_item_id: "W-1" },
+    });
+    // Long values are clipped to the domain bound, never rejected.
+    const { entries } = (event?.payload ?? { entries: [] }) as {
+      entries: { value: string }[];
+    };
+    expect(entries[0]?.value).toBe("后裔·森");
+    expect(entries[1]?.value).toHaveLength(GIT_IDENTITY_CLEARED_LIMITS.value);
+    expect(entries[1]?.value.endsWith("…")).toBe(true);
+    // A clean shared config records nothing.
+    const worktree = await prepareRoleWorktree(
+      s.host,
+      project,
+      s.assignment.id,
+    );
+    expect(worktree?.identity_cleared).toBeUndefined();
+    expect(recorded()).toHaveLength(1);
+  } finally {
+    await s.close();
+  }
+});
 
 test("baseline push failure aborts the queued launch without provisioning an Agent", async () => {
   const s = await fixture();

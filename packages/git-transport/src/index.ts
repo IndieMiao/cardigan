@@ -1,11 +1,13 @@
 import { access, mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type {
+  GitConfigEntry,
   GitWorkspaceFiles,
   GitWorktree,
   GitWorktreeChanges,
   GitWorktreePort,
 } from "@cardigan/domain";
+import { COMMIT_IDENTITY_CONFIG_KEY } from "@cardigan/domain";
 import { gitEnvironment, gitSafetyArguments } from "./hardening.js";
 import { localGitCommand } from "./local-command.js";
 import { type GitTimeoutOptions, withGitTimeout } from "./timeouts.js";
@@ -347,6 +349,31 @@ export class LocalGitTransport implements GitWorktreePort {
   }
   async pruneWorktrees(repository: string): Promise<void> {
     await this.git(repository, ["worktree", "prune"]);
+  }
+  async clearCommitIdentity(
+    repository: string,
+  ): Promise<readonly GitConfigEntry[]> {
+    // `--list` exits 0 without matches (unlike `--get-regexp`), and only the
+    // clone's own file is read: includes and other scopes are not ours.
+    const raw = await this.git(repository, [
+      "config",
+      "--local",
+      "-z",
+      "--list",
+    ]);
+    const found = raw
+      .split("\0")
+      .filter(Boolean)
+      .map((entry) => {
+        const at = entry.indexOf("\n");
+        return at < 0
+          ? { key: entry, value: "" }
+          : { key: entry.slice(0, at), value: entry.slice(at + 1) };
+      })
+      .filter(({ key }) => COMMIT_IDENTITY_CONFIG_KEY.test(key));
+    for (const key of new Set(found.map((entry) => entry.key)))
+      await this.git(repository, ["config", "--local", "--unset-all", key]);
+    return found;
   }
   async removeWorktree(
     repository: string,

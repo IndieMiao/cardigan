@@ -20,6 +20,10 @@ exports[`snapshot: claude-code > command, arguments and files 1`] = `
   "env": {
     "CLAUDE_CONFIG_DIR": "/srv/cardigan/runs/A-12/claude",
     "DISABLE_AUTOUPDATER": "1",
+    "GIT_AUTHOR_EMAIL": "A-12@cardigan.invalid",
+    "GIT_AUTHOR_NAME": "A-12",
+    "GIT_COMMITTER_EMAIL": "A-12@cardigan.invalid",
+    "GIT_COMMITTER_NAME": "A-12",
     "GIT_CONFIG_COUNT": "3",
     "GIT_CONFIG_KEY_0": "safe.directory",
     "GIT_CONFIG_KEY_1": "safe.directory",
@@ -76,7 +80,7 @@ exports[`snapshot: claude-code > command, arguments and files 1`] = `
 
 - 工作项作者和审核员需要拍板时，调用 \`request_decision\` 交 \`role:pm\`；系统先放进 PM 待办，不直接交人。PM 按既有授权处理，处理不了的同卡同类事项汇总后再交人；分拣不增加代拍权限。
 - 身份只来自 Token：不要在参数里自称别的 Assignment、角色或作者。
-- 不要 push，不要修改 Git 凭据，不要在仓库里写 Token、密钥或运行目录里的文件。
+- 不要 push，不要修改 Git 凭据，不要在仓库里写 Token、密钥或运行目录里的文件。不要用 \`git config\` 设置提交作者，系统已按当前指派注入。
 - 实现卡不修改开发方案正文；设计说明可写在卡片、PR 描述或 \`docs/plans/<卡号>.md\`，开发方案由里程碑收尾统一同步。
 - 只运行卡片或工作项写明范围的测试；未写明范围时只运行改动所在包的测试。全量测试和端到端测试由合并前的主机检查负责。
 - 实现细节、数值和阈值由作者或 PM 选择可配置的默认值并在卡上知会；只有 PM 无法处理或未获授权的事项才交人，不自行扩大范围。
@@ -177,6 +181,10 @@ export GIT_CONFIG_KEY_2='safe.directory'
 export GIT_CONFIG_VALUE_2='/srv/agent/repos/p-demo'
 export DISABLE_AUTOUPDATER='1'
 export CLAUDE_CONFIG_DIR='/srv/cardigan/runs/A-12/claude'
+export GIT_AUTHOR_NAME='A-12'
+export GIT_AUTHOR_EMAIL='A-12@cardigan.invalid'
+export GIT_COMMITTER_NAME='A-12'
+export GIT_COMMITTER_EMAIL='A-12@cardigan.invalid'
 # Git's legacy command-line environment must not override the scoped list.
 unset GIT_CONFIG_PARAMETERS
 # The first task message is the last positional argument: claude, codex and pi
@@ -307,6 +315,10 @@ exports[`snapshot: codex > command, arguments and files 1`] = `
   "command": "codex",
   "env": {
     "CODEX_HOME": "/srv/cardigan/runs/A-12/codex",
+    "GIT_AUTHOR_EMAIL": "A-12@cardigan.invalid",
+    "GIT_AUTHOR_NAME": "A-12",
+    "GIT_COMMITTER_EMAIL": "A-12@cardigan.invalid",
+    "GIT_COMMITTER_NAME": "A-12",
     "GIT_CONFIG_COUNT": "3",
     "GIT_CONFIG_KEY_0": "safe.directory",
     "GIT_CONFIG_KEY_1": "safe.directory",
@@ -364,7 +376,7 @@ exports[`snapshot: codex > command, arguments and files 1`] = `
 
 - 工作项作者和审核员需要拍板时，调用 \`request_decision\` 交 \`role:pm\`；系统先放进 PM 待办，不直接交人。PM 按既有授权处理，处理不了的同卡同类事项汇总后再交人；分拣不增加代拍权限。
 - 身份只来自 Token：不要在参数里自称别的 Assignment、角色或作者。
-- 不要 push，不要修改 Git 凭据，不要在仓库里写 Token、密钥或运行目录里的文件。
+- 不要 push，不要修改 Git 凭据，不要在仓库里写 Token、密钥或运行目录里的文件。不要用 \`git config\` 设置提交作者，系统已按当前指派注入。
 - 实现卡不修改开发方案正文；设计说明可写在卡片、PR 描述或 \`docs/plans/<卡号>.md\`，开发方案由里程碑收尾统一同步。
 - 只运行卡片或工作项写明范围的测试；未写明范围时只运行改动所在包的测试。全量测试和端到端测试由合并前的主机检查负责。
 - 实现细节、数值和阈值由作者或 PM 选择可配置的默认值并在卡上知会；只有 PM 无法处理或未获授权的事项才交人，不自行扩大范围。
@@ -468,6 +480,10 @@ export GIT_CONFIG_VALUE_1='/srv/agent/worktrees/A-12'
 export GIT_CONFIG_KEY_2='safe.directory'
 export GIT_CONFIG_VALUE_2='/srv/agent/repos/p-demo'
 export CODEX_HOME='/srv/cardigan/runs/A-12/codex'
+export GIT_AUTHOR_NAME='A-12'
+export GIT_AUTHOR_EMAIL='A-12@cardigan.invalid'
+export GIT_COMMITTER_NAME='A-12'
+export GIT_COMMITTER_EMAIL='A-12@cardigan.invalid'
 # Git's legacy command-line environment must not override the scoped list.
 unset GIT_CONFIG_PARAMETERS
 # The first task message is the last positional argument: claude, codex and pi
@@ -516,6 +532,10 @@ exports[`snapshot: pi > command, arguments and files 1`] = `
   ],
   "command": "pi",
   "env": {
+    "GIT_AUTHOR_EMAIL": "A-12@cardigan.invalid",
+    "GIT_AUTHOR_NAME": "A-12",
+    "GIT_COMMITTER_EMAIL": "A-12@cardigan.invalid",
+    "GIT_COMMITTER_NAME": "A-12",
     "GIT_CONFIG_COUNT": "3",
     "GIT_CONFIG_KEY_0": "safe.directory",
     "GIT_CONFIG_KEY_1": "safe.directory",
@@ -573,7 +593,7 @@ exports[`snapshot: pi > command, arguments and files 1`] = `
 
 - 工作项作者和审核员需要拍板时，调用 \`request_decision\` 交 \`role:pm\`；系统先放进 PM 待办，不直接交人。PM 按既有授权处理，处理不了的同卡同类事项汇总后再交人；分拣不增加代拍权限。
 - 身份只来自 Token：不要在参数里自称别的 Assignment、角色或作者。
-- 不要 push，不要修改 Git 凭据，不要在仓库里写 Token、密钥或运行目录里的文件。
+- 不要 push，不要修改 Git 凭据，不要在仓库里写 Token、密钥或运行目录里的文件。不要用 \`git config\` 设置提交作者，系统已按当前指派注入。
 - 实现卡不修改开发方案正文；设计说明可写在卡片、PR 描述或 \`docs/plans/<卡号>.md\`，开发方案由里程碑收尾统一同步。
 - 只运行卡片或工作项写明范围的测试；未写明范围时只运行改动所在包的测试。全量测试和端到端测试由合并前的主机检查负责。
 - 实现细节、数值和阈值由作者或 PM 选择可配置的默认值并在卡上知会；只有 PM 无法处理或未获授权的事项才交人，不自行扩大范围。
@@ -711,6 +731,10 @@ export GIT_CONFIG_VALUE_1='/srv/agent/worktrees/A-12'
 export GIT_CONFIG_KEY_2='safe.directory'
 export GIT_CONFIG_VALUE_2='/srv/agent/repos/p-demo'
 export PI_CODING_AGENT_DIR='/srv/cardigan/runs/A-12/pi'
+export GIT_AUTHOR_NAME='A-12'
+export GIT_AUTHOR_EMAIL='A-12@cardigan.invalid'
+export GIT_COMMITTER_NAME='A-12'
+export GIT_COMMITTER_EMAIL='A-12@cardigan.invalid'
 # Git's legacy command-line environment must not override the scoped list.
 unset GIT_CONFIG_PARAMETERS
 # The first task message is the last positional argument: claude, codex and pi

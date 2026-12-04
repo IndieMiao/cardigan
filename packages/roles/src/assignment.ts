@@ -76,6 +76,41 @@ export function pathWithoutEmulator(path: string): string {
     .join(":");
 }
 
+/**
+ * C-888: the Git author and committer of an Assignment's session: the
+ * employee's display name (the Assignment number without one) and
+ * `<A-n>@cardigan.invalid`. Characters Git drops or rejects in an ident
+ * (`<`, `>`, control characters) are removed. Worker bindings cannot set
+ * `GIT_*`, and these values override any launch profile or provider env.
+ */
+export function assignmentGitIdentityEnv(
+  assignmentId: string,
+  employeeName?: string,
+): Record<
+  | "GIT_AUTHOR_NAME"
+  | "GIT_AUTHOR_EMAIL"
+  | "GIT_COMMITTER_NAME"
+  | "GIT_COMMITTER_EMAIL",
+  string
+> {
+  if (!/^A-[1-9][0-9]*$/u.test(assignmentId))
+    throw new Error("Invalid Assignment number for the Git identity");
+  const name =
+    employeeName === undefined
+      ? ""
+      : employeeDisplayName(employeeName)
+          // biome-ignore lint/suspicious/noControlCharactersInRegex: stripped on purpose
+          .replace(/[<>\u0000-\u001f\u007f]/gu, "")
+          .trim();
+  const email = `${assignmentId}@cardigan.invalid`;
+  return {
+    GIT_AUTHOR_NAME: name || assignmentId,
+    GIT_AUTHOR_EMAIL: email,
+    GIT_COMMITTER_NAME: name || assignmentId,
+    GIT_COMMITTER_EMAIL: email,
+  };
+}
+
 export function compileAssignmentLaunch(
   input: CompileAssignmentInput,
 ): CompiledAssignmentLaunch {
@@ -226,6 +261,15 @@ export function compileAssignmentLaunch(
     harnessArgs,
     harnessFiles,
   });
+  // C-888: commits carry the current Assignment, whatever `user.*` a shared
+  // clone or account config still holds (Git's environment wins over config).
+  Object.assign(
+    harnessEnv,
+    assignmentGitIdentityEnv(
+      input.assignment.assignment_id,
+      input.employee?.identity?.name,
+    ),
+  );
   const args = [...base.args, ...harnessArgs];
   const command = base.command;
 

@@ -61,6 +61,18 @@ export interface GitWorktreePort {
   deleteBranch(repository: string, branch: string): Promise<void>;
   /** C-664: `git worktree prune`; drops only registrations without a directory. */
   pruneWorktrees?(repository: string): Promise<void>;
+  /**
+   * C-888: remove commit identity keys (`user|author|committer.name|email`)
+   * from the shared clone's own config, which every worktree of it inherits.
+   * Returns what was removed, in config order; nothing found removes nothing.
+   */
+  clearCommitIdentity?(repository: string): Promise<readonly GitConfigEntry[]>;
+}
+
+/** C-888: one `key=value` line of a repository's local config. */
+export interface GitConfigEntry {
+  readonly key: string;
+  readonly value: string;
 }
 
 /** C-782: `diff3` also prints each conflict's merge-base section. */

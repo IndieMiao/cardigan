@@ -3,6 +3,7 @@ import type {
   Card,
   DecisionId,
   DeliveryId,
+  GitConfigEntry,
   ProjectId,
   Role,
   Runtime,
@@ -10,8 +11,10 @@ import type {
 } from "@cardigan/domain";
 import {
   ASSIGNMENT_MISFIT_REASONS,
+  GIT_IDENTITY_CLEARED_LIMITS,
   pauseDiscussionFor,
   readonlyReviewTarget,
+  recordGitIdentityCleanup,
   recordReadonlyCheckout,
   worktreeUnavailablePrompt,
   worktreeUnavailableReason,
@@ -50,6 +53,8 @@ export interface PreparedWorktree {
   readonly build?: { readonly path: string; readonly sha: string };
   /** C-630: the artifact delivery under review and the commit checked out for it. */
   readonly artifact?: ArtifactCheckout & { readonly sha: string };
+  /** C-888: commit identity keys removed from the shared clone's config. */
+  readonly identity_cleared?: readonly GitConfigEntry[];
 }
 
 /** C-630: an artifact delivery has no Git commit to check out. */
@@ -359,6 +364,9 @@ export function worktreeProvider(
           ...(placed.branch ? { branch: placed.branch } : {}),
           ...(placed.start_point ? { start_point: placed.start_point } : {}),
           ...(build ? { build } : {}),
+          ...(placed.identity_cleared
+            ? { identity_cleared: placed.identity_cleared }
+            : {}),
         };
       },
     );
@@ -410,7 +418,49 @@ export async function prepareRoleWorktree(
     ...(target ?? { work_item: entities.workItem }),
   });
   recordArtifactCheckout(host.store, project, assignment, worktree);
+  recordIdentityCleanup(host.store, project, assignment, worktree);
   return worktree;
+}
+
+/**
+ * C-888: put the identity keys removed during preparation on the card. The
+ * removal already happened; a failed record never fails the launch.
+ */
+export function recordIdentityCleanup(
+  store: Store,
+  project: ProjectId,
+  assignment: Assignment["id"],
+  worktree: PreparedWorktree | undefined,
+): void {
+  const cleared = worktree?.identity_cleared;
+  if (!cleared?.length) return;
+  const { entries, value } = GIT_IDENTITY_CLEARED_LIMITS;
+  try {
+    applyCommand(store, {
+      project,
+      actor: { kind: "system", project_id: project },
+      reduce: (state, actor, ports) =>
+        recordGitIdentityCleanup(
+          state,
+          actor,
+          {
+            assignment_id: assignment,
+            entries: cleared.slice(0, entries).map((e) => ({
+              key: e.key,
+              value:
+                e.value.length > value
+                  ? `${e.value.slice(0, value - 1)}…`
+                  : e.value,
+            })),
+          },
+          ports,
+        ),
+    });
+  } catch (error) {
+    console.warn(
+      `cardigan: ${assignment} commit identity cleanup was not recorded: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 /** C-630: state on the card which commit an artifact verifier was given. */

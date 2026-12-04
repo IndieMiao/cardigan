@@ -15,6 +15,7 @@ import type {
   DecisionId,
   Delivery,
   DeliveryId,
+  GitConfigEntry,
   GitWorkspaceFiles,
   GitWorktree,
   GitWorktreePort,
@@ -88,6 +89,8 @@ export interface WorktreePlacement {
   readonly start_point?: { readonly point: string; readonly sha: string };
   /** Present only when a new writable worktree synchronizes its baseline. */
   readonly source_sync?: SourceSync;
+  /** C-888: commit identity keys just removed from the shared clone's config. */
+  readonly identity_cleared?: readonly GitConfigEntry[];
 }
 export interface EnsureWorktreeInput {
   readonly project_id: string;
@@ -340,15 +343,22 @@ export class GitWorktreeService {
         repository,
         operation: "worktree.ensure",
       },
-      () =>
-        this.placeWorktree(input, project, {
+      async () => {
+        const placed = await this.placeWorktree(input, project, {
           path,
           repository,
           readonly,
           baselineRef,
           ...(branch ? { branch } : {}),
           ...(start ? { start } : {}),
-        }),
+        });
+        // C-888: an Agent's `git config user.*` in a worktree lands in the
+        // clone's shared config and would name every later Assignment here.
+        const cleared = await this.git.clearCommitIdentity?.(repository);
+        return cleared?.length
+          ? { ...placed, identity_cleared: cleared }
+          : placed;
+      },
     );
   }
   /** Runs under the project's repository lock; inputs are validated. */

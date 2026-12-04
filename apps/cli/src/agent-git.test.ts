@@ -931,6 +931,12 @@ exec sh -c "$command"
       source_repo: source,
       base_branch: "main",
     });
+    // C-888: an earlier Agent's `git config user.*` in its worktree wrote the
+    // worker's shared clone config; the next placement removes and reports it.
+    const sharedConfig = (...args: string[]) =>
+      git(["-C", join(a.disk, "repos/project"), "config", ...args]);
+    await sharedConfig("user.name", "后裔·森");
+    await sharedConfig("user.email", "A-806@cardigan.invalid");
     const resumed = await writer.ensureWorktree({
       ...request("worker-a", false),
       assignment: {
@@ -941,11 +947,20 @@ exec sh -c "$command"
       },
     });
     expect(resumed?.base_sha).toBe(initial);
+    expect(resumed?.identity_cleared).toEqual([
+      { key: "user.name", value: "后裔·森" },
+      { key: "user.email", value: "A-806@cardigan.invalid" },
+    ]);
+    expect(await sharedConfig("--list", "--local")).not.toMatch(/^user\./mu);
+    await sharedConfig("author.email", "A-982@cardigan.invalid");
     const prepared = await worktreeProvider(
       a.config,
       {} as Runtime,
     )(request("worker-a", false));
     expect(prepared?.path).toBe(path);
+    expect(prepared?.identity_cleared).toEqual([
+      { key: "author.email", value: "A-982@cardigan.invalid" },
+    ]);
     expect(
       await first.resolveCommit(repo, "refs/remotes/origin/main"),
     ).not.toBe(initial);
