@@ -42,7 +42,7 @@ export type MemoryKind = (typeof MEMORY_KINDS)[number];
 export const MEMORY_LOADS = ["pinned", "on_match", "on_demand"] as const;
 export type MemoryLoad = (typeof MEMORY_LOADS)[number];
 
-export const MEMORY_ENTRY_STATUSES = ["pending", "active", "archived"] as const;
+export const MEMORY_ENTRY_STATUSES = ["pending", "active", "retired"] as const;
 export type MemoryEntryStatus = (typeof MEMORY_ENTRY_STATUSES)[number];
 
 export const MEMORY_REVISION_STATUSES = [
@@ -55,15 +55,10 @@ export const MEMORY_REVISION_STATUSES = [
 export type MemoryRevisionStatus = (typeof MEMORY_REVISION_STATUSES)[number];
 
 export const MEMORY_SOURCE_KINDS = [
-  "card",
   "decision",
-  "timeline_entry",
-  "delivery",
-  "attachment",
-  "memory",
-  "url",
-  "repo_path",
-  "owner_quote",
+  "card_entry",
+  "repo",
+  "quote",
 ] as const;
 export type MemorySourceKind = (typeof MEMORY_SOURCE_KINDS)[number];
 
@@ -93,13 +88,27 @@ export interface MemorySource {
   readonly note?: string;
 }
 
+export const MEMORY_ASSET_POLARITIES = [
+  "positive",
+  "negative",
+  "neutral",
+] as const;
+export type MemoryAssetPolarity = (typeof MEMORY_ASSET_POLARITIES)[number];
+
+/** A reference image as one revision uses it: 正例 / 反例 / 说明. */
+export interface MemoryAssetRef {
+  readonly asset_id: string;
+  readonly caption: string;
+  readonly polarity: MemoryAssetPolarity;
+}
+
 /** Everything a revision says; copied verbatim by a rollback. */
 export interface MemoryContent {
   readonly title: string;
   readonly summary: string;
   readonly body: string;
-  /** Memory asset ids (`MA-n`) bound to this entry, in display order. */
-  readonly assets: readonly string[];
+  /** Reference images bound to this entry, in display order. */
+  readonly assets: readonly MemoryAssetRef[];
   readonly applies_to: MemoryAppliesTo;
   readonly load: MemoryLoad;
   readonly sources: readonly MemorySource[];
@@ -126,6 +135,8 @@ export interface MemoryEntry {
   readonly kind: MemoryKind;
   readonly owner_confirm: boolean;
   readonly status: MemoryEntryStatus;
+  /** Why the entry was retired (作废); null unless retired. */
+  readonly retired_reason: string | null;
   readonly current_revision_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -137,6 +148,10 @@ export interface MemoryRevision extends MemoryContent {
   /** 1, 2, … per entry; shown as `key rN`. */
   readonly number: number;
   readonly status: MemoryRevisionStatus;
+  /** `retire`: a proposal to retire the entry (content copies the base). */
+  readonly change: "update" | "retire";
+  /** The proposal PM Office edited into this revision (accept_with_edits). */
+  readonly edited_from: string | null;
   /** The confirmed revision this one was written against (null: new entry). */
   readonly base_revision_id: string | null;
   /** Who acts next on a proposal: PM Office, or the human owner. */
@@ -224,7 +239,8 @@ export function isMemoryReviewer(
 
 // ---------------------------------------------------------------- validation
 
-const KEY = /^[a-z0-9][a-z0-9._-]*$/;
+/** `art/palette`: segments of lowercase letters, digits, `.`, `_`, `-`. */
+const KEY = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*$/;
 const TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const ASSET = /^MA-[1-9]\d*$/;
@@ -247,7 +263,7 @@ export function validateMemoryKey(input: unknown): Result<string> {
     !KEY.test(input)
   )
     return validationFailed(
-      "记忆键须为小写字母、数字、点、下划线或连字符，最长 64 个字符",
+      "记忆键须为小写字母、数字、点、下划线或连字符，可用 / 分组，最长 64 个字符",
     );
   return { ok: true, value: input };
 }
@@ -430,6 +446,51 @@ export function validateMemoryOwnerSummary(
   return { ok: true, value: out };
 }
 
+/**
+ * A revision's image list: `MA-n` strings or `{asset_id, caption, polarity}`
+ * (caption ≤200 chars, polarity defaults to neutral). Duplicates are refused.
+ */
+export function validateMemoryAssetRefs(
+  input: unknown,
+): Result<readonly MemoryAssetRef[]> {
+  if (input === undefined || input === null) return { ok: true, value: [] };
+  if (!Array.isArray(input) || input.length > MEMORY_ASSETS_MAX)
+    return validationFailed(`参考图最多 ${MEMORY_ASSETS_MAX} 张`);
+  const out: MemoryAssetRef[] = [];
+  for (const raw of input) {
+    const record =
+      typeof raw === "string"
+        ? { asset_id: raw }
+        : raw && typeof raw === "object" && !Array.isArray(raw)
+          ? (raw as Record<string, unknown>)
+          : undefined;
+    if (!record) return validationFailed("参考图须为编号或对象");
+    const { asset_id, caption, polarity, ...rest } = record;
+    if (Object.keys(rest).length > 0)
+      return validationFailed("参考图只能有 asset_id、caption、polarity");
+    if (typeof asset_id !== "string" || !ASSET.test(asset_id))
+      return validationFailed("参考图编号无效");
+    if (out.some((a) => a.asset_id === asset_id))
+      return validationFailed(`参考图 ${asset_id} 重复`);
+    const c =
+      caption === undefined
+        ? { ok: true as const, value: "" }
+        : text(caption, "图片说明", 200, { singleLine: true, empty: true });
+    if (!c.ok) return c;
+    const pol =
+      polarity === undefined
+        ? { ok: true as const, value: "neutral" as const }
+        : enumOf(
+            polarity,
+            MEMORY_ASSET_POLARITIES,
+            "图片标记只能是 positive、negative 或 neutral",
+          );
+    if (!pol.ok) return pol;
+    out.push({ asset_id, caption: c.value, polarity: pol.value });
+  }
+  return { ok: true, value: out };
+}
+
 /** The editable fields of a revision; omitted ones inherit from `base`. */
 export interface MemoryContentInput {
   readonly title?: unknown;
@@ -472,14 +533,7 @@ export function validateMemoryContent(
     text(v, "正文", MEMORY_BODY_MAX_LENGTH, { empty: true }),
   );
   if (!body.ok) return body;
-  const assets = pick(input.assets, base?.assets, (v) => {
-    if (v === undefined) return { ok: true, value: [] as readonly string[] };
-    if (!Array.isArray(v) || v.length > MEMORY_ASSETS_MAX)
-      return validationFailed(`参考图最多 ${MEMORY_ASSETS_MAX} 张`);
-    if (v.some((a) => typeof a !== "string" || !ASSET.test(a)))
-      return validationFailed("参考图编号无效");
-    return { ok: true, value: [...new Set(v as string[])] };
-  });
+  const assets = pick(input.assets, base?.assets, validateMemoryAssetRefs);
   if (!assets.ok) return assets;
   const applies = pick(
     input.applies_to,
@@ -522,7 +576,8 @@ export function validateMemoryContent(
 const REVISION_TRANSITIONS: Readonly<
   Record<MemoryRevisionStatus, readonly MemoryRevisionStatus[]>
 > = {
-  proposed: ["confirmed", "rejected", "stale"],
+  // superseded: PM Office accepted it with edits as a new revision.
+  proposed: ["confirmed", "rejected", "stale", "superseded"],
   confirmed: ["superseded"],
   rejected: [],
   superseded: [],
@@ -542,7 +597,7 @@ export const MEMORY_EVENT_TYPES = [
   "memory_proposal_reviewed",
   "memory_owner_decided",
   "memory_edited",
-  "memory_archived",
+  "memory_retired",
   "memory_restored",
   "memory_rolled_back",
   "memory_owner_confirm_changed",
@@ -586,11 +641,29 @@ function stale(message: string): { ok: false; error: DomainError } {
   return { ok: false, error: { code: "stale_target", message } };
 }
 
+const STALE_MESSAGE =
+  "提议期间记忆已被修改，提议已过期；请基于当前版本重新提议";
+
 export function currentMemoryRevision(
   snapshot: MemorySnapshot,
 ): MemoryRevision | undefined {
   const id = snapshot.entry?.current_revision_id;
   return id ? snapshot.revisions.find((r) => r.id === id) : undefined;
+}
+
+/**
+ * Was this revision ever the entry's confirmed content? A superseded
+ * revision was, unless PM Office replaced the proposal with an edited copy.
+ */
+export function wasEffective(
+  snapshot: MemorySnapshot,
+  revision: MemoryRevision,
+): boolean {
+  if (revision.status === "confirmed") return true;
+  return (
+    revision.status === "superseded" &&
+    !snapshot.revisions.some((r) => r.edited_from === revision.id)
+  );
 }
 
 function nextNumber(snapshot: MemorySnapshot): number {
@@ -605,7 +678,7 @@ function factAppendOnly(
 ): Result<true> {
   if (kind !== "fact" || !current) return { ok: true, value: true };
   if (!body.startsWith(current.body))
-    return illegal("fact 类记忆只追加：新正文必须保留现有正文，只在末尾补充");
+    return illegal("fact 类记忆只追加：新正文必须保留现有正文，更正请追加一条");
   return { ok: true, value: true };
 }
 
@@ -627,8 +700,9 @@ export function memoryContentOf(revision: MemoryRevision): MemoryContent {
 }
 
 /**
- * Make `revisionId` the entry's confirmed revision: the old current one is
+ * Make `confirmed` the entry's current revision: the old current one is
  * superseded and every other open proposal turns stale (its base is gone).
+ * A confirmed `retire` revision retires the entry with its reason.
  */
 function confirmInto(
   snapshot: MemorySnapshot,
@@ -636,6 +710,7 @@ function confirmInto(
   confirmed: MemoryRevision,
   now: string,
   by: MemoryAuthor,
+  skip: readonly string[] = [],
 ): {
   entry: MemoryEntry;
   updates: MemoryRevision[];
@@ -646,7 +721,7 @@ function confirmInto(
   const staled: string[] = [];
   let superseded: string | null = null;
   for (const revision of snapshot.revisions) {
-    if (revision.id === confirmed.id) continue;
+    if (revision.id === confirmed.id || skip.includes(revision.id)) continue;
     if (revision.status === "confirmed") {
       updates.push({ ...revision, status: "superseded" });
       superseded = revision.id;
@@ -662,10 +737,12 @@ function confirmInto(
       staled.push(revision.id);
     }
   }
+  const retire = confirmed.change === "retire";
   return {
     entry: {
       ...entry,
-      status: entry.status === "archived" ? "archived" : "active",
+      status: retire ? "retired" : "active",
+      retired_reason: retire ? confirmed.reason || "未写原因" : null,
       current_revision_id: confirmed.id,
       updated_at: now,
     },
@@ -684,6 +761,8 @@ export interface MemoryProposalInput extends MemoryContentInput {
   /** Only for a new entry. */
   readonly owner_confirm?: unknown;
   readonly reason?: unknown;
+  /** `retire` proposes retiring the entry (no content fields). */
+  readonly change?: unknown;
 }
 
 function entryFor(
@@ -695,7 +774,7 @@ function entryFor(
 ): Result<{ entry: MemoryEntry; isNew: boolean }> {
   const existing = snapshot.entry;
   if (existing) {
-    if (existing.status === "archived")
+    if (existing.status === "retired")
       return illegal("该记忆已作废，先恢复再修改");
     if (input.kind !== undefined && input.kind !== existing.kind)
       return illegal("记忆类型创建后不能修改");
@@ -728,6 +807,7 @@ function entryFor(
         kind: kind.value,
         owner_confirm,
         status: "pending",
+        retired_reason: null,
         current_revision_id: null,
         created_at: now,
         updated_at: now,
@@ -736,8 +816,54 @@ function entryFor(
   };
 }
 
+const CONTENT_KEYS = [
+  "title",
+  "summary",
+  "body",
+  "assets",
+  "applies_to",
+  "load",
+  "review_after",
+] as const;
+
+function blankRevision(
+  snapshot: MemorySnapshot,
+  entry: MemoryEntry,
+  content: MemoryContent,
+  fields: {
+    readonly id: string;
+    readonly reason: string;
+    readonly author: MemoryAuthor;
+    readonly now: string;
+    readonly change?: "update" | "retire";
+    readonly edited_from?: string | null;
+    readonly rolled_back_from?: string | null;
+  },
+): MemoryRevision {
+  return {
+    ...content,
+    id: fields.id,
+    entry_id: entry.id,
+    number: nextNumber(snapshot),
+    status: "proposed",
+    change: fields.change ?? "update",
+    edited_from: fields.edited_from ?? null,
+    base_revision_id: currentMemoryRevision(snapshot)?.id ?? null,
+    review_stage: null,
+    reason: fields.reason,
+    author: fields.author,
+    created_at: fields.now,
+    decided_at: null,
+    decided_by: null,
+    decision_note: null,
+    rolled_back_from: fields.rolled_back_from ?? null,
+    owner_summary: null,
+  };
+}
+
 /**
- * Anyone (Agent, PM Office, owner, host) proposes a change. Agents must give
+ * Anyone (Agent, PM Office, owner, host) proposes a change, a new entry, or
+ * (`change: "retire"`) retiring an entry. Agents and PM Office must give
  * sources and a reason. The proposal waits for PM Office (or the owner).
  */
 export function proposeMemoryChange(
@@ -751,37 +877,42 @@ export function proposeMemoryChange(
   },
 ): Result<MemoryPlan> {
   const { principal, now, ids } = context;
+  const change = input.change ?? "update";
+  if (change !== "update" && change !== "retire")
+    return validationFailed("change 只能是 update 或 retire");
+  const agent = principal.kind === "agent" || principal.kind === "pm_office";
+  const current = currentMemoryRevision(snapshot);
+  if (change === "retire") {
+    if (snapshot.entry?.status !== "active" || !current)
+      return illegal("只有生效中的记忆可以提议作废");
+    if (CONTENT_KEYS.some((k) => input[k] !== undefined))
+      return validationFailed("提议作废时不能同时修改内容");
+  }
   const resolved = entryFor(snapshot, input, context.project_id, ids, now);
   if (!resolved.ok) return resolved;
   const { entry, isNew } = resolved.value;
-  const agent = principal.kind === "agent" || principal.kind === "pm_office";
-  const current = currentMemoryRevision(snapshot);
   const content = validateMemoryContent(
     input,
     current ? contentOf(current) : undefined,
     { sourcesRequired: agent },
   );
   if (!content.ok) return content;
-  const reason = validateMemoryReason(input.reason, agent);
+  const reason = validateMemoryReason(
+    input.reason,
+    agent || change === "retire",
+  );
   if (!reason.ok) return reason;
   const fact = factAppendOnly(entry.kind, current, content.value.body);
   if (!fact.ok) return fact;
   const revision: MemoryRevision = {
-    ...content.value,
-    id: ids.revision_id,
-    entry_id: entry.id,
-    number: nextNumber(snapshot),
-    status: "proposed",
-    base_revision_id: current?.id ?? null,
+    ...blankRevision(snapshot, entry, content.value, {
+      id: ids.revision_id,
+      reason: reason.value,
+      author: memoryAuthorOf(principal),
+      now,
+      change,
+    }),
     review_stage: "pm",
-    reason: reason.value,
-    author: memoryAuthorOf(principal),
-    created_at: now,
-    decided_at: null,
-    decided_by: null,
-    decision_note: null,
-    rolled_back_from: null,
-    owner_summary: null,
   };
   return {
     ok: true,
@@ -796,6 +927,7 @@ export function proposeMemoryChange(
         payload: {
           key: entry.key,
           revision: revision.number,
+          change,
           base_revision_id: revision.base_revision_id,
           new_entry: isNew,
           sources: revision.sources.length,
@@ -811,8 +943,7 @@ function findProposal(
 ): Result<MemoryRevision> {
   const revision = snapshot.revisions.find((r) => r.id === revision_id);
   if (!revision || !snapshot.entry) return notFound("没有这条记忆提议");
-  if (revision.status === "stale")
-    return stale("提议期间记忆已被修改，提议已过期；请基于当前版本重新提议");
+  if (revision.status === "stale") return stale(STALE_MESSAGE);
   if (revision.status !== "proposed") return illegal("该提议已处理");
   return { ok: true, value: revision };
 }
@@ -829,31 +960,68 @@ export function defaultMemoryOwnerSummary(
       ? `${[...flat].slice(0, MEMORY_OWNER_SUMMARY_LINE_MAX - 1).join("")}…`
       : flat;
   };
-  return [
-    cut(
-      current
+  const head =
+    revision.change === "retire"
+      ? `作废记忆「${revision.title}」（${entry.key}）`
+      : current
         ? `修改记忆「${revision.title}」（${entry.key}，r${current.number} → r${revision.number}）`
-        : `新增记忆「${revision.title}」（${entry.key}）`,
+        : `新增记忆「${revision.title}」（${entry.key}）`;
+  return [
+    cut(head),
+    cut(
+      revision.change === "retire"
+        ? `作废后不再提供给 Agent，内容和历史保留`
+        : `内容：${revision.summary}`,
     ),
-    cut(`内容：${revision.summary}`),
     cut(`理由：${revision.reason || "未写"}`),
   ];
 }
 
+function noteOf(input: unknown): Result<string> {
+  return input === undefined
+    ? { ok: true, value: "" }
+    : text(input, "处理说明", MEMORY_NOTE_MAX_LENGTH, { empty: true });
+}
+
+function ownerSummaryOf(
+  input: unknown,
+  entry: MemoryEntry,
+  revision: MemoryRevision,
+  current: MemoryRevision | undefined,
+): Result<readonly string[]> {
+  return input === undefined
+    ? { ok: true, value: defaultMemoryOwnerSummary(entry, revision, current) }
+    : validateMemoryOwnerSummary(input);
+}
+
+/** Edits PM Office may make when accepting a proposal (content fields only). */
+export type MemoryProposalEdits = Pick<
+  MemoryContentInput,
+  (typeof CONTENT_KEYS)[number]
+>;
+
 /**
- * PM Office approves or rejects a proposal at the PM stage. On an
- * `owner_confirm` entry approval only forwards it to the owner: nothing takes
- * effect until the owner confirms.
+ * PM Office handles a proposal at the PM stage: accept, reject, or accept
+ * with edits (a new revision copying the proposal plus the edits; the
+ * proposal itself becomes superseded). On an `owner_confirm` entry an
+ * acceptance only forwards to the owner: nothing takes effect until the
+ * owner confirms.
  */
 export function reviewMemoryProposal(
   snapshot: MemorySnapshot,
   input: {
     readonly revision_id: string;
-    readonly verdict: "approve" | "reject";
+    readonly verdict: "accept" | "reject" | "accept_with_edits";
     readonly note?: unknown;
     readonly owner_summary?: unknown;
+    readonly edits?: MemoryProposalEdits;
   },
-  context: { readonly principal: MemoryPrincipal; readonly now: string },
+  context: {
+    readonly principal: MemoryPrincipal;
+    readonly now: string;
+    /** Id for the edited revision (accept_with_edits). */
+    readonly revision_id?: string;
+  },
 ): Result<MemoryPlan> {
   const { principal, now } = context;
   if (principal.kind !== "pm_office")
@@ -864,12 +1032,15 @@ export function reviewMemoryProposal(
   const entry = snapshot.entry as MemoryEntry;
   if (proposal.review_stage !== "pm")
     return illegal("该提议已转所有者确认，等待所有者处理");
-  const note =
-    input.note === undefined
-      ? { ok: true as const, value: "" }
-      : text(input.note, "处理说明", MEMORY_NOTE_MAX_LENGTH, { empty: true });
+  const note = noteOf(input.note);
   if (!note.ok) return note;
   const by = memoryAuthorOf(principal);
+  const decided = {
+    review_stage: null,
+    decided_at: now,
+    decided_by: by,
+    decision_note: note.value || null,
+  } as const;
   if (input.verdict === "reject")
     return {
       ok: true,
@@ -877,16 +1048,7 @@ export function reviewMemoryProposal(
         entry: { ...entry, updated_at: now },
         entry_is_new: false,
         inserts: [],
-        updates: [
-          {
-            ...proposal,
-            status: "rejected",
-            review_stage: null,
-            decided_at: now,
-            decided_by: by,
-            decision_note: note.value || null,
-          },
-        ],
+        updates: [{ ...proposal, status: "rejected", ...decided }],
         revision_id: proposal.id,
         event: {
           type: "memory_proposal_reviewed",
@@ -898,69 +1060,111 @@ export function reviewMemoryProposal(
         },
       },
     };
-  if (input.verdict !== "approve")
-    return validationFailed("verdict 只能是 approve 或 reject");
+  if (input.verdict !== "accept" && input.verdict !== "accept_with_edits")
+    return validationFailed(
+      "verdict 只能是 accept、reject 或 accept_with_edits",
+    );
   const current = currentMemoryRevision(snapshot);
   if ((current?.id ?? null) !== proposal.base_revision_id)
-    return stale("提议期间记忆已被修改，提议已过期；请基于当前版本重新提议");
+    return stale(STALE_MESSAGE);
+
+  // The revision that takes effect (or goes to the owner).
+  let target = proposal;
+  let edited: MemoryRevision | undefined;
+  if (input.verdict === "accept_with_edits") {
+    const edits = input.edits ?? {};
+    if (proposal.change === "retire")
+      return illegal("作废提议不能改后通过，请直接通过或驳回");
+    if (!context.revision_id) return validationFailed("缺少新版本编号");
+    if (CONTENT_KEYS.every((k) => edits[k] === undefined))
+      return validationFailed("改后通过须给出至少一项修改");
+    const content = validateMemoryContent(
+      { ...edits, sources: proposal.sources },
+      contentOf(proposal),
+      { sourcesRequired: false },
+    );
+    if (!content.ok) return content;
+    const fact = factAppendOnly(entry.kind, current, content.value.body);
+    if (!fact.ok) return fact;
+    edited = blankRevision(snapshot, entry, content.value, {
+      id: context.revision_id,
+      reason: proposal.reason,
+      author: by,
+      now,
+      edited_from: proposal.id,
+    });
+    target = edited;
+  }
+  const closedOriginal: MemoryRevision | undefined = edited
+    ? {
+        ...proposal,
+        status: "superseded",
+        ...decided,
+        decision_note: `改后通过，见 r${edited.number}${note.value ? `：${note.value}` : ""}`,
+      }
+    : undefined;
+
   if (entry.owner_confirm) {
-    const summary =
-      input.owner_summary === undefined
-        ? {
-            ok: true as const,
-            value: defaultMemoryOwnerSummary(entry, proposal, current),
-          }
-        : validateMemoryOwnerSummary(input.owner_summary);
+    const summary = ownerSummaryOf(input.owner_summary, entry, target, current);
     if (!summary.ok) return summary;
+    const forwarded: MemoryRevision = {
+      ...target,
+      review_stage: "owner",
+      owner_summary: summary.value,
+      decision_note: edited ? null : note.value || null,
+    };
     return {
       ok: true,
       value: {
         entry: { ...entry, updated_at: now },
         entry_is_new: false,
-        inserts: [],
-        updates: [
-          {
-            ...proposal,
-            review_stage: "owner",
-            owner_summary: summary.value,
-            decision_note: note.value || null,
-          },
-        ],
-        revision_id: proposal.id,
+        inserts: edited ? [forwarded] : [],
+        updates: closedOriginal ? [closedOriginal] : [forwarded],
+        revision_id: forwarded.id,
         event: {
           type: "memory_proposal_reviewed",
           payload: {
             key: entry.key,
-            revision: proposal.number,
+            revision: forwarded.number,
             outcome: "forwarded_to_owner",
+            ...(edited ? { edited_from: proposal.number } : {}),
           },
         },
       },
     };
   }
   const confirmed: MemoryRevision = {
-    ...proposal,
+    ...target,
     status: "confirmed",
-    review_stage: null,
-    decided_at: now,
-    decided_by: by,
-    decision_note: note.value || null,
+    ...decided,
+    decision_note: edited ? null : note.value || null,
   };
-  const applied = confirmInto(snapshot, entry, confirmed, now, by);
+  const applied = confirmInto(
+    snapshot,
+    entry,
+    confirmed,
+    now,
+    by,
+    closedOriginal ? [closedOriginal.id] : [],
+  );
   return {
     ok: true,
     value: {
       entry: applied.entry,
       entry_is_new: false,
-      inserts: [],
-      updates: [confirmed, ...applied.updates],
-      revision_id: proposal.id,
+      inserts: edited ? [confirmed] : [],
+      updates: [
+        ...(closedOriginal ? [closedOriginal] : [confirmed]),
+        ...applied.updates,
+      ],
+      revision_id: confirmed.id,
       event: {
         type: "memory_proposal_reviewed",
         payload: {
           key: entry.key,
-          revision: proposal.number,
-          outcome: "confirmed",
+          revision: confirmed.number,
+          outcome: confirmed.change === "retire" ? "retired" : "confirmed",
+          ...(edited ? { edited_from: proposal.number } : {}),
           superseded: applied.superseded,
           staled: applied.staled,
         },
@@ -986,13 +1190,15 @@ export function decideMemoryAsOwner(
   if (!found.ok) return found;
   const proposal = found.value;
   const entry = snapshot.entry as MemoryEntry;
-  if (entry.status === "archived") return illegal("该记忆已作废，先恢复再确认");
-  const note =
-    input.note === undefined
-      ? { ok: true as const, value: "" }
-      : text(input.note, "处理说明", MEMORY_NOTE_MAX_LENGTH, { empty: true });
+  const note = noteOf(input.note);
   if (!note.ok) return note;
   const by = memoryAuthorOf(principal);
+  const decided = {
+    review_stage: null,
+    decided_at: now,
+    decided_by: by,
+    decision_note: note.value || null,
+  } as const;
   if (input.verdict === "reject")
     return {
       ok: true,
@@ -1000,16 +1206,7 @@ export function decideMemoryAsOwner(
         entry: { ...entry, updated_at: now },
         entry_is_new: false,
         inserts: [],
-        updates: [
-          {
-            ...proposal,
-            status: "rejected",
-            review_stage: null,
-            decided_at: now,
-            decided_by: by,
-            decision_note: note.value || null,
-          },
-        ],
+        updates: [{ ...proposal, status: "rejected", ...decided }],
         revision_id: proposal.id,
         event: {
           type: "memory_owner_decided",
@@ -1025,14 +1222,11 @@ export function decideMemoryAsOwner(
     return validationFailed("verdict 只能是 confirm 或 reject");
   const current = currentMemoryRevision(snapshot);
   if ((current?.id ?? null) !== proposal.base_revision_id)
-    return stale("提议期间记忆已被修改，提议已过期");
+    return stale(STALE_MESSAGE);
   const confirmed: MemoryRevision = {
     ...proposal,
     status: "confirmed",
-    review_stage: null,
-    decided_at: now,
-    decided_by: by,
-    decision_note: note.value || null,
+    ...decided,
   };
   const applied = confirmInto(snapshot, entry, confirmed, now, by);
   return {
@@ -1048,7 +1242,7 @@ export function decideMemoryAsOwner(
         payload: {
           key: entry.key,
           revision: proposal.number,
-          outcome: "confirmed",
+          outcome: confirmed.change === "retire" ? "retired" : "confirmed",
           superseded: applied.superseded,
           staled: applied.staled,
         },
@@ -1076,6 +1270,8 @@ export function editMemory(
   const { principal, now, ids } = context;
   if (principal.kind === "agent")
     return unauthorized("Agent 只能提议修改记忆，不能直接编辑");
+  if (input.change !== undefined && input.change !== "update")
+    return validationFailed("直接编辑不能作废；作废请用作废操作");
   const owner = principal.kind === "owner";
   const resolved = entryFor(
     snapshot,
@@ -1106,31 +1302,14 @@ export function editMemory(
   const fact = factAppendOnly(entry.kind, current, content.value.body);
   if (!fact.ok) return fact;
   const by = memoryAuthorOf(principal);
-  const base: MemoryRevision = {
-    ...content.value,
+  const base = blankRevision(snapshot, entry, content.value, {
     id: ids.revision_id,
-    entry_id: entry.id,
-    number: nextNumber(snapshot),
-    status: "proposed",
-    base_revision_id: current?.id ?? null,
-    review_stage: null,
     reason: reason.value,
     author: by,
-    created_at: now,
-    decided_at: null,
-    decided_by: null,
-    decision_note: null,
-    rolled_back_from: null,
-    owner_summary: null,
-  };
+    now,
+  });
   if (entry.owner_confirm && !owner) {
-    const summary =
-      input.owner_summary === undefined
-        ? {
-            ok: true as const,
-            value: defaultMemoryOwnerSummary(entry, base, current),
-          }
-        : validateMemoryOwnerSummary(input.owner_summary);
+    const summary = ownerSummaryOf(input.owner_summary, entry, base, current);
     if (!summary.ok) return summary;
     const pending: MemoryRevision = {
       ...base,
@@ -1217,28 +1396,23 @@ export function rollbackMemory(
     (r) => r.id === input.target_revision_id,
   );
   if (!target) return notFound("没有这个版本");
-  if (target.status !== "superseded")
+  if (target.status !== "superseded" || !wasEffective(snapshot, target))
     return illegal("只能回退到曾经生效、现已被替换的版本");
+  if (target.change === "retire") return illegal("不能回退到作废版本");
   const reason = validateMemoryReason(input.reason, false);
   if (!reason.ok) return reason;
-  const current = currentMemoryRevision(snapshot);
   const by = memoryAuthorOf(principal);
   const confirmed: MemoryRevision = {
-    ...contentOf(target),
-    id: context.revision_id,
-    entry_id: entry.id,
-    number: nextNumber(snapshot),
+    ...blankRevision(snapshot, entry, contentOf(target), {
+      id: context.revision_id,
+      reason: reason.value || `回退到 r${target.number}`,
+      author: by,
+      now,
+      rolled_back_from: target.id,
+    }),
     status: "confirmed",
-    base_revision_id: current?.id ?? null,
-    review_stage: null,
-    reason: reason.value || `回退到 r${target.number}`,
-    author: by,
-    created_at: now,
     decided_at: now,
     decided_by: by,
-    decision_note: null,
-    rolled_back_from: target.id,
-    owner_summary: null,
   };
   const applied = confirmInto(snapshot, entry, confirmed, now, by);
   return {
@@ -1263,11 +1437,18 @@ export function rollbackMemory(
   };
 }
 
-/** Archive (作废) or restore an entry. Owner only; archiving stales proposals. */
-export function setMemoryArchived(
+/**
+ * Retire (作废, with a reason) or restore an entry. Owner only; retiring
+ * stales open proposals. No revision is written or removed.
+ */
+export function setMemoryRetired(
   snapshot: MemorySnapshot,
-  archived: boolean,
-  context: { readonly principal: MemoryPrincipal; readonly now: string },
+  retired: boolean,
+  context: {
+    readonly principal: MemoryPrincipal;
+    readonly now: string;
+    readonly reason?: unknown;
+  },
 ): Result<MemoryPlan> {
   const { principal, now } = context;
   if (principal.kind !== "owner")
@@ -1275,9 +1456,11 @@ export function setMemoryArchived(
   const entry = snapshot.entry;
   if (!entry) return notFound("没有这条记忆");
   const by = memoryAuthorOf(principal);
-  if (archived) {
-    if (entry.status === "archived") return illegal("该记忆已作废");
+  if (retired) {
+    if (entry.status === "retired") return illegal("该记忆已作废");
     if (entry.status !== "active") return illegal("尚未生效的记忆不能作废");
+    const reason = validateMemoryReason(context.reason, true);
+    if (!reason.ok) return reason;
     const updates = snapshot.revisions
       .filter((r) => r.status === "proposed")
       .map(
@@ -1293,23 +1476,37 @@ export function setMemoryArchived(
     return {
       ok: true,
       value: {
-        entry: { ...entry, status: "archived", updated_at: now },
+        entry: {
+          ...entry,
+          status: "retired",
+          retired_reason: reason.value,
+          updated_at: now,
+        },
         entry_is_new: false,
         inserts: [],
         updates,
         revision_id: null,
         event: {
-          type: "memory_archived",
-          payload: { key: entry.key, staled: updates.map((r) => r.id) },
+          type: "memory_retired",
+          payload: {
+            key: entry.key,
+            reason: reason.value,
+            staled: updates.map((r) => r.id),
+          },
         },
       },
     };
   }
-  if (entry.status !== "archived") return illegal("该记忆没有作废");
+  if (entry.status !== "retired") return illegal("该记忆没有作废");
   return {
     ok: true,
     value: {
-      entry: { ...entry, status: "active", updated_at: now },
+      entry: {
+        ...entry,
+        status: "active",
+        retired_reason: null,
+        updated_at: now,
+      },
       entry_is_new: false,
       inserts: [],
       updates: [],
@@ -1319,7 +1516,7 @@ export function setMemoryArchived(
   };
 }
 
-/** Switch `owner_confirm`. Owner only. Turning it off stales owner-stage proposals. */
+/** Switch `owner_confirm`. Owner only. Turning it off sends owner-stage proposals back to PM. */
 export function setMemoryOwnerConfirm(
   snapshot: MemorySnapshot,
   owner_confirm: boolean,
@@ -1334,7 +1531,6 @@ export function setMemoryOwnerConfirm(
     return validationFailed("owner_confirm 必须是布尔值");
   if (entry.owner_confirm === owner_confirm)
     return illegal("“需所有者确认”已是该状态");
-  // Owner-stage proposals were approved under the old rule; back to PM.
   const updates = owner_confirm
     ? []
     : snapshot.revisions
@@ -1375,6 +1571,8 @@ export function memoryInvariantViolations(
   const out: string[] = [];
   if (!entry) return revisions.length ? ["版本没有所属条目"] : [];
   const confirmed = revisions.filter((r) => r.status === "confirmed");
+  if (entry.status !== "retired" && entry.retired_reason !== null)
+    out.push("只有作废条目有作废原因");
   if (entry.status === "active") {
     if (confirmed.length !== 1)
       out.push(`生效条目须恰有一个 confirmed 版本（现有 ${confirmed.length}）`);
@@ -1383,14 +1581,19 @@ export function memoryInvariantViolations(
   } else if (entry.status === "pending") {
     if (confirmed.length !== 0 || entry.current_revision_id !== null)
       out.push("未生效条目不能有 confirmed 版本");
-    if (revisions.some((r) => r.status === "superseded"))
-      out.push("未生效条目不能有 superseded 版本");
+    if (
+      revisions.some(
+        (r) => r.status !== "confirmed" && wasEffective(snapshot, r),
+      )
+    )
+      out.push("未生效条目不能有曾经生效的版本");
   } else {
     if (
       confirmed.length !== 1 ||
       confirmed[0]?.id !== entry.current_revision_id
     )
       out.push("作废条目须保留恰好一个 confirmed 版本作为最后内容");
+    if (!entry.retired_reason) out.push("作废条目须写明原因");
     if (revisions.some((r) => r.status === "proposed"))
       out.push("作废条目不能有待处理的提议");
   }
@@ -1410,7 +1613,7 @@ export function memoryInvariantViolations(
   }
   if (entry.kind === "fact") {
     const effective = revisions
-      .filter((r) => r.status === "confirmed" || r.status === "superseded")
+      .filter((r) => wasEffective(snapshot, r))
       .sort((a, b) => a.number - b.number);
     for (let i = 1; i < effective.length; i++) {
       const prev = effective[i - 1] as MemoryRevision;
@@ -1585,6 +1788,8 @@ export interface MemoryWriteResult {
 
 export interface MemoryListFilter {
   readonly statuses?: readonly MemoryEntryStatus[];
+  /** `art/` lists the art group; matched against the key's start. */
+  readonly key_prefix?: string;
   readonly kind?: MemoryKind;
   readonly load?: MemoryLoad;
   readonly role?: string;

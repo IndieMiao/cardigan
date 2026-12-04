@@ -2,7 +2,6 @@ import { MemoryError, type MemoryPrincipal } from "@cardigan/domain";
 import { expect, test } from "vitest";
 import {
   addMemoryAsset,
-  archiveMemoryEntry,
   decideMemory,
   editMemoryEntry,
   getMemory,
@@ -13,6 +12,7 @@ import {
   memoryAssetDigests,
   memoryVersion,
   proposeMemory,
+  retireMemoryEntry,
   reviewMemory,
   rollbackMemoryEntry,
   searchMemory,
@@ -32,7 +32,7 @@ const agent: MemoryPrincipal = {
   assignment_id: "A-2",
   role_id: "coder",
 };
-const sources = [{ kind: "card", ref: "C-12" }];
+const sources = [{ kind: "card_entry", ref: "C-12#3" }];
 const digest = (c: string) => c.repeat(64);
 
 const refusal = (run: () => unknown) => {
@@ -120,7 +120,7 @@ test("propose → PM approve → confirmed; history kept; events with idempotenc
           store,
           "a",
           agent,
-          { revision_id: "MR-2", verdict: "approve" },
+          { revision_id: "MR-2", verdict: "accept" },
           now,
         ),
       ),
@@ -129,7 +129,7 @@ test("propose → PM approve → confirmed; history kept; events with idempotenc
       store,
       "a",
       pm,
-      { revision_id: "MR-2", verdict: "approve" },
+      { revision_id: "MR-2", verdict: "accept" },
       now,
     );
     const detail = getMemory(store, "a", "art.style");
@@ -165,7 +165,7 @@ test("owner_confirm: PM approval waits for the owner; get still returns the old 
       store,
       "a",
       pm,
-      { revision_id: "MR-2", verdict: "approve" },
+      { revision_id: "MR-2", verdict: "accept" },
       now,
     );
     expect(forwarded.revision).toMatchObject({
@@ -232,7 +232,7 @@ test("a human edit takes effect at once and stales open proposals", () =>
           store,
           "a",
           pm,
-          { revision_id: "MR-2", verdict: "approve" },
+          { revision_id: "MR-2", verdict: "accept" },
           now,
         ),
       ),
@@ -276,7 +276,9 @@ test("assets: bound to the entry; a replacement leaves the old image in the old 
       now,
     );
     const detail = getMemory(store, "a", "art.style");
-    expect(detail?.revisions.map((r) => [r.number, r.assets])).toEqual([
+    expect(
+      detail?.revisions.map((r) => [r.number, r.assets.map((a) => a.asset_id)]),
+    ).toEqual([
       [3, ["MA-2"]],
       [2, ["MA-1"]],
       [1, []],
@@ -312,11 +314,16 @@ test("assets: bound to the entry; a replacement leaves the old image in the old 
             size: 5,
             mime: "image/jpeg",
             filename: "ref.jpg",
+            caption: "反例",
+            polarity: "negative",
           },
         ],
       },
     );
-    expect(proposal.revision?.assets).toEqual(["MA-2", "MA-3"]);
+    expect(proposal.revision?.assets).toEqual([
+      { asset_id: "MA-2", caption: "", polarity: "neutral" },
+      { asset_id: "MA-3", caption: "反例", polarity: "negative" },
+    ]);
     // A revision cannot list an asset of another entry.
     editMemoryEntry(
       store,
@@ -375,14 +382,12 @@ test("rollback, archive, restore and owner_confirm are owner actions", () =>
       summary: "低饱和水彩",
       rolled_back_from: "MR-1",
     });
-    archiveMemoryEntry(store, "a", owner, "art.style", true, now);
+    retireMemoryEntry(store, "a", owner, "art.style", true, "旧图作废", now);
     expect(listMemory(store, "a")).toEqual([]);
     expect(
-      listMemory(store, "a", { statuses: ["archived"] }).map(
-        (i) => i.entry.key,
-      ),
+      listMemory(store, "a", { statuses: ["retired"] }).map((i) => i.entry.key),
     ).toEqual(["art.style"]);
-    archiveMemoryEntry(store, "a", owner, "MEM-1", false, now);
+    retireMemoryEntry(store, "a", owner, "MEM-1", false, undefined, now);
     setMemoryEntryOwnerConfirm(store, "a", owner, "art.style", true, now);
     expect(getMemory(store, "a", "art.style")?.entry.owner_confirm).toBe(true);
     expect(
@@ -487,4 +492,90 @@ test("validation and unknown projects", () =>
       ),
     ).toBe("validation_failed");
     expect(listMemoryEvents(store, "a")).toEqual([]);
+  }));
+
+test("plan.md: per-project MEM ids, / keys with prefix filter, accept_with_edits, retire proposals", () =>
+  withTempStore((store) => {
+    store.createProject({ id: "a" });
+    store.createProject({ id: "b" });
+    const a = editMemoryEntry(
+      store,
+      "a",
+      owner,
+      { ...style, key: "art/palette" },
+      now,
+    );
+    const b = editMemoryEntry(
+      store,
+      "b",
+      owner,
+      { ...style, key: "art/palette" },
+      now,
+    );
+    expect([a.entry.id, b.entry.id]).toEqual(["MEM-1", "MEM-1"]);
+    editMemoryEntry(
+      store,
+      "a",
+      owner,
+      { ...style, key: "release/version" },
+      now,
+    );
+    expect(
+      listMemory(store, "a", { key_prefix: "art/" }).map((i) => i.entry.key),
+    ).toEqual(["art/palette"]);
+    expect(getMemory(store, "a", "release/version")?.entry.id).toBe("MEM-2");
+    expect(getMemory(store, "b", "MEM-2")).toBeUndefined();
+
+    const proposed = proposeMemory(
+      store,
+      "a",
+      agent,
+      { key: "art/palette", summary: "Agent", sources, reason: "r" },
+      now,
+    );
+    const edited = reviewMemory(
+      store,
+      "a",
+      pm,
+      {
+        revision_id: proposed.revision?.id as string,
+        verdict: "accept_with_edits",
+        edits: { summary: "PM 改" },
+      },
+      now,
+    );
+    expect(edited.revision).toMatchObject({
+      status: "confirmed",
+      summary: "PM 改",
+      edited_from: proposed.revision?.id,
+    });
+    expect(
+      getMemory(store, "a", "art/palette")?.revisions.find(
+        (r) => r.id === proposed.revision?.id,
+      )?.status,
+    ).toBe("superseded");
+
+    const retire = proposeMemory(
+      store,
+      "a",
+      agent,
+      {
+        key: "release/version",
+        change: "retire",
+        sources,
+        reason: "并入新规则",
+      },
+      now,
+    );
+    reviewMemory(
+      store,
+      "a",
+      pm,
+      { revision_id: retire.revision?.id as string, verdict: "accept" },
+      now,
+    );
+    expect(getMemory(store, "a", "release/version")?.entry).toMatchObject({
+      status: "retired",
+      retired_reason: "并入新规则",
+    });
   }));

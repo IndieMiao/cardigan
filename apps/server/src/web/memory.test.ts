@@ -22,7 +22,7 @@ const pm: MemoryPrincipal = {
   assignment_id: "A-1",
   role_id: "pm",
 };
-const sources = [{ kind: "card", ref: "C-1" }];
+const sources = [{ kind: "card_entry", ref: "C-1#1" }];
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2]);
 const PNG2 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 7, 7]);
 const style = {
@@ -133,15 +133,15 @@ test("C-880 memory API: owner edits take effect, stale proposals, Agents refused
     });
     expect(
       (
-        await f.call(path("/entries/art.style/archive"), {
+        await f.call(path("/entries/art.style/retire"), {
           method: "POST",
-          body: {},
+          body: { reason: "旧风格作废" },
         })
       ).status,
     ).toBe(200);
     expect((await f.call(path())).json).toEqual({ entries: [] });
     expect(
-      ((await f.call(path("?status=archived"))).json as { entries: unknown[] })
+      ((await f.call(path("?status=retired"))).json as { entries: unknown[] })
         .entries,
     ).toHaveLength(1);
     expect(
@@ -181,7 +181,7 @@ test("C-880 memory API: owner edits take effect, stale proposals, Agents refused
       "memory_change_proposed",
       "memory_edited",
       "memory_rolled_back",
-      "memory_archived",
+      "memory_retired",
       "memory_restored",
     ]);
   } finally {
@@ -214,7 +214,7 @@ test("C-880 owner confirmations: Needs You lists them until the owner decides", 
       f.store(),
       project,
       pm,
-      { revision_id: revision, verdict: "approve" },
+      { revision_id: revision, verdict: "accept" },
       at,
     );
     // Still the old content until the owner confirms.
@@ -291,7 +291,11 @@ test("C-880 image upload and replacement keep the old image in the old revision"
     const first = (uploaded.json as { asset: { id: string } }).asset.id;
     await f.call(path("/entries/art.style"), {
       method: "PUT",
-      body: { assets: [first] },
+      body: {
+        assets: [
+          { asset_id: first, caption: "崖壁断面", polarity: "positive" },
+        ],
+      },
     });
     const replaced = await f.call(path("/entries/art.style/assets"), {
       method: "POST",
@@ -304,13 +308,21 @@ test("C-880 image upload and replacement keep the old image in the old revision"
     });
     expect(replaced.status).toBe(200);
     const second = (replaced.json as { asset: { id: string } }).asset.id;
+    // Caption and polarity carry over to the replacement.
     expect(replaced.json).toMatchObject({
-      revision: { number: 3, assets: [second] },
+      revision: {
+        number: 3,
+        assets: [
+          { asset_id: second, caption: "崖壁断面", polarity: "positive" },
+        ],
+      },
     });
     const detail = (await f.call(path("/entries/art.style"))).json as {
-      revisions: { number: number; assets: string[] }[];
+      revisions: { number: number; assets: { asset_id: string }[] }[];
     };
-    expect(detail.revisions.map((r) => [r.number, r.assets])).toEqual([
+    expect(
+      detail.revisions.map((r) => [r.number, r.assets.map((a) => a.asset_id)]),
+    ).toEqual([
       [3, [second]],
       [2, [first]],
       [1, []],
@@ -345,6 +357,30 @@ test("C-880 image upload and replacement keep the old image in the old revision"
       ).status,
     ).toBe(400);
     expect((await f.call(path("/assets/MA-99"))).status).toBe(404);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-880 keys with / work through the URL-encoded path", async () => {
+  const f = await m5Cross();
+  try {
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const entry = f.projectPath(
+      `/memory/entries/${encodeURIComponent("art/palette")}`,
+    );
+    expect(
+      (await f.call(entry, { method: "PUT", body: style })).json,
+    ).toMatchObject({
+      entry: { key: "art/palette", id: "MEM-1" },
+    });
+    expect((await f.call(entry)).json).toMatchObject({
+      entry: { key: "art/palette" },
+    });
+    expect(
+      (await f.call(`${entry}/retire`, { method: "POST", body: {} })).status,
+    ).toBe(400);
   } finally {
     await f.close();
   }

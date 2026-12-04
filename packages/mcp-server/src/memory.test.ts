@@ -151,7 +151,7 @@ const style = {
   body: "人物线条细。",
   load: "pinned",
 };
-const sources = [{ kind: "card", ref: "C-12" }];
+const sources = [{ kind: "card_entry", ref: "C-12#3" }];
 
 test("C-880 everyone reads and proposes; only PM Office reviews", async () => {
   const f = await fixture();
@@ -233,7 +233,7 @@ test("C-880 everyone reads and proposes; only PM Office reviews", async () => {
     // The tool is neither listed nor callable for a non-PM Agent.
     const refused = await f.call(agent, "review_memory_proposal", {
       revision_id: "MR-2",
-      verdict: "approve",
+      verdict: "accept",
       idempotency_key: "r1",
     });
     expect(refused.isError).toBe(true);
@@ -246,7 +246,7 @@ test("C-880 everyone reads and proposes; only PM Office reviews", async () => {
       (
         await f.call(ops, "review_memory_proposal", {
           revision_id: "MR-2",
-          verdict: "approve",
+          verdict: "accept",
           idempotency_key: "r1",
         })
       ).isError,
@@ -261,7 +261,7 @@ test("C-880 everyone reads and proposes; only PM Office reviews", async () => {
     );
     const approved = await f.call(office, "review_memory_proposal", {
       revision_id: "MR-2",
-      verdict: "approve",
+      verdict: "accept",
       note: "符合口径",
       idempotency_key: "r1",
     });
@@ -311,7 +311,7 @@ test("C-880 owner_confirm: PM approval only forwards; get_memory keeps the old r
     });
     const forwarded = await f.call(office, "review_memory_proposal", {
       revision_id: "MR-2",
-      verdict: "approve",
+      verdict: "accept",
       owner_summary: ["美术风格改成赛璐璐", "影响：所有立绘", "风险：无"],
       idempotency_key: "r1",
     });
@@ -382,21 +382,28 @@ test("C-880 reference images: proposals copy card images; Agents download by ass
     const proposed = await f.call(agent, "propose_memory_change", {
       key: "art.style",
       assets: [],
-      attachment_ids: ["F-77"],
-      sources: [{ kind: "attachment", ref: "F-77" }],
+      attachment_ids: [
+        { attachment_id: "F-77", caption: "新地块边缘", polarity: "positive" },
+      ],
+      sources: [{ kind: "card_entry", ref: "C-1#1" }],
       reason: "换参考图",
       idempotency_key: "p-img",
     });
     expect(proposed.isError).toBe(false);
     await f.call(office, "review_memory_proposal", {
       revision_id: String(proposed.body.revision_id),
-      verdict: "approve",
+      verdict: "accept",
       idempotency_key: "r-img",
     });
     const current = (await f.call(agent, "get_memory", { key: "art.style" }))
       .body as { revision: { assets: { asset_id: string; sha256: string }[] } };
     expect(current.revision.assets).toEqual([
-      expect.objectContaining({ asset_id: "MA-2", sha256: sha256(PNG2) }),
+      expect.objectContaining({
+        asset_id: "MA-2",
+        sha256: sha256(PNG2),
+        caption: "新地块边缘",
+        polarity: "positive",
+      }),
     ]);
     const old = (
       await f.call(agent, "get_memory", { key: "art.style", revision: 2 })
@@ -443,6 +450,76 @@ test("C-880 reference images: proposals copy card images; Agents download by ass
     });
     expect(text.isError).toBe(true);
     expect(text.text).toContain("PNG");
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-880 plan.md: / keys, key_prefix, accept_with_edits and retire proposals over MCP", async () => {
+  const f = await fixture();
+  try {
+    editMemoryEntry(
+      f.store,
+      project_id,
+      { kind: "owner" },
+      { ...style, key: "release/version" },
+      NOW,
+    );
+    editMemoryEntry(
+      f.store,
+      project_id,
+      { kind: "owner" },
+      { ...style, key: "art/palette" },
+      NOW,
+    );
+    const agent = await f.connect(f.agent);
+    const office = await f.connect(f.office);
+    expect(
+      (await f.call(agent, "list_memory", { key_prefix: "release/" })).body,
+    ).toMatchObject({ count: 1, entries: [{ key: "release/version" }] });
+
+    const proposed = await f.call(agent, "propose_memory_change", {
+      key: "release/version",
+      summary: "versionName 0.4.x +1",
+      sources: [{ kind: "decision", ref: "Q-337" }],
+      reason: "所有者口径",
+      idempotency_key: "p-v",
+    });
+    const edited = await f.call(office, "review_memory_proposal", {
+      revision_id: String(proposed.body.revision_id),
+      verdict: "accept_with_edits",
+      edits: { summary: "versionName 取 0.4.x 最后发过的号 +1" },
+      idempotency_key: "r-v",
+    });
+    expect(edited.body).toMatchObject({ status: "confirmed" });
+    expect(
+      (await f.call(agent, "get_memory", { key: "release/version" })).body,
+    ).toMatchObject({
+      revision: {
+        summary: "versionName 取 0.4.x 最后发过的号 +1",
+        edited_from: proposed.body.revision_id,
+      },
+    });
+
+    const retire = await f.call(agent, "propose_memory_change", {
+      key: "art/palette",
+      change: "retire",
+      sources: [{ kind: "card_entry", ref: "C-21#12" }],
+      reason: "色板并入整体风格",
+      idempotency_key: "p-r",
+    });
+    expect(retire.body).toMatchObject({ status: "proposed" });
+    await f.call(office, "review_memory_proposal", {
+      revision_id: String(retire.body.revision_id),
+      verdict: "accept",
+      idempotency_key: "r-r",
+    });
+    expect(
+      (await f.call(agent, "get_memory", { key: "art/palette" })).body,
+    ).toMatchObject({ status: "retired", retired_reason: "色板并入整体风格" });
+    expect(
+      (await f.call(agent, "list_memory", { status: "retired" })).body,
+    ).toMatchObject({ entries: [{ key: "art/palette" }] });
   } finally {
     await f.close();
   }

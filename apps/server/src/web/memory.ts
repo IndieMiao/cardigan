@@ -15,7 +15,6 @@ import {
 import { fileAttachmentStore } from "@cardigan/mcp-server";
 import {
   addMemoryAsset,
-  archiveMemoryEntry,
   decideMemory,
   editMemoryEntry,
   getMemory,
@@ -23,6 +22,7 @@ import {
   listMemory,
   listMemoryEvents,
   listMemoryOwnerQueue,
+  retireMemoryEntry,
   rollbackMemoryEntry,
   type Store,
   setMemoryEntryOwnerConfirm,
@@ -43,16 +43,18 @@ import {
  * Token — is refused with 403 before anything is read: Agents use the MCP
  * memory tools instead.
  *
- * GET    /memory?status=active|pending|archived|all  list
+ * GET    /memory?status=active|pending|retired|all   list
  * GET    /memory/confirmations                       owner queue (Needs You)
  * GET    /memory/events?since=<seq>                  memory event log
  * GET    /memory/entries/<key>                       detail with all revisions
  * GET    /memory/entries/<key>/diff?from=N&to=M      compare two revisions
  * PUT    /memory/entries/<key>                       create or edit
- * POST   /memory/entries/<key>/archive | /restore    作废 / 恢复
+ * POST   /memory/entries/<key>/retire | /restore     作废（带原因）/ 恢复
  * POST   /memory/entries/<key>/rollback              {target_revision_id}
  * POST   /memory/entries/<key>/owner-confirm         {owner_confirm}
  * POST   /memory/entries/<key>/assets                upload (optionally replace)
+ *
+ * Keys may contain `/` (`art/palette`); clients URL-encode it (`art%2Fpalette`).
  * POST   /memory/proposals/<revision_id>/decision    {verdict: confirm|reject}
  * GET    /memory/assets/<asset_id>                   image bytes
  */
@@ -118,7 +120,10 @@ function revisionNumber(value: string | null, label: string): number {
   return n;
 }
 
-/** Three plain lines for each proposal waiting for the owner. */
+/**
+ * Three plain lines for each proposal waiting for the owner, with the old
+ * and new image lists side by side when images are involved.
+ */
 export function memoryConfirmations(store: Store, project: string) {
   return listMemoryOwnerQueue(store, project).map((item) => ({
     revision_id: item.revision.id,
@@ -127,6 +132,9 @@ export function memoryConfirmations(store: Store, project: string) {
     revision: item.revision.number,
     current_revision: item.current?.number ?? null,
     lines: item.revision.owner_summary ?? [],
+    change: item.revision.change,
+    assets_before: item.current?.assets ?? [],
+    assets_after: item.revision.assets,
     author: item.revision.author,
     created_at: item.revision.created_at,
   }));
@@ -244,18 +252,19 @@ export async function serveMemory(c: Context, project: string, rest: string) {
     if (c.req.method !== "POST") methodNotAllowed(["POST"]);
     if (action === "/assets") return await upload(c, project, key, now);
     const body = await readJsonBody(c.req);
-    if (action === "/archive" || action === "/restore") {
-      only(body, []);
+    if (action === "/retire" || action === "/restore") {
+      only(body, action === "/retire" ? ["reason"] : []);
       owner(c);
       return sendJson(
         c.res,
         200,
-        archiveMemoryEntry(
+        retireMemoryEntry(
           c.store,
           project,
           OWNER,
           key,
-          action === "/archive",
+          action === "/retire",
+          body.reason,
           now,
         ),
       );
@@ -319,11 +328,20 @@ export async function serveMemory(c: Context, project: string, rest: string) {
 /**
  * Upload an image to an entry: `{filename, mime, file: base64}`. With
  * `replace_asset_id` the current revision's image is swapped for the new
- * one in a new revision; the old revision keeps the old image.
+ * one in a new revision (caption and polarity carry over unless given);
+ * the old revision keeps the old image.
  */
 async function upload(c: Context, project: string, key: string, now: string) {
   const body = await readJsonBody(c.req, MAX_UPLOAD_BODY, "参考图最大 10 MiB");
-  only(body, ["filename", "mime", "file", "replace_asset_id", "reason"]);
+  only(body, [
+    "filename",
+    "mime",
+    "file",
+    "replace_asset_id",
+    "caption",
+    "polarity",
+    "reason",
+  ]);
   owner(c);
   if (typeof body.file !== "string")
     throw new HttpRejection(400, "validation_failed", "file 须为 base64");
@@ -343,10 +361,20 @@ async function upload(c: Context, project: string, key: string, now: string) {
   const detail = getMemory(c.store, project, key);
   if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
   const replace = body.replace_asset_id;
+  if (
+    replace === undefined &&
+    (body.caption !== undefined || body.polarity !== undefined)
+  )
+    throw new HttpRejection(
+      400,
+      "validation_failed",
+      "说明和正反例标记在编辑记忆时随参考图列表一起写",
+    );
   const current: MemoryRevision | null = detail.current;
   if (
     replace !== undefined &&
-    (typeof replace !== "string" || !current?.assets.includes(replace))
+    (typeof replace !== "string" ||
+      !current?.assets.some((a) => a.asset_id === replace))
   )
     throw new HttpRejection(
       400,
@@ -366,7 +394,15 @@ async function upload(c: Context, project: string, key: string, now: string) {
     OWNER,
     {
       key,
-      assets: current.assets.map((id) => (id === replace ? asset.id : id)),
+      assets: current.assets.map((ref) =>
+        ref.asset_id === replace
+          ? {
+              asset_id: asset.id,
+              caption: body.caption ?? ref.caption,
+              polarity: body.polarity ?? ref.polarity,
+            }
+          : ref,
+      ),
       reason: body.reason ?? `替换参考图 ${replace}`,
     },
     now,

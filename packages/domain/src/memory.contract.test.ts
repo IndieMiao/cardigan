@@ -19,9 +19,11 @@ import {
   proposeMemoryChange,
   reviewMemoryProposal,
   rollbackMemory,
-  setMemoryArchived,
   setMemoryOwnerConfirm,
+  setMemoryRetired,
+  validateMemoryAssetRefs,
   validateMemoryContent,
+  validateMemoryKey,
   validateMemoryScope,
 } from "./memory.js";
 
@@ -43,7 +45,7 @@ const agent: MemoryPrincipal = {
   assignment_id: "A-2",
   role_id: "coder",
 };
-const sources = [{ kind: "card", ref: "C-12" }];
+const sources = [{ kind: "card_entry", ref: "C-12#3" }];
 
 let n = 0;
 const ids = () => {
@@ -120,7 +122,7 @@ function propose(
 }
 
 describe("revision status machine", () => {
-  test("only proposed→confirmed|rejected|stale and confirmed→superseded move", () => {
+  test("only proposed→confirmed|rejected|stale|superseded and confirmed→superseded move", () => {
     const allowed = MEMORY_REVISION_STATUSES.flatMap((from) =>
       MEMORY_REVISION_STATUSES.filter((to) =>
         canTransitionMemoryRevision(from, to),
@@ -129,6 +131,8 @@ describe("revision status machine", () => {
     expect(allowed).toEqual([
       "proposed→confirmed",
       "proposed→rejected",
+      // accept_with_edits replaces the proposal with an edited copy.
+      "proposed→superseded",
       "proposed→stale",
       "confirmed→superseded",
     ]);
@@ -217,7 +221,7 @@ describe("every active entry has exactly one confirmed current revision", () => 
       ok(
         reviewMemoryProposal(
           next,
-          { revision_id: id, verdict: "approve" },
+          { revision_id: id, verdict: "accept" },
           { principal: pm, now: at(3) },
         ),
       ),
@@ -293,7 +297,7 @@ describe("permissions (§3)", () => {
       expect(
         reviewMemoryProposal(
           next,
-          { revision_id: id, verdict: "approve" },
+          { revision_id: id, verdict: "accept" },
           { principal, now: at(3) },
         ),
       ).toMatchObject({ ok: false, error: { code: "unauthorized" } });
@@ -321,9 +325,9 @@ describe("permissions (§3)", () => {
   test("archive, restore, rollback and owner_confirm are the owner's", () => {
     const s = created();
     for (const principal of [agent, pm, system]) {
-      expect(setMemoryArchived(s, true, { principal, now: at(1) }).ok).toBe(
-        false,
-      );
+      expect(
+        setMemoryRetired(s, true, { principal, now: at(1), reason: "旧" }).ok,
+      ).toBe(false);
       expect(setMemoryOwnerConfirm(s, true, { principal, now: at(1) }).ok).toBe(
         false,
       );
@@ -353,7 +357,7 @@ describe("owner_confirm entries take effect only through the owner", () => {
       ok(
         reviewMemoryProposal(
           next,
-          { revision_id: id, verdict: "approve" },
+          { revision_id: id, verdict: "accept" },
           { principal: pm, now: at(3) },
         ),
       ),
@@ -369,7 +373,7 @@ describe("owner_confirm entries take effect only through the owner", () => {
     expect(
       reviewMemoryProposal(
         forwarded,
-        { revision_id: id, verdict: "approve" },
+        { revision_id: id, verdict: "accept" },
         { principal: pm, now: at(4) },
       ).ok,
     ).toBe(false);
@@ -468,7 +472,7 @@ describe("owner_confirm entries take effect only through the owner", () => {
       ok(
         reviewMemoryProposal(
           next,
-          { revision_id: id, verdict: "approve" },
+          { revision_id: id, verdict: "accept" },
           { principal: pm, now: at(3) },
         ),
       ),
@@ -511,7 +515,7 @@ describe("a proposal overtaken by another change turns stale", () => {
     expect(
       reviewMemoryProposal(
         s,
-        { revision_id: a.id, verdict: "approve" },
+        { revision_id: a.id, verdict: "accept" },
         { principal: pm, now: at(4) },
       ),
     ).toMatchObject({ ok: false, error: { code: "stale_target" } });
@@ -525,7 +529,7 @@ describe("a proposal overtaken by another change turns stale", () => {
       ok(
         reviewMemoryProposal(
           b.next,
-          { revision_id: a.id, verdict: "approve" },
+          { revision_id: a.id, verdict: "accept" },
           { principal: pm, now: at(3) },
         ),
       ),
@@ -544,9 +548,18 @@ describe("a proposal overtaken by another change turns stale", () => {
     const a = propose(created(), { summary: "A" });
     const archived = apply(
       a.next,
-      ok(setMemoryArchived(a.next, true, { principal: owner, now: at(2) })),
+      ok(
+        setMemoryRetired(a.next, true, {
+          principal: owner,
+          now: at(2),
+          reason: "设计已作废",
+        }),
+      ),
     );
-    expect(archived.entry?.status).toBe("archived");
+    expect(archived.entry).toMatchObject({
+      status: "retired",
+      retired_reason: "设计已作废",
+    });
     expect(archived.revisions.find((r) => r.id === a.id)?.status).toBe("stale");
     expect(
       proposeMemoryChange(archived, base({ summary: "B" }), {
@@ -558,7 +571,7 @@ describe("a proposal overtaken by another change turns stale", () => {
     ).toMatchObject({ ok: false, error: { code: "illegal_transition" } });
     const restored = apply(
       archived,
-      ok(setMemoryArchived(archived, false, { principal: owner, now: at(4) })),
+      ok(setMemoryRetired(archived, false, { principal: owner, now: at(4) })),
     );
     expect(restored.entry?.status).toBe("active");
     expect(currentMemoryRevision(restored)?.summary).toBe("低饱和水彩，暖色调");
@@ -678,13 +691,17 @@ describe("rollback writes a new revision", () => {
         ),
       ),
     );
-    expect(rolled.revisions.map((r) => [r.number, r.status, r.assets])).toEqual(
-      [
-        [1, "superseded", ["MA-1"]],
-        [2, "superseded", ["MA-2"]],
-        [3, "confirmed", ["MA-1"]],
-      ],
-    );
+    expect(
+      rolled.revisions.map((r) => [
+        r.number,
+        r.status,
+        r.assets.map((a) => a.asset_id),
+      ]),
+    ).toEqual([
+      [1, "superseded", ["MA-1"]],
+      [2, "superseded", ["MA-2"]],
+      [3, "confirmed", ["MA-1"]],
+    ]);
     expect(currentMemoryRevision(rolled)).toMatchObject({
       rolled_back_from: r1.id,
       summary: r1.summary,
@@ -756,5 +773,158 @@ describe("content validation", () => {
         { sourcesRequired: false },
       ).ok,
     ).toBe(false);
+  });
+});
+
+describe("plan.md additions", () => {
+  test("keys group with /", () => {
+    for (const key of ["art/palette", "release/version", "a.b_c-d"])
+      expect(validateMemoryKey(key).ok).toBe(true);
+    for (const key of ["/art", "art/", "art//x", "Art/x", "art/../x"])
+      expect(validateMemoryKey(key).ok).toBe(false);
+  });
+
+  test("images carry a caption and 正例/反例/说明", () => {
+    expect(
+      ok(
+        validateMemoryAssetRefs([
+          "MA-1",
+          { asset_id: "MA-2", caption: "崖壁断面", polarity: "negative" },
+        ]),
+      ),
+    ).toEqual([
+      { asset_id: "MA-1", caption: "", polarity: "neutral" },
+      { asset_id: "MA-2", caption: "崖壁断面", polarity: "negative" },
+    ]);
+    expect(validateMemoryAssetRefs(["MA-1", "MA-1"]).ok).toBe(false);
+    expect(
+      validateMemoryAssetRefs([{ asset_id: "MA-1", polarity: "bad" }]).ok,
+    ).toBe(false);
+  });
+
+  test("a retire proposal retires the entry once accepted, with its reason", () => {
+    const s = created();
+    expect(
+      proposeMemoryChange(s, base({ change: "retire", summary: "x" }), {
+        project_id: "sensen",
+        principal: agent,
+        ids: ids(),
+        now: at(1),
+      }),
+    ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
+    const plan = ok(
+      proposeMemoryChange(
+        s,
+        {
+          scope: "project",
+          scope_ref: "sensen",
+          key: "art.style",
+          change: "retire",
+          sources,
+          reason: "旧概念图已作废",
+        },
+        { project_id: "sensen", principal: agent, ids: ids(), now: at(1) },
+      ),
+    );
+    const proposed = apply(s, plan);
+    const retired = apply(
+      proposed,
+      ok(
+        reviewMemoryProposal(
+          proposed,
+          { revision_id: plan.revision_id as string, verdict: "accept" },
+          { principal: pm, now: at(2) },
+        ),
+      ),
+    );
+    expect(retired.entry).toMatchObject({
+      status: "retired",
+      retired_reason: "旧概念图已作废",
+    });
+    expect(currentMemoryRevision(retired)).toMatchObject({
+      change: "retire",
+      summary: "低饱和水彩，暖色调",
+    });
+    const restored = apply(
+      retired,
+      ok(setMemoryRetired(retired, false, { principal: owner, now: at(3) })),
+    );
+    expect(restored.entry).toMatchObject({
+      status: "active",
+      retired_reason: null,
+    });
+  });
+
+  test("accept_with_edits: a new revision copies the proposal plus edits; the proposal is superseded", () => {
+    const { next, id } = propose(created(), { summary: "Agent 版", body: "b" });
+    const reviewed = apply(
+      next,
+      ok(
+        reviewMemoryProposal(
+          next,
+          {
+            revision_id: id,
+            verdict: "accept_with_edits",
+            edits: { summary: "PM 改过" },
+          },
+          { principal: pm, now: at(3), revision_id: "MR-edit" },
+        ),
+      ),
+    );
+    expect(reviewed.revisions.map((r) => [r.id, r.status])).toEqual([
+      [expect.any(String), "superseded"],
+      [id, "superseded"],
+      ["MR-edit", "confirmed"],
+    ]);
+    expect(currentMemoryRevision(reviewed)).toMatchObject({
+      summary: "PM 改过",
+      body: "b",
+      edited_from: id,
+      sources,
+    });
+    const original = reviewed.revisions.find((r) => r.id === id);
+    if (!original) throw new Error("setup");
+    // The replaced proposal never took effect: no rollback to it.
+    expect(
+      rollbackMemory(
+        reviewed,
+        { target_revision_id: id },
+        { principal: owner, revision_id: "MR-rb", now: at(4) },
+      ),
+    ).toMatchObject({ ok: false, error: { code: "illegal_transition" } });
+    // Without edits it is refused.
+    const again = propose(reviewed, { summary: "再提" }, agent, 5);
+    expect(
+      reviewMemoryProposal(
+        again.next,
+        { revision_id: again.id, verdict: "accept_with_edits" },
+        { principal: pm, now: at(6), revision_id: "MR-e2" },
+      ).ok,
+    ).toBe(false);
+  });
+
+  test("accept_with_edits on an owner_confirm entry waits for the owner", () => {
+    const { next, id } = propose(created({ owner_confirm: true }), {
+      summary: "A",
+    });
+    const reviewed = apply(
+      next,
+      ok(
+        reviewMemoryProposal(
+          next,
+          {
+            revision_id: id,
+            verdict: "accept_with_edits",
+            edits: { summary: "A'" },
+          },
+          { principal: pm, now: at(3), revision_id: "MR-e" },
+        ),
+      ),
+    );
+    expect(reviewed.revisions.find((r) => r.id === "MR-e")).toMatchObject({
+      status: "proposed",
+      review_stage: "owner",
+    });
+    expect(currentMemoryRevision(reviewed)?.summary).toBe("低饱和水彩，暖色调");
   });
 });

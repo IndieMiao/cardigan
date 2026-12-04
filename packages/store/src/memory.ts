@@ -22,6 +22,7 @@ import {
   type MemoryOwnerQueueItem,
   type MemoryPlan,
   type MemoryPrincipal,
+  type MemoryProposalEdits,
   type MemoryProposalInput,
   type MemoryRevision,
   type MemorySearchHit,
@@ -32,8 +33,8 @@ import {
   type Result,
   reviewMemoryProposal,
   rollbackMemory,
-  setMemoryArchived,
   setMemoryOwnerConfirm,
+  setMemoryRetired,
   validateMemoryKey,
 } from "@cardigan/domain";
 import type { Store } from "./store.js";
@@ -66,6 +67,10 @@ function entryOf(row: Row): MemoryEntry {
     kind: String(row.kind) as MemoryKind,
     owner_confirm: Number(row.owner_confirm) === 1,
     status: String(row.status) as MemoryEntryStatus,
+    retired_reason:
+      row.retired_reason === null || row.retired_reason === undefined
+        ? null
+        : String(row.retired_reason),
     current_revision_id:
       row.current_revision_id === null ? null : String(row.current_revision_id),
     created_at: String(row.created_at),
@@ -102,7 +107,7 @@ function assetOf(row: Row): MemoryAsset {
 }
 
 const ENTRY_COLUMNS =
-  "id, project_id, scope, scope_ref, key, kind, owner_confirm, status, current_revision_id, created_at, updated_at";
+  "id, project_id, scope, scope_ref, key, kind, owner_confirm, status, retired_reason, current_revision_id, created_at, updated_at";
 const REVISION_COLUMNS =
   "id, entry_id, number, status, review_stage, doc, created_at";
 const ASSET_COLUMNS =
@@ -125,13 +130,17 @@ function entryRow(
   return row ? entryOf(row) : undefined;
 }
 
-function revisionsOf(store: Store, entry_id: string): MemoryRevision[] {
+function revisionsOf(
+  store: Store,
+  project: string,
+  entry_id: string,
+): MemoryRevision[] {
   return (
     store.database
       .prepare(
-        `SELECT ${REVISION_COLUMNS} FROM memory_revisions WHERE entry_id = ? ORDER BY number`,
+        `SELECT ${REVISION_COLUMNS} FROM memory_revisions WHERE project_id = ? AND entry_id = ? ORDER BY number`,
       )
-      .all(entry_id) as Row[]
+      .all(project, entry_id) as Row[]
   ).map(revisionOf);
 }
 
@@ -141,16 +150,23 @@ function snapshotOf(
   ref: string,
 ): MemorySnapshot {
   const entry = entryRow(store, project, ref);
-  return { entry, revisions: entry ? revisionsOf(store, entry.id) : [] };
+  return {
+    entry,
+    revisions: entry ? revisionsOf(store, project, entry.id) : [],
+  };
 }
 
-function assetsOf(store: Store, entry_id: string): MemoryAsset[] {
+function assetsOf(
+  store: Store,
+  project: string,
+  entry_id: string,
+): MemoryAsset[] {
   return (
     store.database
       .prepare(
-        `SELECT ${ASSET_COLUMNS} FROM memory_assets WHERE entry_id = ? ORDER BY seq`,
+        `SELECT ${ASSET_COLUMNS} FROM memory_assets WHERE project_id = ? AND entry_id = ? ORDER BY seq`,
       )
-      .all(entry_id) as Row[]
+      .all(project, entry_id) as Row[]
   ).map(assetOf);
 }
 
@@ -161,9 +177,15 @@ function nextSeq(store: Store, table: string): number {
   return Number(row.n);
 }
 
-function allocate(store: Store): MemoryIds {
+/** Entry ids are numbered per project; nothing is ever deleted. */
+function allocate(store: Store, project: string): MemoryIds {
+  const row = store.database
+    .prepare(
+      "SELECT COUNT(*) + 1 AS n FROM memory_entries WHERE project_id = ?",
+    )
+    .get(project) as Row;
   return {
-    entry_id: `MEM-${nextSeq(store, "memory_entries")}`,
+    entry_id: `MEM-${Number(row.n)}`,
     revision_id: `MR-${nextSeq(store, "memory_revisions")}`,
   };
 }
@@ -244,9 +266,8 @@ function persist(store: Store, before: MemorySnapshot, plan: MemoryPlan) {
   const e = plan.entry;
   if (plan.entry_is_new) {
     db.prepare(
-      `INSERT INTO memory_entries (seq, ${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO memory_entries (${ENTRY_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      Number(e.id.slice("MEM-".length)),
       e.id,
       e.project_id,
       e.scope,
@@ -255,6 +276,7 @@ function persist(store: Store, before: MemorySnapshot, plan: MemoryPlan) {
       e.kind,
       e.owner_confirm ? 1 : 0,
       e.status,
+      e.retired_reason,
       e.current_revision_id,
       e.created_at,
       e.updated_at,
@@ -262,9 +284,10 @@ function persist(store: Store, before: MemorySnapshot, plan: MemoryPlan) {
   }
   for (const r of plan.inserts)
     db.prepare(
-      `INSERT INTO memory_revisions (seq, ${REVISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO memory_revisions (seq, project_id, ${REVISION_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       Number(r.id.slice("MR-".length)),
+      e.project_id,
       r.id,
       r.entry_id,
       r.number,
@@ -279,21 +302,23 @@ function persist(store: Store, before: MemorySnapshot, plan: MemoryPlan) {
     ).run(r.status, r.review_stage, JSON.stringify(r), r.id);
   if (!plan.entry_is_new)
     db.prepare(
-      "UPDATE memory_entries SET owner_confirm = ?, status = ?, current_revision_id = ?, updated_at = ? WHERE id = ?",
+      "UPDATE memory_entries SET owner_confirm = ?, status = ?, retired_reason = ?, current_revision_id = ?, updated_at = ? WHERE project_id = ? AND id = ?",
     ).run(
       e.owner_confirm ? 1 : 0,
       e.status,
+      e.retired_reason,
       e.current_revision_id,
       e.updated_at,
+      e.project_id,
       e.id,
     );
   // Every asset a new revision lists must be bound to this entry.
-  const bound = new Set(assetsOf(store, e.id).map((a) => a.id));
+  const bound = new Set(assetsOf(store, e.project_id, e.id).map((a) => a.id));
   for (const r of plan.inserts)
     for (const asset of r.assets)
-      if (!bound.has(asset))
-        fail("validation_failed", `参考图 ${asset} 不属于这条记忆`);
-  const after = { entry: e, revisions: revisionsOf(store, e.id) };
+      if (!bound.has(asset.asset_id))
+        fail("validation_failed", `参考图 ${asset.asset_id} 不属于这条记忆`);
+  const after = { entry: e, revisions: revisionsOf(store, e.project_id, e.id) };
   checked(checkMemoryInvariants(after));
 }
 
@@ -352,7 +377,7 @@ function write(
     const replayed = replay<MemoryWriteResult>(store, project, idempotency);
     if (replayed.found) return replayed.value;
     const before = snapshotOf(store, project, ref);
-    const planned = plan(before, allocate(store));
+    const planned = plan(before, allocate(store, project));
     const { plan: p } = planned;
     if (p.entry.project_id !== project)
       fail("unauthorized", "身份不属于该项目");
@@ -376,8 +401,9 @@ function write(
       );
     } else persist(store, before, p);
     const revision = p.revision_id
-      ? (revisionsOf(store, p.entry.id).find((r) => r.id === p.revision_id) ??
-        null)
+      ? (revisionsOf(store, project, p.entry.id).find(
+          (r) => r.id === p.revision_id,
+        ) ?? null)
       : null;
     const result: MemoryWriteResult = {
       entry: entryRow(store, project, p.entry.id) as MemoryEntry,
@@ -411,7 +437,7 @@ export type MemoryChangeInput = Omit<
 function proposalInput(
   project: string,
   input: MemoryChangeInput,
-  extraAssets: readonly string[],
+  extraAssets: readonly unknown[],
   current: MemoryRevision | undefined,
 ): MemoryProposalInput {
   const key = checked(validateMemoryKey(input.key));
@@ -435,6 +461,12 @@ function proposalInput(
   };
 }
 
+/** An image to bind with a proposal, plus how the revision shows it. */
+export type MemoryNewAsset = MemoryAssetInput & {
+  readonly caption?: string | undefined;
+  readonly polarity?: string | undefined;
+};
+
 /** Propose a change (any principal). New assets are bound in the same write. */
 export function proposeMemory(
   store: Store,
@@ -444,7 +476,7 @@ export function proposeMemory(
   now: string,
   options: {
     readonly idempotency?: MemoryIdempotency;
-    readonly newAssets?: readonly MemoryAssetInput[];
+    readonly newAssets?: readonly MemoryNewAsset[];
   } = {},
 ): MemoryWriteResult {
   const key = checked(validateMemoryKey(input.key));
@@ -463,7 +495,18 @@ export function proposeMemory(
           proposalInput(
             project,
             input,
-            assetIds,
+            assetIds.map((asset_id, i) => {
+              const extra = options.newAssets?.[i];
+              return {
+                asset_id,
+                ...(extra?.caption === undefined
+                  ? {}
+                  : { caption: extra.caption }),
+                ...(extra?.polarity === undefined
+                  ? {}
+                  : { polarity: extra.polarity }),
+              };
+            }),
             currentMemoryRevision(snapshot),
           ),
           { project_id: project, principal, ids, now },
@@ -515,7 +558,7 @@ function entryRefOfRevision(
     () =>
       store.database
         .prepare(
-          "SELECT e.id FROM memory_revisions r JOIN memory_entries e ON e.id = r.entry_id WHERE r.id = ? AND e.project_id = ?",
+          "SELECT entry_id AS id FROM memory_revisions WHERE id = ? AND project_id = ?",
         )
         .get(revision_id, project) as Row | undefined,
   );
@@ -523,16 +566,17 @@ function entryRefOfRevision(
   return String((row as Row).id);
 }
 
-/** PM Office approves or rejects a proposal. */
+/** PM Office accepts, rejects or accepts with edits a proposal. */
 export function reviewMemory(
   store: Store,
   project: string,
   principal: MemoryPrincipal,
   input: {
     readonly revision_id: string;
-    readonly verdict: "approve" | "reject";
+    readonly verdict: "accept" | "reject" | "accept_with_edits";
     readonly note?: unknown;
     readonly owner_summary?: unknown;
+    readonly edits?: MemoryProposalEdits | undefined;
   },
   now: string,
   options: { readonly idempotency?: MemoryIdempotency } = {},
@@ -553,9 +597,18 @@ export function reviewMemory(
     ref,
     options.idempotency,
     now,
-    (s) => ({
-      plan: checked(reviewMemoryProposal(s, input, { principal, now })),
-    }),
+    (s, ids) => {
+      const { edits, ...rest } = input;
+      return {
+        plan: checked(
+          reviewMemoryProposal(
+            s,
+            edits === undefined ? rest : { ...rest, edits },
+            { principal, now, revision_id: ids.revision_id },
+          ),
+        ),
+      };
+    },
   );
 }
 
@@ -618,13 +671,14 @@ export function rollbackMemoryEntry(
   );
 }
 
-/** The owner archives (作废) or restores an entry. */
-export function archiveMemoryEntry(
+/** The owner retires (作废, with a reason) or restores an entry. */
+export function retireMemoryEntry(
   store: Store,
   project: string,
   principal: MemoryPrincipal,
   ref: string,
-  archived: boolean,
+  retired: boolean,
+  reason: unknown,
   now: string,
   options: { readonly idempotency?: MemoryIdempotency } = {},
 ): MemoryWriteResult {
@@ -638,7 +692,7 @@ export function archiveMemoryEntry(
     (s) => {
       if (!s.entry) fail("not_found", "没有这条记忆");
       return {
-        plan: checked(setMemoryArchived(s, archived, { principal, now })),
+        plan: checked(setMemoryRetired(s, retired, { principal, now, reason })),
       };
     },
   );
@@ -694,12 +748,12 @@ export function addMemoryAsset(
     if (replayed.found) return replayed.value;
     const entry = entryRow(store, project, ref);
     if (!entry) return fail("not_found", "没有这条记忆");
-    if (entry.status === "archived")
+    if (entry.status === "retired")
       fail("illegal_transition", "该记忆已作废，先恢复再上传");
     const [id] = allocateAssets(store, 1);
     const by = memoryAuthorOf(principal);
     insertAssets(store, project, entry.id, [id as string], [asset], by, now);
-    const stored = assetsOf(store, entry.id).find((a) => a.id === id);
+    const stored = assetsOf(store, project, entry.id).find((a) => a.id === id);
     appendEvent(
       store,
       project,
@@ -743,9 +797,10 @@ export function listMemory(
     )
       .map(entryOf)
       .filter((e) => statuses.includes(e.status))
-      .filter((e) => !filter.kind || e.kind === filter.kind);
+      .filter((e) => !filter.kind || e.kind === filter.kind)
+      .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
     return entries.flatMap((entry) => {
-      const revisions = revisionsOf(store, entry.id);
+      const revisions = revisionsOf(store, project, entry.id);
       const current =
         revisions.find((r) => r.id === entry.current_revision_id) ?? null;
       const shown = current ?? revisions.at(-1);
@@ -786,13 +841,13 @@ export function getMemory(
   return store.uow.read(() => {
     const entry = entryRow(store, project, ref);
     if (!entry) return undefined;
-    const revisions = revisionsOf(store, entry.id);
+    const revisions = revisionsOf(store, project, entry.id);
     return {
       entry,
       current:
         revisions.find((r) => r.id === entry.current_revision_id) ?? null,
       revisions: [...revisions].reverse(),
-      assets: assetsOf(store, entry.id),
+      assets: assetsOf(store, project, entry.id),
     };
   });
 }
@@ -875,14 +930,14 @@ export function listMemoryOwnerQueue(
   return store.uow.read(() => {
     const rows = store.database
       .prepare(
-        `SELECT r.${REVISION_COLUMNS.split(", ").join(", r.")} FROM memory_revisions r JOIN memory_entries e ON e.id = r.entry_id WHERE e.project_id = ? AND r.status = 'proposed' AND r.review_stage = 'owner' ORDER BY r.seq`,
+        `SELECT ${REVISION_COLUMNS} FROM memory_revisions WHERE project_id = ? AND status = 'proposed' AND review_stage = 'owner' ORDER BY seq`,
       )
       .all(project) as Row[];
     return rows.map((row) => {
       const revision = revisionOf(row);
       const entry = entryRow(store, project, revision.entry_id) as MemoryEntry;
       const current = entry.current_revision_id
-        ? (revisionsOf(store, entry.id).find(
+        ? (revisionsOf(store, project, entry.id).find(
             (r) => r.id === entry.current_revision_id,
           ) ?? null)
         : null;
@@ -948,7 +1003,7 @@ export function memoryToolHost(store: Store) {
       now: string,
       options: {
         readonly idempotency: MemoryIdempotency;
-        readonly newAssets: readonly MemoryAssetInput[];
+        readonly newAssets: readonly MemoryNewAsset[];
       },
     ) =>
       proposeMemory(
@@ -964,9 +1019,10 @@ export function memoryToolHost(store: Store) {
       principal: MemoryPrincipal,
       input: {
         readonly revision_id: string;
-        readonly verdict: "approve" | "reject";
+        readonly verdict: "accept" | "reject" | "accept_with_edits";
         readonly note?: string | undefined;
         readonly owner_summary?: readonly string[] | undefined;
+        readonly edits?: MemoryProposalEdits | undefined;
       },
       now: string,
       options: { readonly idempotency: MemoryIdempotency },
