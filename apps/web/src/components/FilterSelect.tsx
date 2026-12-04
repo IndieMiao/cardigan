@@ -22,17 +22,23 @@ export function withActiveOptions(
     : options;
 }
 
-/** The cards page's single-choice filter. Form selects use SelectControl. */
+/**
+ * The cards page's single-choice filter. Form selects use SelectControl.
+ * `required` drops “全部” for a choice that always has a value (the memory
+ * page's role preview picks one role).
+ */
 export function FilterSelect({
   label,
   value,
   options,
   onChange,
+  required = false,
 }: {
   readonly label: string;
   readonly value: string;
   readonly options: readonly FilterOption[];
   readonly onChange: (value: string) => void;
+  readonly required?: boolean;
 }) {
   const shown = withActiveOptions(options, [value]);
   return (
@@ -42,7 +48,7 @@ export function FilterSelect({
       value={value}
       onValueChange={onChange}
     >
-      <option value="">全部</option>
+      {!required && <option value="">全部</option>}
       {shown.map((option) => (
         <option key={option.value} value={option.value}>
           {option.label}

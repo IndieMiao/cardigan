@@ -134,6 +134,46 @@ memory.edit({
   sources: [{ kind: "quote", ref: "张良" }],
 });
 await memory.retire("onboarding", "已并入角色包");
+// Five long pinned interface rules: with art/overall they overrun the
+// launch budget of 界面设计 (the role preview marks the last one).
+const UI_RULES = [
+  [
+    "ui/layout",
+    "页面布局",
+    "页面按卡片页骨架组合：页头、工具栏、正文表格；左组筛选，右组刷新和视图切换。",
+  ],
+  [
+    "ui/type",
+    "字号与行高",
+    "正文 13/20，表头 12/16，标题 20/28；数字用等宽数字，编号用编号胶囊，不另写字号。",
+  ],
+  [
+    "ui/color",
+    "语义颜色",
+    "所有语义颜色只在主题里定义；危险红只用于失败和风险，强调和成功用中性灰。",
+  ],
+  [
+    "ui/empty",
+    "空状态",
+    "空状态只写最短的事实，例如“没有卡片”；不写解释性说明小字，说明放帮助页。",
+  ],
+  [
+    "ui/narrow",
+    "窄屏",
+    "390 宽时表格改纵向记录，工具栏右组不换行，抽屉全宽；页面不出现横向滚动。",
+  ],
+] as const;
+for (const [key, title, rule] of UI_RULES)
+  memory.edit({
+    key,
+    kind: "rule",
+    title,
+    summary: rule.repeat(Math.ceil(290 / rule.length)).slice(0, 290),
+    body: rule,
+    load: "pinned",
+    applies_to: { roles: ["ui_designer"] },
+    sources: [{ kind: "card_entry", ref: "C-6#1" }],
+  });
 memory.at(at(60 * 26));
 const coder = {
   kind: "agent",

@@ -1,4 +1,11 @@
 // @vitest-environment jsdom
+
+import {
+  memoryLoadItems,
+  memoryWorkContext,
+  selectMatchedMemory,
+  selectPinnedMemory,
+} from "@cardigan/domain";
 import {
   cleanup,
   fireEvent,
@@ -14,6 +21,7 @@ import {
   seedAsset,
 } from "../testing/memory-fixture.js";
 import { MemoryPage } from "./MemoryPage.js";
+import { memoryPreview } from "./MemoryPreview.js";
 
 const agent = {
   kind: "agent",
@@ -138,6 +146,131 @@ test("C-885 总览: filters by kind, status, role and capability; search; empty 
   window.location.hash = "#/p/p-1/memory";
   render(<MemoryPage projectId="p-1" client={fakeMemory()} />);
   expect(await screen.findByText("没有记忆")).toBeTruthy();
+});
+
+test("C-885 预览: a role's launch, work item hits and index-only entries, as C-881 selects them", async () => {
+  const memory = seed();
+  // No role chosen: the first role (开发) is shown; nothing pinned for it.
+  window.location.hash = "#/p/p-1/memory?view=preview";
+  const view = render(<MemoryPage projectId="p-1" client={memory} />);
+  const table = await screen.findByRole("region", { name: "角色预览" });
+  expect(screen.getByRole("combobox", { name: "角色：开发" })).toBeTruthy();
+  expect(
+    within(table).queryByRole("rowgroup", { name: "启动常驻" }),
+  ).toBeNull();
+  expect(
+    within(within(table).getByRole("rowgroup", { name: "仅索引" }))
+      .getAllByRole("row")
+      .map((row) => row.querySelector("button")?.textContent),
+  ).toEqual(["art/cliff", "art/palette", "release/version"]);
+  expect(screen.getByText("0 / 1500 字，0 / 10 条")).toBeTruthy();
+  view.unmount();
+
+  // design_director with capability art: art/cliff at launch, art/palette
+  // pushed with the work item, release/version only in the index.
+  window.location.hash =
+    "#/p/p-1/memory?view=preview&role=design_director&capability=art";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const preview = await screen.findByRole("region", { name: "角色预览" });
+  const cliff = within(
+    within(preview).getByRole("rowgroup", { name: "启动常驻" }),
+  )
+    .getByRole("button", { name: "art/cliff" })
+    .closest("tr");
+  expect(cliff?.textContent).toContain('- art/cliff r1："只取断面"');
+  expect(cliff?.textContent).toContain("注入");
+  expect(
+    within(within(preview).getByRole("rowgroup", { name: "派工命中" }))
+      .getByRole("button", { name: "art/palette" })
+      .closest("tr")?.textContent,
+  ).toContain("按色值验收");
+  expect(
+    within(within(preview).getByRole("rowgroup", { name: "仅索引" })).getByRole(
+      "button",
+      { name: "release/version" },
+    ),
+  ).toBeTruthy();
+  const line = '- art/cliff r1："只取断面"';
+  expect(
+    screen.getByText(`${[...line].length} / 1500 字，1 / 10 条`),
+  ).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(memory.calls).toEqual([]);
+});
+
+test("C-885 预览: over the launch budget is marked, and matches C-881's selection exactly", async () => {
+  const memory = seed();
+  const long = (n: number) => `${n}`.padEnd(290, "规");
+  for (const n of [1, 2, 3, 4, 5, 6])
+    memory.edit({
+      key: `style/s${n}`,
+      kind: "rule",
+      title: `风格 ${n}`,
+      summary: long(n),
+      body: "正文",
+      load: "pinned",
+      applies_to: {},
+      sources,
+    });
+  memory.edit({
+    key: "style/tagged",
+    kind: "reference",
+    title: "界面标签",
+    summary: "带 ui 标签的工作项",
+    body: "正文",
+    load: "on_match",
+    applies_to: { tags: ["ui"] },
+    sources,
+  });
+  window.location.hash = "#/p/p-1/memory?view=preview&role=coder&tag=ui";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("超出启动预算");
+  expect(alert.textContent).toContain("6 条，截掉 2 条");
+  const preview = screen.getByRole("region", { name: "角色预览" });
+  const launch = within(preview).getByRole("rowgroup", { name: "启动常驻" });
+  const states = within(launch)
+    .getAllByRole("row")
+    .map((row) => [
+      row.querySelector("button")?.textContent,
+      row.querySelector("[data-record=aside]")?.textContent,
+    ]);
+  expect(states).toEqual([
+    ["style/s1", "注入"],
+    ["style/s2", "注入"],
+    ["style/s3", "注入"],
+    ["style/s4", "注入"],
+    ["style/s5", "超出预算"],
+    ["style/s6", "超出预算"],
+  ]);
+  expect(
+    within(within(preview).getByRole("rowgroup", { name: "派工命中" }))
+      .getAllByRole("row")
+      .map((row) => row.querySelector("button")?.textContent),
+  ).toEqual(["art/palette", "style/tagged"]);
+
+  // Same lists, budgets and counts as the selection the host runs.
+  const { entries } = await memory.list();
+  const items = memoryLoadItems(entries);
+  const pinned = selectPinnedMemory(items, "coder");
+  const matched = selectMatchedMemory(
+    items,
+    memoryWorkContext("coder", undefined, {
+      requirements: { capabilities: [], tags: ["ui"] },
+    }),
+  );
+  const result = memoryPreview(entries, "coder", "", "ui");
+  expect(result.pinned).toEqual(pinned);
+  expect(result.matched).toEqual(matched);
+  expect(
+    result.rows
+      .filter((r) => r.group === "pinned" && !r.cut)
+      .map((r) => r.text),
+  ).toEqual(pinned.selected.map((s) => s.line));
+  expect(
+    result.rows.filter((r) => r.group === "matched").map((r) => r.text),
+  ).toEqual(matched.selected.map((s) => s.summary));
+  expect(screen.getByText(`${pinned.chars} / 1500 字，4 / 10 条`)).toBeTruthy();
 });
 
 test("C-885 编辑: one save is one new version with base_revision, only changed fields and its sources", async () => {

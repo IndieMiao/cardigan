@@ -37,6 +37,7 @@ import { useResource } from "../useResource.js";
 import { appliesText } from "./MemoryDiff.js";
 import { MemoryEntryDrawer } from "./MemoryEntryDrawer.js";
 import { MemoryPending, pendingCount } from "./MemoryPending.js";
+import { MemoryPreview } from "./MemoryPreview.js";
 
 const kindOptions = Object.entries(MEMORY_KIND_LABELS).map(
   ([value, label]) => ({ value, label }),
@@ -172,10 +173,18 @@ export function MemoryPage({
     .map((value) => ({ value, label: value }));
   const today = localDate();
   const waiting = pendingCount(proposals.data?.proposals ?? [], entries, today);
+  const tagOptions = [
+    ...new Set(entries.flatMap((item) => item.current?.applies_to.tags ?? [])),
+  ]
+    .sort()
+    .map((value) => ({ value, label: value }));
+  // The preview always shows one role: the chosen one, else the first.
+  const previewRole = filters.role || roleOptions[0]?.value || "";
   const select = (
     key: string,
     label: string,
     options: readonly { value: string; label: string }[],
+    required = false,
   ) => ({
     key,
     label,
@@ -183,9 +192,10 @@ export function MemoryPage({
     render: (value: string, setValue: (value: string) => void) => (
       <FilterSelect
         label={label}
-        value={value}
+        value={required ? value || previewRole : value}
         options={options}
         onChange={setValue}
+        required={required}
       />
     ),
   });
@@ -242,7 +252,13 @@ export function MemoryPage({
                 select("capability", "能力", capabilityOptions),
                 search,
               ]
-            : []
+            : view === "preview"
+              ? [
+                  select("role", "角色", roleOptions, true),
+                  select("capability", "能力", capabilityOptions),
+                  select("tag", "标签", tagOptions),
+                ]
+              : []
         }
         values={filters}
         onChange={(next) => setFilters({ ...next, view: filters.view ?? "" })}
@@ -277,6 +293,15 @@ export function MemoryPage({
           )}
           {rows.length > 0 && <MemoryTable rows={rows} onOpen={openEntry} />}
         </>
+      )}
+      {view === "preview" && list.data && roles.data && (
+        <MemoryPreview
+          entries={entries}
+          role={previewRole}
+          capability={filters.capability ?? ""}
+          tag={filters.tag ?? ""}
+          onOpen={openEntry}
+        />
       )}
       {view === "pending" && (
         <MemoryPending

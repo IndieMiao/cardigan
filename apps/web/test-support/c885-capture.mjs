@@ -1,5 +1,5 @@
 // C-885: the project memory page on synthetic data (c885-fixture.tsx: the
-// page-skeleton's 7 cards; 7 memory entries in 3 key groups, 3 images, open,
+// page-skeleton's 7 cards; 11 memory entries in 4 key groups, 4 images, open,
 // owner-stage and stale proposals, one entry past review). No server or
 // database: the memory API is answered in the page by the domain-backed
 // stand-in the tests use; reference images are generated SVGs.
@@ -7,7 +7,8 @@
 // Page-skeleton browser flags, 1440×1000 and 390×1000 × light/dark:
 // - cards-before-* (baseline commit's src/, C885_BASELINE_REF) and
 //   cards-after-*: the cards list, whose sidebar gains the 记忆 entry;
-// - overview-*, pending-* (owner proposal unfolded: images side by side),
+// - overview-*, preview-* (设计总监 + 能力 art), preview-over-* (界面设计 +
+//   标签 ui: over the launch budget), pending-* (owner proposal unfolded),
 //   detail-*, edit-*, conflict-*, empty-* (search without a match);
 // - compare-cards-*: before | after; compare-memory-*: cards list | memory
 //   overview at the same width and theme.
@@ -30,7 +31,7 @@ const outArg = process.argv[2];
 assert(outArg, "Pass a new output directory");
 const output = resolve(outArg);
 const baseline =
-  process.env.C885_BASELINE_REF ?? "ca03c1829b5e516718ed440d3b319eb4785542bf";
+  process.env.C885_BASELINE_REF ?? "5f62c2e83f7c87a1332e8414db2b58d07f547ffa";
 const git = (...args) =>
   execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 const src = resolve(root, "src");
@@ -51,7 +52,7 @@ const report = {
   subject: git("rev-parse", "HEAD"),
   tree: git("rev-parse", "HEAD^{tree}"),
   dirty: git("status", "--porcelain") !== "",
-  data: "synthetic: 7 cards (one per status); memory: 6 entries (art/ ×3, release/ ×2 incl. 1 fact, 1 ungrouped retired), 4 images, 1 PM-stage proposal, 1 owner-stage proposal (images), 1 stale proposal, 1 entry past review_after",
+  data: "synthetic: 7 cards (one per status); memory: 11 entries (art/ ×3, release/ ×2 incl. 1 fact, ui/ ×5 pinned for 界面设计 over the launch budget, 1 ungrouped retired), 4 images, 1 PM-stage proposal, 1 owner-stage proposal (images), 1 stale proposal, 1 entry past review_after",
   viewport: "1440×1000 / 390×1000, DPR 1",
   stages: [],
 };
@@ -264,12 +265,24 @@ for (const stage of ["before", "after"]) {
       "!!document.querySelector('.capacity-wide') && !!document.querySelector('.card-table tbody tr')";
     const TABLE =
       "!!document.querySelector('main [aria-label=\"记忆条目\"] tbody tr')";
+    const PREVIEW =
+      "!!document.querySelector('main [aria-label=\"角色预览\"] tbody tr')";
     const scenes =
       stage === "before"
         ? [["cards", "#/p/p-1/cards?view=list", CARDS]]
         : [
             ["cards", "#/p/p-1/cards?view=list", CARDS],
             ["overview", "#/p/p-1/memory", TABLE],
+            [
+              "preview",
+              "#/p/p-1/memory?view=preview&role=design_director&capability=art",
+              PREVIEW,
+            ],
+            [
+              "preview-over",
+              "#/p/p-1/memory?view=preview&role=ui_designer&tag=ui",
+              `${PREVIEW} && !!document.querySelector('main [role=alert]')`,
+            ],
             [
               "pending",
               "#/p/p-1/memory?view=pending",
