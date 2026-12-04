@@ -21,6 +21,10 @@ exports[`claude-code LP-2 launch parity 1`] = `
   "env": {
     "CLAUDE_CONFIG_DIR": "/fixture/run/claude",
     "DISABLE_AUTOUPDATER": "1",
+    "GIT_AUTHOR_EMAIL": "A-1@cardigan.invalid",
+    "GIT_AUTHOR_NAME": "A-1",
+    "GIT_COMMITTER_EMAIL": "A-1@cardigan.invalid",
+    "GIT_COMMITTER_NAME": "A-1",
     "GIT_CONFIG_COUNT": "2",
     "GIT_CONFIG_KEY_0": "safe.directory",
     "GIT_CONFIG_KEY_1": "safe.directory",
@@ -51,7 +55,7 @@ exports[`claude-code LP-2 launch parity 1`] = `
     {
       "mode": 448,
       "path": "/fixture/run/launch.sh",
-      "sha256": "f67b3426a151cae3416a2fe2323ba7393c74af28abe7534dd4ad38729d85a7d5",
+      "sha256": "3f94c169acd8985e1982ea930a880532fd041fd67b5312c3794846a07991ee0c",
     },
   ],
   "harness": "claude-code",
@@ -76,6 +80,10 @@ exports[`codex LP-2 launch parity 1`] = `
   "command": "codex",
   "env": {
     "CODEX_HOME": "/fixture/run/codex",
+    "GIT_AUTHOR_EMAIL": "A-1@cardigan.invalid",
+    "GIT_AUTHOR_NAME": "A-1",
+    "GIT_COMMITTER_EMAIL": "A-1@cardigan.invalid",
+    "GIT_COMMITTER_NAME": "A-1",
     "GIT_CONFIG_COUNT": "2",
     "GIT_CONFIG_KEY_0": "safe.directory",
     "GIT_CONFIG_KEY_1": "safe.directory",
@@ -101,7 +109,7 @@ exports[`codex LP-2 launch parity 1`] = `
     {
       "mode": 448,
       "path": "/fixture/run/launch.sh",
-      "sha256": "3a38b40976953e1eb1cc714bd19e65edfc4bd9aa5e4b5333cf83efb20d4d4514",
+      "sha256": "106196bd57421b180fe429adb94ff7c2d4d3b4c3d7b61727df3ab2fc7a90385c",
     },
   ],
   "harness": "codex",
@@ -127,6 +135,10 @@ exports[`pi LP-2 launch parity 1`] = `
   "browser": false,
   "command": "pi",
   "env": {
+    "GIT_AUTHOR_EMAIL": "A-1@cardigan.invalid",
+    "GIT_AUTHOR_NAME": "A-1",
+    "GIT_COMMITTER_EMAIL": "A-1@cardigan.invalid",
+    "GIT_COMMITTER_NAME": "A-1",
     "GIT_CONFIG_COUNT": "2",
     "GIT_CONFIG_KEY_0": "safe.directory",
     "GIT_CONFIG_KEY_1": "safe.directory",
@@ -163,7 +175,7 @@ exports[`pi LP-2 launch parity 1`] = `
     {
       "mode": 448,
       "path": "/fixture/run/launch.sh",
-      "sha256": "eaf0075b65527bf87813342778aa84f0a817b6ec58b1446d274c8b1fafb23671",
+      "sha256": "701e6686800a62ea9ac4aadc01f2f03a9b7911a2b9575c3bd51be306a0af6620",
     },
   ],
   "harness": "pi",

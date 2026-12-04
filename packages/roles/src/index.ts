@@ -19,6 +19,7 @@ export {
   type AssignmentIdentity,
   type AssignmentMcpEndpoint,
   type AssignmentRoleInput,
+  assignmentGitIdentityEnv,
   BROWSER_BOUNDARY_RULE,
   BROWSER_CAPABILITY,
   BROWSER_MCP_ARGS,

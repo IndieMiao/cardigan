@@ -209,6 +209,7 @@ type CommandName =
   | "request_worktree_cleanup"
   | "request_held_assignment_resume"
   | "record_readonly_checkout"
+  | "record_git_identity_cleanup"
   | "record_delivery_rejection"
   | "claim_delivery_rejection";
 export function ensure(
@@ -395,6 +396,7 @@ export class CommandDraft {
       "request_held_assignment_resume",
       "clear_released_runtime_refs",
       "record_readonly_checkout",
+      "record_git_identity_cleanup",
       "record_delivery_rejection",
       "claim_delivery_rejection",
     ].includes(tool);

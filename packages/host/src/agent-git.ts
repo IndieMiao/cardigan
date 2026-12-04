@@ -231,6 +231,11 @@ export class AgentGitTransport implements GitWorktreePort {
     this.exact(repository, this.repository);
     return this.commands.listWorktrees(repository);
   }
+  /** C-888: the agent account owns the shared clone and edits its config. */
+  async clearCommitIdentity(repository: string) {
+    this.exact(repository, this.repository);
+    return this.commands.clearCommitIdentity(repository);
+  }
   async addWorktree(
     repository: string,
     path: string,

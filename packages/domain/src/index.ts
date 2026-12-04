@@ -41,6 +41,7 @@ export * from "./commands/employee.js";
 export * from "./commands/employee-assignment.js";
 export * from "./commands/flow.js";
 export * from "./commands/framework-dependencies.js";
+export * from "./commands/git-identity-cleanup.js";
 export * from "./commands/held-assignment-resume.js";
 export * from "./commands/host-ops.js";
 export * from "./commands/host-ops-actions.js";

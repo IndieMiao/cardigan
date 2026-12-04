@@ -1288,7 +1288,13 @@ describe.each([
     expect(readPrompt(named, "core.md")).toContain('显示名："诸葛亮 Mary"');
     expect(readPrompt(named, "first.md")).toContain(first);
     expect(named.args).toEqual(plain.args);
-    expect(named.env).toEqual(plain.env);
+    // C-888: only the commit identity follows the employee's name.
+    expect(named.env).toEqual({
+      ...plain.env,
+      GIT_AUTHOR_NAME: "诸葛亮 Mary",
+      GIT_COMMITTER_NAME: "诸葛亮 Mary",
+    });
+    expect(plain.env.GIT_AUTHOR_NAME).toBe("A-12");
     expect(readPrompt(plain, "core.md")).toBe(corePromptFor("coder"));
     expect(readPrompt(plain, "first.md")).toBe(`${first}\n`);
   });
@@ -1303,8 +1309,16 @@ describe.each([
       `显示名：${JSON.stringify(name)}`,
     );
     expect(readPrompt(result, "core.md")).not.toContain("简介：");
+    // C-888: the name reaches launch.sh only as single-quoted Git identity.
+    const script =
+      result.files.find((file) => file.path.endsWith("launch.sh"))?.content ??
+      "";
+    const exports = ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"].map(
+      (key) => `export ${key}='${name}'\n`,
+    );
+    for (const line of exports) expect(script).toContain(line);
     expect(
-      result.files.find((file) => file.path.endsWith("launch.sh"))?.content,
+      exports.reduce((text, line) => text.replace(line, ""), script),
     ).not.toContain(name);
   });
 
