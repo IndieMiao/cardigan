@@ -29,6 +29,9 @@ export type {
   MemoryRevision,
 };
 
+/** The `entry` route value of the new-entry drawer. */
+export const MEMORY_NEW_ENTRY = "__new__";
+
 /** A proposal with its entry, the entry's current version and images. */
 export interface MemoryProposalItem extends MemoryOwnerQueueItem {
   readonly assets: readonly MemoryAsset[];

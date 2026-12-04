@@ -1,0 +1,9 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  .block {
+    display: grid;
+    gap: var(--ui-space-3);
+    min-width: 0;
+    margin-block-end: var(--ui-space-3);
+  }
+}

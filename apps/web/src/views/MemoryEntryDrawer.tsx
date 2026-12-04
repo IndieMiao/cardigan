@@ -33,6 +33,7 @@ import {
   entryStatus,
   MEMORY_KIND_LABELS,
   MEMORY_LOAD_LABELS,
+  MEMORY_NEW_ENTRY,
   type MemoryClient,
   type MemoryDetail,
   type MemoryRevision,
@@ -135,6 +136,10 @@ export function MemoryEntryDrawer({
     `memory:${entryKey ?? ""}`,
     () => setDirty(false),
     "放弃未保存的修改？",
+    // Only this entry's drawer keeps the draft (other views of the page too).
+    (route) =>
+      route.kind === "memory" &&
+      route.filters?.entry === (entryKey ?? MEMORY_NEW_ENTRY),
   );
   const close = () => {
     if (write.busy) return;
@@ -258,7 +263,7 @@ export function MemoryEntryDrawer({
       <SettingsConfirmDialog
         open={retiring}
         title={`作废 ${key}？`}
-        description="作废后不再注入给 Agent，版本历史保留，可以恢复。"
+        description="可以恢复。"
         describe={false}
         cancelLabel="取消"
         confirmLabel="作废"

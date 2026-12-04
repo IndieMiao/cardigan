@@ -380,6 +380,66 @@ test("C-885 离开: closing the drawer with unsaved edits asks first", async () 
   ).toBeTruthy();
 });
 
+test("C-885 离开: browser back or another entry in the address keeps the draft until discarded", async () => {
+  render(<MemoryPage projectId="p-1" client={seed()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  const opened = window.location.hash;
+  expect(opened).toContain("entry=art");
+  fireEvent.click(await within(drawer).findByRole("button", { name: "编辑" }));
+  fireEvent.change(within(drawer).getByLabelText("标题"), {
+    target: { value: "色板（未保存的草稿）" },
+  });
+
+  // Back: the address returns to the entry, the draft stays, we ask.
+  window.history.back();
+  const ask = await screen.findByRole("dialog", {
+    name: "放弃未保存的修改？",
+  });
+  expect(window.location.hash).toBe(opened);
+  fireEvent.click(within(ask).getByRole("button", { name: "继续编辑" }));
+  expect(
+    (within(drawer).getByLabelText("标题") as HTMLInputElement).value,
+  ).toBe("色板（未保存的草稿）");
+
+  // Another view of the same entry keeps the draft without asking.
+  window.location.hash = `${opened}&view=preview`;
+  await waitFor(() =>
+    expect(
+      screen.getByRole("region", { name: "角色预览", hidden: true }),
+    ).toBeTruthy(),
+  );
+  expect(
+    screen.queryByRole("dialog", { name: "放弃未保存的修改？" }),
+  ).toBeNull();
+  const kept = window.location.hash;
+
+  // A typed hash naming another entry asks too; discarding opens it.
+  window.location.hash = "#/p/p-1/memory?entry=art%2Fcliff";
+  const again = await screen.findByRole("dialog", {
+    name: "放弃未保存的修改？",
+  });
+  expect(window.location.hash).toBe(kept);
+  expect(
+    (within(drawer).getByLabelText("标题") as HTMLInputElement).value,
+  ).toBe("色板（未保存的草稿）");
+  fireEvent.click(within(again).getByRole("button", { name: "放弃修改" }));
+  expect(
+    await screen.findByRole("dialog", { name: /art\/cliff/u }),
+  ).toBeTruthy();
+  expect(window.location.hash).toContain("entry=art");
+  expect(window.location.hash).toContain("cliff");
+
+  // Without a draft, back simply leaves.
+  window.history.back();
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: /art\/cliff/u })).toBeNull(),
+  );
+  expect(
+    screen.queryByRole("dialog", { name: "放弃未保存的修改？" }),
+  ).toBeNull();
+});
+
 test("C-885 作废、恢复、回退、需所有者确认: each button writes at once and adds versions", async () => {
   const memory = seed();
   memory.edit({ key: "art/palette", summary: "第二版", sources });

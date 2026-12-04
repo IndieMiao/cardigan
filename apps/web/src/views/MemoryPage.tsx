@@ -27,6 +27,7 @@ import {
   localDate,
   MEMORY_KIND_LABELS,
   MEMORY_LOAD_LABELS,
+  MEMORY_NEW_ENTRY,
   type MemoryClient,
   type MemoryListItem,
   memoryMatches,
@@ -47,7 +48,6 @@ const statusOptions = [
   { value: "pending", label: "待生效" },
   { value: "retired", label: "已作废" },
 ];
-const NEW = "__new__";
 
 function filterRows(
   entries: readonly MemoryListItem[],
@@ -236,7 +236,7 @@ export function MemoryPage({
           <Button
             variant="primary"
             aria-haspopup="dialog"
-            onClick={() => openEntry(NEW)}
+            onClick={() => openEntry(MEMORY_NEW_ENTRY)}
           >
             新建记忆
           </Button>
@@ -318,7 +318,7 @@ export function MemoryPage({
           key={openKey}
           client={client}
           projectId={projectId}
-          entryKey={openKey === NEW ? undefined : openKey}
+          entryKey={openKey === MEMORY_NEW_ENTRY ? undefined : openKey}
           refresh={entryRefresh}
           onClose={closeEntry}
           onChanged={changed}

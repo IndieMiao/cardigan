@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { allowHash, hashChangeHeld } from "./leave-guard.js";
 
 /**
  * Hash routing (M5 plan §2: no routing library).
@@ -177,7 +178,9 @@ export function useRoute(): [
   );
 
   useEffect(() => {
-    const sync = (): void => {
+    const sync = (event: Event): void => {
+      // C-885: a draft that asks before leaving keeps the current screen.
+      if (hashChangeHeld(event)) return;
       const hash = currentHash();
       const next = parseRoute(hash);
       if (next !== undefined) {
@@ -200,6 +203,7 @@ export function useRoute(): [
   const navigate = useCallback((next: Route, options?: NavigateOptions) => {
     const hash = routeHash(next);
     if (window.location.hash !== hash) {
+      allowHash(hash);
       if (options?.replace) window.location.replace(hash);
       else window.location.hash = hash;
     }

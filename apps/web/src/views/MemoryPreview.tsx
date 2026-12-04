@@ -20,6 +20,7 @@ import {
   SettingsFacts,
   SettingsWarning,
 } from "../components/layout/SettingsLayout.js";
+import { SummaryBlock } from "../components/layout/SummaryBlockLayout.js";
 import { Button } from "../components/ui/button.js";
 import { TableHead, TableHeader, TableRow } from "../components/ui/table.js";
 import type { MemoryListItem } from "../memory-api.js";
@@ -142,27 +143,29 @@ export function MemoryPreview({
     memoryPreview(entries, role, capability, tag);
   return (
     <>
-      <SettingsFacts>
-        <SettingsFact label="启动注入">
-          {pinned.chars} / {pinned.budget.chars} 字，{pinned.selected.length} /{" "}
-          {pinned.budget.entries} 条
-        </SettingsFact>
-        <SettingsFact label="派工命中">
-          {matched.selected.length} / {matched.budget.entries} 条
-        </SettingsFact>
-        <SettingsFact label="生效条目">{active} 条</SettingsFact>
-      </SettingsFacts>
-      {pinned.omitted > 0 && (
-        <SettingsWarning role="alert">
-          超出启动预算：常驻摘要共 {pinnedWanted} 字、{pinnedAll} 条，截掉{" "}
-          {pinned.omitted} 条
-        </SettingsWarning>
-      )}
-      {matched.omitted > 0 && (
-        <SettingsWarning>
-          派工命中超出 {matched.budget.entries} 条，截掉 {matched.omitted} 条
-        </SettingsWarning>
-      )}
+      <SummaryBlock label="注入预算">
+        <SettingsFacts>
+          <SettingsFact label="启动注入">
+            {pinned.chars} / {pinned.budget.chars} 字，{pinned.selected.length}{" "}
+            / {pinned.budget.entries} 条
+          </SettingsFact>
+          <SettingsFact label="派工命中">
+            {matched.selected.length} / {matched.budget.entries} 条
+          </SettingsFact>
+          <SettingsFact label="生效条目">{active} 条</SettingsFact>
+        </SettingsFacts>
+        {pinned.omitted > 0 && (
+          <SettingsWarning role="alert">
+            超出启动预算：常驻摘要共 {pinnedWanted} 字、{pinnedAll} 条，截掉{" "}
+            {pinned.omitted} 条
+          </SettingsWarning>
+        )}
+        {matched.omitted > 0 && (
+          <SettingsWarning>
+            派工命中超出 {matched.budget.entries} 条，截掉 {matched.omitted} 条
+          </SettingsWarning>
+        )}
+      </SummaryBlock>
       {rows.length === 0 ? (
         <EmptyState>没有记忆</EmptyState>
       ) : (

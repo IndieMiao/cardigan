@@ -380,6 +380,10 @@
     display: inline-flex;
     gap: var(--ui-space-2);
   }
+  /* Buttons keep their label width; inputs in the row give way (C-885). */
+  .rowActions > button {
+    flex-shrink: 0;
+  }
   .dialogActions {
     display: flex;
     flex-wrap: wrap;
