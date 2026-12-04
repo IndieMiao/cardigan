@@ -66,14 +66,20 @@ test("launch: pinned for the role only; replaces the session's seen rows", () =>
     const coder = launchProjectMemory(store, "sensen", "A-1", "coder", now);
     expect(coder).toEqual({
       total: 3,
-      pinned: [
-        {
-          key: "art/palette",
-          revision: 1,
-          title: "色板",
-          summary: "主色 #6B8E5A，按色值验收",
-        },
-      ],
+      pinned: {
+        selected: [
+          {
+            key: "art/palette",
+            revision: 1,
+            title: "色板",
+            summary: "主色 #6B8E5A，按色值验收",
+            line: '- art/palette r1："主色 #6B8E5A，按色值验收"',
+          },
+        ],
+        omitted: 0,
+        chars: [...'- art/palette r1："主色 #6B8E5A，按色值验收"'].length,
+        budget: { entries: 10, chars: 1500 },
+      },
     });
     expect(memorySeenBy(store, "sensen", "A-1").map((s) => s.key)).toEqual([
       "art/palette",
@@ -85,7 +91,7 @@ test("launch: pinned for the role only; replaces the session's seen rows", () =>
       "design_director",
       now,
     );
-    expect(design?.pinned.map((p) => p.key)).toEqual([
+    expect(design?.pinned.selected.map((p) => p.key)).toEqual([
       "art/acceptance-overall",
       "art/palette",
     ]);

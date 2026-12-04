@@ -8,6 +8,8 @@ import {
   condenseMemoryText,
   MEMORY_MATCH_MAX_ENTRIES,
   MEMORY_MATCH_SUMMARY_MAX,
+  MEMORY_PINNED_MAX_CHARS,
+  MEMORY_PINNED_MAX_ENTRIES,
   type MemoryLoadItem,
   type MemoryWorkContext,
   matchedMemoryFor,
@@ -18,6 +20,8 @@ import {
   memoryMatchesWork,
   memoryWorkContext,
   pinnedMemoryFor,
+  selectMatchedMemory,
+  selectPinnedMemory,
 } from "./memory-load.js";
 
 /**
@@ -154,7 +158,7 @@ describe("pinned: by role, ordered by key", () => {
     ];
     const { launch, seen } = memoryLaunchBriefing(items, "coder");
     expect(launch.total).toBe(3);
-    expect(launch.pinned.map((p) => p.key)).toEqual(["b/rule"]);
+    expect(launch.pinned.selected.map((p) => p.key)).toEqual(["b/rule"]);
     expect(seen).toEqual([
       { entry_id: "MEM-b/rule", key: "b/rule", revision: 1, channel: "pinned" },
     ]);
@@ -352,5 +356,96 @@ describe("capability note migration content", () => {
     expect(capabilityTopicOfMemoryKey("capability/a/b")).toBeUndefined();
     expect(capabilityTopicOfMemoryKey("art/palette")).toBeUndefined();
     expect(condenseMemoryText("a".repeat(10), 5)).toBe("aaaa…");
+  });
+});
+
+describe("selection shared by injection and the memory page preview (C-885)", () => {
+  test("pinned: the role's entries by key with their core.md line, chars and budget", () => {
+    const items = [
+      item("b/rule", { summary: "主色 #6B8E5A，\n按色值验收", revision: 3 }),
+      item("a/other", { applies_to: { ...none, roles: ["pm"] } }),
+      item("c/match", { load: "on_match" }),
+    ];
+    const selection = selectPinnedMemory(items, "coder");
+    expect(selection).toEqual({
+      selected: [
+        {
+          key: "b/rule",
+          revision: 3,
+          title: "b/rule",
+          summary: "主色 #6B8E5A，\n按色值验收",
+          line: '- b/rule r3："主色 #6B8E5A， 按色值验收"',
+        },
+      ],
+      omitted: 0,
+      chars: [...'- b/rule r3："主色 #6B8E5A， 按色值验收"'].length,
+      budget: {
+        entries: MEMORY_PINNED_MAX_ENTRIES,
+        chars: MEMORY_PINNED_MAX_CHARS,
+      },
+    });
+  });
+
+  test("pinned over ten entries: the first ten by key, the rest counted", () => {
+    const items = Array.from({ length: 13 }, (_, i) =>
+      item(`k/${String(12 - i).padStart(2, "0")}`, { summary: "短" }),
+    );
+    const selection = selectPinnedMemory(items, "coder");
+    expect(selection.selected.map((s) => s.key)).toEqual(
+      Array.from({ length: 10 }, (_, i) => `k/${String(i).padStart(2, "0")}`),
+    );
+    expect(selection.omitted).toBe(3);
+  });
+
+  test("pinned over 1500 characters: cut before the line that would exceed it", () => {
+    const items = Array.from({ length: 8 }, (_, i) =>
+      item(`k/${i}`, { summary: "长".repeat(300) }),
+    );
+    const selection = selectPinnedMemory(items, "coder");
+    expect(selection.selected).toHaveLength(4);
+    expect(selection.omitted).toBe(4);
+    expect(selection.chars).toBeLessThanOrEqual(MEMORY_PINNED_MAX_CHARS);
+    expect(
+      selection.chars + [...(selection.selected[0]?.line ?? "")].length,
+    ).toBeGreaterThan(MEMORY_PINNED_MAX_CHARS);
+    expect(
+      selectPinnedMemory(items, "coder", { entries: 2, chars: 99999 }).selected,
+    ).toHaveLength(2);
+  });
+
+  test("on_match: hitting entries by key, at most eight, summaries cut to 300", () => {
+    const hit = { ...none, tags: ["ui"] };
+    const items = [
+      ...Array.from({ length: 10 }, (_, i) =>
+        item(`m/${i}`, {
+          load: "on_match",
+          applies_to: hit,
+          summary: "长".repeat(400),
+        }),
+      ),
+      item("x/miss", {
+        load: "on_match",
+        applies_to: { ...none, tags: ["release"] },
+      }),
+      item("x/pinned", { applies_to: hit }),
+    ];
+    const selection = selectMatchedMemory(items, work({ tags: ["ui"] }));
+    expect(selection.selected.map((s) => s.key)).toEqual(
+      Array.from({ length: 8 }, (_, i) => `m/${i}`),
+    );
+    expect(selection.omitted).toBe(2);
+    expect(selection.budget).toEqual({
+      entries: MEMORY_MATCH_MAX_ENTRIES,
+      summary_chars: MEMORY_MATCH_SUMMARY_MAX,
+    });
+    expect(selection.selected.every((s) => [...s.summary].length === 300)).toBe(
+      true,
+    );
+    expect(
+      selectMatchedMemory(
+        items,
+        work({ role_id: "pm", tags: ["release"] }),
+      ).selected.map((s) => s.key),
+    ).toEqual(["x/miss"]);
   });
 });

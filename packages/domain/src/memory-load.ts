@@ -1,6 +1,7 @@
 import type { Card, WorkItem } from "./entities.js";
 import { parseCapabilityRequirement } from "./machine-requirements.js";
 import {
+  MEMORY_SUMMARY_MAX_LENGTH,
   type MemoryAppliesTo,
   type MemoryKind,
   type MemoryListItem,
@@ -206,6 +207,100 @@ export interface MemoryBriefingItem {
   readonly summary: string;
 }
 
+/** A pinned summary as the launch injects it. */
+export interface MemoryPinnedLine extends MemoryBriefingItem {
+  /** `- art/palette r3："…"`: what core.md carries, counted against the budget. */
+  readonly line: string;
+}
+
+/**
+ * Launch selection (plan §4 “启动”): the pinned entries a role gets, by key,
+ * within the budget. Shared by the launch and the memory page's role preview
+ * (C-885), so both show exactly what is injected.
+ */
+export interface MemoryPinnedSelection {
+  /** Entries injected, in order, each with its line. */
+  readonly selected: readonly MemoryPinnedLine[];
+  /** Pinned entries of the role left out by the budget. */
+  readonly omitted: number;
+  /** Characters (code points) of the injected lines. */
+  readonly chars: number;
+  readonly budget: { readonly entries: number; readonly chars: number };
+}
+
+/** Work item selection (plan §4 “派工作项”): on_match summaries it hits. */
+export interface MemoryMatchSelection {
+  /** Entries pushed, by key, each summary condensed to the budget. */
+  readonly selected: readonly MemoryBriefingItem[];
+  /** Hitting entries left out by the budget. */
+  readonly omitted: number;
+  readonly budget: { readonly entries: number; readonly summary_chars: number };
+}
+
+/** The core.md line of a pinned entry: summary folded to one quoted line. */
+export function memoryPinnedLine(
+  item: Pick<MemoryLoadItem, "key" | "revision" | "summary">,
+): string {
+  return `- ${item.key} r${item.revision}：${JSON.stringify(
+    condenseMemoryText(item.summary, MEMORY_SUMMARY_MAX_LENGTH),
+  )}`;
+}
+
+/**
+ * The pinned entries a launch of `role_id` injects: ordered by key, cut at
+ * the first entry that would exceed `budget.entries` lines or `budget.chars`
+ * characters of lines; the rest are counted in `omitted`.
+ */
+export function selectPinnedMemory(
+  items: readonly MemoryLoadItem[],
+  role_id: string,
+  budget: { readonly entries: number; readonly chars: number } = {
+    entries: MEMORY_PINNED_MAX_ENTRIES,
+    chars: MEMORY_PINNED_MAX_CHARS,
+  },
+): MemoryPinnedSelection {
+  const pinned = pinnedMemoryFor(items, role_id);
+  const selected: MemoryPinnedLine[] = [];
+  let chars = 0;
+  for (const item of pinned) {
+    if (selected.length >= budget.entries) break;
+    const line = memoryPinnedLine(item);
+    const size = [...line].length;
+    if (chars + size > budget.chars) break;
+    selected.push({
+      key: item.key,
+      revision: item.revision,
+      title: item.title,
+      summary: item.summary,
+      line,
+    });
+    chars += size;
+  }
+  return { selected, omitted: pinned.length - selected.length, chars, budget };
+}
+
+/**
+ * The on_match entries a work item hits, by key, at most `budget.entries`,
+ * each summary condensed to `budget.summary_chars`.
+ */
+export function selectMatchedMemory(
+  items: readonly MemoryLoadItem[],
+  work: MemoryWorkContext,
+  budget: { readonly entries: number; readonly summary_chars: number } = {
+    entries: MEMORY_MATCH_MAX_ENTRIES,
+    summary_chars: MEMORY_MATCH_SUMMARY_MAX,
+  },
+): MemoryMatchSelection {
+  const matched = matchedMemoryFor(items, work);
+  const selected = matched.slice(0, budget.entries).map((item) => ({
+    key: item.key,
+    revision: item.revision,
+    title: item.title,
+    summary: condenseMemoryText(item.summary, budget.summary_chars),
+  }));
+  return { selected, omitted: matched.length - selected.length, budget };
+}
+
 export interface MemoryBriefingUpdate extends MemoryBriefingItem {
   /** The revision the session saw before; null when it is new to the session. */
   readonly from_revision: number | null;
@@ -325,30 +420,25 @@ export function memoryBriefingEmpty(briefing: MemoryBriefing): boolean {
   );
 }
 
-/** What the launch shows: pinned summaries for the role and the entry count. */
+/** What the launch shows: the role's pinned selection and the entry count. */
 export interface MemoryLaunchBriefing {
   /** Active entries of the project, every load. */
   readonly total: number;
-  readonly pinned: readonly MemoryBriefingItem[];
+  readonly pinned: MemoryPinnedSelection;
 }
 
-/** The launch view and the seen rows that replace the session's old ones. */
+/**
+ * The launch view and the seen rows that replace the session's old ones.
+ * Every pinned entry of the role is recorded, also those the budget left
+ * out (the launch counted them).
+ */
 export function memoryLaunchBriefing(
   items: readonly MemoryLoadItem[],
   role_id: string,
 ): { readonly launch: MemoryLaunchBriefing; readonly seen: MemorySeen[] } {
-  const pinned = pinnedMemoryFor(items, role_id);
   return {
-    launch: {
-      total: items.length,
-      pinned: pinned.map((item) => ({
-        key: item.key,
-        revision: item.revision,
-        title: item.title,
-        summary: item.summary,
-      })),
-    },
-    seen: pinned.map((item) => ({
+    launch: { total: items.length, pinned: selectPinnedMemory(items, role_id) },
+    seen: pinnedMemoryFor(items, role_id).map((item) => ({
       entry_id: item.entry_id,
       key: item.key,
       revision: item.revision,

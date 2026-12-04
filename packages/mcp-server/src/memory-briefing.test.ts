@@ -221,14 +221,10 @@ test("C-881 get_updates: a pinned entry changed during the session gives the cha
     editMemoryEntry(f.store, project_id, owner, palette, NOW);
     // The launch injected r1.
     expect(
-      launchProjectMemory(f.store, project_id, "A-2", "coder", NOW)?.pinned,
-    ).toEqual([
-      {
-        key: "art/palette",
-        revision: 1,
-        title: "色板",
-        summary: "主色 #6B8E5A",
-      },
+      launchProjectMemory(f.store, project_id, "A-2", "coder", NOW)?.pinned
+        .selected,
+    ).toMatchObject([
+      { key: "art/palette", revision: 1, summary: "主色 #6B8E5A" },
     ]);
     const a2 = await f.connect("A-2");
     expect(
