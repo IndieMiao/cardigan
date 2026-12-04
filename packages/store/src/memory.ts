@@ -28,8 +28,8 @@ import {
   type MemoryRevision,
   type MemoryScope,
   type MemorySearchHit,
-  type MemorySpace,
   type MemorySnapshot,
+  type MemorySpace,
   type MemoryWriteResult,
   memoryAuthorOf,
   memoryNoteChars,
@@ -59,7 +59,6 @@ type Row = Record<string, unknown>;
  * only use letters, digits, `.`, `_` and `-`, so `*` never collides.
  */
 export const MEMORY_SHARED_SPACE = "*";
-
 
 export const projectMemorySpace = (project: string): MemorySpace => ({
   scope: "project",
@@ -972,55 +971,50 @@ function listItems(
     scope: space.scope,
     scope_ref: space.scope_ref ?? "",
   });
-  {
-    const entries = (
-      (space.scope_ref === null
-        ? store.database
-            .prepare(
-              `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = ? ORDER BY key, scope_ref`,
-            )
-            .all(project, space.scope)
-        : store.database
-            .prepare(
-              `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = ? AND scope_ref = ? ORDER BY key`,
-            )
-            .all(project, space.scope, space.scope_ref)) as Row[]
+  const entries = (
+    (space.scope_ref === null
+      ? store.database
+          .prepare(
+            `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = ? ORDER BY key, scope_ref`,
+          )
+          .all(project, space.scope)
+      : store.database
+          .prepare(
+            `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = ? AND scope_ref = ? ORDER BY key`,
+          )
+          .all(project, space.scope, space.scope_ref)) as Row[]
+  )
+    .map(entryOf)
+    .filter((e) => statuses.includes(e.status))
+    .filter((e) => !filter.kind || e.kind === filter.kind)
+    .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
+  return entries.flatMap((entry) => {
+    const revisions = revisionsOf(store, project, entry.id);
+    const current =
+      revisions.find((r) => r.id === entry.current_revision_id) ?? null;
+    const shown = current ?? revisions.at(-1);
+    if (filter.load && shown?.load !== filter.load) return [];
+    const applies = shown?.applies_to;
+    if (
+      filter.role &&
+      applies &&
+      applies.roles.length > 0 &&
+      !applies.roles.includes(filter.role)
     )
-      .map(entryOf)
-      .filter((e) => statuses.includes(e.status))
-      .filter((e) => !filter.kind || e.kind === filter.kind)
-      .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
-    return entries.flatMap((entry) => {
-      const revisions = revisionsOf(store, project, entry.id);
-      const current =
-        revisions.find((r) => r.id === entry.current_revision_id) ?? null;
-      const shown = current ?? revisions.at(-1);
-      if (filter.load && shown?.load !== filter.load) return [];
-      const applies = shown?.applies_to;
-      if (
-        filter.role &&
-        applies &&
-        applies.roles.length > 0 &&
-        !applies.roles.includes(filter.role)
-      )
-        return [];
-      if (
-        filter.capability &&
-        !applies?.capabilities.includes(filter.capability)
-      )
-        return [];
-      if (filter.tag && !applies?.tags.includes(filter.tag)) return [];
-      const open = revisions.filter((r) => r.status === "proposed");
-      return [
-        {
-          entry,
-          current,
-          open_proposals: open.length,
-          owner_pending: open.filter((r) => r.review_stage === "owner").length,
-        },
-      ];
-    });
-  }
+      return [];
+    if (filter.capability && !applies?.capabilities.includes(filter.capability))
+      return [];
+    if (filter.tag && !applies?.tags.includes(filter.tag)) return [];
+    const open = revisions.filter((r) => r.status === "proposed");
+    return [
+      {
+        entry,
+        current,
+        open_proposals: open.length,
+        owner_pending: open.filter((r) => r.review_stage === "owner").length,
+      },
+    ];
+  });
 }
 
 /** One entry by key or id with every revision (newest first) and its assets. */

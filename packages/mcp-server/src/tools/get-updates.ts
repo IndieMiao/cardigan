@@ -224,9 +224,7 @@ function readMemory(
       ...(briefing.updated.length ? { updated: briefing.updated } : {}),
       ...(briefing.removed.length ? { removed: briefing.removed } : {}),
       ...(briefing.omitted ? { omitted: briefing.omitted } : {}),
-      ...(briefing.conflicts?.length
-        ? { conflicts: briefing.conflicts }
-        : {}),
+      ...(briefing.conflicts?.length ? { conflicts: briefing.conflicts } : {}),
     };
   } catch {
     return undefined;

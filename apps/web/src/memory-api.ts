@@ -2,6 +2,7 @@ import type {
   MemoryAsset,
   MemoryAssetPolarity,
   MemoryAuthor,
+  MemoryConflict,
   MemoryDetail,
   MemoryEntry,
   MemoryEventRecord,
@@ -10,7 +11,9 @@ import type {
   MemoryLoad,
   MemoryOwnerQueueItem,
   MemoryRevision,
+  MemoryScope,
   MemorySourceKind,
+  MemorySpace,
   MemoryWriteResult,
 } from "@cardigan/domain";
 import { ApiError } from "./api.js";
@@ -77,6 +80,37 @@ export interface MemoryRole {
   readonly display_name: string;
 }
 
+/** C-883: an active employee of the project, for the employee layer. */
+export interface MemoryLayerEmployee {
+  readonly id: string;
+  readonly name: string;
+  readonly role_id: string;
+}
+
+/** C-883: `GET /memory/layers`, everything the role preview merges. */
+export interface MemoryLayers {
+  readonly project: readonly MemoryListItem[];
+  /** Every role's layer; `entry.scope_ref` is the role. */
+  readonly role: readonly MemoryListItem[];
+  readonly global: readonly MemoryListItem[];
+  /** Every employee note of the project; `entry.scope_ref` is the employee. */
+  readonly employee: readonly MemoryListItem[];
+  readonly employees: readonly MemoryLayerEmployee[];
+  readonly conflicts: readonly MemoryConflict[];
+}
+
+export type { MemoryScope, MemorySpace };
+
+export const MEMORY_LAYER_OPTIONS: readonly {
+  readonly value: MemoryScope;
+  readonly label: string;
+}[] = [
+  { value: "project", label: "项目" },
+  { value: "role", label: "角色" },
+  { value: "global", label: "全局" },
+  { value: "employee", label: "员工笔记" },
+];
+
 export interface MemoryClient {
   list(): Promise<MemoryList>;
   detail(key: string): Promise<MemoryDetail>;
@@ -100,6 +134,10 @@ export interface MemoryClient {
   ): Promise<{ readonly asset: MemoryAsset }>;
   assetHref(assetId: string): string;
   roles(): Promise<readonly MemoryRole[]>;
+  /** C-883: the same API bound to another layer (role, global, employee). */
+  layer(space: MemorySpace): MemoryClient;
+  /** C-883: every layer at once, for the role preview. */
+  layers(): Promise<MemoryLayers>;
 }
 
 async function call<T>(
@@ -132,24 +170,34 @@ async function call<T>(
   return (await response.json()) as T;
 }
 
-export function httpMemory(projectId: string): MemoryClient {
+export function httpMemory(
+  projectId: string,
+  space?: MemorySpace,
+): MemoryClient {
   const base = `/api/projects/${encodeURIComponent(projectId)}`;
-  const entry = (key: string) =>
-    `${base}/memory/entries/${encodeURIComponent(key)}`;
+  // C-883: entry routes and the list address one layer; the project's by default.
+  const layer =
+    !space || space.scope === "project"
+      ? ""
+      : `layer=${space.scope}${space.scope_ref ? `&ref=${encodeURIComponent(space.scope_ref)}` : ""}`;
+  const q = (path: string) =>
+    layer ? `${path}${path.includes("?") ? "&" : "?"}${layer}` : path;
+  const entry = (key: string, action = "") =>
+    q(`${base}/memory/entries/${encodeURIComponent(key)}${action}`);
   return {
-    list: () => call(`${base}/memory?status=all`),
+    list: () => call(q(`${base}/memory?status=all`)),
     detail: (key) => call(entry(key)),
     proposals: () => call(`${base}/memory/proposals`),
     events: (since) => call(`${base}/memory/events?since=${since}`),
     save: (key, input) => call(entry(key), "PUT", input),
-    retire: (key, reason) => call(`${entry(key)}/retire`, "POST", { reason }),
-    restore: (key) => call(`${entry(key)}/restore`, "POST", {}),
+    retire: (key, reason) => call(entry(key, "/retire"), "POST", { reason }),
+    restore: (key) => call(entry(key, "/restore"), "POST", {}),
     rollback: (key, revisionId) =>
-      call(`${entry(key)}/rollback`, "POST", {
+      call(entry(key, "/rollback"), "POST", {
         target_revision_id: revisionId,
       }),
     setOwnerConfirm: (key, value) =>
-      call(`${entry(key)}/owner-confirm`, "POST", { owner_confirm: value }),
+      call(entry(key, "/owner-confirm"), "POST", { owner_confirm: value }),
     decide: (revisionId, verdict) =>
       call(
         `${base}/memory/proposals/${encodeURIComponent(revisionId)}/decision`,
@@ -157,7 +205,7 @@ export function httpMemory(projectId: string): MemoryClient {
         { verdict },
       ),
     upload: (key, file) =>
-      call(`${entry(key)}/assets`, "POST", {
+      call(entry(key, "/assets"), "POST", {
         filename: file.filename,
         mime: file.mime,
         file: file.base64,
@@ -168,6 +216,8 @@ export function httpMemory(projectId: string): MemoryClient {
       (await call<{ roles: readonly MemoryRole[] }>(`${base}/roles`)).roles.map(
         ({ role_id, display_name }) => ({ role_id, display_name }),
       ),
+    layer: (next) => httpMemory(projectId, next),
+    layers: () => call(`${base}/memory/layers`),
   };
 }
 

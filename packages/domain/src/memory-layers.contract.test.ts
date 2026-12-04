@@ -24,9 +24,9 @@ import {
 } from "./memory.js";
 import {
   freshMemoryConflicts,
+  memoryProjectConflicts,
   mergeMemoryLayers,
   mergeMemoryLists,
-  memoryProjectConflicts,
 } from "./memory-layers.js";
 import {
   type MemoryLoadItem,
@@ -97,11 +97,7 @@ describe("merge order: project > role > global", () => {
   });
 
   test("a confirmed rule is replaced only by a more specific rule", () => {
-    const kinds = (
-      project: MemoryKind,
-      role: MemoryKind,
-      global: MemoryKind,
-    ) =>
+    const kinds = (project: MemoryKind, role: MemoryKind, global: MemoryKind) =>
       mergeMemoryLayers({
         project: [item("k", { kind: project })],
         role: [item("k", { kind: role })],
@@ -119,7 +115,9 @@ describe("merge order: project > role > global", () => {
         against_kind: "rule",
       },
     ]);
-    expect(kept.overridden).toMatchObject([{ layer: "global", by_layer: "role" }]);
+    expect(kept.overridden).toMatchObject([
+      { layer: "global", by_layer: "role" },
+    ]);
     expect(kept.conflicts[0]?.line).toBe(
       "层级冲突：项目层 k 不是规则，不能覆盖角色层已确认的规则，按规则加载，请核对",
     );
@@ -193,10 +191,7 @@ describe("employee notes", () => {
       entries: 2,
       chars: 1500,
     });
-    expect(pinned.selected.map((s) => s.key)).toEqual([
-      "m/project",
-      "b/role",
-    ]);
+    expect(pinned.selected.map((s) => s.key)).toEqual(["m/project", "b/role"]);
     expect(pinned.omitted).toBe(2);
   });
 });
@@ -256,7 +251,11 @@ describe("what an Assignment loads", () => {
     ]);
     expect(briefing.matched).toMatchObject([{ key: "g", layer: "global" }]);
     expect(briefing.updated).toMatchObject([
-      { key: "n", layer: "employee", line: "记忆已更新：n r1 → r2（员工笔记）" },
+      {
+        key: "n",
+        layer: "employee",
+        line: "记忆已更新：n r1 → r2（员工笔记）",
+      },
     ]);
   });
 });
@@ -404,7 +403,9 @@ function ok<T>(
   return result.value;
 }
 
-const note = (over: Partial<MemoryProposalInput> = {}): MemoryProposalInput => ({
+const note = (
+  over: Partial<MemoryProposalInput> = {},
+): MemoryProposalInput => ({
   scope: "employee",
   scope_ref: "E-1",
   key: "my/build",
@@ -447,7 +448,12 @@ describe("employee notes are written by the employee, without review", () => {
     // A new revision of the same note, from another Assignment of the employee.
     const again = apply(
       s,
-      ok(write(s, note({ summary: "改用 pnpm -r build" }), { ...me, assignment_id: "A-7" })),
+      ok(
+        write(s, note({ summary: "改用 pnpm -r build" }), {
+          ...me,
+          assignment_id: "A-7",
+        }),
+      ),
     );
     expect(again.revisions.map((r) => r.status)).toEqual([
       "superseded",
@@ -463,11 +469,14 @@ describe("employee notes are written by the employee, without review", () => {
     const { employee_id: _drop, ...anonymous } = me as {
       employee_id?: string;
     } & MemoryPrincipal;
-    expect(
-      write(empty, note(), anonymous as MemoryPrincipal),
-    ).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+    expect(write(empty, note(), anonymous as MemoryPrincipal)).toMatchObject({
+      ok: false,
+      error: { code: "unauthorized" },
+    });
     expect(write(empty, note(), owner)).toMatchObject({ ok: false });
-    expect(write(empty, note({ scope: "project", scope_ref: "sensen" }))).toMatchObject({
+    expect(
+      write(empty, note({ scope: "project", scope_ref: "sensen" })),
+    ).toMatchObject({
       ok: false,
     });
   });
@@ -575,7 +584,11 @@ describe("employee notes are written by the employee, without review", () => {
       ),
     );
     expect(
-      setMemoryRetired(project, true, { principal: pm, now: at(1), reason: "x" }),
+      setMemoryRetired(project, true, {
+        principal: pm,
+        now: at(1),
+        reason: "x",
+      }),
     ).toMatchObject({ ok: false, error: { code: "unauthorized" } });
   });
 
@@ -676,12 +689,16 @@ describe("who writes the role and global layers", () => {
       memoryInvariantViolations({ ...s, entry: { ...entry, kind: "rule" } }),
     ).toContain("员工笔记只能是参考类");
     expect(
-      proposeMemoryChange(s, { ...note(), reason: "x" }, {
-        project_id: "sensen",
-        principal: me,
-        ids: ids(),
-        now: at(2),
-      }),
+      proposeMemoryChange(
+        s,
+        { ...note(), reason: "x" },
+        {
+          project_id: "sensen",
+          principal: me,
+          ids: ids(),
+          now: at(2),
+        },
+      ),
     ).toMatchObject({ ok: false, error: { code: "unauthorized" } });
   });
 });

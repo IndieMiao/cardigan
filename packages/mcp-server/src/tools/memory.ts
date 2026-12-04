@@ -359,15 +359,19 @@ export function memoryTools(options: MemoryToolOptions) {
         const { project } = who;
         const scope = input.layer ?? "project";
         const space = requireSpace(scope, who);
-        const items = memory.list(project, {
-          statuses: [input.status ?? "active"],
-          ...(input.key_prefix ? { key_prefix: input.key_prefix } : {}),
-          ...(input.kind ? { kind: input.kind } : {}),
-          ...(input.load ? { load: input.load } : {}),
-          ...(input.role ? { role: input.role } : {}),
-          ...(input.capability ? { capability: input.capability } : {}),
-          ...(input.tag ? { tag: input.tag } : {}),
-        }, ...(scope === "project" ? [] : [space]));
+        const items = memory.list(
+          project,
+          {
+            statuses: [input.status ?? "active"],
+            ...(input.key_prefix ? { key_prefix: input.key_prefix } : {}),
+            ...(input.kind ? { kind: input.kind } : {}),
+            ...(input.load ? { load: input.load } : {}),
+            ...(input.role ? { role: input.role } : {}),
+            ...(input.capability ? { capability: input.capability } : {}),
+            ...(input.tag ? { tag: input.tag } : {}),
+          },
+          ...(scope === "project" ? [] : [space]),
+        );
         return {
           ...(scope === "project" ? {} : { layer: scope }),
           entries: items.map((item) => {

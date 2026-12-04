@@ -85,13 +85,25 @@ describe("employee notes follow the employee", () => {
       const line = '- my/build r1（员工笔记）："先 pnpm install 再 tsc -b"';
       // A new session of the same Assignment.
       expect(
-        launchProjectMemory(store, "sensen", "A-1", "coder", later, "E-1")
-          ?.pinned.selected.map((s) => s.line),
+        launchProjectMemory(
+          store,
+          "sensen",
+          "A-1",
+          "coder",
+          later,
+          "E-1",
+        )?.pinned.selected.map((s) => s.line),
       ).toEqual([line]);
       // Another Assignment of the same employee, another role even.
       expect(
-        launchProjectMemory(store, "sensen", "A-2", "reviewer", later, "E-1")
-          ?.pinned.selected.map((s) => s.line),
+        launchProjectMemory(
+          store,
+          "sensen",
+          "A-2",
+          "reviewer",
+          later,
+          "E-1",
+        )?.pinned.selected.map((s) => s.line),
       ).toEqual([line]);
       // Another employee, or another project, does not see it.
       expect(
@@ -120,7 +132,11 @@ describe("employee notes follow the employee", () => {
         now: later,
       });
       expect(briefing.updated).toMatchObject([
-        { key: "my/build", layer: "employee", line: "记忆已新增：my/build r1（员工笔记）" },
+        {
+          key: "my/build",
+          layer: "employee",
+          line: "记忆已新增：my/build r1（员工笔记）",
+        },
       ]);
     }));
 
@@ -211,9 +227,18 @@ describe("employee notes follow the employee", () => {
         })?.entry,
       ).toMatchObject({ status: "retired", retired_reason: "与出包规则冲突" });
       // The owner restores it on the memory page.
-      retireMemoryEntry(store, "sensen", owner, "my/build", false, undefined, later, {
-        space: { scope: "employee", scope_ref: "E-1" },
-      });
+      retireMemoryEntry(
+        store,
+        "sensen",
+        owner,
+        "my/build",
+        false,
+        undefined,
+        later,
+        {
+          space: { scope: "employee", scope_ref: "E-1" },
+        },
+      );
     }));
 
   test("without an employee there are no notes", () =>
@@ -314,9 +339,16 @@ describe("role and global layers are shared across projects", () => {
         }),
       ).toThrow(/只有所有者/);
       expect(() =>
-        editMemoryEntry(store, "sensen", { kind: "system" }, rule("x", "y"), now, {
-          space: role,
-        }),
+        editMemoryEntry(
+          store,
+          "sensen",
+          { kind: "system" },
+          rule("x", "y"),
+          now,
+          {
+            space: role,
+          },
+        ),
       ).toThrow(/只有所有者/);
     }));
 
@@ -381,8 +413,14 @@ describe("merge and conflicts", () => {
       ]);
       // Launch injects only the project's line.
       expect(
-        launchProjectMemory(store, "sensen", "A-1", "coder", now, "E-1")
-          ?.pinned.selected.map((s) => s.line),
+        launchProjectMemory(
+          store,
+          "sensen",
+          "A-1",
+          "coder",
+          now,
+          "E-1",
+        )?.pinned.selected.map((s) => s.line),
       ).toEqual(['- release/version r1："项目口径"']);
     }));
 
@@ -422,9 +460,18 @@ describe("merge and conflicts", () => {
         now,
       );
       expect(read("A-90", true).conflicts).toBeUndefined();
-      retireMemoryEntry(store, "sensen", owner, "ship", false, undefined, later, {
-        space: { scope: "employee", scope_ref: "E-1" },
-      });
+      retireMemoryEntry(
+        store,
+        "sensen",
+        owner,
+        "ship",
+        false,
+        undefined,
+        later,
+        {
+          space: { scope: "employee", scope_ref: "E-1" },
+        },
+      );
       expect(read("A-90", true).conflicts).toHaveLength(1);
     }));
 });

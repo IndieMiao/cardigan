@@ -1491,7 +1491,10 @@ export function setMemoryRetired(
 ): Result<MemoryPlan> {
   const { principal, now } = context;
   const entry = snapshot.entry;
-  if (principal.kind !== "owner" && !(retired && mayRevokeNote(entry, principal)))
+  if (
+    principal.kind !== "owner" &&
+    !(retired && mayRevokeNote(entry, principal))
+  )
     return unauthorized("只有人类所有者可以作废或恢复记忆");
   if (!entry) return notFound("没有这条记忆");
   const by = memoryAuthorOf(principal);

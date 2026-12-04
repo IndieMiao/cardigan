@@ -40,7 +40,11 @@ async function fixture() {
   store.createProject({ id: project_id });
   const { assignment } = seedProject(store, { allowed_tools: TOOLS });
   const as = (id: string, extra: Record<string, unknown>) =>
-    ({ ...assignment, id: id as AssignmentId, ...extra }) as unknown as Assignment;
+    ({
+      ...assignment,
+      id: id as AssignmentId,
+      ...extra,
+    }) as unknown as Assignment;
   store.uow.run((tx) => {
     // A-4 and A-5 belong to employee E-1; A-6 to E-2; A-7 has none.
     tx.assignments.put(project_id, as("A-4", { employee_id: "E-1" }));
@@ -243,7 +247,13 @@ test("C-883 reads reach the caller's role layer, global and own notes, in load o
       f.store,
       project_id,
       owner,
-      { key: "shared", kind: "rule", title: "项目", summary: "项目口径", body: "" },
+      {
+        key: "shared",
+        kind: "rule",
+        title: "项目",
+        summary: "项目口径",
+        body: "",
+      },
       at,
     );
     for (const [scope, scope_ref, summary] of [

@@ -103,8 +103,18 @@ export function layeredMemory(
   return mergeMemoryLists(
     {
       project: listMemory(store, project),
-      role: listMemory(store, project, {}, { scope: "role", scope_ref: role_id }),
-      global: listMemory(store, project, {}, { scope: "global", scope_ref: "" }),
+      role: listMemory(
+        store,
+        project,
+        {},
+        { scope: "role", scope_ref: role_id },
+      ),
+      global: listMemory(
+        store,
+        project,
+        {},
+        { scope: "global", scope_ref: "" },
+      ),
       ...(employee_id
         ? {
             employee: listMemory(

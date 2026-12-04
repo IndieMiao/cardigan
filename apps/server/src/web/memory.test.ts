@@ -2,8 +2,8 @@ import {
   type MemoryListItem,
   type MemoryPrincipal,
   memoryLoadItems,
-  mergeMemoryLists,
   memoryWorkContext,
+  mergeMemoryLists,
   selectMatchedMemory,
   selectPinnedMemory,
 } from "@cardigan/domain";
@@ -686,7 +686,13 @@ test("C-883 layers: owner writes role and global layers, the page merges like th
       f.store(),
       project,
       { ...agent, employee_id: "E-1" },
-      { key: "my/build", title: "构建", summary: "先 tsc -b", body: "", load: "pinned" },
+      {
+        key: "my/build",
+        title: "构建",
+        summary: "先 tsc -b",
+        body: "",
+        load: "pinned",
+      },
       now,
     );
     const layers = (await f.call(path("/layers"))).json as {

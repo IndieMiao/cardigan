@@ -7,11 +7,11 @@ import {
   employeeInProject,
   MEMORY_ASSET_MAX_BYTES,
   MEMORY_ENTRY_STATUSES,
+  MEMORY_SCOPES,
   type MemoryEntryStatus,
   MemoryError,
   type MemoryPrincipal,
   type MemoryRevision,
-  MEMORY_SCOPES,
   type MemoryScope,
   type MemorySpace,
   validateMemoryAssetInput,
@@ -341,8 +341,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       return sendJson(c.res, 200, diffMemoryRevisions(from, to));
     }
     if (c.req.method !== "POST") methodNotAllowed(["POST"]);
-    if (action === "/assets")
-      return await upload(c, project, key, now, space);
+    if (action === "/assets") return await upload(c, project, key, now, space);
     const body = await readJsonBody(c.req);
     if (action === "/retire" || action === "/restore") {
       only(body, action === "/retire" ? ["reason"] : []);
@@ -486,9 +485,17 @@ async function upload(
     parsed.value.sha256,
     content,
   );
-  const asset = addMemoryAsset(c.store, project, OWNER, key, parsed.value, now, {
-    space,
-  });
+  const asset = addMemoryAsset(
+    c.store,
+    project,
+    OWNER,
+    key,
+    parsed.value,
+    now,
+    {
+      space,
+    },
+  );
   if (typeof replace !== "string" || !current)
     return sendJson(c.res, 200, { asset, revision: null });
   const edited = editMemoryEntry(

@@ -1,9 +1,12 @@
 import {
+  MEMORY_LAYER_LABELS,
+  type MemoryConflict,
   type MemoryMatchSelection,
   type MemoryPinnedSelection,
-  memoryLoadItems,
+  type MemoryScope,
   memoryPinnedLine,
   memoryWorkContext,
+  mergeMemoryLists,
   pinnedMemoryFor,
   selectMatchedMemory,
   selectPinnedMemory,
@@ -23,11 +26,13 @@ import {
 import { SummaryBlock } from "../components/layout/SummaryBlockLayout.js";
 import { Button } from "../components/ui/button.js";
 import { TableHead, TableHeader, TableRow } from "../components/ui/table.js";
-import type { MemoryListItem } from "../memory-api.js";
+import type { MemoryLayers, MemoryListItem } from "../memory-api.js";
 
-export type MemoryPreviewGroup = "pinned" | "matched" | "index";
+export type MemoryPreviewGroup = "pinned" | "matched" | "index" | "overridden";
 export interface MemoryPreviewRow {
   readonly group: MemoryPreviewGroup;
+  /** C-883: the layer the row's entry comes from. */
+  readonly layer: MemoryScope;
   readonly key: string;
   readonly title: string;
   readonly revision: number;
@@ -46,12 +51,15 @@ export interface MemoryPreviewResult {
   readonly pinnedWanted: number;
   /** Active entries with a confirmed current revision. */
   readonly active: number;
+  /** C-883: layer conflicts of this role (and employee), for PM. */
+  readonly conflicts: readonly MemoryConflict[];
 }
 
 const GROUP_LABELS: Record<MemoryPreviewGroup, string> = {
   pinned: "启动常驻",
   matched: "派工命中",
   index: "仅索引",
+  overridden: "被覆盖",
 };
 
 /**
@@ -61,14 +69,42 @@ const GROUP_LABELS: Record<MemoryPreviewGroup, string> = {
  * `launchProjectMemory`), on_match summaries a work item with the chosen
  * capability and tag hits (`selectMatchedMemory` on `memoryWorkContext`),
  * and the rest of the active entries, reachable only through the index.
+ *
+ * C-883: with every layer (`MemoryLayers`) the role's layer, the global
+ * layer and, when one is chosen, an employee's notes are merged first
+ * (`mergeMemoryLists`, as the launch does); entries a more specific layer
+ * replaced are listed as 被覆盖 and conflicts are returned for display. A
+ * plain list is the project layer alone, as before.
  */
 export function memoryPreview(
-  entries: readonly MemoryListItem[],
+  source: MemoryLayers | readonly MemoryListItem[],
   role: string,
   capability: string,
   tag: string,
+  employee = "",
 ): MemoryPreviewResult {
-  const items = memoryLoadItems(entries);
+  const merge = Array.isArray(source)
+    ? mergeMemoryLists({ project: source as readonly MemoryListItem[] })
+    : mergeMemoryLists(
+        {
+          project: (source as MemoryLayers).project,
+          role: (source as MemoryLayers).role.filter(
+            (item) => item.entry.scope_ref === role,
+          ),
+          global: (source as MemoryLayers).global,
+          ...(employee
+            ? {
+                employee: (source as MemoryLayers).employee.filter(
+                  (item) => item.entry.scope_ref === employee,
+                ),
+              }
+            : {}),
+        },
+        employee || undefined,
+      );
+  const items = merge.items;
+  const layerOf = (key: string) =>
+    items.find((item) => item.key === key)?.layer ?? "project";
   const pinned = selectPinnedMemory(items, role);
   const all = pinnedMemoryFor(items, role);
   const work = memoryWorkContext(role, undefined, {
@@ -87,6 +123,7 @@ export function memoryPreview(
       const line = pinned.selected.find((s) => s.key === item.key);
       return {
         group: "pinned" as const,
+        layer: item.layer ?? "project",
         key: item.key,
         title: item.title,
         revision: item.revision,
@@ -96,6 +133,7 @@ export function memoryPreview(
     }),
     ...matched.selected.map((s) => ({
       group: "matched" as const,
+      layer: layerOf(s.key),
       key: s.key,
       title: s.title,
       revision: s.revision,
@@ -106,12 +144,31 @@ export function memoryPreview(
       .filter((item) => !shown.has(item.key))
       .map((item) => ({
         group: "index" as const,
+        layer: item.layer ?? "project",
         key: item.key,
         title: item.title,
         revision: item.revision,
         text: "",
         cut: false,
       })),
+    ...merge.overridden.map((o) => ({
+      group: "overridden" as const,
+      layer: o.layer,
+      key: o.key,
+      title: `由${MEMORY_LAYER_LABELS[o.by_layer]}覆盖`,
+      revision: o.revision,
+      text: "",
+      cut: false,
+    })),
+    ...merge.conflicts.map((c) => ({
+      group: "overridden" as const,
+      layer: c.layer,
+      key: c.key,
+      title: `${MEMORY_LAYER_LABELS[c.against_layer]}同键${c.against_kind === "rule" ? "规则" : "条目"}优先`,
+      revision: c.revision,
+      text: "",
+      cut: false,
+    })),
   ];
   return {
     rows,
@@ -123,24 +180,27 @@ export function memoryPreview(
       0,
     ),
     active: items.length,
+    conflicts: merge.conflicts,
   };
 }
 
 export function MemoryPreview({
-  entries,
+  layers,
   role,
   capability,
   tag,
+  employee,
   onOpen,
 }: {
-  entries: readonly MemoryListItem[];
+  layers: MemoryLayers;
   role: string;
   capability: string;
   tag: string;
-  onOpen: (key: string) => void;
+  employee: string;
+  onOpen: (key: string, layer: MemoryScope) => void;
 }) {
-  const { rows, pinned, matched, pinnedAll, pinnedWanted, active } =
-    memoryPreview(entries, role, capability, tag);
+  const { rows, pinned, matched, pinnedAll, pinnedWanted, active, conflicts } =
+    memoryPreview(layers, role, capability, tag, employee);
   return (
     <>
       <SummaryBlock label="注入预算">
@@ -165,6 +225,9 @@ export function MemoryPreview({
             派工命中超出 {matched.budget.entries} 条，截掉 {matched.omitted} 条
           </SettingsWarning>
         )}
+        {conflicts.map((c) => (
+          <SettingsWarning key={c.line}>{c.line}</SettingsWarning>
+        ))}
       </SummaryBlock>
       {rows.length === 0 ? (
         <EmptyState>没有记忆</EmptyState>
@@ -173,6 +236,7 @@ export function MemoryPreview({
           <TableHeader>
             <TableRow>
               <TableHead>键</TableHead>
+              <TableHead>层级</TableHead>
               <TableHead>标题</TableHead>
               <TableHead>版本</TableHead>
               <TableHead>注入内容</TableHead>
@@ -183,18 +247,21 @@ export function MemoryPreview({
             rows={rows}
             groupBy={(row) => row.group}
             groupName={(group) => GROUP_LABELS[group.id as MemoryPreviewGroup]}
-            columns={5}
+            columns={6}
             countLabel="条"
             renderRow={(row) => (
-              <TableRow key={`${row.group}/${row.key}`}>
+              <TableRow key={`${row.group}/${row.layer}/${row.key}`}>
                 <DataTableCell data-record="lead">
                   <Button
                     variant="link"
                     aria-haspopup="dialog"
-                    onClick={() => onOpen(row.key)}
+                    onClick={() => onOpen(row.key, row.layer)}
                   >
                     <DataTableId>{row.key}</DataTableId>
                   </Button>
+                </DataTableCell>
+                <DataTableCell nowrap data-label="层级">
+                  {MEMORY_LAYER_LABELS[row.layer]}
                 </DataTableCell>
                 <DataTableCell nowrap data-label="标题">
                   {row.title}
@@ -208,7 +275,7 @@ export function MemoryPreview({
                 <DataTableCell nowrap data-record="aside">
                   {row.cut ? (
                     <StatusTag status="failed" label="超出预算" />
-                  ) : row.group === "index" ? (
+                  ) : row.group === "index" || row.group === "overridden" ? (
                     <StatusTag status="superseded" label="不注入" />
                   ) : (
                     <StatusTag status="passed" label="注入" />
