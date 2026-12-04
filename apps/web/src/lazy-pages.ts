@@ -30,6 +30,9 @@ export const ReleaseNotesPage = lazy(() =>
     default: m.ReleaseNotesPage,
   })),
 );
+export const MemoryPage = lazy(() =>
+  import("./views/MemoryPage.js").then((m) => ({ default: m.MemoryPage })),
+);
 export const SharedFilesPage = lazy(() =>
   import("./views/SharedFilesPage.js").then((m) => ({
     default: m.SharedFilesPage,

@@ -22,6 +22,12 @@ test("board, list and card routes round-trip", () => {
     { kind: "execution", projectId: "p-fictional" },
     { kind: "activity", projectId: "p-fictional" },
     { kind: "release-notes", projectId: "p-fictional" },
+    // C-885: the memory page with its view and the open entry.
+    {
+      kind: "memory",
+      projectId: "p-fictional",
+      filters: { view: "pending", entry: "art/palette" },
+    },
     { kind: "card", projectId: "p-fictional", cardId: "C-1" },
     {
       kind: "card",

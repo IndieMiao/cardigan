@@ -26,7 +26,8 @@ export type Route = (
         | "help"
         | "decision-history"
         | "release-notes"
-        | "shared-files";
+        | "shared-files"
+        | "memory";
       readonly projectId: string;
     }
   | {
@@ -97,7 +98,8 @@ export function parseRoute(hash: string): Route | undefined {
       segments[2] === "help" ||
       segments[2] === "decision-history" ||
       segments[2] === "release-notes" ||
-      segments[2] === "shared-files")
+      segments[2] === "shared-files" ||
+      segments[2] === "memory")
   ) {
     return { kind: segments[2], projectId, ...filtered };
   }

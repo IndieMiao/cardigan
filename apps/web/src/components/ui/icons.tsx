@@ -6,6 +6,8 @@ export {
   Copy as CopyIcon,
   Download as DownloadIcon,
   Ellipsis as MoreHorizontalIcon,
+  Eye as PreviewIcon,
+  Inbox as InboxIcon,
   ListFilter as FilterIcon,
   Scan as FitIcon,
   TriangleAlert as AlertIcon,

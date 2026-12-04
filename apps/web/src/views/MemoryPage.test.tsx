@@ -1,0 +1,422 @@
+// @vitest-environment jsdom
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  type FakeMemory,
+  fakeMemory,
+  seedAsset,
+} from "../testing/memory-fixture.js";
+import { MemoryPage } from "./MemoryPage.js";
+
+const agent = {
+  kind: "agent",
+  assignment_id: "A-7",
+  role_id: "coder",
+} as const;
+const sources = [{ kind: "card_entry", ref: "C-21#12" }];
+
+function seed(): FakeMemory {
+  const memory = fakeMemory({ now: "2026-01-01T00:00:00.000Z" });
+  memory.edit({
+    key: "art/palette",
+    kind: "rule",
+    title: "色板",
+    summary: "按色值验收",
+    body: "主色 #4a7",
+    load: "on_match",
+    applies_to: { capabilities: ["art"], tags: ["ui"] },
+    sources,
+  });
+  memory.edit({
+    key: "art/cliff",
+    kind: "reference",
+    title: "崖壁",
+    summary: "只取断面",
+    body: "排除水面",
+    load: "pinned",
+    applies_to: { roles: ["design_director"] },
+    sources,
+    review_after: "2025-12-01",
+  });
+  memory.edit({
+    key: "release/version",
+    kind: "rule",
+    owner_confirm: true,
+    title: "版本号",
+    summary: "0.4.x 最后发过的号 +1",
+    body: "versionCode YYYYMMDDNN",
+    load: "on_match",
+    applies_to: { capabilities: ["release"] },
+    sources: [{ kind: "decision", ref: "Q-154" }],
+  });
+  memory.calls.length = 0;
+  return memory;
+}
+
+beforeEach(() => {
+  window.location.hash = "#/p/p-1/memory";
+  // Radix Checkbox measures itself; jsdom has no ResizeObserver.
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+afterEach(() => {
+  cleanup();
+  window.location.hash = "";
+});
+
+const rowOf = async (key: string) => {
+  const row = (await screen.findByRole("button", { name: key })).closest("tr");
+  if (!row) throw new Error(`row ${key}`);
+  return row;
+};
+
+test("C-885 总览: entries grouped by key prefix with kind, load, applies, version and status", async () => {
+  render(<MemoryPage projectId="p-1" client={seed()} />);
+  const table = await screen.findByRole("region", { name: "记忆条目" });
+  expect(within(table).getByRole("rowgroup", { name: "art/" })).toBeTruthy();
+  expect(
+    within(table).getByRole("rowgroup", { name: "release/" }),
+  ).toBeTruthy();
+  const palette = await rowOf("art/palette");
+  expect(palette.textContent).toContain("色板");
+  expect(palette.textContent).toContain("规则");
+  expect(palette.textContent).toContain("派工命中");
+  expect(palette.textContent).toContain("能力 art；标签 ui");
+  expect(palette.textContent).toContain("r1");
+  expect(palette.textContent).toContain("生效");
+  expect((await rowOf("art/cliff")).textContent).toContain(
+    "角色 design_director",
+  );
+  expect(screen.getByRole("heading", { name: "记忆" })).toBeTruthy();
+});
+
+test("C-885 总览: filters by kind, status, role and capability; search; empty states", async () => {
+  const memory = seed();
+  window.location.hash = "#/p/p-1/memory?kind=reference";
+  const view = render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("art/cliff");
+  expect(screen.queryByRole("button", { name: "art/palette" })).toBeNull();
+
+  // role: entries for every role (empty roles) and for that role.
+  view.unmount();
+  window.location.hash = "#/p/p-1/memory?role=coder";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("art/palette");
+  expect(screen.queryByRole("button", { name: "art/cliff" })).toBeNull();
+  cleanup();
+
+  window.location.hash = "#/p/p-1/memory?capability=release";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("release/version");
+  expect(screen.queryByRole("button", { name: "art/palette" })).toBeNull();
+  cleanup();
+
+  window.location.hash = "#/p/p-1/memory?q=versionCode";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  await rowOf("release/version");
+  expect(screen.queryByRole("button", { name: "art/cliff" })).toBeNull();
+  cleanup();
+
+  window.location.hash = "#/p/p-1/memory?status=retired";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  expect(await screen.findByText("没有匹配的记忆")).toBeTruthy();
+  cleanup();
+
+  window.location.hash = "#/p/p-1/memory";
+  render(<MemoryPage projectId="p-1" client={fakeMemory()} />);
+  expect(await screen.findByText("没有记忆")).toBeTruthy();
+});
+
+test("C-885 编辑: one save is one new version with base_revision, only changed fields and its sources", async () => {
+  const memory = seed();
+  const save = memory.save;
+  const sent: unknown[] = [];
+  memory.save = (key, input) => {
+    sent.push(input);
+    return save(key, input);
+  };
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  expect(window.location.hash).toContain("entry=art%2Fpalette");
+  fireEvent.click(await within(drawer).findByRole("button", { name: "编辑" }));
+  fireEvent.change(within(drawer).getByLabelText("摘要"), {
+    target: { value: "按色值验收，偏差 ≤2" },
+  });
+  fireEvent.change(within(drawer).getByLabelText("修改原因"), {
+    target: { value: "所有者补充" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "保存为新版本" }));
+  expect(await within(drawer).findByText("已保存为 r2")).toBeTruthy();
+  expect(sent).toEqual([
+    {
+      summary: "按色值验收，偏差 ≤2",
+      sources,
+      reason: "所有者补充",
+      base_revision: 1,
+    },
+  ]);
+  const history = within(drawer).getByRole("region", { name: "版本历史" });
+  expect(within(history).getByText("r2（当前）")).toBeTruthy();
+  expect(within(history).getByText("已取代")).toBeTruthy();
+  // The list behind the drawer shows the new version once it reloads.
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole("button", { name: "art/palette", hidden: true })
+        .closest("tr")?.textContent,
+    ).toContain("r2"),
+  );
+});
+
+test("C-885 冲突: someone else saved first; the draft stays, the change is shown and can be saved on the latest", async () => {
+  const memory = seed();
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  fireEvent.click(await within(drawer).findByRole("button", { name: "编辑" }));
+  fireEvent.change(within(drawer).getByLabelText("标题"), {
+    target: { value: "整体色板" },
+  });
+  // Another tab edits the body meanwhile.
+  memory.edit({ key: "art/palette", body: "主色 #4a7\n辅色 #eee", sources });
+  fireEvent.click(within(drawer).getByRole("button", { name: "保存为新版本" }));
+  expect(await within(drawer).findByText(/已被别人改到 r2/u)).toBeTruthy();
+  expect(
+    await within(drawer).findByRole("heading", {
+      name: "r1 之后已有新版本 r2",
+    }),
+  ).toBeTruthy();
+  expect(within(drawer).getByText("+ 辅色 #eee")).toBeTruthy();
+  expect(
+    (within(drawer).getByLabelText("标题") as HTMLInputElement).value,
+  ).toBe("整体色板");
+  fireEvent.click(
+    within(drawer).getByRole("button", { name: "在 r2 上保存我的修改" }),
+  );
+  expect(await within(drawer).findByText("已保存为 r3")).toBeTruthy();
+  const detail = await memory.detail("art/palette");
+  expect(detail.current).toMatchObject({
+    number: 3,
+    title: "整体色板",
+    body: "主色 #4a7\n辅色 #eee",
+  });
+  expect(memory.calls).toEqual([
+    "save art/palette base=1",
+    "save art/palette base=2",
+  ]);
+});
+
+test("C-885 离开: closing the drawer with unsaved edits asks first", async () => {
+  render(<MemoryPage projectId="p-1" client={seed()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  fireEvent.click(await within(drawer).findByRole("button", { name: "编辑" }));
+  fireEvent.change(within(drawer).getByLabelText("标题"), {
+    target: { value: "改过" },
+  });
+  fireEvent.keyDown(drawer, { key: "Escape" });
+  const ask = await screen.findByRole("dialog", {
+    name: "放弃未保存的修改？",
+  });
+  fireEvent.click(within(ask).getByRole("button", { name: "继续编辑" }));
+  expect(
+    (within(drawer).getByLabelText("标题") as HTMLInputElement).value,
+  ).toBe("改过");
+  fireEvent.click(within(drawer).getByRole("button", { name: "取消" }));
+  fireEvent.click(
+    within(
+      await screen.findByRole("dialog", { name: "放弃未保存的修改？" }),
+    ).getByRole("button", { name: "放弃修改" }),
+  );
+  expect(
+    await within(drawer).findByRole("button", { name: "编辑" }),
+  ).toBeTruthy();
+});
+
+test("C-885 作废、恢复、回退、需所有者确认: each button writes at once and adds versions", async () => {
+  const memory = seed();
+  memory.edit({ key: "art/palette", summary: "第二版", sources });
+  memory.calls.length = 0;
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  fireEvent.click(
+    await within(drawer).findByRole("button", { name: "回退到 r1" }),
+  );
+  expect(
+    await within(drawer).findByText("已回退到 r1 的内容，生成了新版本"),
+  ).toBeTruthy();
+  expect((await memory.detail("art/palette")).current).toMatchObject({
+    number: 3,
+    summary: "按色值验收",
+  });
+
+  fireEvent.click(within(drawer).getByRole("switch", { name: "需所有者确认" }));
+  await waitFor(() =>
+    expect(memory.calls).toContain("owner-confirm art/palette true"),
+  );
+
+  fireEvent.click(within(drawer).getByRole("button", { name: "作废" }));
+  const confirm = await screen.findByRole("dialog", {
+    name: "作废 art/palette？",
+  });
+  fireEvent.change(within(confirm).getByLabelText("作废原因"), {
+    target: { value: "并入 art/overall" },
+  });
+  fireEvent.click(within(confirm).getByRole("button", { name: "作废" }));
+  expect(await within(drawer).findByText("已作废")).toBeTruthy();
+  expect((await memory.detail("art/palette")).entry).toMatchObject({
+    status: "retired",
+    retired_reason: "并入 art/overall",
+  });
+  fireEvent.click(await within(drawer).findByRole("button", { name: "恢复" }));
+  expect(await within(drawer).findByText("已恢复")).toBeTruthy();
+  expect(memory.calls).toEqual([
+    "rollback art/palette MR-1",
+    "owner-confirm art/palette true",
+    "retire art/palette",
+    "restore art/palette",
+  ]);
+});
+
+test("C-885 版本对比: any two versions compare field by field", async () => {
+  const memory = seed();
+  memory.edit({ key: "art/palette", title: "整体色板", sources });
+  memory.edit({ key: "art/palette", body: "主色 #4a8", sources });
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  const compare = await within(drawer).findByRole("region", {
+    name: "版本对比",
+  });
+  // Defaults: the previous version against the current one.
+  expect(within(compare).getByText("- 主色 #4a7")).toBeTruthy();
+  expect(within(compare).getByText("+ 主色 #4a8")).toBeTruthy();
+  expect(within(compare).queryByText("色板")).toBeNull();
+});
+
+test("C-885 新建: creates the entry with base_revision null and opens it", async () => {
+  const memory = seed();
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "新建记忆" }));
+  const drawer = await screen.findByRole("dialog", { name: "新建记忆" });
+  fireEvent.change(within(drawer).getByLabelText("键"), {
+    target: { value: "release/naming" },
+  });
+  fireEvent.change(within(drawer).getByLabelText("标题"), {
+    target: { value: "产物命名" },
+  });
+  fireEvent.change(within(drawer).getByLabelText("摘要"), {
+    target: { value: "<version>-<sha12>/app.apk" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "创建" }));
+  expect(
+    await screen.findByRole("dialog", { name: /release\/naming/u }),
+  ).toBeTruthy();
+  expect(memory.calls).toEqual(["save release/naming base=null"]);
+  expect(window.location.hash).toContain("entry=release%2Fnaming");
+  expect((await memory.detail("release/naming")).current).toMatchObject({
+    number: 1,
+    status: "confirmed",
+    author: { kind: "human" },
+  });
+});
+
+test("C-885 换图: uploads join the draft and become part of the one saved version", async () => {
+  const memory = seed();
+  const old = await seedAsset(memory, "art/palette", "old.png");
+  memory.edit({
+    key: "art/palette",
+    assets: [{ asset_id: old, caption: "旧色板", polarity: "negative" }],
+    sources,
+  });
+  memory.calls.length = 0;
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  fireEvent.click(await within(drawer).findByRole("button", { name: "编辑" }));
+  const file = new File([new Uint8Array([137, 80, 78, 71])], "new.png", {
+    type: "image/png",
+  });
+  const inputs = drawer.querySelectorAll<HTMLInputElement>("input[type=file]");
+  // The first file input belongs to the existing image's 替换.
+  fireEvent.change(inputs[0] as HTMLInputElement, {
+    target: { files: [file] },
+  });
+  await waitFor(() =>
+    expect(memory.calls).toEqual(["upload art/palette new.png"]),
+  );
+  // Nothing changed on the entry until 保存.
+  expect((await memory.detail("art/palette")).current?.assets).toEqual([
+    { asset_id: old, caption: "旧色板", polarity: "negative" },
+  ]);
+  fireEvent.click(within(drawer).getByRole("button", { name: "保存为新版本" }));
+  expect(await within(drawer).findByText("已保存为 r3")).toBeTruthy();
+  const detail = await memory.detail("art/palette");
+  expect(detail.current?.assets).toEqual([
+    { asset_id: "MA-2", caption: "旧色板", polarity: "negative" },
+  ]);
+  // The old version keeps the old image.
+  expect(detail.revisions.find((r) => r.number === 2)?.assets).toEqual([
+    { asset_id: old, caption: "旧色板", polarity: "negative" },
+  ]);
+});
+
+test("C-885 待处理: proposals for PM and the owner, due reviews and stale proposals; confirm takes effect", async () => {
+  const memory = seed();
+  memory.propose(agent, {
+    key: "art/palette",
+    summary: "Agent：主色改 #4a8",
+    sources,
+    reason: "C-21 验收",
+  });
+  memory.propose(agent, {
+    key: "art/cliff",
+    summary: "将被别人覆盖",
+    sources,
+    reason: "r",
+  });
+  memory.edit({ key: "art/cliff", body: "排除水面和沙滩", sources });
+  window.location.hash = "#/p/p-1/memory?view=pending";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const pending = await screen.findByRole("region", { name: "待确认提议" });
+  const row = within(pending).getByRole("article", {
+    name: "提议 art/palette r2",
+  });
+  expect(row.textContent).toContain("A-7（coder）");
+  expect(
+    screen.getByRole("region", { name: "到期复核" }).textContent,
+  ).toContain("art/cliff");
+  expect(
+    screen.getByRole("region", { name: "已过期提议" }).textContent,
+  ).toContain("art/cliff r2");
+  expect(screen.getByRole("button", { name: /待处理 2/u })).toBeTruthy();
+  fireEvent.click(
+    within(row).getByRole("button", { name: "处理 art/palette r2" }),
+  );
+  expect(within(row).getByText("Agent：主色改 #4a8")).toBeTruthy();
+  fireEvent.click(within(row).getByRole("button", { name: "确认" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "待确认提议" })).toBeNull(),
+  );
+  expect((await memory.detail("art/palette")).current).toMatchObject({
+    number: 2,
+    summary: "Agent：主色改 #4a8",
+    decided_by: { kind: "human" },
+  });
+  expect(memory.calls).toEqual(["confirm MR-4"]);
+});
