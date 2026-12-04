@@ -206,8 +206,15 @@ export function MemoryEditForm({
     setError("");
     try {
       const key = isNew ? draft.key : (detail?.entry.key ?? "");
+      // Sources never carry over between versions: unless the owner edited
+      // them, a save on a newer version keeps that version's sources.
+      const sourcesEdited =
+        JSON.stringify(draft.sources) !== JSON.stringify(start.draft.sources);
       const result = await client.save(key, {
         ...patch,
+        ...(!sourcesEdited && on && on.id !== start.revision?.id
+          ? { sources: on.sources.map(({ kind, ref }) => ({ kind, ref })) }
+          : {}),
         base_revision: on?.number ?? null,
       });
       if (alive.current) onSaved(result.revision?.number ?? 0, key);

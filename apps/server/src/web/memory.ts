@@ -47,7 +47,8 @@ import {
  *
  * GET    /memory?status=active|pending|retired|all   list (+ event `version`)
  * GET    /memory/confirmations                       owner queue (Needs You)
- * GET    /memory/proposals                           open + recently stale (C-885)
+ * GET    /memory/proposals                           open + recently stale, with
+ *                                                     the entry's images (C-885)
  * GET    /memory/events?since=<seq>                  memory event log
  * GET    /memory/entries/<key>                       detail with all revisions
  * GET    /memory/entries/<key>/diff?from=N&to=M      compare two revisions
@@ -182,8 +183,17 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       const since = new Date(
         Date.parse(now) - MEMORY_STALE_SHOWN_DAYS * 86_400_000,
       ).toISOString();
+      const assets = new Map<string, unknown>();
       return sendJson(c.res, 200, {
-        proposals: listMemoryProposals(c.store, project, since),
+        // Each with its entry's images, for the old/new comparison.
+        proposals: listMemoryProposals(c.store, project, since).map((item) => {
+          if (!assets.has(item.entry.id))
+            assets.set(
+              item.entry.id,
+              getMemory(c.store, project, item.entry.id)?.assets ?? [],
+            );
+          return { ...item, assets: assets.get(item.entry.id) };
+        }),
       });
     }
     if (rest === "/confirmations") {

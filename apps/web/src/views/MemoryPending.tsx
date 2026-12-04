@@ -8,20 +8,24 @@ import {
   NeedsOpenAction,
   NeedsRow,
 } from "../components/layout/NeedsRowLayout.js";
+import {
+  SettingsFact,
+  SettingsFacts,
+} from "../components/layout/SettingsLayout.js";
 import { RequestFeedback } from "../components/RequestFeedback.js";
 import { Button } from "../components/ui/button.js";
 import {
   authorLabel,
   type MemoryClient,
   type MemoryListItem,
-  type MemoryOwnerQueueItem,
+  type MemoryProposalItem,
   revisionStatus,
 } from "../memory-api.js";
 import type { useResource } from "../useResource.js";
 import { MemoryRevisionDiff } from "./MemoryDiff.js";
 
 type Proposals = ReturnType<
-  typeof useResource<{ readonly proposals: readonly MemoryOwnerQueueItem[] }>
+  typeof useResource<{ readonly proposals: readonly MemoryProposalItem[] }>
 >;
 
 const isDue = (item: MemoryListItem, today: string) =>
@@ -31,7 +35,7 @@ const isDue = (item: MemoryListItem, today: string) =>
 
 /** What the 待处理 view's switch label counts: open proposals and due entries. */
 export function pendingCount(
-  proposals: readonly MemoryOwnerQueueItem[],
+  proposals: readonly MemoryProposalItem[],
   entries: readonly MemoryListItem[],
   today: string,
 ): number {
@@ -173,7 +177,7 @@ function ProposalRow({
   onChanged,
 }: {
   client: MemoryClient;
-  item: MemoryOwnerQueueItem;
+  item: MemoryProposalItem;
   onOpen: (key: string) => void;
   onChanged: () => void;
 }) {
@@ -213,6 +217,18 @@ function ProposalRow({
       status={<StatusTag {...revisionStatus(revision)} />}
       action={<NeedsOpenAction name={`处理 ${name}`} />}
     >
+      <SettingsFacts>
+        <SettingsFact label="变更">{change}</SettingsFact>
+        <SettingsFact label="提议人">
+          {authorLabel(revision.author)}
+        </SettingsFact>
+        <SettingsFact label="理由">{revision.reason || "—"}</SettingsFact>
+        {revision.owner_summary && (
+          <SettingsFact label="概述">
+            {revision.owner_summary.join(" ")}
+          </SettingsFact>
+        )}
+      </SettingsFacts>
       {revision.change === "retire" ? (
         <p>
           {change}：{revision.reason || "—"}
@@ -223,7 +239,7 @@ function ProposalRow({
           to={revision}
           fromTitle={`r${current.number}（当前）`}
           toTitle={`r${revision.number}（提议）`}
-          assets={[]}
+          assets={item.assets}
           href={client.assetHref}
         />
       ) : (

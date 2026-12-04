@@ -404,7 +404,9 @@ test("C-885 待处理: proposals for PM and the owner, due reviews and stale pro
   expect(
     screen.getByRole("region", { name: "已过期提议" }).textContent,
   ).toContain("art/cliff r2");
-  expect(screen.getByRole("button", { name: /待处理 2/u })).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "待处理 2" }).getAttribute("href"),
+  ).toBe("#/p/p-1/memory?view=pending");
   fireEvent.click(
     within(row).getByRole("button", { name: "处理 art/palette r2" }),
   );

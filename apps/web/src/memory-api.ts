@@ -29,6 +29,11 @@ export type {
   MemoryRevision,
 };
 
+/** A proposal with its entry, the entry's current version and images. */
+export interface MemoryProposalItem extends MemoryOwnerQueueItem {
+  readonly assets: readonly MemoryAsset[];
+}
+
 export interface MemoryList {
   readonly entries: readonly MemoryListItem[];
   /** Last memory event seq: unchanged means nothing was written since. */
@@ -72,7 +77,7 @@ export interface MemoryRole {
 export interface MemoryClient {
   list(): Promise<MemoryList>;
   detail(key: string): Promise<MemoryDetail>;
-  proposals(): Promise<{ readonly proposals: readonly MemoryOwnerQueueItem[] }>;
+  proposals(): Promise<{ readonly proposals: readonly MemoryProposalItem[] }>;
   events(
     since: number,
   ): Promise<{ readonly events: readonly MemoryEventRecord[] }>;

@@ -8,6 +8,7 @@ import {
   DataTableLayout,
 } from "../components/layout/DataTableLayout.js";
 import { PageHeader } from "../components/layout/PageHeader.js";
+import { PageStat, PageStats } from "../components/layout/PageStatsLayout.js";
 import { useDrawerReturnFocus } from "../components/layout/SettingsLayout.js";
 import {
   type MemoryView,
@@ -30,7 +31,7 @@ import {
   type MemoryListItem,
   memoryMatches,
 } from "../memory-api.js";
-import { useRouteFilters } from "../route.js";
+import { routeHash, useRouteFilters } from "../route.js";
 import { useRefreshInterval } from "../useRefreshInterval.js";
 import { useResource } from "../useResource.js";
 import { appliesText } from "./MemoryDiff.js";
@@ -206,6 +207,21 @@ export function MemoryPage({
       <PageHeader
         title="记忆"
         count={list.data ? entries.length : undefined}
+        actions={
+          proposals.data && (
+            <PageStats aria-label="记忆概览">
+              <PageStat
+                label="待处理"
+                value={waiting}
+                href={routeHash({
+                  kind: "memory",
+                  projectId,
+                  filters: { view: "pending" },
+                })}
+              />
+            </PageStats>
+          )
+        }
         status={
           <Button
             variant="primary"
@@ -239,7 +255,6 @@ export function MemoryPage({
         />
         <MemoryViewSwitch
           value={view}
-          pendingCount={waiting}
           onChange={(next) => {
             setFilters({
               ...filters,

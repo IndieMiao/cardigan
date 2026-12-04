@@ -461,6 +461,7 @@ test("C-885 memory page: base_revision refuses a changed entry, proposals and ve
           entry: { key: "art.style" },
           revision: { number: 4, status: "proposed", review_stage: "pm" },
           current: { number: 3 },
+          assets: [],
         },
       ],
     });

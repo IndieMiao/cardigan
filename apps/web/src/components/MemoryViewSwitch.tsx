@@ -3,15 +3,15 @@ import { ViewSwitch } from "./ViewSwitch.js";
 
 export type MemoryView = "overview" | "preview" | "pending";
 
-/** C-885: the memory page's three views, in the card page's switch style. */
+/**
+ * C-885: the memory page's three views, in the card page's switch style.
+ * Short labels keep the right group within a 390px toolbar.
+ */
 export function MemoryViewSwitch({
   value,
-  pendingCount,
   onChange,
 }: {
   value: MemoryView;
-  /** Shown in the 待处理 label when something waits. */
-  pendingCount?: number | undefined;
   onChange: (value: MemoryView) => void;
 }) {
   return (
@@ -24,12 +24,8 @@ export function MemoryViewSwitch({
       }
       options={[
         { value: "overview", label: "总览", icon: <ListIcon /> },
-        { value: "preview", label: "按角色预览", icon: <PreviewIcon /> },
-        {
-          value: "pending",
-          label: pendingCount ? `待处理 ${pendingCount}` : "待处理",
-          icon: <InboxIcon />,
-        },
+        { value: "preview", label: "预览", icon: <PreviewIcon /> },
+        { value: "pending", label: "待处理", icon: <InboxIcon /> },
       ]}
     />
   );

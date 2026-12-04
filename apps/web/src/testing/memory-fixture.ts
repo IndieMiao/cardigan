@@ -38,7 +38,11 @@ export interface FakeMemory extends MemoryClient {
     principal: MemoryPrincipal,
     input: Omit<MemoryProposalInput, "scope" | "scope_ref">,
   ): void;
-  edit(input: Omit<MemoryProposalInput, "scope" | "scope_ref">): void;
+  /** A direct edit, by the owner unless another principal is given. */
+  edit(
+    input: Omit<MemoryProposalInput, "scope" | "scope_ref">,
+    principal?: MemoryPrincipal,
+  ): void;
   /** Overrides the clock of later writes. */
   at(now: string): void;
 }
@@ -149,14 +153,14 @@ export function fakeMemory(
         ),
       );
     },
-    edit: (raw) => {
+    edit: (raw, principal = OWNER) => {
       const { key, ...rest } = raw;
       apply(
         key,
         checked(
           editMemory(snapshot(key), input(key, rest), {
             project_id: PROJECT,
-            principal: OWNER,
+            principal,
             ids: ids(),
             now,
           }),
@@ -202,6 +206,7 @@ export function fakeMemory(
               entry: s.entry as NonNullable<MemorySnapshot["entry"]>,
               revision,
               current: currentMemoryRevision(s) ?? null,
+              assets: assets.filter((a) => a.entry_id === s.entry?.id),
             })),
         ),
       }),

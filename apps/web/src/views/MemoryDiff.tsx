@@ -6,6 +6,7 @@ import {
   type MemorySource,
 } from "@cardigan/domain";
 import { Fragment, type ReactNode } from "react";
+import { IdTag } from "../components/Foundation.js";
 import { IdentityRow } from "../components/IdentityRow.js";
 import { CompareColumns } from "../components/layout/CompareColumnsLayout.js";
 import {
@@ -14,7 +15,6 @@ import {
   SettingsFacts,
   SettingsText,
 } from "../components/layout/SettingsLayout.js";
-import { CardLink } from "../components/Operations.js";
 import {
   MEMORY_LOAD_LABELS,
   MEMORY_POLARITY_LABELS,
@@ -69,13 +69,13 @@ function assetsText(assets: readonly MemoryAssetRef[]): string {
     : "无";
 }
 
-const CARD_REF = /^(C-[1-9]\d*)(?:#\d+)?$/u;
+const CARD_REF = /^(C-[1-9]\d*)(?:#(\d+))?$/u;
 const DECISION_REF = /^Q-[1-9]\d*$/u;
 
 /**
  * A source as a link where the Workbench has a page for it: a card entry
- * (`C-21#12`) opens the card, a decision (`Q-154`) the decision record;
- * repository paths and quotes stay text.
+ * (`C-21#12`) opens that timeline entry, a decision (`Q-154`) the decision
+ * record; repository paths and quotes stay text.
  */
 export function SourceRef({
   projectId,
@@ -87,26 +87,28 @@ export function SourceRef({
   const card = CARD_REF.exec(source.ref);
   if (source.kind === "card_entry" && card?.[1])
     return (
-      <span>
-        {MEMORY_SOURCE_LABELS.card_entry}{" "}
-        <CardLink projectId={projectId} id={card[1]} />
-        {source.ref.slice(card[1].length)}
-      </span>
+      <IdTag
+        id={card[1]}
+        label={card[2] ? `#${card[2]}` : "卡片"}
+        href={routeHash({
+          kind: "card",
+          projectId,
+          cardId: card[1],
+          ...(card[2] ? { anchor: `entry-${source.ref}` } : {}),
+        })}
+      />
     );
   if (source.kind === "decision" && DECISION_REF.test(source.ref))
     return (
-      <span>
-        {MEMORY_SOURCE_LABELS.decision}{" "}
-        <a
-          href={routeHash({
-            kind: "decision-history",
-            projectId,
-            filters: { decision: source.ref },
-          })}
-        >
-          {source.ref}
-        </a>
-      </span>
+      <IdTag
+        id={source.ref}
+        label={MEMORY_SOURCE_LABELS.decision}
+        href={routeHash({
+          kind: "decision-history",
+          projectId,
+          filters: { decision: source.ref },
+        })}
+      />
     );
   return <span>{sourceText(source)}</span>;
 }
