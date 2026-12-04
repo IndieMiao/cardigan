@@ -1,8 +1,17 @@
-import type { MemoryPrincipal } from "@cardigan/domain";
+import {
+  type MemoryListItem,
+  type MemoryPrincipal,
+  memoryLoadItems,
+  memoryWorkContext,
+  selectMatchedMemory,
+  selectPinnedMemory,
+} from "@cardigan/domain";
 import {
   getMemory,
+  launchProjectMemory,
   listMemoryEvents,
   proposeMemory,
+  readMemoryBriefing,
   reviewMemory,
 } from "@cardigan/store";
 import { expect, test } from "vitest";
@@ -139,7 +148,7 @@ test("C-880 memory API: owner edits take effect, stale proposals, Agents refused
         })
       ).status,
     ).toBe(200);
-    expect((await f.call(path())).json).toEqual({ entries: [] });
+    expect((await f.call(path())).json).toMatchObject({ entries: [] });
     expect(
       ((await f.call(path("?status=retired"))).json as { entries: unknown[] })
         .entries,
@@ -381,6 +390,193 @@ test("C-880 keys with / work through the URL-encoded path", async () => {
     expect(
       (await f.call(`${entry}/retire`, { method: "POST", body: {} })).status,
     ).toBe(400);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-885 memory page: base_revision refuses a changed entry, proposals and version list", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const entry = path("/entries/art.style");
+    expect((await f.call(path())).json).toEqual({ entries: [], version: 0 });
+
+    // A new entry saved with base_revision null; a second create is refused.
+    expect(
+      (
+        await f.call(entry, {
+          method: "PUT",
+          body: { ...style, base_revision: null },
+        })
+      ).json,
+    ).toMatchObject({ revision: { number: 1, status: "confirmed" } });
+    const again = await f.call(entry, {
+      method: "PUT",
+      body: { ...style, base_revision: null },
+    });
+    expect(again.status).toBe(409);
+    expect(again.json).toMatchObject({ error: { code: "stale_target" } });
+
+    // Saving on r1 works; a second save still on r1 is refused, nothing written.
+    expect(
+      (
+        await f.call(entry, {
+          method: "PUT",
+          body: { summary: "改一", base_revision: 1 },
+        })
+      ).json,
+    ).toMatchObject({ revision: { number: 2 } });
+    const stale = await f.call(entry, {
+      method: "PUT",
+      body: { summary: "改二", base_revision: 1 },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.json).toMatchObject({
+      error: { code: "stale_target", message: expect.stringContaining("r2") },
+    });
+    expect((await f.call(entry)).json).toMatchObject({
+      current: { number: 2, summary: "改一" },
+    });
+    for (const base_revision of [0, "2", 1.5])
+      expect(
+        (
+          await f.call(entry, {
+            method: "PUT",
+            body: { summary: "x", base_revision },
+          })
+        ).status,
+      ).toBe(400);
+    // Without base_revision the C-880 behaviour is unchanged.
+    expect(
+      (await f.call(entry, { method: "PUT", body: { summary: "改三" } })).json,
+    ).toMatchObject({ revision: { number: 3 } });
+
+    // Proposals: open ones (PM's and the owner's turn) and recently stale ones.
+    const now = new Date().toISOString();
+    proposeMemory(
+      f.store(),
+      project,
+      agent,
+      { key: "art.style", summary: "Agent 提议一", sources, reason: "r" },
+      now,
+    );
+    expect((await f.call(path("/proposals"))).json).toMatchObject({
+      proposals: [
+        {
+          entry: { key: "art.style" },
+          revision: { number: 4, status: "proposed", review_stage: "pm" },
+          current: { number: 3 },
+          assets: [],
+        },
+      ],
+    });
+    await f.call(entry, { method: "PUT", body: { summary: "改四" } });
+    const listed = (await f.call(path("/proposals"))).json as {
+      proposals: { revision: { number: number; status: string } }[];
+    };
+    expect(
+      listed.proposals.map((p) => [p.revision.number, p.revision.status]),
+    ).toEqual([[4, "stale"]]);
+    const list = (await f.call(path("?status=all"))).json as {
+      version: number;
+    };
+    expect(list.version).toBe(listMemoryEvents(f.store(), project).at(-1)?.seq);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-885 role preview: the page's list gives the same selection as launch and work item push", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const put = async (key: string, body: Record<string, unknown>) =>
+      expect(
+        (
+          await f.call(path(`/entries/${encodeURIComponent(key)}`), {
+            method: "PUT",
+            body: { kind: "rule", body: "正文", sources, ...body },
+          })
+        ).status,
+      ).toBe(200);
+    for (const n of [1, 2, 3, 4, 5, 6])
+      await put(`style/s${n}`, {
+        title: `风格 ${n}`,
+        summary: `${n}`.padEnd(290, "规"),
+        load: "pinned",
+        applies_to: {},
+      });
+    await put("style/director", {
+      title: "只给设计总监",
+      summary: "设计总监常驻",
+      load: "pinned",
+      applies_to: { roles: ["design_director"] },
+    });
+    await put("art/palette", {
+      title: "色板",
+      summary: "按色值验收",
+      load: "on_match",
+      applies_to: { capabilities: ["art"] },
+    });
+    await put("ui/tagged", {
+      title: "界面",
+      summary: "ui 标签",
+      load: "on_match",
+      applies_to: { tags: ["ui"] },
+    });
+    await put("old", {
+      title: "旧",
+      summary: "作废前常驻",
+      load: "pinned",
+      applies_to: {},
+    });
+    expect(
+      (
+        await f.call(path("/entries/old/retire"), {
+          method: "POST",
+          body: { reason: "不用了" },
+        })
+      ).status,
+    ).toBe(200);
+
+    // What the page reads (status=all) and filters with C-881's functions.
+    const { entries } = (await f.call(path("?status=all"))).json as {
+      entries: MemoryListItem[];
+    };
+    const items = memoryLoadItems(entries);
+    const now = new Date().toISOString();
+    for (const role of ["coder", "design_director"]) {
+      const launch = launchProjectMemory(
+        f.store(),
+        project,
+        `A-${role}`,
+        role,
+        now,
+      );
+      expect(selectPinnedMemory(items, role)).toEqual(launch?.pinned);
+    }
+    expect(selectPinnedMemory(items, "coder").omitted).toBeGreaterThan(0);
+    const work = memoryWorkContext("coder", undefined, {
+      requirements: { capabilities: ["art"], tags: ["ui"] },
+    });
+    const pushed = readMemoryBriefing(f.store(), project, {
+      assignment_id: "A-coder",
+      role_id: "coder",
+      work,
+      now,
+    });
+    expect(selectMatchedMemory(items, work).selected).toEqual(pushed.matched);
+    expect(pushed.matched.map((m) => m.key)).toEqual([
+      "art/palette",
+      "ui/tagged",
+    ]);
   } finally {
     await f.close();
   }

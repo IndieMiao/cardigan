@@ -22,6 +22,8 @@ import {
   listMemory,
   listMemoryEvents,
   listMemoryOwnerQueue,
+  listMemoryProposals,
+  memoryVersion,
   retireMemoryEntry,
   rollbackMemoryEntry,
   type Store,
@@ -43,12 +45,15 @@ import {
  * Token — is refused with 403 before anything is read: Agents use the MCP
  * memory tools instead.
  *
- * GET    /memory?status=active|pending|retired|all   list
+ * GET    /memory?status=active|pending|retired|all   list (+ event `version`)
  * GET    /memory/confirmations                       owner queue (Needs You)
+ * GET    /memory/proposals                           open + recently stale, with
+ *                                                     the entry's images (C-885)
  * GET    /memory/events?since=<seq>                  memory event log
  * GET    /memory/entries/<key>                       detail with all revisions
  * GET    /memory/entries/<key>/diff?from=N&to=M      compare two revisions
- * PUT    /memory/entries/<key>                       create or edit
+ * PUT    /memory/entries/<key>                       create or edit; optional
+ *        `base_revision` (number, null = new) refuses a changed entry (C-885)
  * POST   /memory/entries/<key>/retire | /restore     作废（带原因）/ 恢复
  * POST   /memory/entries/<key>/rollback              {target_revision_id}
  * POST   /memory/entries/<key>/owner-confirm         {owner_confirm}
@@ -140,6 +145,9 @@ export function memoryConfirmations(store: Store, project: string) {
   }));
 }
 
+/** C-885: stale proposals stay in the 待处理 view this long. */
+export const MEMORY_STALE_SHOWN_DAYS = 14;
+
 const EDIT_FIELDS = [
   "kind",
   "owner_confirm",
@@ -152,6 +160,7 @@ const EDIT_FIELDS = [
   "sources",
   "review_after",
   "reason",
+  "base_revision",
 ];
 
 export async function serveMemory(c: Context, project: string, rest: string) {
@@ -165,6 +174,25 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       return sendJson(c.res, 200, {
         entries: listMemory(c.store, project, {
           statuses: statuses(c.url.searchParams.get("status")),
+        }),
+        version: memoryVersion(c.store, project),
+      });
+    }
+    if (rest === "/proposals") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      const since = new Date(
+        Date.parse(now) - MEMORY_STALE_SHOWN_DAYS * 86_400_000,
+      ).toISOString();
+      const assets = new Map<string, unknown>();
+      return sendJson(c.res, 200, {
+        // Each with its entry's images, for the old/new comparison.
+        proposals: listMemoryProposals(c.store, project, since).map((item) => {
+          if (!assets.has(item.entry.id))
+            assets.set(
+              item.entry.id,
+              getMemory(c.store, project, item.entry.id)?.assets ?? [],
+            );
+          return { ...item, assets: assets.get(item.entry.id) };
         }),
       });
     }
@@ -230,10 +258,30 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       const body = await readJsonBody(c.req);
       only(body, EDIT_FIELDS);
       owner(c);
+      const { base_revision: base, ...input } = body;
+      if (
+        base !== undefined &&
+        base !== null &&
+        !(Number.isSafeInteger(base) && (base as number) >= 1)
+      )
+        throw new HttpRejection(
+          400,
+          "validation_failed",
+          "base_revision 须为版本号或 null",
+        );
       return sendJson(
         c.res,
         200,
-        editMemoryEntry(c.store, project, OWNER, { ...body, key }, now),
+        editMemoryEntry(
+          c.store,
+          project,
+          OWNER,
+          { ...input, key },
+          now,
+          base === undefined
+            ? {}
+            : { expected_revision: base as number | null },
+        ),
       );
     }
     if (action === "/diff") {

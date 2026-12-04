@@ -58,6 +58,12 @@ const iconPaths = {
   folder: (
     <path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6Z" />
   ),
+  memory: (
+    <>
+      <path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5v-15Z" />
+      <path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3M9 7h6M9 11h4" />
+    </>
+  ),
   logout: <path d="M10 4H4v16h6M9 12h12m-4-4 4 4-4 4" />,
   menu: <path d="M4 6h16M4 12h16M4 18h16" />,
   close: <path d="m6 6 12 12M6 18 18 6" />,
@@ -88,7 +94,8 @@ type ViewKind =
   | "release-notes"
   | "settings"
   | "help"
-  | "shared-files";
+  | "shared-files"
+  | "memory";
 
 const observeLinks: readonly (readonly [ViewKind, string, NavIconName])[] = [
   ["execution", "执行视图", "execution"],
@@ -181,6 +188,7 @@ export function SidebarNav({
       <div className="sidebar-footer">
         {feedback}
         <nav className="nav-links nav-tools" aria-label="工具">
+          {link("memory", "记忆", "memory")}
           {link("shared-files", "共享文件", "folder")}
           {link("settings", "设置", "settings")}
           {link("help", "帮助", "help")}

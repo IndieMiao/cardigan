@@ -1,0 +1,27 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  .columns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--ui-space-4);
+    min-width: 0;
+  }
+  .column {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    min-width: 0;
+  }
+  .heading {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--ui-text-sm);
+    font-weight: 600;
+    line-height: var(--ui-leading);
+  }
+  @media (max-width: 760px) {
+    .columns {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

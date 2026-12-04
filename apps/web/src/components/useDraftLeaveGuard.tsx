@@ -1,12 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { registerLeaveGuard } from "../leave-guard.js";
-import { parseRoute } from "../route.js";
+import {
+  allowHash,
+  registerHashGuard,
+  registerLeaveGuard,
+} from "../leave-guard.js";
+import { parseRoute, type Route } from "../route.js";
 import { SettingsDiscardDialog } from "./layout/SettingsLayout.js";
 
 /**
  * An unsent draft on a card: closing or reloading the tab asks through the
- * browser; links to another page, closing the card drawer and `ask(leave)`
- * ask through the dialog titled `title`.
+ * browser; links to another page, browser back/forward or a typed hash
+ * (C-885), closing the card drawer and `ask(leave)` ask through the dialog
+ * titled `title`. `keeps` says which routes still show the draft (default:
+ * this card's page or drawer).
  */
 export function useDraftLeaveGuard(
   dirty: boolean,
@@ -14,9 +20,12 @@ export function useDraftLeaveGuard(
   cardId: string,
   forget: () => void,
   title: string,
+  keeps?: (route: Route) => boolean,
 ) {
   const forgetRef = useRef(forget);
   forgetRef.current = forget;
+  const keepsRef = useRef(keeps);
+  keepsRef.current = keeps;
   const [pending, setPending] = useState<() => void>();
   useEffect(() => {
     if (!dirty) return;
@@ -37,22 +46,32 @@ export function useDraftLeaveGuard(
           : null;
       if (!link || link.target === "_blank") return;
       const href = link.getAttribute("href") ?? "";
-      const route = parseRoute(href);
-      // Anchors within this card keep the page and the draft.
-      if (
-        route &&
-        route.projectId === projectId &&
-        ((route.kind === "card" && route.cardId === cardId) ||
-          route.filters?.card === cardId)
-      )
-        return;
+      if (stays(href)) return;
       event.preventDefault();
       event.stopPropagation();
-      setPending(() => () => {
-        forgetRef.current();
-        window.location.hash = href;
-      });
+      setPending(() => () => leaveTo(href));
     };
+    // Anchors within this card keep the page and the draft.
+    const stays = (hash: string) => {
+      const route = parseRoute(hash);
+      if (!route || route.projectId !== projectId) return false;
+      const custom = keepsRef.current;
+      return custom
+        ? custom(route)
+        : (route.kind === "card" && route.cardId === cardId) ||
+            route.filters?.card === cardId;
+    };
+    const leaveTo = (hash: string) => {
+      forgetRef.current();
+      allowHash(hash);
+      window.location.hash = hash;
+    };
+    // Back, forward or a typed hash: the address returns, then we ask.
+    const unregisterHash = registerHashGuard((hash) => {
+      if (stays(hash)) return false;
+      setPending(() => () => leaveTo(hash));
+      return true;
+    });
     // Closing the card drawer (button, Escape, outside click) asks too.
     const unregister = registerLeaveGuard((leave) => {
       setPending(() => () => {
@@ -65,6 +84,7 @@ export function useDraftLeaveGuard(
     document.addEventListener("click", click, true);
     return () => {
       unregister();
+      unregisterHash();
       window.removeEventListener("beforeunload", warn);
       document.removeEventListener("click", click, true);
     };

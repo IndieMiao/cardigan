@@ -27,6 +27,7 @@ import {
   DecisionHistoryPage,
   ExecutionPage,
   HelpPage,
+  MemoryPage,
   NeedsYouPage,
   ReleaseNotesPage,
   SettingsPage,
@@ -426,6 +427,9 @@ function Workbench({
             <PageLoader key={`${selected?.id}/${route?.kind}`}>
               {selected && route?.kind === "help" && (
                 <HelpPage projectId={selected.id} />
+              )}
+              {selected && route?.kind === "memory" && (
+                <MemoryPage projectId={selected.id} />
               )}
               {selected && route?.kind === "shared-files" && (
                 <SharedFilesPage projectId={selected.id} />

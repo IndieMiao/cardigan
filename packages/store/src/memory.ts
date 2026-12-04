@@ -520,14 +520,22 @@ export function proposeMemory(
   );
 }
 
-/** Edit directly (owner, PM Office, host). */
+/**
+ * Edit directly (owner, PM Office, host). With `expected_revision` (C-885,
+ * the memory page's `base_rev`) the edit is refused as `stale_target` unless
+ * the entry's current revision number is still that one (`null`: the entry
+ * has no effective revision yet), checked inside the write transaction.
+ */
 export function editMemoryEntry(
   store: Store,
   project: string,
   principal: MemoryPrincipal,
   input: MemoryChangeInput,
   now: string,
-  options: { readonly idempotency?: MemoryIdempotency } = {},
+  options: {
+    readonly idempotency?: MemoryIdempotency;
+    readonly expected_revision?: number | null;
+  } = {},
 ): MemoryWriteResult {
   const key = checked(validateMemoryKey(input.key));
   return write(
@@ -537,7 +545,23 @@ export function editMemoryEntry(
     key,
     options.idempotency,
     now,
-    (snapshot, ids) => ({
+    (snapshot, ids) => {
+      const expected = options.expected_revision;
+      if (expected !== undefined) {
+        const current = currentMemoryRevision(snapshot)?.number ?? null;
+        if (current !== expected)
+          fail(
+            "stale_target",
+            current === null
+              ? "这条记忆已被别人创建或还没有生效的版本，请先查看最新内容"
+              : `这条记忆已被别人改到 r${current}，请先查看最新版本`,
+          );
+      }
+      return editPlan(snapshot, ids);
+    },
+  );
+  function editPlan(snapshot: MemorySnapshot, ids: MemoryIds) {
+    return {
       plan: checked(
         editMemory(
           snapshot,
@@ -545,8 +569,8 @@ export function editMemoryEntry(
           { project_id: project, principal, ids, now },
         ),
       ),
-    }),
-  );
+    };
+  }
 }
 
 function entryRefOfRevision(
@@ -942,6 +966,57 @@ export function listMemoryOwnerQueue(
           ) ?? null)
         : null;
       return { entry, revision, current };
+    });
+  });
+}
+
+/**
+ * C-885: proposals for the memory page's 待处理 view, oldest first: every
+ * open one (PM Office's or the owner's turn) and those that turned stale at
+ * or after `staleSince` (an ISO time), each with its entry and the entry's
+ * current revision for the old/new comparison.
+ */
+export function listMemoryProposals(
+  store: Store,
+  project: string,
+  staleSince: string,
+): MemoryOwnerQueueItem[] {
+  return store.uow.read(() => {
+    const rows = store.database
+      .prepare(
+        `SELECT ${REVISION_COLUMNS} FROM memory_revisions WHERE project_id = ? AND status IN ('proposed', 'stale') ORDER BY seq`,
+      )
+      .all(project) as Row[];
+    const entries = new Map<
+      string,
+      { entry: MemoryEntry; current: MemoryRevision | null }
+    >();
+    const revisions = rows
+      .map(revisionOf)
+      .filter(
+        (r) =>
+          r.status === "proposed" ||
+          (r.decided_at !== null && r.decided_at >= staleSince),
+      );
+    return revisions.map((revision) => {
+      let known = entries.get(revision.entry_id);
+      if (!known) {
+        const entry = entryRow(
+          store,
+          project,
+          revision.entry_id,
+        ) as MemoryEntry;
+        known = {
+          entry,
+          current: entry.current_revision_id
+            ? (revisionsOf(store, project, entry.id).find(
+                (r) => r.id === entry.current_revision_id,
+              ) ?? null)
+            : null,
+        };
+        entries.set(revision.entry_id, known);
+      }
+      return { entry: known.entry, revision, current: known.current };
     });
   });
 }
