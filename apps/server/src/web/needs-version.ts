@@ -6,7 +6,7 @@ import {
   workerAgentToolsAction,
 } from "@cardigan/domain";
 import { loadCommandState } from "@cardigan/mcp-server";
-import type { Store } from "@cardigan/store";
+import { memoryVersion, type Store } from "@cardigan/store";
 
 /**
  * C-634: request-clock span over which an unchanged project reuses its clock
@@ -79,6 +79,8 @@ export function readNeedsVersion(
           context,
           visibleBindings,
           toolsVisible ?? null,
+          // C-880: owner memory confirmations live outside CommandState.
+          memoryVersion(store, project),
           now === undefined || !state
             ? null
             : needsClockPhase(

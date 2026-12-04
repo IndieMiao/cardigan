@@ -1,0 +1,387 @@
+import type { MemoryPrincipal } from "@cardigan/domain";
+import {
+  getMemory,
+  listMemoryEvents,
+  proposeMemory,
+  reviewMemory,
+} from "@cardigan/store";
+import { expect, test } from "vitest";
+import { m5Cross, TEST_PASSWORD } from "../../test-support/m5-cross.js";
+
+/**
+ * C-880: the Workbench memory API. Humans read; the owner writes and the
+ * write takes effect at once, staling open proposals. Agent Tokens get 403.
+ */
+const agent: MemoryPrincipal = {
+  kind: "agent",
+  assignment_id: "A-2",
+  role_id: "coder",
+};
+const pm: MemoryPrincipal = {
+  kind: "pm_office",
+  assignment_id: "A-1",
+  role_id: "pm",
+};
+const sources = [{ kind: "card_entry", ref: "C-1#1" }];
+const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2]);
+const PNG2 = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 7, 7]);
+const style = {
+  kind: "rule",
+  title: "整体美术风格",
+  summary: "低饱和水彩",
+  body: "第一行\n第二行",
+  load: "pinned",
+  applies_to: { roles: ["ui_ux_designer"] },
+};
+
+test("C-880 memory API: owner edits take effect, stale proposals, Agents refused", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    const bearer = { authorization: `Bearer ${f.token(f.primary.owner)}` };
+    for (const [method, suffix] of [
+      ["GET", ""],
+      ["PUT", "/entries/art.style"],
+      ["POST", "/proposals/MR-1/decision"],
+    ] as const)
+      expect(
+        (
+          await f.call(path(suffix), {
+            method,
+            headers: bearer,
+            anonymous: true,
+            ...(method === "GET" ? {} : { body: {} }),
+          })
+        ).status,
+      ).toBe(403);
+    expect((await f.call(path(), { anonymous: true })).status).toBe(401);
+
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    expect(
+      (
+        await f.call(path("/entries/art.style"), {
+          method: "PUT",
+          body: style,
+          headers: bearer,
+        })
+      ).status,
+    ).toBe(403);
+
+    const created = await f.call(path("/entries/art.style"), {
+      method: "PUT",
+      body: style,
+    });
+    expect(created.status).toBe(200);
+    expect(created.json).toMatchObject({
+      entry: { key: "art.style", status: "active" },
+      revision: { number: 1, status: "confirmed" },
+    });
+    expect((await f.call(path())).json).toMatchObject({
+      entries: [{ entry: { key: "art.style" }, current: { number: 1 } }],
+    });
+
+    // An Agent proposal is pending; the owner's direct edit wins and stales it.
+    proposeMemory(
+      f.store(),
+      project,
+      agent,
+      { key: "art.style", summary: "Agent 提议", sources, reason: "r" },
+      new Date().toISOString(),
+    );
+    const edited = await f.call(path("/entries/art.style"), {
+      method: "PUT",
+      body: { body: "第一行\n改过的第二行\n第三行" },
+    });
+    expect(edited.status).toBe(200);
+    const detail = (await f.call(path("/entries/art.style"))).json as {
+      current: { number: number; body: string };
+      revisions: { number: number; status: string }[];
+    };
+    expect(detail.current).toMatchObject({
+      number: 3,
+      body: "第一行\n改过的第二行\n第三行",
+    });
+    expect(detail.revisions.map((r) => [r.number, r.status])).toEqual([
+      [3, "confirmed"],
+      [2, "stale"],
+      [1, "superseded"],
+    ]);
+
+    const diff = await f.call(path("/entries/art.style/diff?from=1&to=3"));
+    expect(diff.json).toEqual({
+      from: 1,
+      to: 3,
+      changed: ["body"],
+      fields: {},
+      body: [
+        { op: "same", text: "第一行" },
+        { op: "removed", text: "第二行" },
+        { op: "added", text: "改过的第二行" },
+        { op: "added", text: "第三行" },
+      ],
+    });
+
+    // Rollback writes r4 copying r1; archive and restore.
+    const rolled = await f.call(path("/entries/art.style/rollback"), {
+      method: "POST",
+      body: { target_revision_id: "MR-1" },
+    });
+    expect(rolled.json).toMatchObject({
+      revision: { number: 4, body: "第一行\n第二行", rolled_back_from: "MR-1" },
+    });
+    expect(
+      (
+        await f.call(path("/entries/art.style/retire"), {
+          method: "POST",
+          body: { reason: "旧风格作废" },
+        })
+      ).status,
+    ).toBe(200);
+    expect((await f.call(path())).json).toEqual({ entries: [] });
+    expect(
+      ((await f.call(path("?status=retired"))).json as { entries: unknown[] })
+        .entries,
+    ).toHaveLength(1);
+    expect(
+      (
+        await f.call(path("/entries/art.style/restore"), {
+          method: "POST",
+          body: {},
+        })
+      ).status,
+    ).toBe(200);
+
+    // Credential-like content and unknown fields are refused.
+    const secret = await f.call(path("/entries/art.style"), {
+      method: "PUT",
+      body: { body: "password: hunter22" },
+    });
+    expect(secret.status).toBe(400);
+    expect(secret.text).not.toContain("hunter22");
+    expect(
+      (
+        await f.call(path("/entries/art.style"), {
+          method: "PUT",
+          body: { extra: 1 },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await f.call(path("/entries/art.style"), {
+          method: "DELETE",
+          body: {},
+        })
+      ).status,
+    ).toBe(405);
+    expect(listMemoryEvents(f.store(), project).map((e) => e.type)).toEqual([
+      "memory_edited",
+      "memory_change_proposed",
+      "memory_edited",
+      "memory_rolled_back",
+      "memory_retired",
+      "memory_restored",
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-880 owner confirmations: Needs You lists them until the owner decides", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    await f.call(path("/entries/art.style"), { method: "PUT", body: style });
+    await f.call(path("/entries/art.style/owner-confirm"), {
+      method: "POST",
+      body: { owner_confirm: true },
+    });
+    const at = new Date().toISOString();
+    const proposal = proposeMemory(
+      f.store(),
+      project,
+      agent,
+      { key: "art.style", summary: "赛璐璐", sources, reason: "试试" },
+      at,
+    );
+    const revision = proposal.revision?.id as string;
+    reviewMemory(
+      f.store(),
+      project,
+      pm,
+      { revision_id: revision, verdict: "accept" },
+      at,
+    );
+    // Still the old content until the owner confirms.
+    expect(getMemory(f.store(), project, "art.style")?.current?.summary).toBe(
+      "低饱和水彩",
+    );
+    const confirmations = await f.call(path("/confirmations"));
+    expect(confirmations.json).toMatchObject({
+      confirmations: [
+        {
+          revision_id: revision,
+          key: "art.style",
+          lines: [
+            "修改记忆「整体美术风格」（art.style，r1 → r2）",
+            "内容：赛璐璐",
+            "理由：试试",
+          ],
+        },
+      ],
+    });
+    const needs = await f.call(f.projectPath("/needs-you"));
+    expect(needs.json).toMatchObject({
+      memory_confirmations: [{ revision_id: revision }],
+    });
+    expect(
+      (await f.call(f.projectPath("/needs-you/counts"))).json,
+    ).toMatchObject({ memory_confirmations: 1 });
+    const version = (await f.call(f.projectPath("/needs-you/version"))).json;
+
+    const decided = await f.call(path(`/proposals/${revision}/decision`), {
+      method: "POST",
+      body: { verdict: "confirm" },
+    });
+    expect(decided.status).toBe(200);
+    expect(getMemory(f.store(), project, "art.style")?.current?.summary).toBe(
+      "赛璐璐",
+    );
+    expect((await f.call(path("/confirmations"))).json).toEqual({
+      confirmations: [],
+    });
+    expect(
+      (await f.call(f.projectPath("/needs-you/version"))).json,
+    ).not.toEqual(version);
+    // A decided proposal cannot be decided again.
+    expect(
+      (
+        await f.call(path(`/proposals/${revision}/decision`), {
+          method: "POST",
+          body: { verdict: "reject" },
+        })
+      ).status,
+    ).toBe(409);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-880 image upload and replacement keep the old image in the old revision", async () => {
+  const f = await m5Cross();
+  try {
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    await f.call(path("/entries/art.style"), { method: "PUT", body: style });
+    const uploaded = await f.call(path("/entries/art.style/assets"), {
+      method: "POST",
+      body: {
+        filename: "v1.png",
+        mime: "image/png",
+        file: PNG.toString("base64"),
+      },
+    });
+    expect(uploaded.status).toBe(200);
+    const first = (uploaded.json as { asset: { id: string } }).asset.id;
+    await f.call(path("/entries/art.style"), {
+      method: "PUT",
+      body: {
+        assets: [
+          { asset_id: first, caption: "崖壁断面", polarity: "positive" },
+        ],
+      },
+    });
+    const replaced = await f.call(path("/entries/art.style/assets"), {
+      method: "POST",
+      body: {
+        filename: "v2.png",
+        mime: "image/png",
+        file: PNG2.toString("base64"),
+        replace_asset_id: first,
+      },
+    });
+    expect(replaced.status).toBe(200);
+    const second = (replaced.json as { asset: { id: string } }).asset.id;
+    // Caption and polarity carry over to the replacement.
+    expect(replaced.json).toMatchObject({
+      revision: {
+        number: 3,
+        assets: [
+          { asset_id: second, caption: "崖壁断面", polarity: "positive" },
+        ],
+      },
+    });
+    const detail = (await f.call(path("/entries/art.style"))).json as {
+      revisions: { number: number; assets: { asset_id: string }[] }[];
+    };
+    expect(
+      detail.revisions.map((r) => [r.number, r.assets.map((a) => a.asset_id)]),
+    ).toEqual([
+      [3, [second]],
+      [2, [first]],
+      [1, []],
+    ]);
+    const image = await f.call(path(`/assets/${first}`));
+    expect(image.status).toBe(200);
+    expect(image.headers["content-type"]).toBe("image/png");
+    expect(Buffer.from(image.text, "latin1").length).toBeGreaterThan(0);
+    // Content must match the declared image type.
+    expect(
+      (
+        await f.call(path("/entries/art.style/assets"), {
+          method: "POST",
+          body: {
+            filename: "fake.png",
+            mime: "image/png",
+            file: Buffer.from("<svg/>").toString("base64"),
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await f.call(path("/entries/art.style/assets"), {
+          method: "POST",
+          body: {
+            filename: "x.svg",
+            mime: "image/svg+xml",
+            file: Buffer.from("<svg/>").toString("base64"),
+          },
+        })
+      ).status,
+    ).toBe(400);
+    expect((await f.call(path("/assets/MA-99"))).status).toBe(404);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-880 keys with / work through the URL-encoded path", async () => {
+  const f = await m5Cross();
+  try {
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const entry = f.projectPath(
+      `/memory/entries/${encodeURIComponent("art/palette")}`,
+    );
+    expect(
+      (await f.call(entry, { method: "PUT", body: style })).json,
+    ).toMatchObject({
+      entry: { key: "art/palette", id: "MEM-1" },
+    });
+    expect((await f.call(entry)).json).toMatchObject({
+      entry: { key: "art/palette" },
+    });
+    expect(
+      (await f.call(`${entry}/retire`, { method: "POST", body: {} })).status,
+    ).toBe(400);
+  } finally {
+    await f.close();
+  }
+});

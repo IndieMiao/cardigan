@@ -434,6 +434,8 @@ test("legacy PM tools exclude Ops instructions; concurrent attachment uploads an
           "complete_host_action",
           "send_owner_message",
           "publish_artifact",
+          // C-880: shown to a standing PM in Office mode only.
+          "review_memory_proposal",
         ].includes(name),
     ).sort(),
   );

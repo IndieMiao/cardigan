@@ -8,6 +8,7 @@ import {
 import type { Harness } from "./harness.js";
 import { HOST_OPS_TOOLS } from "./host-ops.js";
 import type { ProjectId } from "./ids.js";
+import { MEMORY_AGENT_TOOLS } from "./memory.js";
 import { SHARED_FILE_TOOLS } from "./shared-files.js";
 
 export type RoleKind = "produce" | "verify" | "standing";
@@ -87,6 +88,9 @@ export const STANDING_ROLE_TOOLS = [
   ...SHARED_FILE_TOOLS,
   // C-731: read-only capability usage notes, so PM can cite the current note.
   "get_capability_guide",
+  // C-880: layered memory; review_memory_proposal is PM Office's alone.
+  ...MEMORY_AGENT_TOOLS,
+  "review_memory_proposal",
   "heartbeat",
   "finish_run",
   "submit_delivery",
@@ -133,6 +137,8 @@ export const STANDING_ONLY_TOOLS = [
   // C-712: release notes are written by the standing PM (or the human).
   "write_release_note",
   "list_release_notes",
+  // C-880: PM Office handles memory proposals; work-item roles never hold it.
+  "review_memory_proposal",
 ] as const satisfies readonly ToolName[];
 /**
  * Who may hold a standing-only tool: the project's standing PM (Office or

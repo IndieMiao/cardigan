@@ -105,6 +105,7 @@ import { LoginLimiter } from "./login-limiter.js";
 import { MachineChecks } from "./machine-checks.js";
 import type { MachineHost } from "./machine-host.js";
 import { serveMachines } from "./machines.js";
+import { serveMemory } from "./memory.js";
 import { readMentionCandidates } from "./mention-candidates.js";
 import { serveMergeCheckLog } from "./merge-check-log.js";
 import { qualifiedReferenceResolver } from "./qualified-refs.js";
@@ -658,7 +659,9 @@ async function handleApi(context: RequestContext): Promise<void> {
 
   // C-725/C-703: an Agent's MCP Token is refused outright, not asked to log in.
   if (
-    (CAPABILITY_GUIDES_ROUTE.test(path) || ASSIGNMENT_OPS_ROUTE.test(path)) &&
+    (CAPABILITY_GUIDES_ROUTE.test(path) ||
+      MEMORY_ROUTE.test(path) ||
+      ASSIGNMENT_OPS_ROUTE.test(path)) &&
     req.headers.authorization !== undefined
   )
     throw new HttpRejection(403, "unauthorized", "仅限人类登录会话");
@@ -853,6 +856,8 @@ async function handleApi(context: RequestContext): Promise<void> {
 }
 
 const CAPABILITY_GUIDES_ROUTE = /^\/api\/projects\/[^/]+\/capability-guides$/;
+/** C-880: the memory page API; Agents use the MCP memory tools instead. */
+const MEMORY_ROUTE = /^\/api\/projects\/[^/]+\/memory(?:\/|$)/;
 
 /** `/api/projects/<id><rest>`; the id is URL-encoded by the client. */
 const PROJECT_ROUTE = /^\/api\/projects\/([^/]+)(\/.*)$/;
@@ -873,6 +878,13 @@ async function serveProjectRoute(
   if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/"))
     return context.wizards.serve(req, res, project_id, rest, () =>
       requireSession(context),
+    );
+
+  if (rest === "/memory" || rest.startsWith("/memory/"))
+    return serveMemory(
+      { ...context, authorize: () => requireSession(context) },
+      project_id,
+      rest.slice("/memory".length),
     );
 
   if (rest === "/capability-guides")

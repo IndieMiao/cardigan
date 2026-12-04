@@ -34,6 +34,7 @@ export function standingTools(
         ].includes(tool)
       : tool !== "send_owner_message" &&
         tool !== OFFICE_ONLY_TOOL &&
+        tool !== "review_memory_proposal" &&
         tool !== "complete_host_action" &&
         tool !== "publish_artifact",
   );

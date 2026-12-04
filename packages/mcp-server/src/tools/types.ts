@@ -2,6 +2,7 @@ import {
   type CommandState,
   holdsPublicationTool,
   holdsStandingOnlyTools,
+  isMemoryReviewer,
   isStandingOnlyTool,
   managedPmOffice,
   type ProjectId,
@@ -101,6 +102,9 @@ export function visibleTools(
           assignment.standing_mode === "office" &&
           assignment.external === true)) &&
       (tool.name !== "send_owner_message" || managedPmOffice(assignment)) &&
+      // C-880: only PM Office handles memory proposals.
+      (tool.name !== "review_memory_proposal" ||
+        isMemoryReviewer(assignment)) &&
       (tool.name !== "publish_artifact" || holdsPublicationTool(assignment)) &&
       (!isStandingOnlyTool(tool.name) || holdsStandingOnlyTools(assignment)),
   );

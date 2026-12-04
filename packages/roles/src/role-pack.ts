@@ -1,5 +1,6 @@
 import {
   HOST_OPS_ROLE_TOOLS,
+  MEMORY_AGENT_TOOLS,
   type RoleDefinition,
   type RoleKind,
   SHARED_FILE_TOOLS,
@@ -879,6 +880,8 @@ export function defaultRoleDefinition(
     "project_snapshot",
     // C-726: read-only usage notes of the machine capability catalog.
     CAPABILITY_GUIDE_TOOL,
+    // C-880: every role reads, searches and proposes project memory.
+    ...MEMORY_AGENT_TOOLS,
     // C-685: every role reads and writes the shared library by default.
     ...SHARED_FILE_TOOLS,
   ];

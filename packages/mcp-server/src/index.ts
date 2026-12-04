@@ -196,6 +196,13 @@ export {
   type MacosCheckToolOptions,
   macosCheckTool,
 } from "./tools/macos-check.js";
+export {
+  MEMORY_ASSET_DOWNLOAD,
+  MEMORY_NOTICE,
+  type MemoryToolHost,
+  type MemoryToolOptions,
+  memoryTools,
+} from "./tools/memory.js";
 export type { SigningScope } from "./tools/mobile-signing.js";
 export {
   continuePublication,
