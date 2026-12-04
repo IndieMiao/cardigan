@@ -17,8 +17,8 @@ import { MemoryDriftObserver } from "./memory-drift.js";
  * C-884: the host's drift pass. A project entry citing a repository file
  * that changed on the baseline waits for review and PM Office is rung once;
  * editing the entry to cite the new commit clears it at once. Git is read
- * again only when the baseline or the sources change, or after the
- * interval; failures leave things as they were.
+ * again only after a memory write or the interval, and an unchanged
+ * baseline reuses the result; failures leave things as they were.
  */
 
 const owner: MemoryPrincipal = { kind: "owner" };
@@ -191,7 +191,7 @@ test("editing the entry to cite the new commit clears it at once", async () => {
     expect(listMemory(store, project_id)[0]?.drift).toHaveLength(1);
     write(store, `repo:docs/design/README.md@${NEW}`, at(MINUTE));
     time.set(at(2 * MINUTE));
-    // Sources changed: checked without waiting for the interval.
+    // A memory write: checked without waiting for the interval.
     await observer.tick(project_id);
     expect(listMemory(store, project_id)[0]?.drift).toBeUndefined();
     expect(

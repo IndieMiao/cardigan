@@ -14,8 +14,10 @@ import {
 import {
   listMemory,
   listMemorySourceDrift,
+  memoryVersion,
   recordNotification,
   type Store,
+  type StoreTransactionContext,
   writeMemorySourceDrift,
 } from "@cardigan/store";
 import type { MergeGit } from "./git.js";
@@ -31,14 +33,14 @@ import type { MergeGit } from "./git.js";
  * commit) clears it on the next pass.
  *
  * Git is read without any lock (read-only commits and one ref). A project
- * is rechecked every `intervalMs`, or at once when its sources change;
+ * is rechecked every `intervalMs`, or at once after a memory write;
  * results are cached per baseline, so an unchanged baseline costs one ref
  * read. Advisory only: a failure is retried on a later pass and never
  * blocks dispatch.
  */
 export class MemoryDriftObserver {
-  /** Per project: the last pass and the sources it checked. */
-  readonly #last = new Map<ProjectId, { at: number; sources: string }>();
+  /** Per project: the last pass and the memory version it read. */
+  readonly #last = new Map<ProjectId, { at: number; version: number }>();
   /** `${project}\n${revision}\n${ref}\n${baseline}` → what Git said. */
   readonly #cache = new Map<string, MemorySourceCheck>();
   readonly #warn: (line: string) => void;
@@ -57,17 +59,17 @@ export class MemoryDriftObserver {
     const git = this.git;
     const binding = git?.projectOf(project);
     if (!binding || !git?.baseline || !git.memorySourceCheck) return;
-    const items = listMemory(this.store, project);
-    const targets = memoryRepoTargets(items);
-    const sources = targets
-      .map((t) => `${t.revision_id} ${t.source.ref}`)
-      .join("\n");
     const now = this.clock.now();
     const at = Date.parse(now);
+    // Any memory write moves the version: sources may have changed.
+    const version = this.store.uow.read(() =>
+      memoryVersion(this.store, project),
+    );
     const last = this.#last.get(project);
-    if (last && last.sources === sources && at - last.at < this.intervalMs)
+    if (last && last.version === version && at - last.at < this.intervalMs)
       return;
-    this.#last.set(project, { at, sources });
+    this.#last.set(project, { at, version });
+    const targets = memoryRepoTargets(listMemory(this.store, project));
     let baseline: string | undefined;
     if (targets.length > 0)
       try {
@@ -113,7 +115,11 @@ export class MemoryDriftObserver {
         this.#cache.delete(key);
     if (!differs(listMemorySourceDrift(this.store, project), targets, checked))
       return;
-    record(this.store, project, targets, checked, now);
+    // Our own write moves the version too; it needs no second pass.
+    this.#last.set(project, {
+      at,
+      version: record(this.store, project, targets, checked, now),
+    });
   }
 }
 
@@ -161,7 +167,8 @@ function differs(
 
 /**
  * Store the findings and, for new ones, append one project event with the
- * reminder and ring PM Office on duty. One transaction.
+ * reminder and ring PM Office on duty. One transaction; returns the memory
+ * version after it.
  */
 function record(
   store: Store,
@@ -169,8 +176,8 @@ function record(
   targets: readonly MemoryRepoTarget[],
   checked: readonly Checked[],
   now: string,
-) {
-  store.uow.run((tx) => {
+): number {
+  return store.uow.run((tx) => {
     const found = writeMemorySourceDrift(
       store,
       project,
@@ -181,46 +188,58 @@ function record(
       checked,
       now,
     );
-    if (found.length === 0) return;
-    const named = found.flatMap((drift) => {
-      const t = targets.find(
-        (x) =>
-          x.revision_id === drift.revision_id &&
-          x.source.ref === drift.source_ref,
-      );
-      return t
-        ? [{ key: t.key, revision: t.revision, title: t.title, drift }]
-        : [];
-    });
-    const seq = tx.ids.nextEventSequence(project, undefined);
-    const event: Event = {
-      id: tx.ids.nextEventId(),
-      seq,
-      type: MEMORY_SOURCE_DRIFTED,
-      actor: { kind: "system", project_id: project },
-      created_at: now,
-      payload: {
-        body: memoryDriftReminderBody(named),
-        entries: named.map((n) => ({
-          key: n.key,
-          revision: n.revision,
-          source_ref: n.drift.source_ref,
-          reason: n.drift.reason,
-          latest_commit: n.drift.latest_commit,
-          commits: n.drift.commits,
-        })),
-        baseline_branch: found[0]?.baseline_branch ?? null,
-        baseline_sha: found[0]?.baseline_sha ?? null,
-      },
-    };
-    tx.events.append(project, event);
-    recordNotification(store.database, {
-      project_id: project,
-      event_id: event.id,
-      seq,
-      kind: "comment",
-      at: now,
-      recipient: { kind: "pm_office" },
-    });
+    if (found.length > 0) remind(tx, store, project, targets, found, now);
+    return memoryVersion(store, project);
+  });
+}
+
+/** One project event with the reminder; PM Office on duty is rung. */
+function remind(
+  tx: StoreTransactionContext,
+  store: Store,
+  project: ProjectId,
+  targets: readonly MemoryRepoTarget[],
+  found: readonly MemorySourceDrift[],
+  now: string,
+) {
+  const named = found.flatMap((drift) => {
+    const t = targets.find(
+      (x) =>
+        x.revision_id === drift.revision_id &&
+        x.source.ref === drift.source_ref,
+    );
+    return t
+      ? [{ key: t.key, revision: t.revision, title: t.title, drift }]
+      : [];
+  });
+  const seq = tx.ids.nextEventSequence(project, undefined);
+  const event: Event = {
+    id: tx.ids.nextEventId(),
+    seq,
+    type: MEMORY_SOURCE_DRIFTED,
+    actor: { kind: "system", project_id: project },
+    created_at: now,
+    payload: {
+      body: memoryDriftReminderBody(named),
+      entries: named.map((n) => ({
+        key: n.key,
+        revision: n.revision,
+        source_ref: n.drift.source_ref,
+        reason: n.drift.reason,
+        latest_commit: n.drift.latest_commit,
+        commits: n.drift.commits,
+      })),
+      baseline_branch: found[0]?.baseline_branch ?? null,
+      baseline_sha: found[0]?.baseline_sha ?? null,
+    },
+  };
+  tx.events.append(project, event);
+  recordNotification(store.database, {
+    project_id: project,
+    event_id: event.id,
+    seq,
+    kind: "comment",
+    at: now,
+    recipient: { kind: "pm_office" },
   });
 }
