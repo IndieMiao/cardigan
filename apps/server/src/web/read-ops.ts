@@ -29,6 +29,7 @@ import {
   readExecutionRuns,
 } from "./execution-state.js";
 import { HttpRejection } from "./http.js";
+import { memoryConfirmations } from "./memory.js";
 import { readNeedsState } from "./needs-state.js";
 import { readNeedsVersion } from "./needs-version.js";
 import {
@@ -326,6 +327,8 @@ async function readOp(
       const state = op.projectSettings
         ? { ...source, project_settings: op.projectSettings }
         : source;
+      // C-880: memory proposals waiting for the owner (outside CommandState).
+      const memory = memoryConfirmations(store, op.project);
       if (op.counts)
         return json({
           project_id: op.project,
@@ -335,6 +338,7 @@ async function readOp(
             op.mergeGateStatus,
             op.runtimeUnknownGraceMs,
           ),
+          memory_confirmations: memory.length,
         });
       const facts = await hostFacts(state, op.project, "needs", host);
       return json({
@@ -355,6 +359,7 @@ async function readOp(
           },
           (_project, machine) => facts[machine.id]?.tools,
         ),
+        memory_confirmations: memory,
       });
     }
     case "notices":

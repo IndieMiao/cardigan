@@ -238,6 +238,11 @@ const BASE_TOOLS = [
   "commit_shared_file",
   // C-726: read-only capability usage notes.
   "get_capability_guide",
+  // C-880: read, search and propose project memory.
+  "list_memory",
+  "get_memory",
+  "search_memory",
+  "propose_memory_change",
 ];
 
 test("C-293 PM Ops assigns ready work and leaves capacity enforcement to the scheduler", () => {

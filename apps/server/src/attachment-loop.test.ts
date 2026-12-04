@@ -19,7 +19,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Decision, Delivery } from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
-import { Store as SqliteStore } from "@cardigan/store";
+import {
+  addMemoryAsset,
+  editMemoryEntry,
+  memoryAssetDigests,
+  Store as SqliteStore,
+} from "@cardigan/store";
 import { afterEach, expect, test, vi } from "vitest";
 import { sweepArtifacts } from "./artifact-retention.js";
 import {
@@ -94,6 +99,44 @@ test("keeps blobs that a project still references", async () => {
   const result = await sweep(f);
   expect(result.deleted).toEqual([]);
   expect(existsSync(path)).toBe(true);
+});
+
+test("C-880 keeps blobs a memory reference image uses", async () => {
+  const f = fixture();
+  const image = digest("9");
+  const orphan = digest("8");
+  const kept = blob(f.directory, image, 30 * DAY);
+  const gone = blob(f.directory, orphan, 30 * DAY);
+  editMemoryEntry(
+    f.store,
+    "p-1",
+    { kind: "owner" },
+    {
+      key: "art.style",
+      kind: "rule",
+      title: "风格",
+      summary: "水彩",
+      body: "",
+    },
+    clock.now(),
+  );
+  addMemoryAsset(
+    f.store,
+    "p-1",
+    { kind: "owner" },
+    "art.style",
+    { sha256: image, size: 5, mime: "image/png", filename: "a.png" },
+    clock.now(),
+  );
+  const result = await new AttachmentGc({
+    dataDir: f.dataDir,
+    store: f.store,
+    clock,
+    pinned: () => memoryAssetDigests(f.store),
+  }).tick();
+  expect(result.deleted).toEqual([orphan]);
+  expect(existsSync(kept)).toBe(true);
+  expect(existsSync(gone)).toBe(false);
 });
 
 test("keeps unreferenced blobs younger than the 24 hour grace period", async () => {

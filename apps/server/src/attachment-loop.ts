@@ -3,7 +3,7 @@ import { lstatSync, unlinkSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { Attachment, Clock } from "@cardigan/domain";
-import type { Store } from "@cardigan/store";
+import { memoryAssetDigests, type Store } from "@cardigan/store";
 import { artifactPages } from "./artifact-retention.js";
 import { type LoopStartup, startTimerLoop, type TimerLoop } from "./loop.js";
 import { systemClock } from "./merge-loop.js";
@@ -40,6 +40,11 @@ export interface AttachmentGcOptions {
   readonly limit?: number;
   /** Operational log line; only counts and digest prefixes are reported. */
   readonly report?: (message: string) => void;
+  /**
+   * C-880: digests referenced outside card attachments (memory reference
+   * images). Read at scan time and again under the write lock.
+   */
+  readonly pinned?: () => ReadonlySet<string>;
 }
 
 export interface AttachmentSweep {
@@ -99,6 +104,7 @@ export class AttachmentGc {
       for (const attachment of attachments)
         for (const digest of blobDigests(attachment)) digests.add(digest);
     }
+    for (const digest of this.options.pinned?.() ?? []) digests.add(digest);
     return digests;
   }
 
@@ -126,6 +132,7 @@ export class AttachmentGc {
       // a reuse (which refreshes mtime) must both stop the deletion.
       if (!stats.isFile()) return false;
       if (Date.parse(this.clock.now()) - stats.mtimeMs < grace) return false;
+      if (this.options.pinned?.().has(digest)) return false;
       for (const project of this.options.store.listProjects())
         if (
           tx.attachments
@@ -241,7 +248,10 @@ export function startAttachmentLoop(
     readonly onError?: (error: unknown) => void;
   },
 ): AttachmentLoop {
-  const executor = new AttachmentGc(options);
+  const executor = new AttachmentGc({
+    pinned: () => memoryAssetDigests(options.store),
+    ...options,
+  });
   let artifacts: ReturnType<typeof artifactPages> | undefined;
   const loop = startTimerLoop({
     startup: options.startup,

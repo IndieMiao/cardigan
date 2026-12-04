@@ -43,6 +43,10 @@ import {
 } from "./commands/support-tools.js";
 import { ToolError } from "./errors.js";
 import { type Logger, stdoutLogger } from "./log.js";
+import {
+  MEMORY_ASSET_ID,
+  serveMemoryAssetDownload,
+} from "./memory-asset-download.js";
 import { freshResourceNonce, runResourceState } from "./run-resource-state.js";
 import { ToolCallBookkeeping } from "./tool-call-bookkeeping.js";
 import {
@@ -68,6 +72,7 @@ import {
   type MacosCheckToolOptions,
   macosCheckTool,
 } from "./tools/macos-check.js";
+import { type MemoryToolOptions, memoryTools } from "./tools/memory.js";
 import {
   type MobileSigningOptions,
   mobileAccess,
@@ -103,7 +108,8 @@ export interface McpServerOptions
     MacosCheckToolOptions,
     GenerateImageToolOptions,
     SharedFileToolOptions,
-    CapabilityGuideToolOptions {
+    CapabilityGuideToolOptions,
+    MemoryToolOptions {
   readonly store: McpBackend;
   /** Ordinary body deadline; for admitted artifacts, maximum gap between chunks. */
   readonly bodyTimeoutMs?: number;
@@ -186,7 +192,8 @@ export function serverTools(
     MacosCheckToolOptions &
     GenerateImageToolOptions &
     SharedFileToolOptions &
-    CapabilityGuideToolOptions,
+    CapabilityGuideToolOptions &
+    MemoryToolOptions,
 ): readonly ToolDefinition[] {
   return [
     ...readOnlyTools,
@@ -196,6 +203,7 @@ export function serverTools(
     generateImageTool(options),
     ...sharedFileTools(options),
     capabilityGuideTool(options),
+    ...memoryTools(options),
     mobileSigningTool(options),
     publicationTool(options),
     reservationTool(options),
@@ -674,6 +682,36 @@ export async function startMcpServer(
         identity.value,
         allowedHosts,
         noteProgress,
+      );
+      return;
+    }
+    // C-880: memory reference images share the attachment download channel.
+    const requested = url.searchParams.getAll("attachment_id");
+    if (
+      req.method === "GET" &&
+      requested.length === 1 &&
+      MEMORY_ASSET_ID.test(requested[0] ?? "")
+    ) {
+      await serveMemoryAssetDownload(
+        req,
+        res,
+        url,
+        requested[0] as string,
+        options.memory,
+        options.attachmentStore ?? fileAttachmentStore(options.dataDir),
+        {
+          identity: identity.value,
+          revalidateToken: () => {
+            const token = bearerToken(req.headers.authorization);
+            const fresh = token ? options.store.verifyToken(token) : undefined;
+            if (
+              fresh?.id !== identity.value.token.id ||
+              !fresh.allowed_tools.includes("get_memory")
+            )
+              throw new ToolError("unauthorized", "Token is no longer valid");
+          },
+        },
+        allowedHosts,
       );
       return;
     }

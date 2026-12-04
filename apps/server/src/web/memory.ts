@@ -1,0 +1,405 @@
+import { createHash } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  activeOwner,
+  type Clock,
+  diffMemoryRevisions,
+  MEMORY_ASSET_MAX_BYTES,
+  MEMORY_ENTRY_STATUSES,
+  type MemoryEntryStatus,
+  MemoryError,
+  type MemoryPrincipal,
+  type MemoryRevision,
+  validateMemoryAssetInput,
+} from "@cardigan/domain";
+import { fileAttachmentStore } from "@cardigan/mcp-server";
+import {
+  addMemoryAsset,
+  archiveMemoryEntry,
+  decideMemory,
+  editMemoryEntry,
+  getMemory,
+  getMemoryAsset,
+  listMemory,
+  listMemoryEvents,
+  listMemoryOwnerQueue,
+  rollbackMemoryEntry,
+  type Store,
+  setMemoryEntryOwnerConfirm,
+  type WebSession,
+} from "@cardigan/store";
+import {
+  HttpRejection,
+  methodNotAllowed,
+  readJsonBody,
+  sendJson,
+} from "./http.js";
+
+/**
+ * C-880: `/api/projects/<p>/memory…`, the Workbench memory page's API. A
+ * signed-in human reads everything of the project layer; only the active
+ * owner writes, and the owner's writes take effect at once (an edit stales
+ * the entry's open proposals). Any `Authorization` header — an Agent's MCP
+ * Token — is refused with 403 before anything is read: Agents use the MCP
+ * memory tools instead.
+ *
+ * GET    /memory?status=active|pending|archived|all  list
+ * GET    /memory/confirmations                       owner queue (Needs You)
+ * GET    /memory/events?since=<seq>                  memory event log
+ * GET    /memory/entries/<key>                       detail with all revisions
+ * GET    /memory/entries/<key>/diff?from=N&to=M      compare two revisions
+ * PUT    /memory/entries/<key>                       create or edit
+ * POST   /memory/entries/<key>/archive | /restore    作废 / 恢复
+ * POST   /memory/entries/<key>/rollback              {target_revision_id}
+ * POST   /memory/entries/<key>/owner-confirm         {owner_confirm}
+ * POST   /memory/entries/<key>/assets                upload (optionally replace)
+ * POST   /memory/proposals/<revision_id>/decision    {verdict: confirm|reject}
+ * GET    /memory/assets/<asset_id>                   image bytes
+ */
+interface Context {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly url: URL;
+  readonly store: Store;
+  readonly clock: Clock;
+  readonly dataDir: string;
+  readonly authorize: () => WebSession;
+}
+
+const STATUS: Record<string, number> = {
+  unauthorized: 403,
+  not_found: 404,
+  validation_failed: 400,
+  idempotency_conflict: 409,
+  illegal_transition: 409,
+  stale_target: 409,
+  invariant_violation: 409,
+};
+
+/** base64 of the largest image plus JSON framing. */
+const MAX_UPLOAD_BODY = Math.ceil(MEMORY_ASSET_MAX_BYTES / 3) * 4 + 64 * 1024;
+
+const OWNER: MemoryPrincipal = { kind: "owner" };
+
+function owner(c: Context) {
+  const member = c.authorize().member_id;
+  if (
+    !member ||
+    activeOwner(c.store.uow.read((tx) => tx.members.list()))?.id !== member
+  )
+    throw new HttpRejection(403, "unauthorized", "需要有效的人成员身份");
+}
+
+function only(body: Record<string, unknown>, allowed: readonly string[]) {
+  if (Object.keys(body).some((k) => !allowed.includes(k)))
+    throw new HttpRejection(400, "validation_failed", "无效参数");
+}
+
+const decode = (part: string) => {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    throw new HttpRejection(400, "validation_failed", "无效路径");
+  }
+};
+
+function statuses(value: string | null): readonly MemoryEntryStatus[] {
+  if (value === null) return ["active"];
+  if (value === "all") return MEMORY_ENTRY_STATUSES;
+  if ((MEMORY_ENTRY_STATUSES as readonly string[]).includes(value))
+    return [value as MemoryEntryStatus];
+  throw new HttpRejection(400, "validation_failed", "无效的 status");
+}
+
+function revisionNumber(value: string | null, label: string): number {
+  const n = Number(value);
+  if (value === null || !Number.isSafeInteger(n) || n < 1)
+    throw new HttpRejection(400, "validation_failed", `${label} 须为版本号`);
+  return n;
+}
+
+/** Three plain lines for each proposal waiting for the owner. */
+export function memoryConfirmations(store: Store, project: string) {
+  return listMemoryOwnerQueue(store, project).map((item) => ({
+    revision_id: item.revision.id,
+    key: item.entry.key,
+    title: item.revision.title,
+    revision: item.revision.number,
+    current_revision: item.current?.number ?? null,
+    lines: item.revision.owner_summary ?? [],
+    author: item.revision.author,
+    created_at: item.revision.created_at,
+  }));
+}
+
+const EDIT_FIELDS = [
+  "kind",
+  "owner_confirm",
+  "title",
+  "summary",
+  "body",
+  "assets",
+  "applies_to",
+  "load",
+  "sources",
+  "review_after",
+  "reason",
+];
+
+export async function serveMemory(c: Context, project: string, rest: string) {
+  if (c.req.headers.authorization !== undefined)
+    throw new HttpRejection(403, "unauthorized", "仅限人类登录会话");
+  c.authorize();
+  const now = c.clock.now();
+  try {
+    if (rest === "") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      return sendJson(c.res, 200, {
+        entries: listMemory(c.store, project, {
+          statuses: statuses(c.url.searchParams.get("status")),
+        }),
+      });
+    }
+    if (rest === "/confirmations") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      return sendJson(c.res, 200, {
+        confirmations: memoryConfirmations(c.store, project),
+      });
+    }
+    if (rest === "/events") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      const since = Number(c.url.searchParams.get("since") ?? "0");
+      if (!Number.isSafeInteger(since) || since < 0)
+        throw new HttpRejection(400, "validation_failed", "无效的 since");
+      return sendJson(c.res, 200, {
+        events: listMemoryEvents(c.store, project, since),
+      });
+    }
+    const asset = /^\/assets\/([^/]+)$/.exec(rest);
+    if (asset) {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      return await serveAsset(c, project, decode(asset[1] ?? ""));
+    }
+    const decision = /^\/proposals\/([^/]+)\/decision$/.exec(rest);
+    if (decision) {
+      if (c.req.method !== "POST") methodNotAllowed(["POST"]);
+      const body = await readJsonBody(c.req);
+      only(body, ["verdict", "note"]);
+      owner(c);
+      if (body.verdict !== "confirm" && body.verdict !== "reject")
+        throw new HttpRejection(
+          400,
+          "validation_failed",
+          "verdict 只能是 confirm 或 reject",
+        );
+      return sendJson(
+        c.res,
+        200,
+        decideMemory(
+          c.store,
+          project,
+          OWNER,
+          {
+            revision_id: decode(decision[1] ?? ""),
+            verdict: body.verdict,
+            note: body.note,
+          },
+          now,
+        ),
+      );
+    }
+    const entry = /^\/entries\/([^/]+)(\/[a-z-]+)?$/.exec(rest);
+    if (!entry) throw new HttpRejection(404, "not_found", "not found");
+    const key = decode(entry[1] ?? "");
+    const action = entry[2] ?? "";
+    if (action === "") {
+      if (c.req.method === "GET") {
+        const detail = getMemory(c.store, project, key);
+        if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
+        return sendJson(c.res, 200, detail);
+      }
+      if (c.req.method !== "PUT") methodNotAllowed(["GET", "PUT"]);
+      const body = await readJsonBody(c.req);
+      only(body, EDIT_FIELDS);
+      owner(c);
+      return sendJson(
+        c.res,
+        200,
+        editMemoryEntry(c.store, project, OWNER, { ...body, key }, now),
+      );
+    }
+    if (action === "/diff") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      const detail = getMemory(c.store, project, key);
+      if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
+      const find = (n: number) => {
+        const r = detail.revisions.find((x) => x.number === n);
+        if (!r) throw new HttpRejection(404, "not_found", `没有 r${n}`);
+        return r;
+      };
+      const from = find(revisionNumber(c.url.searchParams.get("from"), "from"));
+      const to = find(revisionNumber(c.url.searchParams.get("to"), "to"));
+      return sendJson(c.res, 200, diffMemoryRevisions(from, to));
+    }
+    if (c.req.method !== "POST") methodNotAllowed(["POST"]);
+    if (action === "/assets") return await upload(c, project, key, now);
+    const body = await readJsonBody(c.req);
+    if (action === "/archive" || action === "/restore") {
+      only(body, []);
+      owner(c);
+      return sendJson(
+        c.res,
+        200,
+        archiveMemoryEntry(
+          c.store,
+          project,
+          OWNER,
+          key,
+          action === "/archive",
+          now,
+        ),
+      );
+    }
+    if (action === "/rollback") {
+      only(body, ["target_revision_id", "reason"]);
+      owner(c);
+      if (typeof body.target_revision_id !== "string")
+        throw new HttpRejection(
+          400,
+          "validation_failed",
+          "须指定要回退到的版本",
+        );
+      return sendJson(
+        c.res,
+        200,
+        rollbackMemoryEntry(
+          c.store,
+          project,
+          OWNER,
+          key,
+          { target_revision_id: body.target_revision_id, reason: body.reason },
+          now,
+        ),
+      );
+    }
+    if (action === "/owner-confirm") {
+      only(body, ["owner_confirm"]);
+      owner(c);
+      if (typeof body.owner_confirm !== "boolean")
+        throw new HttpRejection(
+          400,
+          "validation_failed",
+          "owner_confirm 必须是布尔值",
+        );
+      return sendJson(
+        c.res,
+        200,
+        setMemoryEntryOwnerConfirm(
+          c.store,
+          project,
+          OWNER,
+          key,
+          body.owner_confirm,
+          now,
+        ),
+      );
+    }
+    throw new HttpRejection(404, "not_found", "not found");
+  } catch (error) {
+    if (error instanceof MemoryError)
+      throw new HttpRejection(
+        STATUS[error.code] ?? 409,
+        error.code,
+        error.message,
+      );
+    throw error;
+  }
+}
+
+/**
+ * Upload an image to an entry: `{filename, mime, file: base64}`. With
+ * `replace_asset_id` the current revision's image is swapped for the new
+ * one in a new revision; the old revision keeps the old image.
+ */
+async function upload(c: Context, project: string, key: string, now: string) {
+  const body = await readJsonBody(c.req, MAX_UPLOAD_BODY, "参考图最大 10 MiB");
+  only(body, ["filename", "mime", "file", "replace_asset_id", "reason"]);
+  owner(c);
+  if (typeof body.file !== "string")
+    throw new HttpRejection(400, "validation_failed", "file 须为 base64");
+  const content = Buffer.from(body.file, "base64");
+  if (content.toString("base64") !== body.file)
+    throw new HttpRejection(400, "validation_failed", "file 须为规范的 base64");
+  const parsed = validateMemoryAssetInput({
+    sha256: createHash("sha256").update(content).digest("hex"),
+    size: content.byteLength,
+    mime: body.mime,
+    filename: body.filename,
+  });
+  if (!parsed.ok)
+    throw new HttpRejection(400, "validation_failed", parsed.error.message);
+  if (!sniffImage(content, parsed.value.mime))
+    throw new HttpRejection(400, "validation_failed", "文件内容与图片类型不符");
+  const detail = getMemory(c.store, project, key);
+  if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
+  const replace = body.replace_asset_id;
+  const current: MemoryRevision | null = detail.current;
+  if (
+    replace !== undefined &&
+    (typeof replace !== "string" || !current?.assets.includes(replace))
+  )
+    throw new HttpRejection(
+      400,
+      "validation_failed",
+      "要替换的参考图不在当前版本里",
+    );
+  await fileAttachmentStore(c.dataDir, MEMORY_ASSET_MAX_BYTES).put(
+    parsed.value.sha256,
+    content,
+  );
+  const asset = addMemoryAsset(c.store, project, OWNER, key, parsed.value, now);
+  if (typeof replace !== "string" || !current)
+    return sendJson(c.res, 200, { asset, revision: null });
+  const edited = editMemoryEntry(
+    c.store,
+    project,
+    OWNER,
+    {
+      key,
+      assets: current.assets.map((id) => (id === replace ? asset.id : id)),
+      reason: body.reason ?? `替换参考图 ${replace}`,
+    },
+    now,
+  );
+  return sendJson(c.res, 200, { asset, revision: edited.revision });
+}
+
+const SIGNATURES: Readonly<Record<string, (b: Buffer) => boolean>> = {
+  "image/png": (b) =>
+    b.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
+  "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  "image/gif": (b) => b.subarray(0, 4).toString("latin1") === "GIF8",
+  "image/webp": (b) =>
+    b.subarray(0, 4).toString("latin1") === "RIFF" &&
+    b.subarray(8, 12).toString("latin1") === "WEBP",
+};
+
+function sniffImage(content: Buffer, mime: string): boolean {
+  return SIGNATURES[mime]?.(content) ?? false;
+}
+
+/** Image bytes for the memory page; only bitmap types, always verified. */
+async function serveAsset(c: Context, project: string, id: string) {
+  const asset = getMemoryAsset(c.store, project, id);
+  if (!asset) throw new HttpRejection(404, "not_found", "没有这张参考图");
+  const content = await fileAttachmentStore(c.dataDir).get(asset.sha256);
+  if (!content || content.byteLength !== asset.size)
+    throw new HttpRejection(404, "not_found", "参考图内容缺失");
+  c.res.writeHead(200, {
+    "Content-Type": asset.mime,
+    "Content-Length": content.byteLength,
+    "Content-Disposition": `inline; filename="${asset.id}"`,
+    "Cache-Control": "private, max-age=3600",
+  });
+  c.res.end(Buffer.from(content));
+}

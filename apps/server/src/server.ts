@@ -60,6 +60,7 @@ import {
 import {
   getRoleVersion,
   listCapabilityGuides,
+  memoryToolHost,
   Store,
   tokensForAssignment,
 } from "@cardigan/store";
@@ -680,6 +681,8 @@ async function assembleServer(
               // C-726: read-only capability usage notes of the caller's project.
               capabilityGuides: (project) =>
                 listCapabilityGuides(store, project),
+              // C-880: layered memory (project layer) for the memory tools.
+              memory: memoryToolHost(store),
               ...(publisher ? { publishArtifact: publisher } : {}),
               // C-754: a publish approval reaches no one unless this host could honour it.
               precheckPublication: publisher

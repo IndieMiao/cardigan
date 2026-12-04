@@ -24,6 +24,8 @@ test("counts and selected tab endpoints retain authentication, project isolation
     expect(summary.status).toBe(200);
     const counts = summary.json as ReturnType<typeof needsYouCounts>;
     expect(Object.keys(summary.json as object).sort()).toEqual([
+      // C-880: owner memory confirmations, counted outside the tabs.
+      "memory_confirmations",
       "project_id",
       "tabs",
       "total_pending",

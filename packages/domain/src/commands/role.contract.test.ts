@@ -258,6 +258,8 @@ describe("tool and worktree boundaries", () => {
           // C-712: release notes belong to the standing PM.
           "write_release_note",
           "list_release_notes",
+          // C-880: memory proposals are handled by PM Office.
+          "review_memory_proposal",
         ].includes(tool);
         const expected = tool.startsWith("host_ops_")
           ? false

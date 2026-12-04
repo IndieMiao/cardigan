@@ -59,6 +59,12 @@ export const toolNames = [
   "read_attachment",
   // C-726: read-only capability usage notes (C-725) for the Run's machine.
   "get_capability_guide",
+  // C-880: layered memory. Everyone reads and proposes; PM Office reviews.
+  "list_memory",
+  "get_memory",
+  "search_memory",
+  "propose_memory_change",
+  "review_memory_proposal",
   "list_shared_files",
   "get_shared_file",
   "upload_shared_file",
