@@ -253,6 +253,29 @@ for (const stage of ["before", "after"]) {
               (a) => a.textContent?.trim() === "记忆",
             ),
           ),
+          // V-3669: the source row's 移除 keeps its width; the preview
+          // budget block sits 12px apart and 12px above the table.
+          sourceRemove: (() => {
+            const b = drawer?.querySelector("[aria-label='移除来源 1']");
+            return b ? { ...box(b), scrollWidth: b.scrollWidth } : null;
+          })(),
+          budget: (() => {
+            const block = main?.querySelector("[aria-label='注入预算']");
+            if (!block) return null;
+            const facts = block.querySelector("dl")?.getBoundingClientRect();
+            const alert = block
+              .querySelector("[role=alert]")
+              ?.getBoundingClientRect();
+            const tableTop = table?.getBoundingClientRect().top;
+            const r = (n) => Math.round(n * 100) / 100;
+            return {
+              factsToAlert: alert && facts ? r(alert.top - facts.bottom) : null,
+              blockToTable:
+                tableTop === undefined
+                  ? null
+                  : r(tableTop - block.getBoundingClientRect().bottom),
+            };
+          })(),
           drawer: box(drawer),
           drawerTitle: box(drawer?.querySelector("h2")),
           drawerSection: box(drawer?.querySelector("section h3")),
