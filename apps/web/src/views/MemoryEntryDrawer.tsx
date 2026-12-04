@@ -1,4 +1,4 @@
-import { wasEffective } from "@cardigan/domain";
+import { memoryLastUsed, wasEffective } from "@cardigan/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, describeError } from "../api.js";
 import { Drawer } from "../components/Drawer.js";
@@ -31,6 +31,7 @@ import { useDraftLeaveGuard } from "../components/useDraftLeaveGuard.js";
 import {
   authorLabel,
   entryStatus,
+  keyGroup,
   MEMORY_KIND_LABELS,
   MEMORY_LOAD_LABELS,
   MEMORY_NEW_ENTRY,
@@ -38,6 +39,7 @@ import {
   type MemoryDetail,
   type MemoryRevision,
   revisionStatus,
+  usageText,
 } from "../memory-api.js";
 import { useResource } from "../useResource.js";
 import { appliesText, MemoryRevisionDiff, SourceList } from "./MemoryDiff.js";
@@ -302,6 +304,9 @@ function EntryView({
   const { entry } = detail;
   const shown = detail.current ?? detail.revisions[0];
   const status = entryStatus(entry);
+  const group = keyGroup(entry.key);
+  const delegationLabel = `授权 PM 确认 ${group}/ 组`;
+  const lastUsed = memoryLastUsed(detail.usage);
   return (
     <>
       <SettingsSection title="内容">
@@ -348,6 +353,28 @@ function EntryView({
                 );
               }}
             />
+          </SettingsFact>
+          {entry.owner_confirm && group && (
+            <SettingsFact label={delegationLabel}>
+              <Switch
+                aria-label={delegationLabel}
+                checked={detail.owner_delegation === group}
+                aria-disabled={busy || undefined}
+                onCheckedChange={(value) => {
+                  if (busy) return;
+                  void run(
+                    () => client.setDelegation(group, value),
+                    value
+                      ? `已授权 PM 确认 ${group}/ 组`
+                      : `已收回 ${group}/ 组的授权`,
+                  );
+                }}
+              />
+            </SettingsFact>
+          )}
+          <SettingsFact label="使用">{usageText(detail)}</SettingsFact>
+          <SettingsFact label="最近使用">
+            {lastUsed ? <Time value={lastUsed} /> : "从未使用"}
           </SettingsFact>
           <SettingsFact label="更新时间">
             <Time value={entry.updated_at} />

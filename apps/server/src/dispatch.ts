@@ -270,6 +270,12 @@ export interface DispatcherOptions {
   readonly mergeShadowTick?: (project: ProjectId) => Promise<void>;
   /** C-782: trial-merge delivered heads on a moved baseline; tell idle authors. */
   readonly earlyConflictTick?: (project: ProjectId) => Promise<void>;
+  /**
+   * C-882: memory governance (decision reminders to PM Office, ledger
+   * appends). Advisory: a failure is logged by the tick and never stops
+   * dispatch.
+   */
+  readonly memoryTick?: (project: ProjectId, loadState: StateLoader) => void;
   readonly hostOpsPatrolIntervalMs?: number;
   readonly store: Store;
   readonly runtime: Runtime &
@@ -869,6 +875,14 @@ export class Dispatcher {
     await profileSpan("route.early_conflicts", async () =>
       this.options.earlyConflictTick?.(project),
     );
+    if (this.options.memoryTick)
+      step("memory_governance", () => {
+        try {
+          this.options.memoryTick?.(project, this.loadState);
+        } catch {
+          // Advisory: retried on the next pass.
+        }
+      });
     step("suggestion_progress", () =>
       store.uow.optimistic(project, (tx) => {
         const effect = unwrap(

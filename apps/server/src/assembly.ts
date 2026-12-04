@@ -25,6 +25,7 @@ import { EarlyConflictObserver } from "./early-conflicts.js";
 import type { GitPhases } from "./git.js";
 import type { LoopStartup } from "./loop.js";
 import { startMachineCapabilityLoop } from "./machine-capability-loop.js";
+import { MemoryGovernance } from "./memory-governance.js";
 import type { MergeCheckOptions } from "./merge-checks.js";
 import { type MergeExecutor, startMergeLoop } from "./merge-loop.js";
 import {
@@ -157,6 +158,10 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
   const standing = options.standing ?? standingResolver(options.store);
   const shadow = new MergeShadowObserver(options.store, options.git, clock);
   const early = new EarlyConflictObserver(options.store, options.git, clock);
+  // C-882: decision reminders to PM Office and ledger appends.
+  const memory = new MemoryGovernance(options.store, clock, (line) =>
+    options.onError?.(new Error(line)),
+  );
   const dispatcher = new Dispatcher({
     roleUpgradePass: "beside",
     ...(options.git?.proveReviewLimit
@@ -167,6 +172,7 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
         "disabled") !== "disabled",
     mergeShadowTick: (project) => shadow.tick(project),
     earlyConflictTick: (project) => early.tick(project),
+    memoryTick: (project, loadState) => memory.tick(project, loadState),
     ...(options.frameworkWaitReminderMs !== undefined
       ? { frameworkWaitReminderMs: options.frameworkWaitReminderMs }
       : {}),

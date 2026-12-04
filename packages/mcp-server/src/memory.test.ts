@@ -333,6 +333,31 @@ test("C-880 owner_confirm: PM approval only forwards; get_memory keeps the old r
   }
 });
 
+test("C-882 get_memory counts a read; a missing key or revision counts nothing", async () => {
+  const f = await fixture();
+  try {
+    editMemoryEntry(f.store, project_id, { kind: "owner" }, style, NOW);
+    const agent = await f.connect(f.agent);
+    await f.call(agent, "get_memory", { key: "art.style" });
+    await f.call(agent, "get_memory", { key: "art.style", history: true });
+    expect(
+      (await f.call(agent, "get_memory", { key: "art.style", revision: 9 }))
+        .isError,
+    ).toBe(true);
+    expect((await f.call(agent, "get_memory", { key: "nope" })).isError).toBe(
+      true,
+    );
+    expect(getMemory(f.store, project_id, "art.style")?.usage).toEqual({
+      gets: 2,
+      injections: 0,
+      last_get_at: NOW,
+      last_injected_at: null,
+    });
+  } finally {
+    await f.close();
+  }
+});
+
 test("C-880 reference images: proposals copy card images; Agents download by asset_id; old revisions keep old images", async () => {
   const f = await fixture();
   try {

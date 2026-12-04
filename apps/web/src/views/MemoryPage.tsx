@@ -31,6 +31,7 @@ import {
   type MemoryClient,
   type MemoryListItem,
   memoryMatches,
+  usageText,
 } from "../memory-api.js";
 import { routeHash, useRouteFilters } from "../route.js";
 import { useRefreshInterval } from "../useRefreshInterval.js";
@@ -346,6 +347,7 @@ function MemoryTable({
           <TableHead>加载方式</TableHead>
           <TableHead>适用</TableHead>
           <TableHead>版本</TableHead>
+          <TableHead>使用</TableHead>
           <TableHead>状态</TableHead>
           <TableHead>更新时间</TableHead>
         </TableRow>
@@ -354,7 +356,7 @@ function MemoryTable({
         rows={rows}
         groupBy={(item) => keyGroup(item.entry.key)}
         groupName={(group) => (group.id ? `${group.id}/` : "未分组")}
-        columns={8}
+        columns={9}
         countLabel="条"
         renderRow={(item) => {
           const { entry, current } = item;
@@ -385,6 +387,9 @@ function MemoryTable({
               <DataTableCell nowrap data-label="版本">
                 {current ? `r${current.number}` : "—"}
                 {waiting > 0 ? `（${waiting} 个待处理）` : ""}
+              </DataTableCell>
+              <DataTableCell nowrap data-label="使用">
+                {usageText(item)}
               </DataTableCell>
               <DataTableCell nowrap data-record="aside">
                 <StatusTag {...entryStatus(entry)} />

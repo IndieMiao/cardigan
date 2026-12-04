@@ -68,6 +68,13 @@ export interface MemoryToolHost {
     options: { readonly idempotency: MemoryIdempotency },
   ): MemoryWriteResult;
   asset(project: ProjectId, id: string): MemoryAsset | undefined;
+  /** C-882: count a read toward the entry's usage (advisory). */
+  recordUse?(
+    project: ProjectId,
+    entry_ids: readonly string[],
+    kind: "get" | "inject",
+    now: string,
+  ): void;
 }
 
 export interface MemoryToolOptions {
@@ -275,6 +282,11 @@ export function memoryTools(options: MemoryToolOptions) {
             : detail.revisions.find((r) => r.number === input.revision);
         if (input.revision !== undefined && !shown)
           throw ToolError.notFound("没有这个版本");
+        try {
+          memory.recordUse?.(project, [detail.entry.id], "get", now());
+        } catch {
+          // Usage counts are advisory: a failed count never fails the read.
+        }
         return {
           key: detail.entry.key,
           kind: detail.entry.kind,
@@ -425,7 +437,7 @@ export function memoryTools(options: MemoryToolOptions) {
     defineTool({
       name: "review_memory_proposal",
       description:
-        "PM Office only: accept, reject or accept_with_edits a memory proposal (revision_id from get_memory). accept_with_edits takes edits (title, summary, body, assets, applies_to, load, review_after) and writes a new revision from the proposal plus the edits. Acceptance takes effect at once, except on owner_confirm entries, where it goes to the human owner's Needs You with up to three plain lines (owner_summary; generated when omitted) and the current revision stays until the owner confirms. A proposal overtaken by another change is stale and cannot be accepted.",
+        "PM Office only: accept, reject or accept_with_edits a memory proposal (revision_id from get_memory). accept_with_edits takes edits (title, summary, body, assets, applies_to, load, review_after) and writes a new revision from the proposal plus the edits. Acceptance takes effect at once, except on owner_confirm entries, where it goes to the human owner's Needs You with up to three plain lines (owner_summary; generated when omitted) and the current revision stays until the owner confirms — unless the owner delegated that key group (e.g. release for release/version) to PM Office, in which case it takes effect at once and is marked owner_delegation. A proposal overtaken by another change is stale and cannot be accepted.",
       input: z
         .object({
           revision_id: z

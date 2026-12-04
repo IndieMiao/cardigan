@@ -166,6 +166,12 @@ export interface MemoryRevision extends MemoryContent {
   readonly rolled_back_from: string | null;
   /** Three plain lines for the owner's confirmation in Needs You. */
   readonly owner_summary: readonly string[] | null;
+  /**
+   * C-882: PM Office confirmed this revision of an `owner_confirm` entry
+   * under the owner's delegation of the key's group (`release`). Absent
+   * otherwise, and on every revision written before C-882.
+   */
+  readonly owner_delegation?: string;
 }
 
 /** One entry with all of its revisions, as the transitions read it. */
@@ -602,6 +608,10 @@ export const MEMORY_EVENT_TYPES = [
   "memory_rolled_back",
   "memory_owner_confirm_changed",
   "memory_asset_uploaded",
+  // C-882: the host appended a publication record to a fact ledger.
+  "memory_ledger_appended",
+  // C-882: the owner delegated (or took back) a key group's owner_confirm.
+  "memory_owner_delegation_changed",
 ] as const;
 export type MemoryEventType = (typeof MEMORY_EVENT_TYPES)[number];
 
@@ -1021,6 +1031,8 @@ export function reviewMemoryProposal(
     readonly now: string;
     /** Id for the edited revision (accept_with_edits). */
     readonly revision_id?: string;
+    /** C-882: key groups whose owner confirmation the owner delegated to PM. */
+    readonly owner_delegations?: readonly string[];
   },
 ): Result<MemoryPlan> {
   const { principal, now } = context;
@@ -1104,7 +1116,8 @@ export function reviewMemoryProposal(
       }
     : undefined;
 
-  if (entry.owner_confirm) {
+  const delegation = ownerDelegationOf(entry, context.owner_delegations);
+  if (entry.owner_confirm && !delegation) {
     const summary = ownerSummaryOf(input.owner_summary, entry, target, current);
     if (!summary.ok) return summary;
     const forwarded: MemoryRevision = {
@@ -1138,6 +1151,7 @@ export function reviewMemoryProposal(
     status: "confirmed",
     ...decided,
     decision_note: edited ? null : note.value || null,
+    ...(delegation ? { owner_delegation: delegation } : {}),
   };
   const applied = confirmInto(
     snapshot,
@@ -1165,6 +1179,7 @@ export function reviewMemoryProposal(
           revision: confirmed.number,
           outcome: confirmed.change === "retire" ? "retired" : "confirmed",
           ...(edited ? { edited_from: proposal.number } : {}),
+          ...(delegation ? { owner_delegation: delegation } : {}),
           superseded: applied.superseded,
           staled: applied.staled,
         },
@@ -1265,6 +1280,8 @@ export function editMemory(
     readonly principal: MemoryPrincipal;
     readonly ids: MemoryIds;
     readonly now: string;
+    /** C-882: key groups whose owner confirmation the owner delegated to PM. */
+    readonly owner_delegations?: readonly string[];
   },
 ): Result<MemoryPlan> {
   const { principal, now, ids } = context;
@@ -1308,7 +1325,11 @@ export function editMemory(
     author: by,
     now,
   });
-  if (entry.owner_confirm && !owner) {
+  const delegation =
+    principal.kind === "pm_office"
+      ? ownerDelegationOf(entry, context.owner_delegations)
+      : undefined;
+  if (entry.owner_confirm && !owner && !delegation) {
     const summary = ownerSummaryOf(input.owner_summary, entry, base, current);
     if (!summary.ok) return summary;
     const pending: MemoryRevision = {
@@ -1341,6 +1362,9 @@ export function editMemory(
     status: "confirmed",
     decided_at: now,
     decided_by: by,
+    ...(entry.owner_confirm && delegation
+      ? { owner_delegation: delegation }
+      : {}),
   };
   const applied = confirmInto(
     { entry, revisions: snapshot.revisions },
@@ -1364,6 +1388,9 @@ export function editMemory(
           revision: confirmed.number,
           outcome: "confirmed",
           new_entry: isNew,
+          ...(confirmed.owner_delegation
+            ? { owner_delegation: confirmed.owner_delegation }
+            : {}),
           superseded: applied.superseded,
           staled: applied.staled,
         },
@@ -1558,6 +1585,36 @@ export function setMemoryOwnerConfirm(
   };
 }
 
+/**
+ * C-882: the owner may delegate the confirmation of `owner_confirm` entries
+ * of one key group (`release` for `release/version`) to PM Office. Returns
+ * the delegated group when it covers this entry; keys without a group are
+ * never delegated.
+ */
+export function ownerDelegationOf(
+  entry: MemoryEntry,
+  delegations: readonly string[] | undefined,
+): string | undefined {
+  if (!entry.owner_confirm || !delegations?.length) return undefined;
+  const at = entry.key.indexOf("/");
+  const group = at > 0 ? entry.key.slice(0, at) : undefined;
+  return group !== undefined && delegations.includes(group) ? group : undefined;
+}
+
+/** A PM Office confirmation recorded under a delegation that is in force. */
+function delegatedConfirmation(
+  entry: MemoryEntry,
+  revision: MemoryRevision,
+  delegations: readonly string[] | undefined,
+): boolean {
+  const group = ownerDelegationOf(entry, delegations);
+  return (
+    group !== undefined &&
+    revision.owner_delegation === group &&
+    revision.decided_by?.kind === "assignment"
+  );
+}
+
 // ---------------------------------------------------------------- invariants
 
 /**
@@ -1647,6 +1704,7 @@ export function checkMemoryInvariants(snapshot: MemorySnapshot): Result<true> {
 export function checkMemoryPlan(
   before: MemorySnapshot,
   plan: MemoryPlan,
+  options: { readonly owner_delegations?: readonly string[] } = {},
 ): Result<true> {
   const previous = new Map(before.revisions.map((r) => [r.id, r]));
   const problems: string[] = [];
@@ -1666,7 +1724,8 @@ export function checkMemoryPlan(
     if (
       newlyConfirmed &&
       plan.entry.owner_confirm &&
-      next.decided_by?.kind !== "human"
+      next.decided_by?.kind !== "human" &&
+      !delegatedConfirmation(plan.entry, next, options.owner_delegations)
     )
       problems.push(`${next.id} 需所有者确认，只有所有者的操作能让它生效`);
   }
@@ -1748,12 +1807,22 @@ export interface MemoryEventRecord {
   readonly created_at: string;
 }
 
+/** C-882: how often Agents read (`get_memory`) or were given an entry. */
+export interface MemoryUsage {
+  readonly gets: number;
+  readonly injections: number;
+  readonly last_get_at: string | null;
+  readonly last_injected_at: string | null;
+}
+
 /** One entry as listed: its current content and how many proposals wait. */
 export interface MemoryListItem {
   readonly entry: MemoryEntry;
   readonly current: MemoryRevision | null;
   readonly open_proposals: number;
   readonly owner_pending: number;
+  /** C-882: usage counts; absent where the caller does not track them. */
+  readonly usage?: MemoryUsage;
 }
 
 export interface MemoryDetail {
@@ -1762,6 +1831,10 @@ export interface MemoryDetail {
   /** Every revision, newest first. */
   readonly revisions: readonly MemoryRevision[];
   readonly assets: readonly MemoryAsset[];
+  /** C-882: usage counts; absent where the caller does not track them. */
+  readonly usage?: MemoryUsage;
+  /** C-882: the key group whose owner confirmation PM Office may give. */
+  readonly owner_delegation?: string | null;
 }
 
 /** A write's idempotency: scope (who) + key; same request replays the result. */
