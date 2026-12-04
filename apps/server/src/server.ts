@@ -415,9 +415,13 @@ async function assembleServer(
           project.id,
           new Date().toISOString(),
         );
-        if (report.migrated.length || report.failed.length)
+        if (
+          report.migrated.length ||
+          report.failed.length ||
+          report.differs.length
+        )
           warnLine(
-            `项目 ${project.id} 的项目级能力说明迁入记忆：迁移 ${report.migrated.length} 条，未迁移 ${report.failed.length} 条${report.failed.map((f) => `（${f.topic}：${f.reason}）`).join("")}`,
+            `项目 ${project.id} 的项目级能力说明迁入记忆：迁移 ${report.migrated.length} 条，未迁移 ${report.failed.length} 条${report.failed.map((f) => `（${f.topic}：${f.reason}）`).join("")}${report.differs.length ? `；记忆里的文字与原说明不同 ${report.differs.length} 条（${report.differs.join("、")}）` : ""}`,
           );
       } catch {
         warnLine(

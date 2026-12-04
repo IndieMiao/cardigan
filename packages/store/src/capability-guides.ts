@@ -61,6 +61,21 @@ function writable(store: Store, actor: Actor, project: string) {
 }
 
 /**
+ * C-881: the memory entry a project-level note migrated to, if any. Only an
+ * entry that has had a confirmed revision (active, or retired since) counts:
+ * a new-key proposal still waiting for review (pending) takes effect for
+ * nobody, so the note stays where it was.
+ */
+export function migratedCapabilityMemory(
+  store: Store,
+  project: string,
+  topic: string,
+) {
+  const detail = getMemory(store, project, capabilityMemoryKey(topic));
+  return detail && detail.entry.status !== "pending" ? detail : undefined;
+}
+
+/**
  * C-881: a project-level note migrated into memory is edited there only, so
  * the project never keeps two versions of it.
  */
@@ -70,11 +85,10 @@ function notMigrated(
   target: CapabilityGuideTarget,
 ) {
   if (target.scope !== "project") return;
-  const key = capabilityMemoryKey(target.key);
-  if (getMemory(store, project, key))
+  if (migratedCapabilityMemory(store, project, target.key))
     throw new CapabilityGuideError({
       code: "illegal_transition",
-      message: `该项目级说明已并入项目记忆（键 ${key}），请在记忆里修改`,
+      message: `该项目级说明已并入项目记忆（键 ${capabilityMemoryKey(target.key)}），请在记忆里修改`,
     });
 }
 

@@ -10,6 +10,7 @@ import {
   editMemoryEntry,
   getMemory,
   listMemoryEvents,
+  proposeMemory,
   retireMemoryEntry,
 } from "./memory.js";
 import {
@@ -240,6 +241,7 @@ test("sensen-godot project notes migrate: same text before and after, repeatable
     expect(first).toEqual({
       migrated: ["managed-signing", "release-builds"],
       existing: [],
+      differs: [],
       failed: [],
     });
     const migrated = getMemory(store, "sensen", "capability/managed-signing");
@@ -271,6 +273,7 @@ test("sensen-godot project notes migrate: same text before and after, repeatable
     expect(migrateProjectCapabilityGuides(store, "sensen", later)).toEqual({
       migrated: [],
       existing: ["managed-signing", "release-builds"],
+      differs: [],
       failed: [],
     });
     expect(listMemoryEvents(store, "sensen")).toHaveLength(events);
@@ -384,10 +387,106 @@ test("migration leaves a topic alone whose key is already taken, and reports not
     const report = migrateProjectCapabilityGuides(store, "sensen", now);
     expect(report.migrated).toEqual([]);
     expect(report.existing).toEqual(["managed-signing"]);
+    // The owner's entry is what Agents read now; the log names it.
+    expect(report.differs).toEqual(["managed-signing"]);
     expect(report.failed.map((f) => f.topic)).toEqual(["x".repeat(60)]);
     expect(projectCapabilityNote(store, "sensen", "managed-signing")).toBe(
       "所有者写的",
     );
     // The unmigrated topic still reads from its row.
     expect(projectCapabilityNote(store, "sensen", "x".repeat(60))).toBe(builds);
+  }));
+
+test("an unreviewed new-key proposal for capability/<topic> changes nothing: note, topics and old entry points stay; migration still runs", () =>
+  withTempStore((store) => {
+    store.createProject({ id: "sensen" });
+    for (const [topic, note] of [
+      ["managed-signing", signing],
+      ["release-builds", builds],
+    ] as const)
+      setCapabilityGuide(
+        store,
+        human,
+        "sensen",
+        { scope: "project", key: topic },
+        note,
+        now,
+      );
+    const agent: MemoryPrincipal = {
+      kind: "agent",
+      assignment_id: "A-9",
+      role_id: "coder",
+    };
+    const sources = [{ kind: "card_entry", ref: "C-1#1" }];
+    // Same kind as the migration would write, and a different kind.
+    const same = proposeMemory(
+      store,
+      "sensen",
+      agent,
+      {
+        key: "capability/managed-signing",
+        kind: "reference",
+        title: "签名",
+        summary: "别的说法",
+        body: "别的说法",
+        sources,
+        reason: "想改",
+      },
+      now,
+    );
+    proposeMemory(
+      store,
+      "sensen",
+      agent,
+      {
+        key: "capability/release-builds",
+        kind: "rule",
+        title: "出包",
+        summary: "别的说法",
+        body: "别的说法",
+        sources,
+        reason: "想改",
+      },
+      now,
+    );
+    expect(same.entry.status).toBe("pending");
+    // Before migration: still the old rows, still editable by people.
+    expect(projectCapabilityNote(store, "sensen", "managed-signing")).toBe(
+      signing,
+    );
+    expect(projectCapabilityTopics(store, "sensen")).toEqual([
+      "managed-signing",
+      "release-builds",
+    ]);
+    setCapabilityGuide(
+      store,
+      human,
+      "sensen",
+      { scope: "project", key: "release-builds" },
+      builds,
+      now,
+    );
+
+    const report = migrateProjectCapabilityGuides(store, "sensen", later);
+    // The host writes over the pending key (the proposal goes stale); a key
+    // whose pending kind differs cannot be written and keeps the old row.
+    expect(report.migrated).toEqual(["managed-signing"]);
+    expect(report.existing).toEqual([]);
+    expect(report.failed.map((f) => f.topic)).toEqual(["release-builds"]);
+    const detail = getMemory(store, "sensen", "capability/managed-signing");
+    expect(detail?.entry.status).toBe("active");
+    expect(detail?.current?.body).toBe(signing);
+    expect(
+      detail?.revisions.find((r) => r.id === same.revision?.id)?.status,
+    ).toBe("stale");
+    expect(projectCapabilityNote(store, "sensen", "managed-signing")).toBe(
+      signing,
+    );
+    expect(projectCapabilityNote(store, "sensen", "release-builds")).toBe(
+      builds,
+    );
+    expect(projectCapabilityTopics(store, "sensen")).toEqual([
+      "managed-signing",
+      "release-builds",
+    ]);
   }));

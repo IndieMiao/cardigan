@@ -12,8 +12,11 @@ import {
   memoryLaunchBriefing,
   memoryLoadItems,
 } from "@cardigan/domain";
-import { listCapabilityGuides } from "./capability-guides.js";
-import { editMemoryEntry, getMemory, listMemory } from "./memory.js";
+import {
+  listCapabilityGuides,
+  migratedCapabilityMemory,
+} from "./capability-guides.js";
+import { editMemoryEntry, listMemory } from "./memory.js";
 import type { Store } from "./store.js";
 
 /**
@@ -148,7 +151,12 @@ export interface CapabilityMigrationReport {
   readonly migrated: readonly string[];
   /** Topics already in memory (by this migration or by hand): untouched. */
   readonly existing: readonly string[];
-  /** Topics that could not be written, with the reason. */
+  /**
+   * Of `existing`, topics whose memory text Agents now read differs from the
+   * old note (edited in memory, retired, or the key was taken by hand).
+   */
+  readonly differs: readonly string[];
+  /** Topics that could not be written, with the reason; they read the old row. */
   readonly failed: readonly {
     readonly topic: string;
     readonly reason: string;
@@ -161,8 +169,11 @@ const MIGRATION_SCOPE = "system:capability-memory-migration";
  * Move a project's project-level capability notes into memory (plan §7):
  * one `capability/<topic>` reference entry each, on_match for work items
  * requiring that capability, the note as body. Safe to run again: a topic
- * whose memory entry exists (in any state) is left alone. The old rows stay
- * as they are and become read-only (see `setCapabilityGuide`).
+ * whose memory entry is in effect (active, or retired since) is left alone.
+ * A key held only by a proposal still waiting for review is written by the
+ * host directly, which leaves that proposal stale as any other edit would.
+ * The old rows stay as they are and become read-only (see
+ * `setCapabilityGuide`).
  */
 export function migrateProjectCapabilityGuides(
   store: Store,
@@ -171,14 +182,23 @@ export function migrateProjectCapabilityGuides(
 ): CapabilityMigrationReport {
   const migrated: string[] = [];
   const existing: string[] = [];
+  const differs: string[] = [];
   const failed: { topic: string; reason: string }[] = [];
   const notes = listCapabilityGuides(store, project).filter(
     (entry) => entry.scope === "project",
   );
   for (const note of notes) {
     const key = capabilityMemoryKey(note.key);
-    if (getMemory(store, project, key)) {
+    const done = migratedCapabilityMemory(store, project, note.key);
+    if (done) {
       existing.push(note.key);
+      if (
+        !(
+          done.entry.status === "active" &&
+          done.current?.body === note.usage_note
+        )
+      )
+        differs.push(note.key);
       continue;
     }
     const input = capabilityNoteMemoryInput(note.key, note.usage_note);
@@ -194,13 +214,14 @@ export function migrateProjectCapabilityGuides(
       });
     }
   }
-  return { migrated, existing, failed };
+  return { migrated, existing, differs, failed };
 }
 
 /**
  * The project-level note of a topic as Agents read it: the confirmed body of
- * its memory entry once migrated (null when that entry is retired or not yet
- * effective), otherwise the old row.
+ * its memory entry once migrated (null when that entry is retired), otherwise
+ * the old row. A pending entry (an unreviewed new-key proposal) is not in
+ * effect, so the old row is read.
  */
 export function projectCapabilityNote(
   store: Store,
@@ -211,7 +232,7 @@ export function projectCapabilityNote(
     project,
   ),
 ): string | null {
-  const detail = getMemory(store, project, capabilityMemoryKey(topic));
+  const detail = migratedCapabilityMemory(store, project, topic);
   if (detail)
     return detail.entry.status === "active" && detail.current
       ? detail.current.body
@@ -232,7 +253,7 @@ export function projectCapabilityTopics(
   ),
 ): string[] {
   const migrated = listMemory(store, project, {
-    statuses: ["pending", "active", "retired"],
+    statuses: ["active", "retired"],
     key_prefix: "capability/",
   });
   const inMemory = new Set<string>();
