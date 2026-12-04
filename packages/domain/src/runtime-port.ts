@@ -85,7 +85,7 @@ export interface RuntimeInteractionReader {
   interaction(
     ref: RuntimeRef,
     identity: { project_id: string; assignment_id: string; harness: string },
-  ): Promise<RuntimeResult<import("./interaction.js").InteractionState>>;
+  ): Promise<RuntimeResult<import("./interaction.js").RuntimeInteraction>>;
 }
 /**
  * C-626: hc can report no activity for these CLIs. For a system-ended turn the

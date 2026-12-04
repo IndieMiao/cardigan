@@ -495,6 +495,121 @@ test("Host Ops does not close a remote terminal on an unreadable worker journal 
   expect(f.owner().runtime_ref).toEqual(old);
 });
 
+// C-887 (sensen A-1371, mac-mini): the Agent stayed alive at an empty editor
+// while its Run went silent and the observation stayed unknown. Restart and
+// cancel were refused; only a human could end the process by PID.
+function silent(agent: "unknown" | "working" = "unknown") {
+  const f = remote(true);
+  const ref = f.owner().runtime_ref!;
+  const run = queue(f);
+  f.apply((s, a, p) =>
+    dispatchRun(s, a, { run_id: run.id, runtime_ref: ref }, p),
+  );
+  const original = vi.mocked(f.runtime.status).getMockImplementation()!;
+  vi.mocked(f.runtime.status).mockImplementation(async (r) => {
+    const seen = await original(r);
+    return seen.ok && seen.value.process === "alive"
+      ? { ok: true, value: { ...seen.value, agent } }
+      : seen;
+  });
+  const card = f.target.card.id;
+  f.event(
+    "run_inactive",
+    { assignment_id: f.owner().id, run_id: run.id },
+    undefined,
+    card,
+  );
+  const runOf = () => f.state().runs.find((r) => r.id === run.id)!;
+  return { ...f, ref, run, runOf };
+}
+
+test("C-887: a remote Run reported inactive and silent for 30 minutes is released although its Agent is alive", async () => {
+  const f = silent();
+  f.advance(29 * 60_000);
+  // Too early: refused with the time it becomes possible, nothing closed.
+  await expect(
+    f.execute("host_ops_cancel_run", f.run.id, "会话停在空输入框"),
+  ).rejects.toMatchObject({
+    code: "illegal_transition",
+    message: expect.stringMatching(
+      /worker 显示 Agent 进程仍在运行.*静默满 30 分钟.*当前已静默 29 分钟/su,
+    ),
+  });
+  expect(f.runtime.release).not.toHaveBeenCalled();
+  f.advance(60_000);
+  const result = await f.execute("host_ops_cancel_run", f.run.id);
+  expect(result).toMatchObject({
+    run_id: f.run.id,
+    result: "session_released",
+    message: expect.stringContaining("静默 30 分钟"),
+  });
+  // Closed first, exit proven, then settled: never two sessions at once.
+  expect(f.runtime.release).toHaveBeenCalledExactlyOnceWith(f.ref, {
+    force: true,
+  });
+  expect(f.owner()).toMatchObject({ runtime_ref: null });
+  expect(f.runOf().status).toBe("cancelled");
+  const replaced = f
+    .state()
+    .events.filter((e) => e.type === "session_replaced");
+  expect(replaced.map((e) => e.payload)).toMatchObject([
+    {
+      trigger: "host_ops",
+      tool: "host_ops_cancel_run",
+      run_id: f.run.id,
+      silent_ms: 30 * 60_000,
+      old_runtime_ref: f.ref,
+    },
+  ]);
+});
+
+test("C-887: an unproven exit, a working Agent or a sign of life keeps the silent session", async () => {
+  // The terminal is closed but the session is not proven gone.
+  const f = silent();
+  f.advance(31 * 60_000);
+  vi.mocked(f.runtime.release).mockImplementation(async () => ({
+    ok: true,
+    value: undefined,
+  }));
+  await expect(
+    f.execute("host_ops_restart_assignment", f.owner().id),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining("未能确认会话退出"),
+  });
+  expect(f.owner().runtime_ref).toEqual(f.ref);
+  expect(f.runOf().status).toBe("dispatched");
+  expect(f.state().events.some((e) => e.type === "session_replaced")).toBe(
+    false,
+  );
+  // hc reports the Agent working: the terminal is never closed.
+  const g = silent("working");
+  g.advance(31 * 60_000);
+  await expect(
+    g.execute("host_ops_restart_assignment", g.owner().id),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining("Agent 正在工作或等待输入"),
+    details: { reason: "agent_active" },
+  });
+  expect(g.runtime.release).not.toHaveBeenCalled();
+  // An MCP call restarts the silence.
+  const h = silent();
+  h.advance(31 * 60_000);
+  const owner = h.owner();
+  h.store.uow.run((tx) =>
+    tx.assignments.put(h.project, {
+      ...owner,
+      last_mcp_activity_at: h.clock.now(),
+    }),
+  );
+  await expect(
+    h.execute("host_ops_restart_assignment", h.owner().id),
+  ).rejects.toMatchObject({
+    message: expect.stringContaining("当前已静默 0 分钟"),
+  });
+  expect(h.runtime.release).not.toHaveBeenCalled();
+  expect(h.owner().runtime_ref).toEqual(h.ref);
+});
+
 // C-759: the previous turn ended, the CLI reports `done` and its session
 // stays live while a queued Run waits (sensen A-461, cardigan-ci).
 function idle(agent: "done" | "working" | "unknown" = "done") {

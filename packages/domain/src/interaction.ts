@@ -7,6 +7,13 @@ export type InteractionState =
   | "blocked"
   | "unknown"
   | "exited";
+/**
+ * C-887: what the runtime reader saw. `idle` is positive evidence that the
+ * live CLI waits at its own empty editor (hc idle/done/error, or the bound
+ * empty editor with the CLI's idle footer) with nothing asking for input. It
+ * is never stored as an interaction sample: the session is then idle.
+ */
+export type RuntimeInteraction = InteractionState | "idle";
 /** Host evidence only. No screen, command, prompt or credential fields. */
 export interface InteractionSample {
   readonly interaction: InteractionState;

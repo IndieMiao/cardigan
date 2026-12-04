@@ -894,6 +894,37 @@ export class HerdrRuntime implements Runtime {
       };
     }
   }
+  /**
+   * C-887: a live CLI that hc reports idle, done or stopped on an error waits
+   * at its editor with nothing asking for input. When hc has no state for the
+   * CLI (Claude Code, Codex), only its own bound empty editor and idle footer
+   * count (C-626). Anything else stays unknown.
+   */
+  private async idleInteraction(
+    ref: RuntimeRef,
+    identity: { project_id: string; assignment_id: string; harness: string },
+    t: Terminal,
+  ): Promise<"idle" | "unknown"> {
+    const state = t.status?.state ?? "unknown";
+    if (["idle", "done", "error"].includes(state)) return "idle";
+    if (
+      state !== "unknown" ||
+      (identity.harness !== "claude-code" && identity.harness !== "codex")
+    )
+      return "unknown";
+    return (await boundPrompt(
+      this.client,
+      ref,
+      {
+        harness: identity.harness,
+        project_id: identity.project_id,
+        assignment_id: identity.assignment_id,
+      },
+      this.darwinLauncher(ref),
+    ))
+      ? "idle"
+      : "unknown";
+  }
   async interaction(
     ref: RuntimeRef,
     identity: { project_id: string; assignment_id: string; harness: string },
@@ -922,7 +953,7 @@ export class HerdrRuntime implements Runtime {
           value:
             before.status?.state === "blocked"
               ? ("blocked" as const)
-              : ("unknown" as const),
+              : await this.idleInteraction(ref, identity, before),
         };
       const screen = await this.client.exec([
         "read",
@@ -948,7 +979,7 @@ export class HerdrRuntime implements Runtime {
                 ? ("confirmation" as const)
                 : after.status?.state === "blocked"
                   ? ("blocked" as const)
-                  : ("unknown" as const),
+                  : await this.idleInteraction(ref, identity, after),
       };
     } catch {
       return {
