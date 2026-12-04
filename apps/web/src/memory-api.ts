@@ -123,6 +123,11 @@ export interface MemoryClient {
   restore(key: string): Promise<MemoryWriteResult>;
   rollback(key: string, revisionId: string): Promise<MemoryWriteResult>;
   setOwnerConfirm(key: string, value: boolean): Promise<MemoryWriteResult>;
+  /** C-882: delegate (or take back) a key group's owner confirmation to PM. */
+  setDelegation(
+    group: string,
+    delegated: boolean,
+  ): Promise<{ readonly groups: readonly string[] }>;
   decide(
     revisionId: string,
     verdict: "confirm" | "reject",
@@ -198,6 +203,10 @@ export function httpMemory(
       }),
     setOwnerConfirm: (key, value) =>
       call(entry(key, "/owner-confirm"), "POST", { owner_confirm: value }),
+    setDelegation: (group, delegated) =>
+      call(`${base}/memory/delegations/${encodeURIComponent(group)}`, "PUT", {
+        delegated,
+      }),
     decide: (revisionId, verdict) =>
       call(
         `${base}/memory/proposals/${encodeURIComponent(revisionId)}/decision`,
@@ -312,6 +321,14 @@ export function memoryMatches(item: MemoryListItem, query: string): boolean {
     .split(/\s+/u)
     .filter(Boolean)
     .every((term) => text.includes(term));
+}
+
+/** C-882: `读取 3 · 注入 12` for the usage column and facts. */
+export function usageText(item: {
+  readonly usage?: MemoryListItem["usage"];
+}): string {
+  const u = item.usage;
+  return u ? `读取 ${u.gets} · 注入 ${u.injections}` : "—";
 }
 
 /** ISO date (YYYY-MM-DD) in local time, for comparing `review_after`. */

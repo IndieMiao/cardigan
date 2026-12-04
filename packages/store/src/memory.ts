@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  appendMemoryLedgerBody,
   checkMemoryInvariants,
   checkMemoryPlan,
   currentMemoryRevision,
@@ -7,6 +8,7 @@ import {
   decideMemoryAsOwner,
   editMemory,
   MEMORY_LAYER_ORDER,
+  MEMORY_RELEASE_LEDGER_KEY,
   type MemoryAsset,
   type MemoryAssetInput,
   type MemoryAuthor,
@@ -18,6 +20,7 @@ import {
   type MemoryIdempotency,
   type MemoryIds,
   type MemoryKind,
+  type MemoryLedgerRecord,
   type MemoryListFilter,
   type MemoryListItem,
   type MemoryOwnerQueueItem,
@@ -30,8 +33,14 @@ import {
   type MemorySearchHit,
   type MemorySnapshot,
   type MemorySpace,
+  type MemoryUsage,
+  type MemoryUseKind,
   type MemoryWriteResult,
   memoryAuthorOf,
+  memoryLedgerContent,
+  memoryLedgerKey,
+  memoryLedgerLine,
+  memoryLedgerSources,
   memoryNoteChars,
   proposeMemoryChange,
   type Result,
@@ -40,6 +49,7 @@ import {
   setMemoryOwnerConfirm,
   setMemoryRetired,
   validateMemoryKey,
+  validMemoryKeyGroup,
   writeEmployeeNote,
 } from "@cardigan/domain";
 import type { Store } from "./store.js";
@@ -139,6 +149,17 @@ const ASSET_COLUMNS =
 
 function requireProject(store: Store, project: string) {
   if (!store.getProject(project)) fail("not_found", "项目不存在");
+}
+
+/** C-882: key groups whose owner confirmation PM Office may give. */
+function delegationsOf(store: Store, project: string): string[] {
+  return (
+    store.database
+      .prepare(
+        "SELECT key_group FROM memory_owner_delegations WHERE project_id = ? ORDER BY key_group",
+      )
+      .all(project) as Row[]
+  ).map((row) => String(row.key_group));
 }
 
 /**
@@ -296,7 +317,11 @@ function appendEvent(
 
 /** Persist a checked plan; refuses to commit when an invariant would break. */
 function persist(store: Store, before: MemorySnapshot, plan: MemoryPlan) {
-  checked(checkMemoryPlan(before, plan));
+  checked(
+    checkMemoryPlan(before, plan, {
+      owner_delegations: delegationsOf(store, plan.entry.project_id),
+    }),
+  );
   const db = store.database;
   const e = plan.entry;
   if (plan.entry_is_new) {
@@ -607,7 +632,13 @@ export function editMemoryEntry(
           editMemory(
             snapshot,
             proposalInput(space, input, [], currentMemoryRevision(snapshot)),
-            { project_id: storage, principal, ids, now },
+            {
+              project_id: storage,
+              principal,
+              ids,
+              now,
+              owner_delegations: delegationsOf(store, storage),
+            },
           ),
         ),
       };
@@ -747,7 +778,12 @@ export function reviewMemory(
           reviewMemoryProposal(
             s,
             edits === undefined ? rest : { ...rest, edits },
-            { principal, now, revision_id: ids.revision_id },
+            {
+              principal,
+              now,
+              revision_id: ids.revision_id,
+              owner_delegations: delegationsOf(store, project),
+            },
           ),
         ),
       };
@@ -988,6 +1024,8 @@ function listItems(
     .filter((e) => statuses.includes(e.status))
     .filter((e) => !filter.kind || e.kind === filter.kind)
     .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
+  // C-882: usage is counted per project, also for role and global entries.
+  const usage = usageOf(store, context);
   return entries.flatMap((entry) => {
     const revisions = revisionsOf(store, project, entry.id);
     const current =
@@ -1012,6 +1050,7 @@ function listItems(
         current,
         open_proposals: open.length,
         owner_pending: open.filter((r) => r.review_stage === "owner").length,
+        usage: usage.get(entry.id) ?? NO_USAGE,
       },
     ];
   });
@@ -1029,12 +1068,16 @@ export function getMemory(
     const entry = entryRow(store, project, ref, space);
     if (!entry) return undefined;
     const revisions = revisionsOf(store, project, entry.id);
+    const group = entry.key.includes("/") ? entry.key.split("/")[0] : null;
     return {
       entry,
       current:
         revisions.find((r) => r.id === entry.current_revision_id) ?? null,
       revisions: [...revisions].reverse(),
       assets: assetsOf(store, project, entry.id),
+      usage: usageOf(store, context).get(entry.id) ?? NO_USAGE,
+      owner_delegation:
+        group && delegationsOf(store, project).includes(group) ? group : null,
     };
   });
 }
@@ -1237,6 +1280,287 @@ export function memoryVersion(
   return Number(row.n);
 }
 
+// ------------------------------------------------------------ C-882 usage
+
+const NO_USAGE: MemoryUsage = {
+  gets: 0,
+  injections: 0,
+  last_get_at: null,
+  last_injected_at: null,
+};
+
+function usageOf(store: Store, project: string): Map<string, MemoryUsage> {
+  return new Map(
+    (
+      store.database
+        .prepare(
+          "SELECT entry_id, gets, injections, last_get_at, last_injected_at FROM memory_usage WHERE project_id = ?",
+        )
+        .all(project) as Row[]
+    ).map((row) => [
+      String(row.entry_id),
+      {
+        gets: Number(row.gets),
+        injections: Number(row.injections),
+        last_get_at: row.last_get_at === null ? null : String(row.last_get_at),
+        last_injected_at:
+          row.last_injected_at === null ? null : String(row.last_injected_at),
+      },
+    ]),
+  );
+}
+
+/**
+ * Count one use of each entry: `get` when an Agent read it with get_memory,
+ * `inject` when its summary was put in front of an Agent (launch or
+ * get_updates). Call inside a write transaction (`memoryUseWriter`) or via
+ * `recordMemoryUse`.
+ */
+export function countMemoryUse(
+  store: Pick<Store, "database">,
+  project: string,
+  entry_ids: readonly string[],
+  kind: MemoryUseKind,
+  now: string,
+) {
+  const sql =
+    kind === "get"
+      ? "INSERT INTO memory_usage (project_id, entry_id, gets, last_get_at) VALUES (?, ?, 1, ?) ON CONFLICT (project_id, entry_id) DO UPDATE SET gets = gets + 1, last_get_at = excluded.last_get_at"
+      : "INSERT INTO memory_usage (project_id, entry_id, injections, last_injected_at) VALUES (?, ?, 1, ?) ON CONFLICT (project_id, entry_id) DO UPDATE SET injections = injections + 1, last_injected_at = excluded.last_injected_at";
+  const statement = store.database.prepare(sql);
+  for (const id of new Set(entry_ids)) statement.run(project, id, now);
+}
+
+/** `countMemoryUse` in its own transaction. Advisory: callers ignore failures. */
+export function recordMemoryUse(
+  store: Store,
+  project: string,
+  entry_ids: readonly string[],
+  kind: MemoryUseKind,
+  now: string,
+) {
+  if (entry_ids.length === 0) return;
+  store.uow.run(() => countMemoryUse(store, project, entry_ids, kind, now));
+}
+
+// ------------------------------------------------- C-882 owner delegation
+
+/** Key groups whose owner confirmation the owner delegated to PM Office. */
+export function listMemoryOwnerDelegations(
+  store: Store,
+  project: string,
+): string[] {
+  return store.uow.read(() => delegationsOf(store, project));
+}
+
+/**
+ * The owner delegates (or takes back) the confirmation of `owner_confirm`
+ * entries of one key group to PM Office. Only the owner; recorded as a
+ * memory event. Proposals already waiting for the owner stay with the owner.
+ */
+export function setMemoryOwnerDelegation(
+  store: Store,
+  project: string,
+  principal: MemoryPrincipal,
+  group: unknown,
+  delegated: unknown,
+  now: string,
+): { readonly groups: string[] } {
+  if (principal.kind !== "owner")
+    fail("unauthorized", "只有人类所有者可以把确认授权给 PM");
+  if (!validMemoryKeyGroup(group))
+    fail(
+      "validation_failed",
+      "分组须为键的第一段（小写字母、数字、点、下划线或连字符）",
+    );
+  if (typeof delegated !== "boolean")
+    fail("validation_failed", "delegated 必须是布尔值");
+  requireProject(store, project);
+  const name = group as string;
+  return store.uow.run(() => {
+    const before = delegationsOf(store, project);
+    const has = before.includes(name);
+    if (has === delegated) return { groups: before };
+    if (delegated)
+      store.database
+        .prepare(
+          "INSERT INTO memory_owner_delegations (project_id, key_group, updated_at) VALUES (?, ?, ?)",
+        )
+        .run(project, name, now);
+    else
+      store.database
+        .prepare(
+          "DELETE FROM memory_owner_delegations WHERE project_id = ? AND key_group = ?",
+        )
+        .run(project, name);
+    appendEvent(
+      store,
+      project,
+      {
+        type: "memory_owner_delegation_changed",
+        entry_id: null,
+        revision_id: null,
+        actor: memoryAuthorOf(principal),
+        payload: { group: name, delegated },
+      },
+      now,
+      undefined,
+      null,
+    );
+    return { groups: delegationsOf(store, project) };
+  });
+}
+
+// ------------------------------------------------------------ C-882 ledger
+
+/** How many continuation ledgers the host looks through at most. */
+const LEDGER_PARTS_MAX = 100;
+
+export type MemoryLedgerOutcome =
+  | {
+      readonly appended: true;
+      readonly key: string;
+      readonly revision: number;
+      readonly replayed: boolean;
+    }
+  | {
+      readonly appended: false;
+      readonly key: string;
+      readonly reason:
+        | "owner_confirm"
+        | "retired"
+        | "not_fact"
+        | "pending"
+        | "full";
+    };
+
+/**
+ * Append one record to the project's fact ledger (`release/ledger`, then
+ * `release/ledger-2`, … once a ledger is full), creating it on first use.
+ * The host writes as `system`, so an `owner_confirm` ledger is left alone
+ * (the owner keeps it by hand); a retired ledger or a key taken by another
+ * kind is skipped too. Idempotent per source event: the event id is the
+ * write's idempotency key, so a repeat (another pass, a restart) replays.
+ */
+export function appendMemoryLedger(
+  store: Store,
+  project: string,
+  record: MemoryLedgerRecord,
+  now: string,
+  base = MEMORY_RELEASE_LEDGER_KEY,
+): MemoryLedgerOutcome {
+  requireProject(store, project);
+  const principal: MemoryPrincipal = { kind: "system" };
+  const idempotency: MemoryIdempotency = {
+    scope: "system:ledger",
+    key: record.event_id,
+    request: record,
+  };
+  const line = memoryLedgerLine(record);
+  return store.uow.run(() => {
+    const replayed = replay<MemoryWriteResult>(store, project, idempotency);
+    if (replayed.found)
+      return {
+        appended: true,
+        key: replayed.value.entry.key,
+        revision: replayed.value.revision?.number ?? 0,
+        replayed: true,
+      };
+    for (let part = 1; part <= LEDGER_PARTS_MAX; part++) {
+      const key = memoryLedgerKey(base, part);
+      const before = snapshotOf(store, project, key);
+      const entry = before.entry;
+      const current = currentMemoryRevision(before);
+      let plan: MemoryPlan;
+      if (entry) {
+        if (entry.kind !== "fact")
+          return { appended: false, key, reason: "not_fact" };
+        if (entry.owner_confirm)
+          return { appended: false, key, reason: "owner_confirm" };
+        if (entry.status === "retired")
+          return { appended: false, key, reason: "retired" };
+        if (!current) return { appended: false, key, reason: "pending" };
+        const body = appendMemoryLedgerBody(current.body, line);
+        if (body === undefined) continue;
+        plan = checked(
+          editMemory(
+            before,
+            {
+              scope: "project",
+              scope_ref: project,
+              key,
+              body,
+              sources: memoryLedgerSources(record),
+              reason: `系统追加：${record.source === "publication" ? `外发 ${record.version}` : `待办 ${record.human_action_id} 结项`}`,
+            },
+            {
+              project_id: project,
+              principal,
+              ids: allocate(store, project),
+              now,
+            },
+          ),
+        );
+      } else
+        plan = checked(
+          editMemory(
+            before,
+            {
+              scope: "project",
+              scope_ref: project,
+              key,
+              ...memoryLedgerContent(key, part, line, record),
+            },
+            {
+              project_id: project,
+              principal,
+              ids: allocate(store, project),
+              now,
+            },
+          ),
+        );
+      persist(store, before, plan);
+      const revision =
+        revisionsOf(store, project, plan.entry.id).find(
+          (r) => r.id === plan.revision_id,
+        ) ?? null;
+      const result: MemoryWriteResult = {
+        entry: entryRow(store, project, plan.entry.id) as MemoryEntry,
+        revision,
+        event: "memory_ledger_appended",
+      };
+      appendEvent(
+        store,
+        project,
+        {
+          type: "memory_ledger_appended",
+          entry_id: plan.entry.id,
+          revision_id: plan.revision_id,
+          actor: memoryAuthorOf(principal),
+          payload: {
+            key,
+            revision: revision?.number ?? null,
+            source: record.source,
+            source_event_id: record.event_id,
+            entry_ref: record.entry_ref,
+            new_entry: plan.entry_is_new,
+          },
+        },
+        now,
+        idempotency,
+        result,
+      );
+      return {
+        appended: true,
+        key,
+        revision: revision?.number ?? 0,
+        replayed: false,
+      };
+    }
+    return { appended: false, key: base, reason: "full" };
+  });
+}
+
 /**
  * The storage the MCP memory tools use (structurally `MemoryToolHost` of
  * `@cardigan/mcp-server`, which depends on the domain only).
@@ -1326,5 +1650,12 @@ export function memoryToolHost(store: Store) {
       options: { readonly idempotency: MemoryIdempotency },
     ) => reviewMemory(store, project, principal, input, now, options),
     asset: (project: string, id: string) => getMemoryAsset(store, project, id),
+    // C-882: a get_memory read counts toward the entry's usage.
+    recordUse: (
+      project: string,
+      entry_ids: readonly string[],
+      kind: MemoryUseKind,
+      now: string,
+    ) => recordMemoryUse(store, project, entry_ids, kind, now),
   };
 }

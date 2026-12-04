@@ -584,6 +584,98 @@ test("C-885 role preview: the page's list gives the same selection as launch and
   }
 });
 
+test("C-882 owner delegation by key group, usage in the list and detail", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const entry = f.projectPath(
+      `/memory/entries/${encodeURIComponent("release/version")}`,
+    );
+    await f.call(entry, {
+      method: "PUT",
+      body: { ...style, owner_confirm: true },
+    });
+    const delegations = f.projectPath("/memory/delegations");
+    expect((await f.call(delegations)).json).toEqual({ groups: [] });
+    expect(
+      (
+        await f.call(`${delegations}/release`, {
+          method: "PUT",
+          body: { delegated: "yes" },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await f.call(`${delegations}/release`, {
+          method: "PUT",
+          body: { delegated: true, extra: 1 },
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await f.call(`${delegations}/release`, {
+          method: "PUT",
+          body: { delegated: true },
+        })
+      ).json,
+    ).toEqual({ groups: ["release"] });
+    expect(
+      (
+        await f.call(`${delegations}/release`, {
+          method: "PUT",
+          body: { delegated: true },
+          headers: {
+            authorization: `Bearer ${f.token(f.primary.owner)}`,
+          },
+        })
+      ).status,
+    ).toBe(403);
+    expect((await f.call(entry)).json).toMatchObject({
+      owner_delegation: "release",
+      usage: { gets: 0, injections: 0 },
+    });
+    // PM Office's acceptance now takes effect without the owner.
+    const proposed = proposeMemory(
+      f.store(),
+      project,
+      agent,
+      { key: "release/version", summary: "0.4.13", sources, reason: "已发" },
+      "2026-12-04T00:00:00.000Z",
+    );
+    expect(
+      reviewMemory(
+        f.store(),
+        project,
+        pm,
+        { revision_id: proposed.revision?.id ?? "", verdict: "accept" },
+        "2026-12-04T00:00:00.000Z",
+      ).revision,
+    ).toMatchObject({ status: "confirmed", owner_delegation: "release" });
+    const list = (await f.call(f.projectPath("/memory"))).json as {
+      entries: MemoryListItem[];
+    };
+    expect(list.entries[0]?.usage).toEqual({
+      gets: 0,
+      injections: 0,
+      last_get_at: null,
+      last_injected_at: null,
+    });
+    expect(
+      listMemoryEvents(f.store(), project).some(
+        (e) =>
+          e.type === "memory_owner_delegation_changed" &&
+          e.actor.kind === "human",
+      ),
+    ).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
 test("C-883 layers: owner writes role and global layers, the page merges like the launch", async () => {
   const f = await m5Cross();
   try {

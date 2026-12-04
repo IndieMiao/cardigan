@@ -1,3 +1,8 @@
+import {
+  memoryLastUsed,
+  memoryLongUnused,
+  memoryReviewDue,
+} from "@cardigan/domain";
 import { useState } from "react";
 import { describeError } from "../api.js";
 import { EmptyState, StatusTag, Time } from "../components/Foundation.js";
@@ -20,6 +25,7 @@ import {
   type MemoryListItem,
   type MemoryProposalItem,
   revisionStatus,
+  usageText,
 } from "../memory-api.js";
 import type { useResource } from "../useResource.js";
 import { MemoryRevisionDiff } from "./MemoryDiff.js";
@@ -29,11 +35,19 @@ type Proposals = ReturnType<
 >;
 
 const isDue = (item: MemoryListItem, today: string) =>
-  item.entry.status === "active" &&
-  item.current?.review_after != null &&
-  item.current.review_after <= today;
+  memoryReviewDue(item, today);
 
-/** What the 待处理 view's switch label counts: open proposals and due entries. */
+/**
+ * C-882: long unused, counted in whole days from the start of `today`; an
+ * entry also due for review is listed once, under 到期复核.
+ */
+const isUnused = (item: MemoryListItem, today: string) =>
+  !isDue(item, today) && memoryLongUnused(item, `${today}T00:00:00.000Z`);
+
+/**
+ * What the 待处理 view's switch label counts: open proposals, due entries
+ * and (C-882) entries nobody has used for long.
+ */
 export function pendingCount(
   proposals: readonly MemoryProposalItem[],
   entries: readonly MemoryListItem[],
@@ -41,7 +55,7 @@ export function pendingCount(
 ): number {
   return (
     proposals.filter((p) => p.revision.status === "proposed").length +
-    entries.filter((item) => isDue(item, today)).length
+    entries.filter((item) => isDue(item, today) || isUnused(item, today)).length
   );
 }
 
@@ -78,6 +92,7 @@ export function MemoryPending({
   );
   const stale = all.filter((p) => p.revision.status === "stale").reverse();
   const due = entries.filter((item) => isDue(item, today));
+  const unused = entries.filter((item) => isUnused(item, today));
   const groups = [
     ["待所有者确认", owner],
     ["待确认提议", pm],
@@ -90,9 +105,8 @@ export function MemoryPending({
         pendingMessage="正在加载待处理…"
       />
       {proposals.data &&
-        owner.length + pm.length + due.length + stale.length === 0 && (
-          <EmptyState>没有待处理的记忆</EmptyState>
-        )}
+        owner.length + pm.length + due.length + unused.length + stale.length ===
+          0 && <EmptyState>没有待处理的记忆</EmptyState>}
       {groups.map(
         ([title, items]) =>
           items.length > 0 && (
@@ -123,6 +137,36 @@ export function MemoryPending({
               title={item.current?.title ?? item.entry.key}
               summary={item.current?.summary}
               time={`复核日期 ${item.current?.review_after ?? ""}`}
+              action={
+                <Button
+                  variant="primary"
+                  aria-haspopup="dialog"
+                  aria-label={`查看 ${item.entry.key}`}
+                  onClick={() => onOpen(item.entry.key)}
+                >
+                  查看
+                </Button>
+              }
+            />
+          ))}
+        </NeedsList>
+      )}
+      {unused.length > 0 && (
+        <NeedsList label="长期未用" title={`长期未用（${unused.length}）`}>
+          {unused.map((item) => (
+            <NeedsRow
+              key={item.entry.id}
+              label={`长期未用 ${item.entry.key}`}
+              ids={<code>{item.entry.key}</code>}
+              title={item.current?.title ?? item.entry.key}
+              summary={usageText(item)}
+              time={
+                memoryLastUsed(item.usage) ? (
+                  <Time value={memoryLastUsed(item.usage)} />
+                ) : (
+                  "从未使用"
+                )
+              }
               action={
                 <Button
                   variant="primary"

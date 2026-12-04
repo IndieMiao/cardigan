@@ -64,6 +64,14 @@ function seed(): FakeMemory {
     applies_to: { capabilities: ["release"] },
     sources: [{ kind: "decision", ref: "Q-154" }],
   });
+  // C-882: used recently, so only tests that age an entry see 长期未用.
+  for (const key of ["art/palette", "art/cliff", "release/version"])
+    memory.use(key, {
+      gets: 1,
+      injections: 1,
+      last_get_at: new Date().toISOString(),
+      last_injected_at: null,
+    });
   memory.calls.length = 0;
   return memory;
 }
@@ -302,8 +310,11 @@ test("C-885 编辑: one save is one new version with base_revision, only changed
       base_revision: 1,
     },
   ]);
-  const history = within(drawer).getByRole("region", { name: "版本历史" });
-  expect(within(history).getByText("r2（当前）")).toBeTruthy();
+  // The detail reloads after the save message; wait for the new history.
+  const history = await within(drawer).findByRole("region", {
+    name: "版本历史",
+  });
+  expect(await within(history).findByText("r2（当前）")).toBeTruthy();
   expect(within(history).getByText("已取代")).toBeTruthy();
   // The list behind the drawer shows the new version once it reloads.
   await waitFor(() =>
@@ -616,6 +627,107 @@ test("C-885 待处理: proposals for PM and the owner, due reviews and stale pro
   expect(memory.calls).toEqual(["confirm MR-4"]);
 });
 
+test("C-882 使用: the overview shows reads and injections; the drawer adds the last use", async () => {
+  const memory = seed();
+  memory.use("art/palette", {
+    gets: 3,
+    injections: 12,
+    last_get_at: "2026-01-02T00:00:00.000Z",
+    last_injected_at: "2026-01-05T00:00:00.000Z",
+  });
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  expect((await rowOf("art/palette")).textContent).toContain(
+    "读取 3 · 注入 12",
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  await within(drawer).findByText("读取 3 · 注入 12");
+  const last = within(drawer).getByText("最近使用").closest("div");
+  expect(last?.querySelector("time")?.getAttribute("datetime")).toBe(
+    "2026-01-05T00:00:00.000Z",
+  );
+});
+
+test("C-882 待处理: entries nobody used for long are listed once, apart from due reviews", async () => {
+  const memory = seed();
+  memory.use("art/palette", {
+    gets: 2,
+    injections: 0,
+    last_get_at: "2025-01-01T00:00:00.000Z",
+    last_injected_at: null,
+  });
+  // Due for review and unused: listed under 到期复核 only.
+  memory.use("art/cliff", {
+    gets: 0,
+    injections: 0,
+    last_get_at: null,
+    last_injected_at: null,
+  });
+  window.location.hash = "#/p/p-1/memory?view=pending";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const unused = await screen.findByRole("region", { name: "长期未用" });
+  const row = within(unused).getByRole("article", {
+    name: "长期未用 art/palette",
+  });
+  expect(row.textContent).toContain("读取 2 · 注入 0");
+  expect(within(unused).queryByText("art/cliff")).toBeNull();
+  expect(
+    screen.getByRole("region", { name: "到期复核" }).textContent,
+  ).toContain("art/cliff");
+  expect(screen.getByRole("link", { name: "待处理 2" })).toBeTruthy();
+  fireEvent.click(
+    within(row).getByRole("button", { name: "查看 art/palette" }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: /art\/palette/u }),
+  ).toBeTruthy();
+});
+
+test("C-882 授权 PM 确认: an owner_confirm entry's group can be delegated from its drawer", async () => {
+  const memory = seed();
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "art/palette" }));
+  let drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  await within(drawer).findByText("读取 1 · 注入 1");
+  expect(
+    within(drawer).queryByRole("switch", { name: /授权 PM 确认/u }),
+  ).toBeNull();
+  fireEvent.keyDown(drawer, { key: "Escape" });
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: /art\/palette/u })).toBeNull(),
+  );
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: "release/version" }),
+  );
+  drawer = await screen.findByRole("dialog", { name: /release\/version/u });
+  const toggle = await within(drawer).findByRole("switch", {
+    name: "授权 PM 确认 release/ 组",
+  });
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(toggle);
+  expect(
+    await within(drawer).findByText("已授权 PM 确认 release/ 组"),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      within(drawer)
+        .getByRole("switch", { name: "授权 PM 确认 release/ 组" })
+        .getAttribute("aria-checked"),
+    ).toBe("true"),
+  );
+  expect(memory.calls).toEqual(["delegation release true"]);
+  // PM Office's edit of the group now takes effect without the owner.
+  memory.edit(
+    { key: "release/version", summary: "0.4.13", sources, reason: "已发" },
+    { kind: "pm_office", assignment_id: "A-1", role_id: "pm" },
+  );
+  expect((await memory.detail("release/version")).current).toMatchObject({
+    summary: "0.4.13",
+    owner_delegation: "release",
+  });
+});
+
 // ------------------------------------------------------------- C-883 layers
 
 const coderLayer = { scope: "role", scope_ref: "coder" } as const;
@@ -715,6 +827,35 @@ test("C-883 层级: a new entry in the role layer is written to that layer only"
     (await memory.layer(coderLayer).detail("review/tests")).entry,
   ).toMatchObject({ scope: "role", scope_ref: "coder" });
   await expect(memory.detail("review/tests")).rejects.toThrow();
+});
+
+test("C-882 授权 PM 确认: a role-layer entry never offers the project delegation", async () => {
+  const memory = layered();
+  memory.edit(
+    {
+      key: "release/notes",
+      kind: "rule",
+      title: "发版说明",
+      summary: "写清改动",
+      body: "",
+      load: "pinned",
+      owner_confirm: true,
+    },
+    { kind: "owner" },
+    coderLayer,
+  );
+  window.location.hash = "#/p/p-1/memory?layer=role&ref=coder";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  fireEvent.click(await screen.findByRole("button", { name: "release/notes" }));
+  const drawer = await screen.findByRole("dialog", { name: /release\/notes/u });
+  expect(
+    within(drawer)
+      .getByRole("switch", { name: "需所有者确认" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(
+    within(drawer).queryByRole("switch", { name: /授权 PM 确认/u }),
+  ).toBeNull();
 });
 
 test("C-883 预览: four layers merged for a role (and an employee), overridden and conflicts shown", async () => {

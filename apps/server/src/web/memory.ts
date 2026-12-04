@@ -25,6 +25,7 @@ import {
   getMemoryAsset,
   listMemory,
   listMemoryEvents,
+  listMemoryOwnerDelegations,
   listMemoryOwnerQueue,
   listMemoryProposals,
   memoryVersion,
@@ -34,6 +35,7 @@ import {
   rollbackMemoryEntry,
   type Store,
   setMemoryEntryOwnerConfirm,
+  setMemoryOwnerDelegation,
   type WebSession,
 } from "@cardigan/store";
 import {
@@ -68,6 +70,11 @@ import {
  * Keys may contain `/` (`art/palette`); clients URL-encode it (`art%2Fpalette`).
  * POST   /memory/proposals/<revision_id>/decision    {verdict: confirm|reject}
  * GET    /memory/assets/<asset_id>                   image bytes
+ * GET    /memory/delegations                         key groups whose owner
+ *        confirmation is delegated to PM Office (C-882)
+ * PUT    /memory/delegations/<group>                 {delegated} (owner only)
+ *
+ * C-882: list items carry `usage` (get_memory reads and injections).
  *
  * C-883 (M3): the list and every `/memory/entries/<key>…` route take
  * `?layer=project|role|global|employee&ref=<role id|employee id>` (default:
@@ -253,6 +260,31 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       return sendJson(c.res, 200, {
         events: listMemoryEvents(c.store, project, since),
       });
+    }
+    if (rest === "/delegations") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      return sendJson(c.res, 200, {
+        groups: listMemoryOwnerDelegations(c.store, project),
+      });
+    }
+    const delegation = /^\/delegations\/([^/]+)$/.exec(rest);
+    if (delegation) {
+      if (c.req.method !== "PUT") methodNotAllowed(["PUT"]);
+      const body = await readJsonBody(c.req);
+      only(body, ["delegated"]);
+      owner(c);
+      return sendJson(
+        c.res,
+        200,
+        setMemoryOwnerDelegation(
+          c.store,
+          project,
+          OWNER,
+          decode(delegation[1] ?? ""),
+          body.delegated,
+          now,
+        ),
+      );
     }
     const asset = /^\/assets\/([^/]+)$/.exec(rest);
     if (asset) {

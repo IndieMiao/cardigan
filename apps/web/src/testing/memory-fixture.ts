@@ -12,6 +12,7 @@ import {
   type MemoryProposalInput,
   type MemorySnapshot,
   type MemorySpace,
+  type MemoryUsage,
   type MemoryWriteResult,
   memoryProjectConflicts,
   proposeMemoryChange,
@@ -58,6 +59,8 @@ export interface FakeMemory extends MemoryClient {
   ): void;
   /** Overrides the clock of later writes. */
   at(now: string): void;
+  /** C-882: usage counts of a project entry, as the host records them. */
+  use(key: string, usage: MemoryUsage): void;
 }
 
 const PROJECT = "p-1";
@@ -76,6 +79,17 @@ export function fakeMemory(
   const assets: MemoryAsset[] = [];
   const events: MemoryEventRecord[] = [];
   const calls: string[] = [];
+  /** C-882: usage by slot (`scope|scope_ref|key`) and delegated key groups. */
+  const usage = new Map<string, MemoryUsage>();
+  const delegations = new Set<string>();
+  const NO_USAGE: MemoryUsage = {
+    gets: 0,
+    injections: 0,
+    last_get_at: null,
+    last_injected_at: null,
+  };
+  const groupOf = (key: string) =>
+    key.includes("/") ? (key.split("/")[0] as string) : null;
   let entryN = 0;
   let revisionN = 0;
   let seq = 0;
@@ -153,6 +167,13 @@ export function fakeMemory(
           current: currentMemoryRevision(s) ?? null,
           open_proposals: open.length,
           owner_pending: open.filter((r) => r.review_stage === "owner").length,
+          usage:
+            usage.get(
+              slot(
+                s.entry as NonNullable<MemorySnapshot["entry"]>,
+                s.entry?.key ?? "",
+              ),
+            ) ?? NO_USAGE,
         };
       });
   const keyOf = (revisionId: string) => {
@@ -190,6 +211,14 @@ export function fakeMemory(
             current: currentMemoryRevision(s) ?? null,
             revisions: [...s.revisions].reverse(),
             assets: assets.filter((a) => a.entry_id === entry.id),
+            usage: usage.get(at(key)) ?? NO_USAGE,
+            owner_delegation:
+              space.scope === "project"
+                ? (() => {
+                    const group = groupOf(key);
+                    return group && delegations.has(group) ? group : null;
+                  })()
+                : null,
           };
         }),
       proposals: () =>
@@ -332,6 +361,14 @@ export function fakeMemory(
             { role_id: "reviewer", display_name: "代码审核" },
           ],
         ),
+      setDelegation: (group, delegated) =>
+        attempt(() => {
+          calls.push(`delegation ${group} ${delegated}`);
+          if (delegated) delegations.add(group);
+          else delegations.delete(group);
+          seq += 1;
+          return { groups: [...delegations].sort() };
+        }),
       layer: (next) => bind(next),
       layers: () =>
         settle(
@@ -379,6 +416,9 @@ export function fakeMemory(
     at: (value) => {
       now = value;
     },
+    use: (key, value) => {
+      usage.set(slot(PROJECT_SPACE, key), value);
+    },
     propose: (principal, raw) => {
       const { key, ...rest } = raw;
       const slotKey = slot(PROJECT_SPACE, key);
@@ -409,6 +449,7 @@ export function fakeMemory(
             principal,
             ids: ids(),
             now,
+            owner_delegations: [...delegations],
           }),
         ),
       );

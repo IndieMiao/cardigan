@@ -21,7 +21,7 @@ import {
   listCapabilityGuides,
   migratedCapabilityMemory,
 } from "./capability-guides.js";
-import { editMemoryEntry, listMemory } from "./memory.js";
+import { countMemoryUse, editMemoryEntry, listMemory } from "./memory.js";
 import type { Store } from "./store.js";
 
 /**
@@ -187,8 +187,30 @@ export function launchProjectMemory(
 ): MemoryLaunchBriefing | undefined {
   const { items } = layeredMemory(store, project, role_id, employee_id);
   const { launch, seen } = memoryLaunchBriefing(items, role_id);
-  store.uow.run(() => replaceSeen(store, project, assignment_id, seen, now));
+  store.uow.run(() => {
+    replaceSeen(store, project, assignment_id, seen, now);
+    // C-882: the summaries this launch injects count as used.
+    countMemoryUse(
+      store,
+      project,
+      entryIds(items, launch.pinned.selected),
+      "inject",
+      now,
+    );
+  });
   return launch.total === 0 ? undefined : launch;
+}
+
+/** Entry ids of the shown lines, looked up by key. */
+function entryIds(
+  items: readonly { readonly key: string; readonly entry_id: string }[],
+  shown: readonly { readonly key: string }[],
+): string[] {
+  const byKey = new Map(items.map((item) => [item.key, item.entry_id]));
+  return shown.flatMap((line) => {
+    const id = byKey.get(line.key);
+    return id === undefined ? [] : [id];
+  });
 }
 
 /**
@@ -234,10 +256,14 @@ export function readMemoryBriefing(
           b.channel === s.channel,
       ),
     );
-  if (!same)
-    store.uow.run(() =>
-      replaceSeen(store, project, input.assignment_id, seen, input.now),
-    );
+  // C-882: summaries pushed by this read count as used.
+  const shown = entryIds(items, [...briefing.matched, ...briefing.updated]);
+  if (!same || shown.length > 0)
+    store.uow.run(() => {
+      if (!same)
+        replaceSeen(store, project, input.assignment_id, seen, input.now);
+      countMemoryUse(store, project, shown, "inject", input.now);
+    });
   if (!input.conflicts) return briefing;
   const told = conflictNotices(store, project, input.assignment_id);
   const { fresh, seen: lines } = freshMemoryConflicts(
