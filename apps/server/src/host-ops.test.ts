@@ -1599,6 +1599,53 @@ test.each(["exited", "runtime_not_found"] as const)(
   },
 );
 
+// C-887 (sensen A-1371): the CLI stayed live while the observation could not
+// classify it; every restart read "unknown（current_runtime_observation）".
+test("C-887: an unclassifiable live session is held until its inactive Run stayed silent, then restarts with exit proof", async () => {
+  const target = dispatched();
+  vi.mocked(runtime.status).mockImplementation(async () => ({
+    ok: true,
+    value: {
+      process: alive ? "alive" : "exited",
+      agent: "unknown",
+      observed_seq: 1,
+    },
+  }));
+  (runtime as Runtime & { interaction?: unknown }).interaction = vi.fn(
+    async () => ({ ok: true, value: "unknown" }),
+  );
+  upstreamService(false);
+  markInactive(target.assignment, target.run.id);
+  const request = (key: string) =>
+    call("host_ops_restart_assignment", {
+      assignment_id: target.assignment.id,
+      reason: "Session silent at an empty editor",
+      idempotency_key: key,
+    });
+  f.advance(29 * 60_000);
+  await expect(request("too-early")).rejects.toMatchObject({
+    code: "illegal_transition",
+    message: expect.stringMatching(
+      /unknown（current_runtime_observation）.*静默满 30 分钟.*当前已静默 29 分钟/su,
+    ),
+  });
+  expect(runtime.release).not.toHaveBeenCalled();
+  f.advance(60_000);
+  await request("silent");
+  await service.tick();
+  await vi.waitFor(() =>
+    expect(hostOpsPending(f.state().events, target.assignment.id)).toBe(false),
+  );
+  // The old session was closed and proven exited before any successor.
+  expect(runtime.release).toHaveBeenCalledOnce();
+  expect(
+    f.state().runs.filter((r) => r.assignment_id === target.assignment.id),
+  ).toEqual([
+    expect.objectContaining({ id: target.run.id, status: "cancelled" }),
+    expect.objectContaining({ status: "queued" }),
+  ]);
+});
+
 test("C-317: an exit observation does not replace independent exit proof during recovery", async () => {
   const target = dispatched();
   const oldToken = connect(target.assignment, ["finish_run"]);

@@ -25,6 +25,11 @@ import {
   sharedStallRegistration,
   supersededRetirement,
 } from "../session-maintenance.js";
+import {
+  SILENT_RELEASE_MAX_MS,
+  SILENT_RELEASE_MIN_MS,
+  silentRun,
+} from "../silent-run.js";
 import { transition } from "../transitions.js";
 import {
   type CommandDraft,
@@ -232,6 +237,13 @@ export type UnresponsiveRelease =
        * dead session no longer keeps it.
        */
       readonly exit_basis?: "terminal_gone";
+      /**
+       * C-887 (restart or cancel only): the Agent may still be alive, but its
+       * current Run was reported inactive and stayed silent at least this
+       * long (`silentRun`) while the runtime observation could not classify
+       * it. The terminal is closed and the exit proven like any release.
+       */
+      readonly silent_ms?: number;
     }
   /**
    * C-759: the last turn of this session ended, its CLI reports `done`, and
@@ -322,6 +334,8 @@ export function unresponsiveReleaseBlocker(
   state: CommandState,
   a: Assignment,
   p: UnresponsiveRelease,
+  /** C-887: required to release a silent Run; without it that is refused. */
+  now?: string,
 ):
   | "not_managed"
   | "no_session"
@@ -334,6 +348,7 @@ export function unresponsiveReleaseBlocker(
   | "probe_streak"
   | "session_maintenance"
   | "withdrawal_streak"
+  | "run_not_silent"
   | undefined {
   if (a.scope !== "work_item" || a.external || a.status !== "active")
     return "not_managed";
@@ -367,6 +382,14 @@ export function unresponsiveReleaseBlocker(
       !sessionTurnEnded(state, a)
     )
       return "run_busy";
+    // C-887: any sign of life since the host measured the silence keeps it.
+    if (
+      p.silent_ms !== undefined &&
+      (now === undefined ||
+        silentRun(state, a, now, p.silent_ms)?.run.id !==
+          (p.run_id ?? runsOf(state.runs, a.id).at(-1)?.id))
+    )
+      return "run_not_silent";
     return undefined;
   }
   if (runs.some((r) => r.status !== "queued" && unfinishedRun(r.status)))
@@ -459,6 +482,16 @@ export function releaseUnresponsiveSession(
         "validation_failed",
         "Invalid exit basis",
       );
+      ensure(
+        p.silent_ms === undefined ||
+          (p.tool !== "host_ops_stop_assignment" &&
+            p.exit_basis === undefined &&
+            Number.isSafeInteger(p.silent_ms) &&
+            p.silent_ms >= SILENT_RELEASE_MIN_MS &&
+            p.silent_ms <= SILENT_RELEASE_MAX_MS),
+        "validation_failed",
+        "Invalid silent Run release",
+      );
     }
     const a = d.get("assignments", id);
     ensure(
@@ -467,7 +500,7 @@ export function releaseUnresponsiveSession(
       "illegal_transition",
       "Session changed while closing its terminal",
     );
-    const blocker = unresponsiveReleaseBlocker(state, a, p);
+    const blocker = unresponsiveReleaseBlocker(state, a, p, d.now);
     ensure(
       !blocker,
       "illegal_transition",
@@ -530,9 +563,11 @@ export function releaseUnresponsiveSession(
               ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
               : p.trigger === "system_turn"
                 ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-                : p.trigger === "host_ops"
-                  ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
-                  : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
+                : p.trigger === "host_ops" && p.silent_ms !== undefined
+                  ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Run 已报失活并静默 ${Math.floor(p.silent_ms / 60_000)} 分钟，会话观测无法判断其状态；已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                  : p.trigger === "host_ops"
+                    ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                    : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
     const replaced = d.emit(
       "session_replaced",
       card,
@@ -577,6 +612,7 @@ export function releaseUnresponsiveSession(
               tool: p.tool,
               ...(p.run_id ? { run_id: p.run_id } : {}),
               ...(p.exit_basis ? { exit_basis: p.exit_basis } : {}),
+              ...(p.silent_ms !== undefined ? { silent_ms: p.silent_ms } : {}),
             }
           : {}),
         probe_invalid: streak,

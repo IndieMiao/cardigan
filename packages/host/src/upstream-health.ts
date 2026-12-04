@@ -369,7 +369,7 @@ export class UpstreamHealthMonitor {
           const result = await Promise.resolve()
             .then(() => this.runtime.status(ref))
             .catch(() => undefined);
-          const agent = result?.ok
+          let agent = result?.ok
             ? result.value.process === "exited"
               ? "idle"
               : result.value.agent
@@ -422,7 +422,15 @@ export class UpstreamHealthMonitor {
                     "unknown",
                 })
                 .catch(() => undefined);
-              interaction = observed?.ok ? observed.value : "unknown";
+              // C-887: a live CLI positively idle at its editor is an idle
+              // session, not an unknown interaction; keep the idle sample so
+              // the diagnosis can judge the stalled turn.
+              const seen = observed?.ok ? observed.value : "unknown";
+              if (seen === "idle") {
+                agent = "idle";
+                fresh[a.id] = "idle";
+                interaction = undefined;
+              } else interaction = seen;
             }
             if (interaction) {
               const sample: InteractionSample = {

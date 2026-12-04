@@ -4,6 +4,12 @@ import {
   probeInvalidStreak,
   retirementWithdrawals,
 } from "../session-maintenance.js";
+import {
+  DEFAULT_SILENT_RELEASE_AFTER_MS,
+  SILENT_RELEASE_MAX_MS,
+  SILENT_RELEASE_MIN_MS,
+  silentRun,
+} from "../silent-run.js";
 import type { CommandState } from "./core.js";
 import {
   beginIdleSessionRetirement,
@@ -599,4 +605,208 @@ test("C-739: work waiting while idle retirement keeps withdrawing releases the s
         f.io,
       ).ok,
     ).toBe(false);
+});
+
+// C-887 (sensen A-1371, mac-mini): the Run went silent at an empty editor,
+// the runtime observation stayed unknown, Host Ops restart and cancel were
+// both refused and only a human could end the process. A Run the watchdog
+// reported inactive and that stayed silent long enough may now be released
+// by Host Ops; the host still closes the terminal and proves the exit first.
+function silentSetup() {
+  const f = setup();
+  const [first] = f.state.runs;
+  if (!first) throw new Error("fixture");
+  const running = {
+    ...first,
+    status: "running",
+    started_at: "2030-01-01T00:00:00Z",
+    finished_at: undefined,
+  } as unknown as Run;
+  const inactive: Event = {
+    id: f.io.ids.nextEventId(),
+    seq: 900,
+    type: "run_inactive",
+    actor: system,
+    payload: { assignment_id: f.owner().id, run_id: running.id },
+    created_at: "2030-01-01T00:15:00Z",
+  };
+  f.state = {
+    ...f.state,
+    assignments: [{ ...f.owner(), runtime_state: "running" }],
+    runs: [running],
+    events: [...f.state.events, inactive],
+  };
+  // Last sign of life: 2030-01-01T00:00:00Z (MCP and the Run's start).
+  const request: UnresponsiveRelease = {
+    trigger: "host_ops",
+    requested_by: "A-61" as Assignment["id"],
+    tool: "host_ops_restart_assignment",
+    reason: "会话停在空输入框",
+    silent_ms: DEFAULT_SILENT_RELEASE_AFTER_MS,
+  };
+  return { f, running, inactive, request };
+}
+const at = (iso: string) => new Date(iso).toISOString();
+
+test("C-887: a silent Run needs the watchdog's report, the full silence and valid bounds", () => {
+  const { f, running } = silentSetup();
+  const a = f.owner();
+  const after = DEFAULT_SILENT_RELEASE_AFTER_MS;
+  expect(silentRun(f.state, a, at("2030-01-01T00:30:00Z"), after)).toEqual({
+    run: running,
+    silent_ms: after,
+  });
+  expect(
+    silentRun(f.state, a, at("2030-01-01T00:29:59Z"), after),
+  ).toBeUndefined();
+  const late = at("2030-01-01T02:00:00Z");
+  // No inactivity report for this Run: never silent, however long.
+  expect(silentRun({ ...f.state, events: [] }, a, late, after)).toBeUndefined();
+  // MCP, heartbeat or the Run's own transcript restart the silence.
+  expect(
+    silentRun(
+      f.state,
+      { ...a, last_mcp_activity_at: "2030-01-01T01:45:00Z" },
+      late,
+      after,
+    ),
+  ).toBeUndefined();
+  expect(
+    silentRun(
+      {
+        ...f.state,
+        runs: [{ ...running, heartbeat_at: "2030-01-01T01:45:00Z" }],
+      },
+      a,
+      late,
+      after,
+    ),
+  ).toBeUndefined();
+  const transcript = {
+    assignment_id: a.id,
+    runtime_key: JSON.stringify(a.runtime_ref),
+    session_id: a.session_ref ?? "fixture-session",
+    run_id: running.id,
+    updated_at: "2030-01-01T00:10:00Z",
+    written_at: "2030-01-01T01:45:00Z",
+    stale_after_ms: 600_000,
+    source: "claude-code:transcript_mtime",
+  };
+  expect(silentRun(f.state, a, late, after, [transcript])).toBeUndefined();
+  // Another Run's or another session's transcript is not this Run's life.
+  expect(
+    silentRun(f.state, a, late, after, [
+      { ...transcript, run_id: "R-99" as Run["id"] },
+      { ...transcript, runtime_key: "{}" },
+    ]),
+  ).toMatchObject({ run: running });
+  // A finished Run, a stop in flight, or an external or stopped Assignment.
+  for (const run of [
+    { ...running, status: "completed" },
+    { ...running, inactivity_stop: { started_at: late } },
+  ] as Run[])
+    expect(
+      silentRun({ ...f.state, runs: [run] }, a, late, after),
+    ).toBeUndefined();
+  for (const owner of [
+    { ...a, external: true },
+    { ...a, runtime_ref: null },
+    { ...a, status: "released" },
+  ] as Assignment[])
+    expect(silentRun(f.state, owner, late, after)).toBeUndefined();
+  // Bounds: at least 10 minutes, at most a day, whole milliseconds.
+  for (const bound of [
+    SILENT_RELEASE_MIN_MS - 1,
+    SILENT_RELEASE_MAX_MS + 1,
+    600_000.5,
+  ])
+    expect(silentRun(f.state, a, late, bound)).toBeUndefined();
+  expect(silentRun(f.state, a, late, SILENT_RELEASE_MIN_MS)).toBeDefined();
+});
+
+test("C-887: Host Ops releases a silent Run's session only while it stays silent, and records why", () => {
+  const { f, running, request } = silentSetup();
+  const a = f.owner();
+  f.io.clock.now = () => at("2030-01-01T00:40:00Z");
+  expect(
+    unresponsiveReleaseBlocker(f.state, a, request, f.io.clock.now()),
+  ).toBeUndefined();
+  // Without the time of the check, the silence is never assumed.
+  expect(unresponsiveReleaseBlocker(f.state, a, request)).toBe(
+    "run_not_silent",
+  );
+  const settled = value(
+    releaseUnresponsiveSession(f.state, system, a.id, f.ref, request, f.io),
+  );
+  expect(settled.data).toMatchObject({ runtime_ref: null });
+  expect(
+    settled.changes
+      .filter((c) => c.collection === "runs")
+      .map((c) => [c.entity.id, (c.entity as Run).status]),
+  ).toEqual([[running.id, "cancelled"]]);
+  expect(settled.events.at(-1)).toMatchObject({
+    type: "session_replaced",
+    payload: {
+      trigger: "host_ops",
+      tool: "host_ops_restart_assignment",
+      silent_ms: DEFAULT_SILENT_RELEASE_AFTER_MS,
+      cancelled_run_ids: [running.id],
+    },
+  });
+  expect(settled.timeline[0]?.body).toContain("静默 30 分钟");
+  // A sign of life before settling keeps the session and its Run.
+  const alive = {
+    ...f.state,
+    assignments: [{ ...a, last_mcp_activity_at: "2030-01-01T00:39:00Z" }],
+  };
+  expect(
+    unresponsiveReleaseBlocker(
+      alive,
+      alive.assignments[0]!,
+      request,
+      f.io.clock.now(),
+    ),
+  ).toBe("run_not_silent");
+  expect(
+    releaseUnresponsiveSession(alive, system, a.id, f.ref, request, f.io).ok,
+  ).toBe(false);
+  // A cancel names the silent Run; another Run is refused.
+  expect(
+    unresponsiveReleaseBlocker(
+      {
+        ...f.state,
+        runs: [
+          running,
+          { ...running, id: "R-9" as Run["id"], status: "queued" } as Run,
+        ],
+      },
+      a,
+      { ...request, tool: "host_ops_cancel_run", run_id: "R-9" as Run["id"] },
+      f.io.clock.now(),
+    ),
+  ).toBe("run_not_silent");
+  // Never for a stop, never below the bound, never with another basis.
+  for (const invalid of [
+    { ...request, tool: "host_ops_stop_assignment" },
+    { ...request, silent_ms: SILENT_RELEASE_MIN_MS - 1 },
+    { ...request, silent_ms: 1.5 * 60_000 * 20 + 0.5 },
+    { ...request, exit_basis: "terminal_gone" },
+  ] as UnresponsiveRelease[])
+    expect(
+      releaseUnresponsiveSession(f.state, system, a.id, f.ref, invalid, f.io),
+    ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
+  // Only the system settles, and only the session whose terminal it closed.
+  expect(
+    releaseUnresponsiveSession(f.state, actor(), a.id, f.ref, request, f.io).ok,
+  ).toBe(false);
+  expect(
+    releaseUnresponsiveSession(
+      f.state,
+      system,
+      a.id,
+      { ...f.ref, terminal_ref: "t2" },
+      request,
+      f.io,
+    ).ok,
+  ).toBe(false);
 });

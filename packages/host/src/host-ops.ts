@@ -54,6 +54,9 @@ import {
   retirementStallHandoff,
   reviewRestartStopStarted,
   type SessionActivity,
+  SILENT_RELEASE_MAX_MS,
+  silentRun,
+  silentRunSince,
   systemTurnOwner,
   type UpstreamDiagnosis,
   type UpstreamHoldDetail,
@@ -144,6 +147,7 @@ import {
 } from "./stop-run.js";
 import {
   releaseUnresponsiveAgent,
+  silentReleaseAfterMs,
   type UnresponsiveProof,
 } from "./unresponsive-session.js";
 import { upstreamErrorNextStep } from "./upstream-error-hint.js";
@@ -162,6 +166,8 @@ interface Options {
     action: string,
   ) => Promise<{ ref: string; sha: string }>;
   workerInspectionIntervalMs?: number;
+  /** C-887: defaults to `silentReleaseAfterMs()` (environment). */
+  silentReleaseAfterMs?: number;
   workerExecution?: (project: ProjectId, machine: string) => ExecutionConfig;
   upstream?: LaunchConfig | undefined;
   upstreamMonitor?: UpstreamHealthMonitor;
@@ -245,8 +251,15 @@ export class HostOpsService {
   private lastContextPoll = Number.NEGATIVE_INFINITY;
   private serial: Promise<void> = Promise.resolve();
   private readonly standingExitPolicy: StandingExitPolicy;
+  private readonly silentAfterMs: number;
+  /** C-887: harness samples of the latest upstream observation, per project. */
+  private readonly harnessSamples = new Map<
+    ProjectId,
+    Map<string, readonly (HarnessActivity | undefined)[]>
+  >();
   constructor(private readonly options: Options) {
     this.clock = options.clock ?? { now: () => new Date().toISOString() };
+    this.silentAfterMs = options.silentReleaseAfterMs ?? silentReleaseAfterMs();
     this.standingExitPolicy = options.standingExit ?? standingExitPolicy();
     this.stallPatrol = new StallPatrol(
       options.store,
@@ -829,6 +842,7 @@ export class HostOpsService {
               Boolean(contextUsage),
               undefined,
               activity,
+              true,
             );
           return unwrap(prepareHostOpsAction(state, actor, paramsFor(state)))
             .data;
@@ -842,7 +856,16 @@ export class HostOpsService {
         )
           throw new ToolError(
             "illegal_transition",
-            `远程会话未释放：${remoteRefusalText(remote.refusal)}`,
+            `远程会话未释放：${remoteRefusalText(remote.refusal)}${
+              ["agent_alive", "agent_unobserved"].includes(remote.refusal)
+                ? this.options.store.uow.read((tx) =>
+                    this.silentHint(
+                      loadCommandState(tx, project),
+                      remote.assignment_id,
+                    ),
+                  )
+                : ""
+            }`,
             { reason: remote.refusal },
           );
         throw error;
@@ -917,6 +940,7 @@ export class HostOpsService {
                 Boolean(contextUsage),
                 undefined,
                 freshActivity,
+                true,
               );
         if (
           JSON.stringify(fresh.assignment) !==
@@ -1221,6 +1245,7 @@ export class HostOpsService {
     )
       return;
     const ref = a.runtime_ref;
+    const silent = await this.silentRemoteRun(project, a, found?.run?.id);
     const outcome = await releaseUnresponsiveAgent(
       store,
       project,
@@ -1233,10 +1258,12 @@ export class HostOpsService {
         tool,
         reason,
         ...(found?.run ? { run_id: found.run.id } : {}),
+        ...(silent ? { silent_ms: silent } : {}),
       },
       this.options.unresponsiveProof,
     );
-    if (outcome.outcome === "refused") return { refusal: outcome.reason };
+    if (outcome.outcome === "refused")
+      return { refusal: outcome.reason, assignment_id: a.id };
     await this.options
       .scrubCredentials?.(project, a.id, ref)
       .catch(() => undefined);
@@ -1245,10 +1272,46 @@ export class HostOpsService {
         assignment_id: a.id,
         ...(found?.run ? { run_id: found.run.id } : {}),
         result: "session_released" as const,
-        message:
-          "远程会话的 Agent 进程未见存活：已关闭残留终端、确认会话退出并结算；有待办时系统按受管入口新起会话。",
+        message: silent
+          ? `远程会话的 Run 已报失活并静默 ${Math.floor(silent / 60_000)} 分钟：已关闭终端、确认会话退出并结算；有待办时系统按受管入口新起会话。`
+          : "远程会话的 Agent 进程未见存活：已关闭残留终端、确认会话退出并结算；有待办时系统按受管入口新起会话。",
       },
     };
+  }
+  /**
+   * C-887: a remote session whose Agent may still be alive, but whose current
+   * Run the watchdog reported inactive and that stayed silent (MCP, heartbeat
+   * and this Run's own transcript, read now) for the configured time, while
+   * the upstream diagnosis holds it for no other reason than an observation
+   * it cannot classify. Returns the silence to record, or undefined.
+   */
+  private async silentRemoteRun(
+    project: ProjectId,
+    a: Assignment,
+    run?: RunId,
+  ) {
+    try {
+      const sessions = await this.sessions(project);
+      const session = sessions.find((s) => s.assignment_id === a.id);
+      if (session?.activity_status === "read_failed") return;
+      const activity = await this.observeUpstream(project, a.id, sessions);
+      return this.options.store.uow.read((tx) => {
+        const state = loadCommandState(tx, project);
+        const silent = this.silentRunOf(state, a.id, [
+          session?.activity,
+          session?.fileActivity,
+        ]);
+        if (!silent || (run !== undefined && silent.run.id !== run)) return;
+        // Any other hold (outage, confirmation, line fault, recurrence) stays.
+        this.checkUpstream(state, a.id, false, undefined, activity, true);
+        return Math.min(
+          SILENT_RELEASE_MAX_MS,
+          Math.floor(silent.silent_ms / 60_000) * 60_000,
+        );
+      });
+    } catch {
+      return;
+    }
   }
   private async settleExitedAgent(project: ProjectId, id: AssignmentId) {
     const { store } = this.options;
@@ -1308,6 +1371,21 @@ export class HostOpsService {
         );
     }
     const scope = assignmentActivityScope(current);
+    this.harnessSamples.set(
+      project,
+      new Map(
+        sessions.flatMap((session) =>
+          session.assignment_id
+            ? [
+                [
+                  session.assignment_id,
+                  [session.activity, session.fileActivity],
+                ] as const,
+              ]
+            : [],
+        ),
+      ),
+    );
     for (const session of sessions) {
       if (!session.assignment_id) continue;
       const assignment = current.assignments.find(
@@ -1378,6 +1456,8 @@ export class HostOpsService {
     contextRestart: boolean,
     ignoreAction?: HostOpsExecution["action_id"],
     activity?: SessionActivity,
+    /** C-887: a host operator's own request, never an automatic restart. */
+    operatorRequest = false,
   ) {
     const diagnosis = this.upstream?.diagnosis(
       state,
@@ -1390,12 +1470,66 @@ export class HostOpsService {
       (diagnosis.action === "wait" ||
         diagnosis.action === "human" ||
         (diagnosis.cause === "agent_busy" && !contextRestart))
-    )
+    ) {
+      // C-887: an observation that cannot classify the session never holds
+      // its silent Run forever; the restart still proves the old exit.
+      const unknown =
+        operatorRequest &&
+        diagnosis.cause === "unknown" &&
+        diagnosis.action === "wait" &&
+        !contextRestart;
+      if (unknown && this.silentRunOf(state, id)) return diagnosis;
       throw new ToolError(
         "illegal_transition",
-        `当前不能重启 ${id}：${diagnosis.cause}（${diagnosis.evidence.join(", ")}）；${diagnosis.action === "human" ? "复发须交人" : "请等待并核实诊断"}`,
+        `当前不能重启 ${id}：${diagnosis.cause}（${diagnosis.evidence.join(", ")}）；${diagnosis.action === "human" ? "复发须交人" : "请等待并核实诊断"}${unknown ? this.silentHint(state, id) : ""}`,
       );
+    }
     return diagnosis;
+  }
+  /**
+   * C-887: the silent current Run of this session, measured with the harness
+   * samples of the latest observation (or the given ones).
+   */
+  private silentRunOf(
+    state: CommandState,
+    id: AssignmentId,
+    samples?: readonly (HarnessActivity | undefined)[],
+  ) {
+    const a = state.assignments.find((x) => x.id === id);
+    return (
+      a &&
+      silentRun(
+        state,
+        a,
+        this.clock.now(),
+        this.silentAfterMs,
+        samples ?? this.harnessSamples.get(state.project_id)?.get(id) ?? [],
+      )
+    );
+  }
+  /** C-887: the next step while a session's Run is not silent long enough. */
+  private silentHint(state: CommandState, id: AssignmentId) {
+    const minutes = Math.floor(this.silentAfterMs / 60_000);
+    const a = state.assignments.find((x) => x.id === id);
+    const run = a && state.runs.findLast((r) => r.assignment_id === a.id);
+    const since =
+      a &&
+      run &&
+      silentRunSince(
+        state,
+        a,
+        run,
+        this.clock.now(),
+        this.harnessSamples.get(state.project_id)?.get(id) ?? [],
+      );
+    const silent =
+      since !== undefined && Number.isFinite(since)
+        ? Math.max(
+            0,
+            Math.floor((Date.parse(this.clock.now()) - since) / 60_000),
+          )
+        : undefined;
+    return `；Run 报失活后静默满 ${minutes} 分钟，主机运维可重启或取消（关闭终端并确认退出后才新起会话）${silent === undefined ? "" : `，当前已静默 ${silent} 分钟`}`;
   }
   async close() {
     this.closing = true;
@@ -2411,12 +2545,17 @@ export class HostOpsService {
           if (withdrawn) return false;
         }
         try {
+          const state = read();
           this.checkUpstream(
-            read(),
+            state,
             action.assignment_id,
             Boolean(action.context_usage),
             action.action_id,
             activity,
+            eventById(state.events, action.action_id)?.actor.kind ===
+              "assignment" &&
+              !action.automatic_context_restart &&
+              !action.standing_pm_stall,
           );
           return true;
         } catch {
@@ -2979,6 +3118,8 @@ export function remoteRefusalText(reason: string) {
         session_changed: "会话已更换，请重新读取诊断",
         not_managed: "目标不是受管的工作项指派",
         no_session: "没有在运行的会话",
+        agent_active: "终端显示 Agent 正在工作或等待输入，不关闭终端",
+        run_not_silent: "Run 又有了活动，静默条件不再成立",
       } as Record<string, string>
     )[reason] ?? "未满足释放条件"
   );

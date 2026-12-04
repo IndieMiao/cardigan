@@ -7,6 +7,7 @@ import {
 } from "../harness-activity.js";
 import { hostOpsPending } from "../host-ops.js";
 import type { RunId } from "../ids.js";
+import { lastRunActivity } from "../run-activity.js";
 import { transition } from "../transitions.js";
 import {
   type CommandDraft,
@@ -18,6 +19,8 @@ import {
 } from "./core.js";
 import { cancelRunDispatch } from "./launch.js";
 import { settleSessionRotation } from "./session-rotation.js";
+
+export { lastRunActivity };
 
 // Q-88 explicitly selects 60 minutes despite observed legitimate silence of
 // 48 minutes. The 15-minute alert remains separate from this configurable deadline.
@@ -33,23 +36,6 @@ const cardOf = (d: CommandDraft, a: Assignment) =>
     ? d.get("work_items", a.work_item_id).card_id
     : undefined;
 
-export function lastRunActivity(
-  run: Run,
-  assignment: Assignment,
-  harnessAt?: number,
-): number {
-  return Math.max(
-    harnessAt ?? Number.NEGATIVE_INFINITY,
-    ...[
-      run.started_at,
-      run.heartbeat_at,
-      assignment.last_mcp_activity_at,
-      assignment.created_at,
-    ].flatMap((at) =>
-      at && Number.isFinite(Date.parse(at)) ? [Date.parse(at)] : [],
-    ),
-  );
-}
 /** Where the attributable progress behind an automatic stop came from. */
 export type InactiveStopEvidence = "session_metadata" | "transcript_write";
 
