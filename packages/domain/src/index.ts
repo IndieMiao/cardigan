@@ -173,6 +173,8 @@ export * from "./macos-checks.js";
 export * from "./mcp-session.js";
 export * from "./member.js";
 export * from "./memory.js";
+export * from "./memory-contradictions.js";
+export * from "./memory-drift.js";
 export * from "./memory-governance.js";
 export * from "./memory-layers.js";
 export * from "./memory-load.js";

@@ -19,6 +19,7 @@ import {
   type MemorySearchHit,
   type MemorySpace,
   type MemoryWriteResult,
+  memoryDriftText,
   memoryPrincipal,
   type ProjectId,
   validateMemoryAssetInput,
@@ -481,6 +482,18 @@ export function memoryTools(options: MemoryToolOptions) {
                   author: r.author,
                   created_at: r.created_at,
                   decided_at: r.decided_at,
+                })),
+              }
+            : {}),
+          // C-884: cited repository files that changed on the baseline.
+          ...(detail.drift?.length
+            ? {
+                source_drift: detail.drift.map((d) => ({
+                  source: d.source_ref,
+                  reason: d.reason,
+                  text: memoryDriftText(d),
+                  latest_commit: d.latest_commit,
+                  detected_at: d.detected_at,
                 })),
               }
             : {}),

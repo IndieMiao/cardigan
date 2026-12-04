@@ -11,6 +11,7 @@ import {
   type MemoryPrincipal,
   type MemoryProposalInput,
   type MemorySnapshot,
+  type MemorySourceDrift,
   type MemorySpace,
   type MemoryUsage,
   type MemoryWriteResult,
@@ -61,6 +62,14 @@ export interface FakeMemory extends MemoryClient {
   at(now: string): void;
   /** C-882: usage counts of a project entry, as the host records them. */
   use(key: string, usage: MemoryUsage): void;
+  /**
+   * C-884: the host's drift findings for a project entry's current
+   * revision (`entry_id` and `revision_id` are filled in).
+   */
+  drift(
+    key: string,
+    rows: readonly Omit<MemorySourceDrift, "entry_id" | "revision_id">[],
+  ): void;
 }
 
 const PROJECT = "p-1";
@@ -82,6 +91,16 @@ export function fakeMemory(
   /** C-882: usage by slot (`scope|scope_ref|key`) and delegated key groups. */
   const usage = new Map<string, MemoryUsage>();
   const delegations = new Set<string>();
+  /** C-884: drift rows by slot. */
+  const drifts = new Map<string, readonly MemorySourceDrift[]>();
+  const driftOf = (slotKey: string, s: MemorySnapshot) => {
+    const rows = (drifts.get(slotKey) ?? []).filter(
+      (d) => d.revision_id === s.entry?.current_revision_id,
+    );
+    return s.entry?.status === "active" && rows.length > 0
+      ? { drift: rows }
+      : {};
+  };
   const NO_USAGE: MemoryUsage = {
     gets: 0,
     injections: 0,
@@ -174,6 +193,13 @@ export function fakeMemory(
                 s.entry?.key ?? "",
               ),
             ) ?? NO_USAGE,
+          ...driftOf(
+            slot(
+              s.entry as NonNullable<MemorySnapshot["entry"]>,
+              s.entry?.key ?? "",
+            ),
+            s,
+          ),
         };
       });
   const keyOf = (revisionId: string) => {
@@ -219,6 +245,7 @@ export function fakeMemory(
                     return group && delegations.has(group) ? group : null;
                   })()
                 : null,
+            ...driftOf(at(key), s),
           };
         }),
       proposals: () =>
@@ -418,6 +445,18 @@ export function fakeMemory(
     },
     use: (key, value) => {
       usage.set(slot(PROJECT_SPACE, key), value);
+    },
+    drift: (key, rows) => {
+      const slotKey = slot(PROJECT_SPACE, key);
+      const entry = snapshot(slotKey).entry;
+      drifts.set(
+        slotKey,
+        rows.map((row) => ({
+          ...row,
+          entry_id: entry?.id ?? "",
+          revision_id: entry?.current_revision_id ?? "",
+        })),
+      );
     },
     propose: (principal, raw) => {
       const { key, ...rest } = raw;

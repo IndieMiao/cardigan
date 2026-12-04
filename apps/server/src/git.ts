@@ -8,6 +8,7 @@ import type {
   DeliveryVerifier,
   GitPublicationGuard,
   GitRef,
+  MemorySourceCheck,
   MergeBatch,
   MergePlan,
   MergePushCommit,
@@ -16,7 +17,11 @@ import type {
   SystemReviewLimitFailure,
   SystemReviewLimitOutcome,
 } from "@cardigan/domain";
-import { CheckHeadFailure, validationFailed } from "@cardigan/domain";
+import {
+  CheckHeadFailure,
+  MEMORY_DRIFT_COMMITS_MAX,
+  validationFailed,
+} from "@cardigan/domain";
 import {
   type CentralProject,
   CentralRepositoryService,
@@ -324,6 +329,13 @@ export interface MergeGit {
     base: string,
     commit: string,
   ): Promise<readonly string[]>;
+  /** C-884: baseline commits touching a memory source's path since its cited commit. */
+  memorySourceCheck?(
+    project: CentralProject,
+    cited: string,
+    baseline: string,
+    path: string,
+  ): Promise<MemorySourceCheck>;
   /** C-782: lock-free merge-tree of a delivered head on `base`; conflicted paths. */
   trialMerge?(
     project: CentralProject,
@@ -998,6 +1010,22 @@ export class ServerGit implements GitBinding {
   ): Promise<readonly string[]> {
     const repository = await this.central.ensureCentral(project);
     return this.transport.changedPaths(repository, base, commit);
+  }
+  /** C-884: read in the center only; `baseline` is a full commit SHA. */
+  async memorySourceCheck(
+    project: CentralProject,
+    cited: string,
+    baseline: string,
+    path: string,
+  ): Promise<MemorySourceCheck> {
+    const repository = await this.central.ensureCentral(project);
+    return this.transport.pathCommitsSince(
+      repository,
+      cited,
+      baseline,
+      path,
+      MEMORY_DRIFT_COMMITS_MAX,
+    );
   }
   trialMerge(
     project: CentralProject,

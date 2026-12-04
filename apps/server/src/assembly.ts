@@ -25,6 +25,7 @@ import { EarlyConflictObserver } from "./early-conflicts.js";
 import type { GitPhases } from "./git.js";
 import type { LoopStartup } from "./loop.js";
 import { startMachineCapabilityLoop } from "./machine-capability-loop.js";
+import { MemoryDriftObserver } from "./memory-drift.js";
 import { MemoryGovernance } from "./memory-governance.js";
 import type { MergeCheckOptions } from "./merge-checks.js";
 import { type MergeExecutor, startMergeLoop } from "./merge-loop.js";
@@ -162,6 +163,14 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
   const memory = new MemoryGovernance(options.store, clock, (line) =>
     options.onError?.(new Error(line)),
   );
+  // C-884: repository drift of memory sources.
+  const drift = new MemoryDriftObserver(
+    options.store,
+    options.git,
+    clock,
+    undefined,
+    (line) => options.onError?.(new Error(line)),
+  );
   const dispatcher = new Dispatcher({
     roleUpgradePass: "beside",
     ...(options.git?.proveReviewLimit
@@ -173,6 +182,7 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
     mergeShadowTick: (project) => shadow.tick(project),
     earlyConflictTick: (project) => early.tick(project),
     memoryTick: (project, loadState) => memory.tick(project, loadState),
+    memoryDriftTick: (project) => drift.tick(project),
     ...(options.frameworkWaitReminderMs !== undefined
       ? { frameworkWaitReminderMs: options.frameworkWaitReminderMs }
       : {}),

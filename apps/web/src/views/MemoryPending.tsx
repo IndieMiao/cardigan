@@ -1,7 +1,12 @@
 import {
+  type MemoryConflict,
+  memoryDriftText,
   memoryLastUsed,
+  memoryLoadItems,
   memoryLongUnused,
   memoryReviewDue,
+  memoryRuleContradictions,
+  memorySourceDrifted,
 } from "@cardigan/domain";
 import { useState } from "react";
 import { describeError } from "../api.js";
@@ -44,9 +49,15 @@ const isDue = (item: MemoryListItem, today: string) =>
 const isUnused = (item: MemoryListItem, today: string) =>
   !isDue(item, today) && memoryLongUnused(item, `${today}T00:00:00.000Z`);
 
+/** C-884: rules of one key group that may contradict each other. */
+const contradictions = (entries: readonly MemoryListItem[]): MemoryConflict[] =>
+  memoryRuleContradictions(memoryLoadItems(entries));
+
 /**
- * What the 待处理 view's switch label counts: open proposals, due entries
- * and (C-882) entries nobody has used for long.
+ * What the 待处理 view's switch label counts: open proposals, due entries,
+ * (C-882) entries nobody has used for long and (C-884) entries whose cited
+ * repository files changed, each entry once, plus rules that may
+ * contradict each other.
  */
 export function pendingCount(
   proposals: readonly MemoryProposalItem[],
@@ -55,7 +66,13 @@ export function pendingCount(
 ): number {
   return (
     proposals.filter((p) => p.revision.status === "proposed").length +
-    entries.filter((item) => isDue(item, today) || isUnused(item, today)).length
+    entries.filter(
+      (item) =>
+        isDue(item, today) ||
+        isUnused(item, today) ||
+        memorySourceDrifted(item),
+    ).length +
+    contradictions(entries).length
   );
 }
 
@@ -93,6 +110,8 @@ export function MemoryPending({
   const stale = all.filter((p) => p.revision.status === "stale").reverse();
   const due = entries.filter((item) => isDue(item, today));
   const unused = entries.filter((item) => isUnused(item, today));
+  const drifted = entries.filter(memorySourceDrifted);
+  const contradicting = contradictions(entries);
   const groups = [
     ["待所有者确认", owner],
     ["待确认提议", pm],
@@ -105,7 +124,13 @@ export function MemoryPending({
         pendingMessage="正在加载待处理…"
       />
       {proposals.data &&
-        owner.length + pm.length + due.length + unused.length + stale.length ===
+        owner.length +
+          pm.length +
+          drifted.length +
+          contradicting.length +
+          due.length +
+          unused.length +
+          stale.length ===
           0 && <EmptyState>没有待处理的记忆</EmptyState>}
       {groups.map(
         ([title, items]) =>
@@ -126,6 +151,59 @@ export function MemoryPending({
               ))}
             </NeedsList>
           ),
+      )}
+      {drifted.length > 0 && (
+        <NeedsList label="来源有变" title={`来源有变（${drifted.length}）`}>
+          {drifted.map((item) => (
+            <NeedsRow
+              key={item.entry.id}
+              label={`来源有变 ${item.entry.key}`}
+              ids={<code>{item.entry.key}</code>}
+              title={item.current?.title ?? item.entry.key}
+              summary={(item.drift ?? []).map(memoryDriftText).join("；")}
+              time={<Time value={item.drift?.[0]?.detected_at} />}
+              action={
+                <Button
+                  variant="primary"
+                  aria-haspopup="dialog"
+                  aria-label={`查看 ${item.entry.key}`}
+                  onClick={() => onOpen(item.entry.key)}
+                >
+                  查看
+                </Button>
+              }
+            />
+          ))}
+        </NeedsList>
+      )}
+      {contradicting.length > 0 && (
+        <NeedsList
+          label="规则可能矛盾"
+          title={`规则可能矛盾（${contradicting.length}）`}
+        >
+          {contradicting.map((c) => (
+            <NeedsRow
+              key={c.line}
+              label={`规则可能矛盾 ${c.key} ${c.against_key ?? ""}`}
+              ids={
+                <>
+                  <code>{c.key}</code> <code>{c.against_key}</code>
+                </>
+              }
+              title={c.line}
+              action={
+                <Button
+                  variant="primary"
+                  aria-haspopup="dialog"
+                  aria-label={`查看 ${c.key}`}
+                  onClick={() => onOpen(c.key)}
+                >
+                  查看
+                </Button>
+              }
+            />
+          ))}
+        </NeedsList>
       )}
       {due.length > 0 && (
         <NeedsList label="到期复核" title={`到期复核（${due.length}）`}>
