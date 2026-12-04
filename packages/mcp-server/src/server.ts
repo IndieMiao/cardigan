@@ -67,6 +67,10 @@ import {
   type CheckLogOptions,
   getCheckLogTool,
 } from "./tools/get-check-log.js";
+import {
+  createGetUpdatesTool,
+  type GetUpdatesToolOptions,
+} from "./tools/get-updates.js";
 import { readOnlyTools } from "./tools/index.js";
 import {
   type MacosCheckToolOptions,
@@ -109,7 +113,8 @@ export interface McpServerOptions
     GenerateImageToolOptions,
     SharedFileToolOptions,
     CapabilityGuideToolOptions,
-    MemoryToolOptions {
+    MemoryToolOptions,
+    GetUpdatesToolOptions {
   readonly store: McpBackend;
   /** Ordinary body deadline; for admitted artifacts, maximum gap between chunks. */
   readonly bodyTimeoutMs?: number;
@@ -193,10 +198,14 @@ export function serverTools(
     GenerateImageToolOptions &
     SharedFileToolOptions &
     CapabilityGuideToolOptions &
-    MemoryToolOptions,
+    MemoryToolOptions &
+    GetUpdatesToolOptions,
 ): readonly ToolDefinition[] {
   return [
-    ...readOnlyTools,
+    // C-881: get_updates carries the caller's project memory when wired.
+    ...readOnlyTools.map((tool) =>
+      tool.name === "get_updates" ? createGetUpdatesTool(options) : tool,
+    ),
     getCheckLogTool(options),
     runProbeTool(options),
     macosCheckTool(options),

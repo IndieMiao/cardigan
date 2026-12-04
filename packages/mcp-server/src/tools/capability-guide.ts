@@ -19,6 +19,20 @@ export interface CapabilityGuideToolOptions {
   readonly capabilityGuides?: (
     project: ProjectId,
   ) => readonly CapabilityGuideEntry[];
+  /**
+   * C-881: project-level notes migrated into memory are read from there (the
+   * confirmed body of `capability/<topic>`); unmigrated topics fall back to
+   * their row. Without these the rows are read as before.
+   */
+  readonly projectCapabilityNote?: (
+    project: ProjectId,
+    topic: string,
+    entries: readonly CapabilityGuideEntry[],
+  ) => string | null;
+  readonly projectCapabilityTopics?: (
+    project: ProjectId,
+    entries: readonly CapabilityGuideEntry[],
+  ) => readonly string[];
 }
 
 export const CAPABILITY_GUIDE_NOTICE =
@@ -52,12 +66,14 @@ export function capabilityGuideTool(options: CapabilityGuideToolOptions) {
       const machine_id = context.identity.assignment.machine_id ?? null;
       const entries = options.capabilityGuides(project);
       if (input.topic !== undefined) {
-        const note = entries.find(
-          (entry) => entry.scope === "project" && entry.key === input.topic,
-        );
+        const usage_note = options.projectCapabilityNote
+          ? options.projectCapabilityNote(project, input.topic, entries)
+          : (entries.find(
+              (entry) => entry.scope === "project" && entry.key === input.topic,
+            )?.usage_note ?? null);
         return {
           topic: input.topic,
-          usage_note: note?.usage_note ?? null,
+          usage_note,
           notice: CAPABILITY_GUIDE_NOTICE,
         };
       }
@@ -82,7 +98,9 @@ export function capabilityGuideTool(options: CapabilityGuideToolOptions) {
           has_usage_note: entry.usage_note !== null,
           has_machine_note: entry.machine_note !== null,
         })),
-        project_topics: merged.project_notes.map((note) => note.key),
+        project_topics: options.projectCapabilityTopics
+          ? options.projectCapabilityTopics(project, entries)
+          : merged.project_notes.map((note) => note.key),
         notice: CAPABILITY_GUIDE_NOTICE,
       };
     },

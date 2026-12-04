@@ -61,6 +61,10 @@ import {
   getRoleVersion,
   listCapabilityGuides,
   memoryToolHost,
+  migrateProjectCapabilityGuides,
+  projectCapabilityNote,
+  projectCapabilityTopics,
+  readMemoryBriefing,
   Store,
   tokensForAssignment,
 } from "@cardigan/store";
@@ -401,6 +405,30 @@ async function assembleServer(
       warnLine("旧流式图片补标记未完成，下次启动重试");
     }
   }
+  // C-881: project-level capability notes move into memory; a topic already
+  // there is left alone, so this runs on every start.
+  if (options.role !== "web")
+    for (const project of store.listProjects()) {
+      try {
+        const report = migrateProjectCapabilityGuides(
+          store,
+          project.id,
+          new Date().toISOString(),
+        );
+        if (
+          report.migrated.length ||
+          report.failed.length ||
+          report.differs.length
+        )
+          warnLine(
+            `项目 ${project.id} 的项目级能力说明迁入记忆：迁移 ${report.migrated.length} 条，未迁移 ${report.failed.length} 条${report.failed.map((f) => `（${f.topic}：${f.reason}）`).join("")}${report.differs.length ? `；记忆里的文字与原说明不同 ${report.differs.length} 条（${report.differs.join("、")}）` : ""}`,
+          );
+      } catch {
+        warnLine(
+          `项目 ${project.id} 的项目级能力说明迁入记忆未完成，下次启动重试`,
+        );
+      }
+    }
   const mergeGate = await loadMergeGateConfig({
     dataDir: config.dataDir,
     baseBranches: Object.fromEntries(
@@ -681,8 +709,16 @@ async function assembleServer(
               // C-726: read-only capability usage notes of the caller's project.
               capabilityGuides: (project) =>
                 listCapabilityGuides(store, project),
+              // C-881: migrated project-level notes are read from memory.
+              projectCapabilityNote: (project, topic, entries) =>
+                projectCapabilityNote(store, project, topic, entries),
+              projectCapabilityTopics: (project, entries) =>
+                projectCapabilityTopics(store, project, entries),
               // C-880: layered memory (project layer) for the memory tools.
               memory: memoryToolHost(store),
+              // C-881: on_match summaries and change notices in get_updates.
+              memoryBriefing: (project, input) =>
+                readMemoryBriefing(store, project, input),
               ...(publisher ? { publishArtifact: publisher } : {}),
               // C-754: a publish approval reaches no one unless this host could honour it.
               precheckPublication: publisher
