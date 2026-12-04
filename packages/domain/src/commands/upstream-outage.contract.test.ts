@@ -447,6 +447,66 @@ describe("upstreamApiError (C-842)", () => {
   });
 });
 
+describe("upstreamApiError on the macOS Claude Code screen (C-886)", () => {
+  // The screen above the empty editor as SEN-C-429 showed it, verbatim.
+  const mac = [
+    "⏺ API Error: upstream stream disconnected: unexpected EOF",
+    "✻ Baked for 37s · done 6:03 PM",
+  ];
+  const linux = mac.map((l) => l.replace("⏺", "●"));
+  test.each([
+    ["⏺ prefix with the turn-closing line", mac],
+    ["● prefix with the turn-closing line", linux],
+    ["⏺ prefix alone", mac.slice(0, 1)],
+    [
+      "other verbs and durations",
+      ["⏺ API Error: Connection lost mid-response", "✶ Cooked for 1m 12s"],
+    ],
+    [
+      "a 24-hour clock",
+      [
+        "⏺ API Error: Connection lost mid-response",
+        "✻ Brewed for 2h 3m 4s · done 18:03",
+      ],
+    ],
+  ])("classifies %s as a disconnect", (_name, lines) => {
+    expect(upstreamApiError(lines)).toBe("disconnect");
+  });
+  test.each([
+    ["503", "⏺ API Error: 503 Service Unavailable"],
+    ["429", "⏺ API Error: 429 Too Many Requests"],
+    ["no accounts", "⏺ API Error: 503 No available accounts"],
+    ["no accounts without status", "⏺ API Error: No available accounts"],
+  ])(
+    "classifies a ⏺ %s as an outage, also before the turn-closing line",
+    (_name, error) => {
+      expect(upstreamApiError([error])).toBe("outage");
+      expect(upstreamApiError([error, "✻ Baked for 37s · done 6:03 PM"])).toBe(
+        "outage",
+      );
+      expect(upstreamApiErrorShown([error, "✻ Sautéed for 5s"])).toBe(true);
+    },
+  );
+  test.each([
+    ["only the turn-closing line", ["✻ Baked for 37s · done 6:03 PM"]],
+    [
+      "a reply and the turn-closing line",
+      ["⏺ 已完成，交付已提交。", "✻ Baked for 37s · done 6:03 PM"],
+    ],
+    ["a new ⏺ message after the turn-closing line", [...mac, "⏺ 继续处理。"]],
+    ["a new ● message after the turn-closing line", [...linux, "● 继续处理。"]],
+    ["new input after the turn-closing line", [...mac, "❯ 继续"]],
+    ["a spinner after the error", [mac[0] as string, "✻ Baking… (3s)"]],
+    [
+      "a turn-closing line after a later message",
+      [mac[0] as string, "⏺ 继续处理。", "✻ Baked for 2m 1s · done 6:05 PM"],
+    ],
+    ["an authentication error", ["⏺ API Error: 401 Invalid bearer token"]],
+  ])("ignores %s", (_name, lines) => {
+    expect(upstreamApiError(lines)).toBeUndefined();
+  });
+});
+
 describe("dropped connections join the outage flow (C-842)", () => {
   const resolveAndResume = (
     s: ReturnType<typeof scenario>,

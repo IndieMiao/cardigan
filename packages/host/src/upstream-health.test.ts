@@ -346,6 +346,73 @@ test("interaction is sampled only for current unfinished blocked/inactive sessio
   expect(interaction).toHaveBeenCalledTimes(1);
 });
 
+// C-887 (sensen A-1371, mac-mini, Claude Code): the terminal stayed live at
+// an empty editor after its Run went silent. hc has no state for Claude Code
+// and the interaction reader only knew confirmation and blocked, so every
+// diagnosis read "unknown (current_runtime_observation)" and held restarts.
+test.each([
+  ["unknown", "wait", ["current_runtime_observation"]],
+  ["idle", "restart_once", ["single_session_inactive", "harness_idle"]],
+] as const)(
+  "C-887: a silent live CLI the reader sees %s diagnoses %s",
+  async (seen, action, evidence) => {
+    const now = "2026-01-01T00:20:00.000Z";
+    const interaction = vi.fn(async () => ({ ok: true as const, value: seen }));
+    const monitor = new UpstreamHealthMonitor(
+      configuration(),
+      {
+        status: async () => ({
+          ok: true,
+          value: { process: "alive", agent: "unknown", observed_seq: 1 },
+        }),
+        interaction,
+      } as unknown as Runtime,
+      { now: () => now },
+    );
+    monitors.push(monitor);
+    const base = fixture();
+    const p = ports();
+    const owner = base.assignments[0];
+    if (!owner) throw new Error("fixture");
+    const state = {
+      ...base,
+      assignments: [
+        {
+          ...owner,
+          runtime_ref: {
+            machine_id: "local",
+            runtime_machine: "local",
+            terminal_ref: "t1",
+            agent_name: "fixture",
+          },
+        },
+      ],
+      runs: [{ ...run(1), launch_profile_ref: "agent" }],
+      events: [
+        {
+          id: p.ids.nextEventId(),
+          seq: 1,
+          type: "run_inactive",
+          actor: { kind: "system" as const, project_id: base.project_id },
+          payload: { assignment_id: owner.id, run_id: id("run", 1) },
+          created_at: now,
+        },
+      ],
+    };
+    const fresh = await monitor.observe(state);
+    expect(interaction).toHaveBeenCalledOnce();
+    // Only enums: an idle CLI is an idle session, never an interaction sample.
+    expect(fresh[owner.id]).toEqual(
+      seen === "idle" ? "idle" : expect.objectContaining({ interaction: seen }),
+    );
+    const diagnosis = monitor.diagnosis(state, owner.id, undefined, fresh);
+    expect(diagnosis).toMatchObject({ cause: "unknown", action });
+    expect(diagnosis.evidence).toEqual(expect.arrayContaining([...evidence]));
+    if (seen === "idle")
+      expect(diagnosis.evidence).not.toContain("current_runtime_observation");
+  },
+);
+
 test.each(["expired", "replaced"] as const)(
   "cached confirmation evidence cannot become an inactivity cluster when %s",
   async (invalid) => {

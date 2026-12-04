@@ -164,3 +164,73 @@ test("C-541: output comparison ignores spinner time and never exports screen/arg
   replace = true;
   expect((await read()).ok).toBe(false);
 });
+
+// C-887: a live CLI idle at its editor is positive evidence, not unknown.
+test.each([
+  ["claude-code", "idle", "", "idle"],
+  ["claude-code", "done", "", "idle"],
+  ["claude-code", "error", "", "idle"],
+  ["pi", "idle", "", "idle"],
+  // hc has no state for Claude Code: only its own bound empty editor counts.
+  ["claude-code", "unknown", "─────\n❯\n─────\n? for shortcuts", "idle"],
+  [
+    "claude-code",
+    "unknown",
+    "─────\n❯ draft\n─────\n? for shortcuts",
+    "unknown",
+  ],
+  ["claude-code", "unknown", "✻ Working… (esc to interrupt)", "unknown"],
+  ["pi", "unknown", "─────\n❯\n─────\n? for shortcuts", "unknown"],
+  ["codex", "idle", "›\n? for shortcuts", "idle"],
+  ["codex", "unknown", "›\n? for shortcuts", "idle"],
+  ["codex", "idle", screen, "confirmation"],
+  ["claude-code", "working", "", "unknown"],
+  ["claude-code", "blocked", "", "blocked"],
+] as const)(
+  "C-887: %s with hc state %s and the screen %j is %s",
+  async (harness, state, shown, expected) => {
+    const generation = { run_id: "R-1" as never, generation: "one" };
+    const terminal = {
+      address: "t1",
+      state: "live",
+      status: { state },
+      labels: {
+        project: "fixture",
+        assignment: "A-1",
+        run: "R-1",
+        generation: "one",
+      },
+      created_ms: 1,
+      foreground: {
+        name: harness === "codex" ? "codex" : "claude",
+        pid: 42,
+      },
+    };
+    const exec = vi.fn(async (args: readonly string[]) =>
+      args[0] === "--version"
+        ? `hc ${HC_RELEASE.version}`
+        : args[0] === "read"
+          ? shown
+          : JSON.stringify(terminal),
+    );
+    const client: HcClient = {
+      available: async () => true,
+      async *lines() {},
+      exec,
+    };
+    const runtime = value(
+      await HerdrRuntime.create({ client, session: "isolated" }),
+    );
+    const result = await runtime.interaction(
+      { ...ref, launch_generation: generation },
+      { ...identity, harness },
+    );
+    expect(result).toEqual({ ok: true, value: expected });
+    expect(JSON.stringify(result)).not.toContain("draft");
+    expect(
+      exec.mock.calls.some(([args]) =>
+        ["send", "run", "interrupt", "kill"].includes(args[0] ?? ""),
+      ),
+    ).toBe(false);
+  },
+);

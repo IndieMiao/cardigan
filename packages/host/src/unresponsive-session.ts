@@ -3,10 +3,13 @@ import {
   type Assignment,
   type Clock,
   type CommandState,
+  DEFAULT_SILENT_RELEASE_AFTER_MS,
   type ProjectId,
   type Runtime,
   type RuntimeRef,
   releaseUnresponsiveSession,
+  SILENT_RELEASE_MAX_MS,
+  SILENT_RELEASE_MIN_MS,
   UNRESPONSIVE_PROBE_LIMIT,
   type UnresponsiveRelease,
   unresponsiveReleaseBlocker,
@@ -31,6 +34,26 @@ export function unresponsiveProbeLimit() {
   const value = Number(raw);
   if (!/^\d+$/u.test(raw) || value < 1 || value > 100)
     throw new Error("Invalid CARDIGAN_UNRESPONSIVE_PROBE_LIMIT");
+  return value;
+}
+
+/**
+ * C-887: how long the current Run of a session the observation cannot
+ * classify must stay silent before Host Ops may restart or cancel it anyway.
+ * Bounded by the domain; invalid values fail host startup.
+ */
+export function silentReleaseAfterMs(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  const raw = env.CARDIGAN_SILENT_RELEASE_AFTER_MS;
+  if (raw === undefined) return DEFAULT_SILENT_RELEASE_AFTER_MS;
+  const value = Number(raw);
+  if (
+    !/^\d+$/u.test(raw) ||
+    value < SILENT_RELEASE_MIN_MS ||
+    value > SILENT_RELEASE_MAX_MS
+  )
+    throw new Error("Invalid CARDIGAN_SILENT_RELEASE_AFTER_MS");
   return value;
 }
 
@@ -169,6 +192,11 @@ export async function releaseUnresponsiveAgent(
   const live = await runtime.status(ref).catch(() => undefined);
   if (!live?.ok || live.value.process !== "alive")
     return refused("terminal_not_live");
+  // C-887: a silent Run's Agent may be alive, but never one that hc reports
+  // working or waiting for input.
+  const silent = request.trigger === "host_ops" && request.silent_ms;
+  if (silent && ["working", "blocked"].includes(live.value.agent))
+    return refused("agent_active");
   const unlock = await tryHostOpsLock(store, project, a.id);
   if (!unlock) return refused("locked");
   try {
@@ -181,7 +209,12 @@ export async function releaseUnresponsiveAgent(
           const owner = state.assignments.find((v) => v.id === a.id);
           if (!owner || !sameRef(owner.runtime_ref, ref))
             return { reason: "session_changed" } as const;
-          const blocker = unresponsiveReleaseBlocker(state, owner, request);
+          const blocker = unresponsiveReleaseBlocker(
+            state,
+            owner,
+            request,
+            clock.now(),
+          );
           if (blocker) return { reason: blocker } as const;
           if (unfinishedBellAttempts(store.database, project, a.id).length)
             return { reason: "delivery_in_progress" } as const;
@@ -189,9 +222,18 @@ export async function releaseUnresponsiveAgent(
         });
       const before = current();
       if ("reason" in before) return refused(before.reason);
-      const agent = await proof.agent(runtime, before.state, before.owner, ref);
-      if (agent !== "gone")
-        return refused(agent === "alive" ? "agent_alive" : "agent_unobserved");
+      if (!silent) {
+        const agent = await proof.agent(
+          runtime,
+          before.state,
+          before.owner,
+          ref,
+        );
+        if (agent !== "gone")
+          return refused(
+            agent === "alive" ? "agent_alive" : "agent_unobserved",
+          );
+      }
       const checked = current();
       if ("reason" in checked) return refused(checked.reason);
       const closed = await runtime

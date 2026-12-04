@@ -214,6 +214,7 @@ export * from "./session-maintenance.js";
 export * from "./shared-files.js";
 export * from "./shared-findings.js";
 export * from "./shared-review-wake.js";
+export * from "./silent-run.js";
 export * from "./standing.js";
 export * from "./start-point.js";
 export * from "./startup-failure.js";
