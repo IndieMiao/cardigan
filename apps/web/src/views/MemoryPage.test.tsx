@@ -310,8 +310,11 @@ test("C-885 编辑: one save is one new version with base_revision, only changed
       base_revision: 1,
     },
   ]);
-  const history = within(drawer).getByRole("region", { name: "版本历史" });
-  expect(within(history).getByText("r2（当前）")).toBeTruthy();
+  // The detail reloads after the save message; wait for the new history.
+  const history = await within(drawer).findByRole("region", {
+    name: "版本历史",
+  });
+  expect(await within(history).findByText("r2（当前）")).toBeTruthy();
   expect(within(history).getByText("已取代")).toBeTruthy();
   // The list behind the drawer shows the new version once it reloads.
   await waitFor(() =>
