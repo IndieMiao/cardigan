@@ -139,7 +139,7 @@ test("C-880 memory API: owner edits take effect, stale proposals, Agents refused
         })
       ).status,
     ).toBe(200);
-    expect((await f.call(path())).json).toEqual({ entries: [] });
+    expect((await f.call(path())).json).toMatchObject({ entries: [] });
     expect(
       ((await f.call(path("?status=retired"))).json as { entries: unknown[] })
         .entries,
@@ -381,6 +381,101 @@ test("C-880 keys with / work through the URL-encoded path", async () => {
     expect(
       (await f.call(`${entry}/retire`, { method: "POST", body: {} })).status,
     ).toBe(400);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-885 memory page: base_revision refuses a changed entry, proposals and version list", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const entry = path("/entries/art.style");
+    expect((await f.call(path())).json).toEqual({ entries: [], version: 0 });
+
+    // A new entry saved with base_revision null; a second create is refused.
+    expect(
+      (
+        await f.call(entry, {
+          method: "PUT",
+          body: { ...style, base_revision: null },
+        })
+      ).json,
+    ).toMatchObject({ revision: { number: 1, status: "confirmed" } });
+    const again = await f.call(entry, {
+      method: "PUT",
+      body: { ...style, base_revision: null },
+    });
+    expect(again.status).toBe(409);
+    expect(again.json).toMatchObject({ error: { code: "stale_target" } });
+
+    // Saving on r1 works; a second save still on r1 is refused, nothing written.
+    expect(
+      (
+        await f.call(entry, {
+          method: "PUT",
+          body: { summary: "改一", base_revision: 1 },
+        })
+      ).json,
+    ).toMatchObject({ revision: { number: 2 } });
+    const stale = await f.call(entry, {
+      method: "PUT",
+      body: { summary: "改二", base_revision: 1 },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.json).toMatchObject({
+      error: { code: "stale_target", message: expect.stringContaining("r2") },
+    });
+    expect((await f.call(entry)).json).toMatchObject({
+      current: { number: 2, summary: "改一" },
+    });
+    for (const base_revision of [0, "2", 1.5])
+      expect(
+        (
+          await f.call(entry, {
+            method: "PUT",
+            body: { summary: "x", base_revision },
+          })
+        ).status,
+      ).toBe(400);
+    // Without base_revision the C-880 behaviour is unchanged.
+    expect(
+      (await f.call(entry, { method: "PUT", body: { summary: "改三" } })).json,
+    ).toMatchObject({ revision: { number: 3 } });
+
+    // Proposals: open ones (PM's and the owner's turn) and recently stale ones.
+    const now = new Date().toISOString();
+    proposeMemory(
+      f.store(),
+      project,
+      agent,
+      { key: "art.style", summary: "Agent 提议一", sources, reason: "r" },
+      now,
+    );
+    expect((await f.call(path("/proposals"))).json).toMatchObject({
+      proposals: [
+        {
+          entry: { key: "art.style" },
+          revision: { number: 4, status: "proposed", review_stage: "pm" },
+          current: { number: 3 },
+        },
+      ],
+    });
+    await f.call(entry, { method: "PUT", body: { summary: "改四" } });
+    const listed = (await f.call(path("/proposals"))).json as {
+      proposals: { revision: { number: number; status: string } }[];
+    };
+    expect(listed.proposals.map((p) => [p.revision.number, p.revision.status]))
+      .toEqual([[4, "stale"]]);
+    const list = (await f.call(path("?status=all"))).json as {
+      version: number;
+    };
+    expect(list.version).toBe(
+      listMemoryEvents(f.store(), project).at(-1)?.seq,
+    );
   } finally {
     await f.close();
   }
