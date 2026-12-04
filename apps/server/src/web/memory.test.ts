@@ -468,14 +468,13 @@ test("C-885 memory page: base_revision refuses a changed entry, proposals and ve
     const listed = (await f.call(path("/proposals"))).json as {
       proposals: { revision: { number: number; status: string } }[];
     };
-    expect(listed.proposals.map((p) => [p.revision.number, p.revision.status]))
-      .toEqual([[4, "stale"]]);
+    expect(
+      listed.proposals.map((p) => [p.revision.number, p.revision.status]),
+    ).toEqual([[4, "stale"]]);
     const list = (await f.call(path("?status=all"))).json as {
       version: number;
     };
-    expect(list.version).toBe(
-      listMemoryEvents(f.store(), project).at(-1)?.seq,
-    );
+    expect(list.version).toBe(listMemoryEvents(f.store(), project).at(-1)?.seq);
   } finally {
     await f.close();
   }
