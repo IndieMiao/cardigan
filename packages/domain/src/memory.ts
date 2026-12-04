@@ -33,8 +33,25 @@ export const MEMORY_REVIEW_TOOL = "review_memory_proposal" satisfies ToolName;
 
 export const MEMORY_SCOPES = ["global", "role", "employee", "project"] as const;
 export type MemoryScope = (typeof MEMORY_SCOPES)[number];
-/** M1 opens the project layer only; the others are reserved in the schema. */
-export const MEMORY_WRITABLE_SCOPES: readonly MemoryScope[] = ["project"];
+
+/**
+ * C-883: one layer and whose it is: the project id (project), a role id
+ * (role), an employee id (employee notes of a project), or "" (global).
+ */
+export interface MemorySpace {
+  readonly scope: MemoryScope;
+  readonly scope_ref: string;
+}
+/**
+ * C-883 (M3) opens every layer: project (M1), role and global (cross-project,
+ * the owner's), employee (an employee's own notes in a project).
+ */
+export const MEMORY_WRITABLE_SCOPES: readonly MemoryScope[] = MEMORY_SCOPES;
+
+/** C-883: at most this many active notes per employee and project. */
+export const MEMORY_EMPLOYEE_NOTES_MAX = 20;
+/** C-883: summary + body characters of one employee's active notes in total. */
+export const MEMORY_EMPLOYEE_NOTES_MAX_CHARS = 8000;
 
 export const MEMORY_KINDS = ["rule", "reference", "fact"] as const;
 export type MemoryKind = (typeof MEMORY_KINDS)[number];
@@ -123,6 +140,8 @@ export type MemoryAuthor =
       readonly kind: "assignment";
       readonly assignment_id: string;
       readonly role_id: string;
+      /** C-883: set on an employee's own notes (the employee layer). */
+      readonly employee_id?: string;
     };
 
 export interface MemoryEntry {
@@ -182,11 +201,14 @@ export type MemoryPrincipal =
       readonly kind: "pm_office";
       readonly assignment_id: string;
       readonly role_id: string;
+      /** C-883: the Assignment's employee, for the employee layer. */
+      readonly employee_id?: string;
     }
   | {
       readonly kind: "agent";
       readonly assignment_id: string;
       readonly role_id: string;
+      readonly employee_id?: string;
     };
 
 export function memoryAuthorOf(principal: MemoryPrincipal): MemoryAuthor {
@@ -210,11 +232,16 @@ export function memoryPrincipal(
     readonly scope: string;
     readonly role_id: string;
     readonly standing_mode?: string | undefined;
+    readonly employee_id?: string | undefined;
   },
 ): MemoryPrincipal {
   if (actor.kind === "human") return { kind: "owner" };
   if (actor.kind !== "assignment") return { kind: "system" };
-  const ids = { assignment_id: actor.assignment_id, role_id: actor.role_id };
+  const ids = {
+    assignment_id: actor.assignment_id,
+    role_id: actor.role_id,
+    ...(assignment?.employee_id ? { employee_id: assignment.employee_id } : {}),
+  };
   return isMemoryReviewer(assignment)
     ? { kind: "pm_office", ...ids }
     : { kind: "agent", ...ids };
@@ -274,8 +301,6 @@ export function validateMemoryScope(input: unknown): Result<MemoryScope> {
     !(MEMORY_SCOPES as readonly string[]).includes(input)
   )
     return validationFailed("记忆层级只能是 global、role、employee 或 project");
-  if (!MEMORY_WRITABLE_SCOPES.includes(input as MemoryScope))
-    return validationFailed("当前只开放项目层记忆");
   return { ok: true, value: input as MemoryScope };
 }
 
@@ -877,6 +902,10 @@ export function proposeMemoryChange(
   },
 ): Result<MemoryPlan> {
   const { principal, now, ids } = context;
+  if (input.scope !== "project")
+    return unauthorized(
+      "只有项目层记忆走提议；角色层和全局层由所有者在记忆页维护，员工笔记直接写",
+    );
   const change = input.change ?? "update";
   if (change !== "update" && change !== "retire")
     return validationFailed("change 只能是 update 或 retire");
@@ -1270,9 +1299,19 @@ export function editMemory(
   const { principal, now, ids } = context;
   if (principal.kind === "agent")
     return unauthorized("Agent 只能提议修改记忆，不能直接编辑");
+  if (input.scope !== "project" && principal.kind !== "owner")
+    return unauthorized(
+      input.scope === "employee"
+        ? "员工笔记只能由员工本人写；PM Office 可以撤下"
+        : "角色层和全局层记忆只有所有者可以修改",
+    );
   if (input.change !== undefined && input.change !== "update")
     return validationFailed("直接编辑不能作废；作废请用作废操作");
   const owner = principal.kind === "owner";
+  if (input.scope === "employee") {
+    const note = employeeNoteShape(input, snapshot.entry);
+    if (!note.ok) return note;
+  }
   const resolved = entryFor(
     snapshot,
     owner ? { ...input, owner_confirm: undefined } : input,
@@ -1451,9 +1490,9 @@ export function setMemoryRetired(
   },
 ): Result<MemoryPlan> {
   const { principal, now } = context;
-  if (principal.kind !== "owner")
-    return unauthorized("只有人类所有者可以作废或恢复记忆");
   const entry = snapshot.entry;
+  if (principal.kind !== "owner" && !(retired && mayRevokeNote(entry, principal)))
+    return unauthorized("只有人类所有者可以作废或恢复记忆");
   if (!entry) return notFound("没有这条记忆");
   const by = memoryAuthorOf(principal);
   if (retired) {
@@ -1527,6 +1566,8 @@ export function setMemoryOwnerConfirm(
     return unauthorized("只有人类所有者可以切换“需所有者确认”");
   const entry = snapshot.entry;
   if (!entry) return notFound("没有这条记忆");
+  if (entry.scope === "employee" && owner_confirm)
+    return illegal("员工笔记免审，不需要所有者确认");
   if (typeof owner_confirm !== "boolean")
     return validationFailed("owner_confirm 必须是布尔值");
   if (entry.owner_confirm === owner_confirm)
@@ -1553,6 +1594,159 @@ export function setMemoryOwnerConfirm(
       event: {
         type: "memory_owner_confirm_changed",
         payload: { key: entry.key, owner_confirm },
+      },
+    },
+  };
+}
+
+// ------------------------------------------------------------ employee notes
+
+/**
+ * C-883: an employee note is reference material only and never needs the
+ * owner: its kind is `reference` and `owner_confirm` stays off.
+ */
+function employeeNoteShape(
+  input: { readonly kind?: unknown; readonly owner_confirm?: unknown },
+  existing: MemoryEntry | undefined,
+): Result<true> {
+  if (input.kind !== undefined && input.kind !== "reference")
+    return validationFailed("员工笔记只能是参考类（reference），不能写成规则");
+  if (input.owner_confirm === true || existing?.owner_confirm)
+    return validationFailed("员工笔记免审，不能要求所有者确认");
+  return { ok: true, value: true };
+}
+
+/** May this principal take down (作废) the employee note `entry`? */
+function mayRevokeNote(
+  entry: MemoryEntry | undefined,
+  principal: MemoryPrincipal,
+): boolean {
+  if (entry?.scope !== "employee") return false;
+  if (principal.kind === "pm_office") return true;
+  return (
+    principal.kind === "agent" && principal.employee_id === entry.scope_ref
+  );
+}
+
+/** Characters an employee note counts against the employee's total. */
+export function memoryNoteChars(content: {
+  readonly summary: string;
+  readonly body: string;
+}): number {
+  return length(content.summary) + length(content.body);
+}
+
+/** One employee's other active notes in the project (not the one written). */
+export interface MemoryEmployeeNoteUsage {
+  readonly entries: number;
+  readonly chars: number;
+}
+
+/**
+ * C-883: an employee writes (or takes down, `change: "retire"`) a note of
+ * their own. No review: the new revision is confirmed at once, authored by
+ * the Assignment with its employee. Notes are `reference` only, bounded by
+ * `MEMORY_EMPLOYEE_NOTES_MAX` active notes and `MEMORY_EMPLOYEE_NOTES_MAX_CHARS`
+ * characters per employee and project, and never override confirmed entries
+ * (see `mergeMemoryLayers`).
+ */
+export function writeEmployeeNote(
+  snapshot: MemorySnapshot,
+  input: MemoryProposalInput,
+  context: {
+    readonly project_id: string;
+    readonly principal: MemoryPrincipal;
+    readonly ids: MemoryIds;
+    readonly now: string;
+    readonly usage: MemoryEmployeeNoteUsage;
+  },
+): Result<MemoryPlan> {
+  const { principal, now, ids } = context;
+  if (input.scope !== "employee")
+    return validationFailed("员工笔记的层级必须是 employee");
+  if (
+    (principal.kind !== "agent" && principal.kind !== "pm_office") ||
+    !principal.employee_id ||
+    principal.employee_id !== input.scope_ref
+  )
+    return unauthorized("员工笔记只能由员工本人写");
+  const change = input.change ?? "update";
+  if (change === "retire") {
+    if (CONTENT_KEYS.some((k) => input[k] !== undefined))
+      return validationFailed("撤下笔记时不能同时修改内容");
+    return setMemoryRetired(snapshot, true, {
+      principal,
+      now,
+      reason: input.reason ?? "员工撤下自己的笔记",
+    });
+  }
+  if (change !== "update")
+    return validationFailed("change 只能是 update 或 retire");
+  const shape = employeeNoteShape(input, snapshot.entry);
+  if (!shape.ok) return shape;
+  const resolved = entryFor(
+    snapshot,
+    { ...input, kind: input.kind ?? "reference", owner_confirm: undefined },
+    context.project_id,
+    ids,
+    now,
+  );
+  if (!resolved.ok) return resolved;
+  const { entry, isNew } = resolved.value;
+  const current = currentMemoryRevision(snapshot);
+  const content = validateMemoryContent(
+    input,
+    current ? contentOf(current) : undefined,
+    { sourcesRequired: false },
+  );
+  if (!content.ok) return content;
+  const reason = validateMemoryReason(input.reason, false);
+  if (!reason.ok) return reason;
+  const counted = entry.status === "active" ? 0 : 1;
+  if (context.usage.entries + counted > MEMORY_EMPLOYEE_NOTES_MAX)
+    return illegal(
+      `每位员工在本项目最多 ${MEMORY_EMPLOYEE_NOTES_MAX} 条生效笔记；先撤下不用的笔记`,
+    );
+  const chars = context.usage.chars + memoryNoteChars(content.value);
+  if (chars > MEMORY_EMPLOYEE_NOTES_MAX_CHARS)
+    return illegal(
+      `员工笔记合计最多 ${MEMORY_EMPLOYEE_NOTES_MAX_CHARS} 字（写入后为 ${chars} 字）；先精简或撤下不用的笔记`,
+    );
+  const by: MemoryAuthor = {
+    kind: "assignment",
+    assignment_id: principal.assignment_id,
+    role_id: principal.role_id,
+    employee_id: principal.employee_id,
+  };
+  const confirmed: MemoryRevision = {
+    ...blankRevision(snapshot, entry, content.value, {
+      id: ids.revision_id,
+      reason: reason.value,
+      author: by,
+      now,
+    }),
+    status: "confirmed",
+    decided_at: now,
+    decided_by: by,
+  };
+  const applied = confirmInto(snapshot, entry, confirmed, now, by);
+  return {
+    ok: true,
+    value: {
+      entry: applied.entry,
+      entry_is_new: isNew,
+      inserts: [confirmed],
+      updates: applied.updates,
+      revision_id: confirmed.id,
+      event: {
+        type: "memory_edited",
+        payload: {
+          key: entry.key,
+          revision: confirmed.number,
+          outcome: "employee_note",
+          new_entry: isNew,
+          superseded: applied.superseded,
+        },
       },
     },
   };
@@ -1596,6 +1790,12 @@ export function memoryInvariantViolations(
     if (!entry.retired_reason) out.push("作废条目须写明原因");
     if (revisions.some((r) => r.status === "proposed"))
       out.push("作废条目不能有待处理的提议");
+  }
+  if (entry.scope === "employee") {
+    if (entry.kind !== "reference") out.push("员工笔记只能是参考类");
+    if (entry.owner_confirm) out.push("员工笔记不需要所有者确认");
+    if (revisions.some((r) => r.status === "proposed"))
+      out.push("员工笔记免审，不能有待处理的提议");
   }
   const numbers = revisions.map((r) => r.number).sort((a, b) => a - b);
   if (numbers.some((n, i) => n !== i + 1)) out.push("版本号须从 1 连续递增");
@@ -1669,6 +1869,22 @@ export function checkMemoryPlan(
       next.decided_by?.kind !== "human"
     )
       problems.push(`${next.id} 需所有者确认，只有所有者的操作能让它生效`);
+    if (
+      newlyConfirmed &&
+      plan.entry.scope === "employee" &&
+      next.decided_by?.kind !== "human" &&
+      !(
+        next.decided_by?.kind === "assignment" &&
+        next.decided_by.employee_id === plan.entry.scope_ref
+      )
+    )
+      problems.push(`${next.id} 是员工笔记，只有员工本人或所有者能写`);
+    if (
+      newlyConfirmed &&
+      (plan.entry.scope === "role" || plan.entry.scope === "global") &&
+      next.decided_by?.kind !== "human"
+    )
+      problems.push(`${next.id} 属于跨项目层，只有所有者能让它生效`);
   }
   return problems.length === 0
     ? { ok: true, value: true }

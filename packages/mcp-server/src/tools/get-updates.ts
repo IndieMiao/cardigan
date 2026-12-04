@@ -3,6 +3,7 @@ import {
   authorView,
   type CardId,
   type Event,
+  isMemoryReviewer,
   isOfficeOnDuty,
   type MemoryBriefing,
   type MemoryWorkContext,
@@ -55,6 +56,10 @@ export interface GetUpdatesToolOptions {
       readonly role_id: string;
       readonly work: MemoryWorkContext | undefined;
       readonly now: string;
+      /** C-883: the Assignment's employee, whose notes load too. */
+      readonly employee_id?: string | undefined;
+      /** C-883: PM Office hears about layer conflicts. */
+      readonly conflicts?: boolean | undefined;
     },
   ) => MemoryBriefing;
 }
@@ -207,6 +212,10 @@ function readMemory(
       role_id: assignment.role_id,
       work,
       now: store.now?.() ?? new Date().toISOString(),
+      ...(assignment.employee_id
+        ? { employee_id: assignment.employee_id }
+        : {}),
+      ...(isMemoryReviewer(assignment) ? { conflicts: true } : {}),
     });
     if (memoryBriefingEmpty(briefing)) return undefined;
     return {
@@ -215,6 +224,9 @@ function readMemory(
       ...(briefing.updated.length ? { updated: briefing.updated } : {}),
       ...(briefing.removed.length ? { removed: briefing.removed } : {}),
       ...(briefing.omitted ? { omitted: briefing.omitted } : {}),
+      ...(briefing.conflicts?.length
+        ? { conflicts: briefing.conflicts }
+        : {}),
     };
   } catch {
     return undefined;

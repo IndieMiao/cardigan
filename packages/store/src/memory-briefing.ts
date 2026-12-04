@@ -3,14 +3,19 @@ import {
   capabilityMemoryKey,
   capabilityNoteMemoryInput,
   capabilityTopicOfMemoryKey,
+  freshMemoryConflicts,
   type MemoryBriefing,
   type MemoryChannel,
+  type MemoryConflict,
   type MemoryLaunchBriefing,
+  type MemoryListItem,
+  type MemoryMerge,
   type MemorySeen,
   type MemoryWorkContext,
   memoryBriefing,
   memoryLaunchBriefing,
-  memoryLoadItems,
+  memoryProjectConflicts,
+  mergeMemoryLists,
 } from "@cardigan/domain";
 import {
   listCapabilityGuides,
@@ -85,10 +90,82 @@ export function memorySeenBy(
 }
 
 /**
- * The launch's project memory: pinned summaries for the role and the count
- * of active entries. Replaces the Assignment's seen rows, since a new
- * session starts from what this launch injects. Undefined when the project
- * has no active entry, so the Core Prompt stays as before.
+ * C-883: what one Assignment loads from the four layers: the project's
+ * entries, its role's layer, the global layer and (with an employee) the
+ * employee's notes in this project, merged by `mergeMemoryLayers`.
+ */
+export function layeredMemory(
+  store: Store,
+  project: string,
+  role_id: string,
+  employee_id?: string | undefined,
+): MemoryMerge {
+  return mergeMemoryLists(
+    {
+      project: listMemory(store, project),
+      role: listMemory(store, project, {}, { scope: "role", scope_ref: role_id }),
+      global: listMemory(store, project, {}, { scope: "global", scope_ref: "" }),
+      ...(employee_id
+        ? {
+            employee: listMemory(
+              store,
+              project,
+              {},
+              { scope: "employee", scope_ref: employee_id },
+            ),
+          }
+        : {}),
+    },
+    employee_id,
+  );
+}
+
+function groupByRef(items: readonly MemoryListItem[]) {
+  const out = new Map<string, MemoryListItem[]>();
+  for (const item of items) {
+    const list = out.get(item.entry.scope_ref) ?? [];
+    list.push(item);
+    out.set(item.entry.scope_ref, list);
+  }
+  return out;
+}
+
+/**
+ * C-883: every layer conflict of the project (for PM Office and the memory
+ * page): each role layer against the project and global layers, and each
+ * employee's notes against the layers of the employee's role.
+ */
+export function projectMemoryConflicts(
+  store: Store,
+  project: string,
+): MemoryConflict[] {
+  const roles = groupByRef(
+    listMemory(store, project, {}, { scope: "role", scope_ref: null }),
+  );
+  const notes = groupByRef(
+    listMemory(store, project, {}, { scope: "employee", scope_ref: null }),
+  );
+  const employees = store.uow.read((tx) =>
+    [...notes].map(([employee_id, items]) => ({
+      employee_id,
+      role_id: tx.employees.get(employee_id as never)?.role_id ?? "",
+      notes: items,
+    })),
+  );
+  return memoryProjectConflicts({
+    project: listMemory(store, project),
+    global: listMemory(store, project, {}, { scope: "global", scope_ref: "" }),
+    roles,
+    employees,
+  });
+}
+
+/**
+ * The launch's memory: pinned summaries for the role (and, since C-883, from
+ * the role, global and employee layers too) and the count of loaded entries.
+ * Replaces the Assignment's seen rows, since a new session starts from what
+ * this launch injects. Undefined when nothing loads, so the Core Prompt
+ * stays as before.
  */
 export function launchProjectMemory(
   store: Store,
@@ -96,8 +173,9 @@ export function launchProjectMemory(
   assignment_id: string,
   role_id: string,
   now: string,
+  employee_id?: string | undefined,
 ): MemoryLaunchBriefing | undefined {
-  const items = memoryLoadItems(listMemory(store, project));
+  const { items } = layeredMemory(store, project, role_id, employee_id);
   const { launch, seen } = memoryLaunchBriefing(items, role_id);
   store.uow.run(() => replaceSeen(store, project, assignment_id, seen, now));
   return launch.total === 0 ? undefined : launch;
@@ -116,9 +194,18 @@ export function readMemoryBriefing(
     readonly role_id: string;
     readonly work?: MemoryWorkContext | undefined;
     readonly now: string;
+    /** C-883: the Assignment's employee, whose notes load too. */
+    readonly employee_id?: string | undefined;
+    /** C-883: PM Office is told about layer conflicts, once each. */
+    readonly conflicts?: boolean | undefined;
   },
 ): MemoryBriefing {
-  const items = memoryLoadItems(listMemory(store, project));
+  const { items } = layeredMemory(
+    store,
+    project,
+    input.role_id,
+    input.employee_id,
+  );
   // Read first: most reads change nothing and need no write lock.
   const before = memorySeenBy(store, project, input.assignment_id);
   const { briefing, seen } = memoryBriefing(
@@ -141,7 +228,62 @@ export function readMemoryBriefing(
     store.uow.run(() =>
       replaceSeen(store, project, input.assignment_id, seen, input.now),
     );
-  return briefing;
+  if (!input.conflicts) return briefing;
+  const told = conflictNotices(store, project, input.assignment_id);
+  const { fresh, seen: lines } = freshMemoryConflicts(
+    projectMemoryConflicts(store, project),
+    told,
+  );
+  if (lines.length !== told.length || fresh.length > 0)
+    store.uow.run(() =>
+      replaceConflictNotices(
+        store,
+        project,
+        input.assignment_id,
+        lines,
+        input.now,
+      ),
+    );
+  return fresh.length === 0
+    ? briefing
+    : {
+        ...briefing,
+        conflicts: fresh.map((c) => ({ key: c.key, line: c.line })),
+      };
+}
+
+function conflictNotices(
+  store: Store,
+  project: string,
+  assignment_id: string,
+): string[] {
+  return store.uow.read(() =>
+    (
+      store.database
+        .prepare(
+          "SELECT line FROM memory_conflict_notices WHERE project_id = ? AND assignment_id = ? ORDER BY line",
+        )
+        .all(project, assignment_id) as Row[]
+    ).map((row) => String(row.line)),
+  );
+}
+
+function replaceConflictNotices(
+  store: Store,
+  project: string,
+  assignment_id: string,
+  lines: readonly string[],
+  now: string,
+) {
+  store.database
+    .prepare(
+      "DELETE FROM memory_conflict_notices WHERE project_id = ? AND assignment_id = ?",
+    )
+    .run(project, assignment_id);
+  const insert = store.database.prepare(
+    "INSERT OR IGNORE INTO memory_conflict_notices (project_id, assignment_id, line, updated_at) VALUES (?, ?, ?, ?)",
+  );
+  for (const line of lines) insert.run(project, assignment_id, line, now);
 }
 
 // ------------------------------------------------ capability guide migration

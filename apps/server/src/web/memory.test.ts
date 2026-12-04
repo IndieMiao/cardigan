@@ -2,6 +2,7 @@ import {
   type MemoryListItem,
   type MemoryPrincipal,
   memoryLoadItems,
+  mergeMemoryLists,
   memoryWorkContext,
   selectMatchedMemory,
   selectPinnedMemory,
@@ -13,6 +14,7 @@ import {
   proposeMemory,
   readMemoryBriefing,
   reviewMemory,
+  writeEmployeeNoteEntry,
 } from "@cardigan/store";
 import { expect, test } from "vitest";
 import { m5Cross, TEST_PASSWORD } from "../../test-support/m5-cross.js";
@@ -576,6 +578,155 @@ test("C-885 role preview: the page's list gives the same selection as launch and
     expect(pushed.matched.map((m) => m.key)).toEqual([
       "art/palette",
       "ui/tagged",
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-883 layers: owner writes role and global layers, the page merges like the launch", async () => {
+  const f = await m5Cross();
+  try {
+    const project = f.project.project_id;
+    const path = (suffix = "") => f.projectPath(`/memory${suffix}`);
+    await f.password(TEST_PASSWORD);
+    await f.login();
+    const put = async (
+      key: string,
+      layer: string,
+      body: Record<string, unknown>,
+    ) =>
+      f.call(path(`/entries/${encodeURIComponent(key)}?${layer}`), {
+        method: "PUT",
+        body: { kind: "rule", body: "", load: "pinned", ...body },
+      });
+    expect(
+      (await put("release/version", "", { title: "版本", summary: "项目口径" }))
+        .status,
+    ).toBe(200);
+    const role = await put("release/version", "layer=role&ref=coder", {
+      title: "版本",
+      summary: "角色口径",
+    });
+    expect(role.json).toMatchObject({
+      entry: { id: "MEMS-1", scope: "role", scope_ref: "coder" },
+      revision: { status: "confirmed" },
+    });
+    expect(
+      (
+        await put("review/lint", "layer=role&ref=coder", {
+          title: "lint",
+          summary: "先跑 lint",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await put("naming", "layer=global", {
+          title: "命名",
+          summary: "提交信息用英文",
+        })
+      ).status,
+    ).toBe(200);
+    // Bad layers are refused; the project list is unchanged.
+    expect((await f.call(path("?layer=team"))).status).toBe(400);
+    expect((await f.call(path("?layer=role"))).status).toBe(400);
+    expect((await f.call(path("?layer=employee&ref=coder"))).status).toBe(400);
+    const projectList = (await f.call(path())).json as {
+      entries: MemoryListItem[];
+    };
+    expect(projectList.entries.map((i) => i.entry.key)).toEqual([
+      "release/version",
+    ]);
+    const roleList = (await f.call(path("?layer=role&ref=coder"))).json as {
+      entries: MemoryListItem[];
+    };
+    expect(roleList.entries.map((i) => i.entry.key)).toEqual([
+      "release/version",
+      "review/lint",
+    ]);
+    // Layer routes: detail, retire and restore address the layer.
+    expect(
+      (await f.call(path("/entries/naming?layer=global"))).json,
+    ).toMatchObject({ entry: { scope: "global" } });
+    expect((await f.call(path("/entries/naming"))).status).toBe(404);
+    expect(
+      (
+        await f.call(path("/entries/naming/retire?layer=global"), {
+          method: "POST",
+          body: { reason: "试一下" },
+        })
+      ).json,
+    ).toMatchObject({ entry: { status: "retired" } });
+    expect(
+      (
+        await f.call(path("/entries/naming/restore?layer=global"), {
+          method: "POST",
+          body: {},
+        })
+      ).status,
+    ).toBe(200);
+
+    // An employee note with a clashing key, written over MCP.
+    const now = new Date().toISOString();
+    writeEmployeeNoteEntry(
+      f.store(),
+      project,
+      { ...agent, employee_id: "E-1" },
+      {
+        key: "release/version",
+        title: "我的",
+        summary: "我的口径",
+        body: "",
+        load: "pinned",
+      },
+      now,
+    );
+    writeEmployeeNoteEntry(
+      f.store(),
+      project,
+      { ...agent, employee_id: "E-1" },
+      { key: "my/build", title: "构建", summary: "先 tsc -b", body: "", load: "pinned" },
+      now,
+    );
+    const layers = (await f.call(path("/layers"))).json as {
+      project: MemoryListItem[];
+      role: MemoryListItem[];
+      global: MemoryListItem[];
+      employee: MemoryListItem[];
+      conflicts: { line: string }[];
+    };
+    expect(layers.employee.map((i) => i.entry.scope_ref)).toEqual([
+      "E-1",
+      "E-1",
+    ]);
+    expect(layers.conflicts.map((c) => c.line)).toContain(
+      "层级冲突：E-1 的员工笔记 release/version 与项目层已确认的规则同键，笔记不加载，请核对后撤下或改键",
+    );
+    // The page's merge of that read equals what the launch injects.
+    const merged = mergeMemoryLists(
+      {
+        project: layers.project,
+        role: layers.role.filter((i) => i.entry.scope_ref === "coder"),
+        global: layers.global,
+        employee: layers.employee.filter((i) => i.entry.scope_ref === "E-1"),
+      },
+      "E-1",
+    );
+    const launch = launchProjectMemory(
+      f.store(),
+      project,
+      "A-layers",
+      "coder",
+      now,
+      "E-1",
+    );
+    expect(selectPinnedMemory(merged.items, "coder")).toEqual(launch?.pinned);
+    expect(launch?.pinned.selected.map((s) => s.line)).toEqual([
+      '- release/version r1："项目口径"',
+      '- review/lint r1（角色层）："先跑 lint"',
+      '- naming r1（全局层）："提交信息用英文"',
+      '- my/build r1（员工笔记）："先 tsc -b"',
     ]);
   } finally {
     await f.close();
