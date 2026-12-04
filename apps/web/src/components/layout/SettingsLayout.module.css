@@ -384,6 +384,9 @@
   .rowActions > button {
     flex-shrink: 0;
   }
+  .rowActions > :not(button) {
+    min-width: 0;
+  }
   .dialogActions {
     display: flex;
     flex-wrap: wrap;

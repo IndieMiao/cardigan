@@ -257,7 +257,14 @@ for (const stage of ["before", "after"]) {
           // budget block sits 12px apart and 12px above the table.
           sourceRemove: (() => {
             const b = drawer?.querySelector("[aria-label='移除来源 1']");
-            return b ? { ...box(b), scrollWidth: b.scrollWidth } : null;
+            return b
+              ? {
+                  ...box(b),
+                  scrollWidth: b.scrollWidth,
+                  rowRight: box(b.parentElement).right,
+                  formRight: box(b.closest("form")).right,
+                }
+              : null;
           })(),
           budget: (() => {
             const block = main?.querySelector("[aria-label='注入预算']");
