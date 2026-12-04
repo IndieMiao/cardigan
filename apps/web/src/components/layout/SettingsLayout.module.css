@@ -381,10 +381,10 @@
     gap: var(--ui-space-2);
   }
   /* Buttons keep their label width; inputs in the row give way (C-885). */
-  .rowActions > button {
+  .rowActions > :global(.ui-button) {
     flex-shrink: 0;
   }
-  .rowActions > :not(button) {
+  .rowActions > :not(:global(.ui-button)) {
     min-width: 0;
   }
   .dialogActions {
