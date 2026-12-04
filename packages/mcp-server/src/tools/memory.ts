@@ -414,14 +414,20 @@ export function memoryTools(options: MemoryToolOptions) {
         const spaces = input.layer
           ? [requireSpace(input.layer, who)]
           : visibleSpaces(who);
-        let detail: MemoryDetail | undefined;
-        for (const space of spaces) {
-          detail =
+        // As loading picks (mergeMemoryLayers): among active entries the
+        // first rule, else the most specific one; otherwise whatever exists.
+        const found = spaces.flatMap((space) => {
+          const d =
             space.scope === "project"
               ? memory.get(project, input.key)
               : memory.get(project, input.key, space);
-          if (detail) break;
-        }
+          return d ? [d] : [];
+        });
+        const active = found.filter(
+          (d) => d.entry.status === "active" && d.current,
+        );
+        const detail =
+          active.find((d) => d.entry.kind === "rule") ?? active[0] ?? found[0];
         if (!detail) throw ToolError.notFound("没有这条记忆");
         const shown =
           input.revision === undefined
@@ -429,17 +435,16 @@ export function memoryTools(options: MemoryToolOptions) {
             : detail.revisions.find((r) => r.number === input.revision);
         if (input.revision !== undefined && !shown)
           throw ToolError.notFound("没有这个版本");
-        const found = detail;
         return {
-          key: found.entry.key,
-          ...(found.entry.scope === "project"
+          key: detail.entry.key,
+          ...(detail.entry.scope === "project"
             ? {}
-            : { layer: found.entry.scope }),
-          kind: found.entry.kind,
-          status: found.entry.status,
-          retired_reason: found.entry.retired_reason,
-          owner_confirm: found.entry.owner_confirm,
-          current_revision: rev(found.current),
+            : { layer: detail.entry.scope }),
+          kind: detail.entry.kind,
+          status: detail.entry.status,
+          retired_reason: detail.entry.retired_reason,
+          owner_confirm: detail.entry.owner_confirm,
+          current_revision: rev(detail.current),
           revision: shown ? revisionView(shown, detail.assets) : null,
           proposals: detail.revisions
             .filter((r) => r.status === "proposed")

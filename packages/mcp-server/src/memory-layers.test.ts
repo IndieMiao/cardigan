@@ -11,6 +11,7 @@ import {
   getMemory,
   memoryToolHost,
   readMemoryBriefing,
+  retireMemoryEntry,
   Store,
 } from "@cardigan/store";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -284,7 +285,64 @@ test("C-883 reads reach the caller's role layer, global and own notes, in load o
         { space: { scope, scope_ref } },
       );
     }
+    // A project reference does not set aside the role's rule, a retired
+    // project entry does not hide the global one.
+    editMemoryEntry(
+      f.store,
+      project_id,
+      owner,
+      {
+        key: "kept",
+        kind: "reference",
+        title: "项目",
+        summary: "项目参考",
+        body: "",
+      },
+      at,
+    );
+    editMemoryEntry(
+      f.store,
+      project_id,
+      owner,
+      {
+        key: "kept",
+        kind: "rule",
+        title: "角色",
+        summary: "角色规则",
+        body: "",
+      },
+      at,
+      { space: { scope: "role", scope_ref: "coder" } },
+    );
+    editMemoryEntry(
+      f.store,
+      project_id,
+      owner,
+      { key: "gone", kind: "rule", title: "项目", summary: "已作废", body: "" },
+      at,
+    );
+    retireMemoryEntry(f.store, project_id, owner, "gone", true, "不用了", at);
+    editMemoryEntry(
+      f.store,
+      project_id,
+      owner,
+      {
+        key: "gone",
+        kind: "rule",
+        title: "全局",
+        summary: "全局仍有效",
+        body: "",
+      },
+      at,
+      { space: { scope: "global", scope_ref: "" } },
+    );
     const c = await f.connect(f.first);
+    expect((await f.call(c, "get_memory", { key: "kept" })).body).toMatchObject(
+      { layer: "role", revision: { summary: "角色规则" } },
+    );
+    expect((await f.call(c, "get_memory", { key: "gone" })).body).toMatchObject(
+      { layer: "global", revision: { summary: "全局仍有效" } },
+    );
     // Without layer get_memory resolves as loading does: project first.
     expect(
       (await f.call(c, "get_memory", { key: "shared" })).body,
@@ -303,7 +361,7 @@ test("C-883 reads reach the caller's role layer, global and own notes, in load o
     ]);
     expect(
       (await f.call(c, "list_memory", { layer: "global" })).body,
-    ).toMatchObject({ layer: "global", count: 2 });
+    ).toMatchObject({ layer: "global", count: 3 });
     // Nobody but the owner writes role or global memory.
     const zod = await f.call(c, "propose_memory_change", {
       key: "shared",
