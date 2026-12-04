@@ -683,6 +683,98 @@ test("C-882 待处理: entries nobody used for long are listed once, apart from 
   ).toBeTruthy();
 });
 
+test("C-884 待处理: an entry whose cited repository file changed is listed under 来源有变", async () => {
+  const memory = seed();
+  memory.drift("art/palette", [
+    {
+      source_ref: "repo:docs/design/README.md@c2f8e07d",
+      path: "docs/design/README.md",
+      commit: "c2f8e07d",
+      reason: "changed",
+      latest_commit: "1".repeat(40),
+      commits: 2,
+      baseline_branch: "main",
+      baseline_sha: "a".repeat(40),
+      detected_at: "2026-01-02T00:00:00.000Z",
+    },
+  ]);
+  window.location.hash = "#/p/p-1/memory?view=pending";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const drifted = await screen.findByRole("region", { name: "来源有变" });
+  const row = within(drifted).getByRole("article", {
+    name: "来源有变 art/palette",
+  });
+  expect(row.textContent).toContain(
+    "docs/design/README.md 在 main 上有 2 个新提交（最新 111111111111，引用 @c2f8e07d）",
+  );
+  expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
+    "2026-01-02T00:00:00.000Z",
+  );
+  // art/cliff is due for review; art/palette is counted once.
+  expect(screen.getByRole("link", { name: "待处理 2" })).toBeTruthy();
+  fireEvent.click(
+    within(row).getByRole("button", { name: "查看 art/palette" }),
+  );
+  const drawer = await screen.findByRole("dialog", { name: /art\/palette/u });
+  const fact = (await within(drawer).findByText("来源有变")).closest("div");
+  expect(fact?.textContent).toContain(
+    "docs/design/README.md 在 main 上有 2 个新提交",
+  );
+});
+
+test("C-884 待处理: rules of one key group that may contradict are listed as a pair", async () => {
+  const memory = seed();
+  memory.edit({
+    key: "art/edge",
+    kind: "rule",
+    title: "地块边缘",
+    summary: "地块边缘必须描边",
+    body: "",
+    sources,
+  });
+  memory.edit({
+    key: "art/border",
+    kind: "rule",
+    title: "描边",
+    summary: "地块边缘不要描边",
+    body: "",
+    sources,
+  });
+  // Another group: not compared.
+  memory.edit({
+    key: "ui/edge",
+    kind: "rule",
+    title: "界面边缘",
+    summary: "地块边缘不要描边",
+    body: "",
+    sources,
+  });
+  for (const key of ["art/edge", "art/border", "ui/edge"])
+    memory.use(key, {
+      gets: 1,
+      injections: 0,
+      last_get_at: new Date().toISOString(),
+      last_injected_at: null,
+    });
+  window.location.hash = "#/p/p-1/memory?view=pending";
+  render(<MemoryPage projectId="p-1" client={memory} />);
+  const region = await screen.findByRole("region", { name: "规则可能矛盾" });
+  const rows = within(region).getAllByRole("article");
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.textContent).toContain(
+    "规则可能矛盾：art/border r1 与 art/edge r1（“地块边缘不要描边” / “地块边缘必须描边”），请核对",
+  );
+  expect(screen.getByRole("link", { name: "待处理 2" })).toBeTruthy();
+  fireEvent.click(
+    within(rows[0] as HTMLElement).getByRole("button", {
+      name: "查看 art/border",
+    }),
+  );
+  expect(
+    await screen.findByRole("dialog", { name: /art\/border/u }),
+  ).toBeTruthy();
+});
+
 test("C-882 授权 PM 确认: an owner_confirm entry's group can be delegated from its drawer", async () => {
   const memory = seed();
   render(<MemoryPage projectId="p-1" client={memory} />);

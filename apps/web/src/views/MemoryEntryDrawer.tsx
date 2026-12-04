@@ -1,4 +1,8 @@
-import { memoryLastUsed, wasEffective } from "@cardigan/domain";
+import {
+  memoryDriftText,
+  memoryLastUsed,
+  wasEffective,
+} from "@cardigan/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, describeError } from "../api.js";
 import { Drawer } from "../components/Drawer.js";
@@ -335,6 +339,11 @@ function EntryView({
               <SettingsFact label="来源">
                 <SourceList projectId={projectId} sources={shown.sources} />
               </SettingsFact>
+              {detail.drift && detail.drift.length > 0 && (
+                <SettingsFact label="来源有变">
+                  {detail.drift.map(memoryDriftText).join("；")}
+                </SettingsFact>
+              )}
               <SettingsFact label="复核日期">
                 {shown.review_after ?? "—"}
               </SettingsFact>

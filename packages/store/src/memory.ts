@@ -32,6 +32,7 @@ import {
   type MemoryScope,
   type MemorySearchHit,
   type MemorySnapshot,
+  type MemorySourceDrift,
   type MemorySpace,
   type MemoryUsage,
   type MemoryUseKind,
@@ -283,7 +284,7 @@ function replay<T>(
 }
 
 function appendEvent(
-  store: Store,
+  store: Pick<Store, "database">,
   project: string,
   event: {
     readonly type: string;
@@ -1026,6 +1027,8 @@ function listItems(
     .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
   // C-882: usage is counted per project, also for role and global entries.
   const usage = usageOf(store, context);
+  // C-884: only project entries cite the project repository.
+  const drift = space.scope === "project" ? driftOf(store, context) : new Map();
   return entries.flatMap((entry) => {
     const revisions = revisionsOf(store, project, entry.id);
     const current =
@@ -1051,6 +1054,7 @@ function listItems(
         open_proposals: open.length,
         owner_pending: open.filter((r) => r.review_stage === "owner").length,
         usage: usage.get(entry.id) ?? NO_USAGE,
+        ...currentDrift(drift, entry, current),
       },
     ];
   });
@@ -1078,6 +1082,13 @@ export function getMemory(
       usage: usageOf(store, context).get(entry.id) ?? NO_USAGE,
       owner_delegation:
         group && delegationsOf(store, project).includes(group) ? group : null,
+      ...(entry.scope === "project"
+        ? currentDrift(
+            driftOf(store, context, entry.id),
+            entry,
+            revisions.find((r) => r.id === entry.current_revision_id) ?? null,
+          )
+        : {}),
     };
   });
 }
@@ -1559,6 +1570,174 @@ export function appendMemoryLedger(
     }
     return { appended: false, key: base, reason: "full" };
   });
+}
+
+// ------------------------------------------------------ C-884 source drift
+
+const DRIFT_COLUMNS =
+  "entry_id, revision_id, source_ref, path, commit_ref, reason, latest_commit, commits, baseline_branch, baseline_sha, detected_at";
+
+function driftRow(row: Row): MemorySourceDrift {
+  return {
+    entry_id: String(row.entry_id),
+    revision_id: String(row.revision_id),
+    source_ref: String(row.source_ref),
+    path: String(row.path),
+    commit: String(row.commit_ref),
+    reason: String(row.reason) as MemorySourceDrift["reason"],
+    latest_commit:
+      row.latest_commit === null ? null : String(row.latest_commit),
+    commits: Number(row.commits),
+    baseline_branch: String(row.baseline_branch),
+    baseline_sha: String(row.baseline_sha),
+    detected_at: String(row.detected_at),
+  };
+}
+
+/** Drift rows of the project (or one entry), by entry id. */
+function driftOf(
+  store: Pick<Store, "database">,
+  project: string,
+  entry_id?: string,
+): Map<string, MemorySourceDrift[]> {
+  const rows = (
+    entry_id === undefined
+      ? store.database
+          .prepare(
+            `SELECT ${DRIFT_COLUMNS} FROM memory_source_drift WHERE project_id = ? ORDER BY source_ref`,
+          )
+          .all(project)
+      : store.database
+          .prepare(
+            `SELECT ${DRIFT_COLUMNS} FROM memory_source_drift WHERE project_id = ? AND entry_id = ? ORDER BY source_ref`,
+          )
+          .all(project, entry_id)
+  ) as Row[];
+  const out = new Map<string, MemorySourceDrift[]>();
+  for (const row of rows) {
+    const d = driftRow(row);
+    out.set(d.entry_id, [...(out.get(d.entry_id) ?? []), d]);
+  }
+  return out;
+}
+
+/** `drift` of an active entry's current revision; nothing otherwise. */
+function currentDrift(
+  drift: ReadonlyMap<string, readonly MemorySourceDrift[]>,
+  entry: MemoryEntry,
+  current: MemoryRevision | null,
+): { drift?: readonly MemorySourceDrift[] } {
+  if (entry.status !== "active" || !current) return {};
+  const rows = (drift.get(entry.id) ?? []).filter(
+    (d) => d.revision_id === current.id,
+  );
+  return rows.length > 0 ? { drift: rows } : {};
+}
+
+/** C-884: every stored drift row of the project, current revision or not. */
+export function listMemorySourceDrift(
+  store: Store,
+  project: string,
+): MemorySourceDrift[] {
+  return store.uow.read(() => [...driftOf(store, project).values()].flat());
+}
+
+/** Identifies one `repo:` source of one revision. */
+export interface MemoryDriftTarget {
+  readonly revision_id: string;
+  readonly source_ref: string;
+}
+
+/**
+ * C-884: record the host's drift findings for the project's `repo:`
+ * sources. `live` lists every source of a current revision: rows of other
+ * sources (the entry was edited or retired) are removed. `checked` holds
+ * the sources read this pass with their finding (null: the source holds,
+ * its row is removed); unread sources keep their row. A new finding also
+ * writes a `memory_source_drifted` memory event; an existing one keeps its
+ * first detection time. Returns the new findings. Call inside a write
+ * transaction (`store.uow.run`).
+ */
+export function writeMemorySourceDrift(
+  store: Pick<Store, "database">,
+  project: string,
+  live: readonly MemoryDriftTarget[],
+  checked: readonly (MemoryDriftTarget & {
+    readonly drift: MemorySourceDrift | null;
+  })[],
+  now: string,
+): MemorySourceDrift[] {
+  const id = (t: MemoryDriftTarget) => `${t.revision_id}\n${t.source_ref}`;
+  const keep = new Set(live.map(id));
+  const existing = new Map(
+    (
+      store.database
+        .prepare(
+          `SELECT ${DRIFT_COLUMNS} FROM memory_source_drift WHERE project_id = ?`,
+        )
+        .all(project) as Row[]
+    ).map((row) => {
+      const d = driftRow(row);
+      return [id(d), d] as const;
+    }),
+  );
+  const remove = store.database.prepare(
+    "DELETE FROM memory_source_drift WHERE project_id = ? AND revision_id = ? AND source_ref = ?",
+  );
+  for (const [key, d] of existing)
+    if (!keep.has(key)) remove.run(project, d.revision_id, d.source_ref);
+  const upsert = store.database.prepare(
+    `INSERT INTO memory_source_drift (project_id, ${DRIFT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (project_id, revision_id, source_ref) DO UPDATE SET reason = excluded.reason, latest_commit = excluded.latest_commit, commits = excluded.commits, baseline_branch = excluded.baseline_branch, baseline_sha = excluded.baseline_sha`,
+  );
+  const found: MemorySourceDrift[] = [];
+  for (const c of checked) {
+    if (!keep.has(id(c))) continue;
+    const before = existing.get(id(c));
+    if (!c.drift) {
+      if (before) remove.run(project, c.revision_id, c.source_ref);
+      continue;
+    }
+    const d = c.drift;
+    upsert.run(
+      project,
+      d.entry_id,
+      d.revision_id,
+      d.source_ref,
+      d.path,
+      d.commit,
+      d.reason,
+      d.latest_commit,
+      d.commits,
+      d.baseline_branch,
+      d.baseline_sha,
+      before?.detected_at ?? d.detected_at,
+    );
+    if (before) continue;
+    found.push(d);
+    appendEvent(
+      store,
+      project,
+      {
+        type: "memory_source_drifted",
+        entry_id: d.entry_id,
+        revision_id: d.revision_id,
+        actor: { kind: "system" },
+        payload: {
+          source_ref: d.source_ref,
+          path: d.path,
+          reason: d.reason,
+          latest_commit: d.latest_commit,
+          commits: d.commits,
+          baseline_branch: d.baseline_branch,
+          baseline_sha: d.baseline_sha,
+        },
+      },
+      now,
+      undefined,
+      null,
+    );
+  }
+  return found;
 }
 
 /**

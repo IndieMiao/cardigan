@@ -276,6 +276,11 @@ export interface DispatcherOptions {
    * dispatch.
    */
   readonly memoryTick?: (project: ProjectId, loadState: StateLoader) => void;
+  /**
+   * C-884: memory sources citing repository files that changed on the
+   * baseline wait for review; PM Office is told. Advisory like memoryTick.
+   */
+  readonly memoryDriftTick?: (project: ProjectId) => Promise<void>;
   readonly hostOpsPatrolIntervalMs?: number;
   readonly store: Store;
   readonly runtime: Runtime &
@@ -875,6 +880,13 @@ export class Dispatcher {
     await profileSpan("route.early_conflicts", async () =>
       this.options.earlyConflictTick?.(project),
     );
+    await profileSpan("route.memory_drift", async () => {
+      try {
+        await this.options.memoryDriftTick?.(project);
+      } catch {
+        // Advisory: retried on a later pass.
+      }
+    });
     if (this.options.memoryTick)
       step("memory_governance", () => {
         try {

@@ -637,6 +637,8 @@ export const MEMORY_EVENT_TYPES = [
   "memory_ledger_appended",
   // C-882: the owner delegated (or took back) a key group's owner_confirm.
   "memory_owner_delegation_changed",
+  // C-884: a `repo:` source of the current revision changed on the baseline.
+  "memory_source_drifted",
 ] as const;
 export type MemoryEventType = (typeof MEMORY_EVENT_TYPES)[number];
 
@@ -2034,6 +2036,39 @@ export interface MemoryUsage {
   readonly last_injected_at: string | null;
 }
 
+/**
+ * C-884: why a `repo:<path>@<commit>` source of the current revision waits
+ * for review. `changed`: the baseline has commits touching the path since
+ * the cited commit; `unknown_commit`: the cited commit is not in the
+ * project repository (or the abbreviation is ambiguous); `not_on_baseline`:
+ * it is, but not on the baseline branch, so nothing can be compared.
+ */
+export type MemoryDriftReason =
+  | "changed"
+  | "unknown_commit"
+  | "not_on_baseline";
+
+/** C-884: one `repo:` source of the current revision that needs review. */
+export interface MemorySourceDrift {
+  readonly entry_id: string;
+  readonly revision_id: string;
+  /** The source as written (`repo:docs/x.md@c2f8e07d`). */
+  readonly source_ref: string;
+  readonly path: string;
+  /** The cited commit, as written (possibly abbreviated). */
+  readonly commit: string;
+  readonly reason: MemoryDriftReason;
+  /** `changed`: the newest baseline commit touching the path. */
+  readonly latest_commit: string | null;
+  /** `changed`: baseline commits touching the path (capped). */
+  readonly commits: number;
+  readonly baseline_branch: string;
+  /** The baseline head the check read. */
+  readonly baseline_sha: string;
+  /** When the host first found it. */
+  readonly detected_at: string;
+}
+
 /** One entry as listed: its current content and how many proposals wait. */
 export interface MemoryListItem {
   readonly entry: MemoryEntry;
@@ -2042,6 +2077,8 @@ export interface MemoryListItem {
   readonly owner_pending: number;
   /** C-882: usage counts; absent where the caller does not track them. */
   readonly usage?: MemoryUsage;
+  /** C-884: `repo:` sources of the current revision waiting for review. */
+  readonly drift?: readonly MemorySourceDrift[];
 }
 
 export interface MemoryDetail {
@@ -2054,6 +2091,8 @@ export interface MemoryDetail {
   readonly usage?: MemoryUsage;
   /** C-882: the key group whose owner confirmation PM Office may give. */
   readonly owner_delegation?: string | null;
+  /** C-884: `repo:` sources of the current revision waiting for review. */
+  readonly drift?: readonly MemorySourceDrift[];
 }
 
 /** A write's idempotency: scope (who) + key; same request replays the result. */

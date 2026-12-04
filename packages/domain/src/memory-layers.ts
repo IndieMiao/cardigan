@@ -1,5 +1,10 @@
 import type { MemoryKind, MemoryListItem, MemoryScope } from "./memory.js";
 import {
+  contradictingClaims,
+  memoryRuleClaims,
+} from "./memory-contradictions.js";
+import { memoryKeyGroup } from "./memory-governance.js";
+import {
   byMemoryLayerKey,
   MEMORY_LAYER_ORDER,
   type MemoryLoadItem,
@@ -65,7 +70,12 @@ export type MemoryConflictKind =
   /** An employee note uses the key of a confirmed entry: the note is not loaded. */
   | "employee_note"
   /** A more specific non-rule entry meets a confirmed rule: the rule is loaded. */
-  | "rule_kept";
+  | "rule_kept"
+  /**
+   * C-884: two loaded rules of one key group (`art/…`) may contradict each
+   * other (`memoryRuleClaims`); both stay loaded, PM Office checks.
+   */
+  | "rule_contradiction";
 
 /** A conflict between layers, worded for PM Office. */
 export interface MemoryConflict {
@@ -79,6 +89,9 @@ export interface MemoryConflict {
   readonly against_kind: MemoryKind;
   /** The note's employee, for `employee_note`. */
   readonly employee_id?: string;
+  /** C-884: the other rule, for `rule_contradiction`. */
+  readonly against_key?: string;
+  readonly against_revision?: number;
   readonly line: string;
 }
 
@@ -154,6 +167,7 @@ export function mergeMemoryLayers(
         });
     });
   }
+  conflicts.push(...memoryRuleContradictions(items));
   for (const note of tagged("employee")) {
     const confirmed = byKey.get(note.key);
     const against = confirmed?.find((c) => items.includes(c));
@@ -267,4 +281,58 @@ export function freshMemoryConflicts(
     fresh: conflicts.filter((c) => !known.has(c.line)),
     seen: conflicts.map((c) => c.line),
   };
+}
+
+type LayeredItem = MemoryLoadItem & {
+  readonly layer?: MemoryScope | undefined;
+};
+
+const named = (item: LayeredItem) =>
+  `${item.key} r${item.revision}${(item.layer ?? "project") === "project" ? "" : `（${MEMORY_LAYER_LABELS[item.layer ?? "project"]}）`}`;
+
+/** Roles both entries apply to; an empty list applies to every role. */
+const sameAudience = (a: LayeredItem, b: LayeredItem) =>
+  a.applies_to.roles.length === 0 ||
+  b.applies_to.roles.length === 0 ||
+  a.applies_to.roles.some((r) => b.applies_to.roles.includes(r));
+
+/**
+ * C-884 (plan §8 M4): pairs of loaded rules in one key group (`release/…`,
+ * any confirmed layer) whose summaries may contradict each other, by
+ * `memoryRuleClaims`. Rules for disjoint roles never meet and are not
+ * compared; employee notes are reference only and are left out. Both rules
+ * stay loaded: the line asks PM Office to check.
+ */
+export function memoryRuleContradictions(
+  items: readonly LayeredItem[],
+): MemoryConflict[] {
+  const rules = items
+    .filter((i) => i.kind === "rule" && i.layer !== "employee")
+    .filter((i) => memoryKeyGroup(i.key) !== null)
+    .sort(byMemoryLayerKey);
+  const claims = new Map(rules.map((r) => [r, memoryRuleClaims(r.summary)]));
+  const out: MemoryConflict[] = [];
+  rules.forEach((a, i) => {
+    for (const b of rules.slice(i + 1)) {
+      if (memoryKeyGroup(a.key) !== memoryKeyGroup(b.key)) continue;
+      if (a.key === b.key || !sameAudience(a, b)) continue;
+      const pair = contradictingClaims(
+        claims.get(a) ?? [],
+        claims.get(b) ?? [],
+      );
+      if (!pair) continue;
+      out.push({
+        kind: "rule_contradiction",
+        key: a.key,
+        layer: a.layer ?? "project",
+        revision: a.revision,
+        against_layer: b.layer ?? "project",
+        against_kind: b.kind,
+        against_key: b.key,
+        against_revision: b.revision,
+        line: `规则可能矛盾：${named(a)} 与 ${named(b)}（“${pair[0].text}” / “${pair[1].text}”），请核对`,
+      });
+    }
+  });
+  return out;
 }

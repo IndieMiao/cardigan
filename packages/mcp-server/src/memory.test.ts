@@ -6,6 +6,8 @@ import {
   type AssignmentId,
   type Attachment,
   MEMORY_AGENT_TOOLS,
+  memoryRepoTargets,
+  memorySourceDrift,
   STANDING_ROLE_TOOLS,
   standingTools,
   type ToolName,
@@ -14,9 +16,11 @@ import {
   addMemoryAsset,
   editMemoryEntry,
   getMemory,
+  listMemory,
   listMemoryEvents,
   memoryToolHost,
   Store,
+  writeMemorySourceDrift,
 } from "@cardigan/store";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -353,6 +357,61 @@ test("C-882 get_memory counts a read; a missing key or revision counts nothing",
       last_get_at: NOW,
       last_injected_at: null,
     });
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-884 get_memory shows cited repository files that changed", async () => {
+  const f = await fixture();
+  try {
+    const ref = "repo:docs/design/README.md@c2f8e07d";
+    editMemoryEntry(
+      f.store,
+      project_id,
+      { kind: "owner" },
+      { ...style, sources: [{ kind: "repo", ref }] },
+      NOW,
+    );
+    const agent = await f.connect(f.agent);
+    expect(
+      (await f.call(agent, "get_memory", { key: "art.style" })).body,
+    ).not.toHaveProperty("source_drift");
+    const entry = getMemory(f.store, project_id, "art.style");
+    const [target] = memoryRepoTargets(listMemory(f.store, project_id));
+    if (!entry || !target) throw new Error("no entry");
+    f.store.uow.run(() =>
+      writeMemorySourceDrift(
+        f.store,
+        project_id,
+        [{ revision_id: target.revision_id, source_ref: ref }],
+        [
+          {
+            revision_id: target.revision_id,
+            source_ref: ref,
+            drift: memorySourceDrift(
+              target,
+              { status: "checked", commits: ["1".repeat(40)] },
+              { branch: "main", sha: "a".repeat(40) },
+              NOW,
+            ),
+          },
+        ],
+        NOW,
+      ),
+    );
+    expect(
+      (await f.call(agent, "get_memory", { key: "art.style" })).body
+        .source_drift,
+    ).toEqual([
+      {
+        source: ref,
+        reason: "changed",
+        text: "docs/design/README.md 在 main 上有 1 个新提交（最新 111111111111，引用 @c2f8e07d）",
+        latest_commit: "1".repeat(40),
+        detected_at: NOW,
+      },
+    ]);
   } finally {
     await f.close();
   }

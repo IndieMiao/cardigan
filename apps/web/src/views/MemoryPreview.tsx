@@ -160,15 +160,18 @@ export function memoryPreview(
       text: "",
       cut: false,
     })),
-    ...merge.conflicts.map((c) => ({
-      group: "overridden" as const,
-      layer: c.layer,
-      key: c.key,
-      title: `${MEMORY_LAYER_LABELS[c.against_layer]}同键${c.against_kind === "rule" ? "规则" : "条目"}优先`,
-      revision: c.revision,
-      text: "",
-      cut: false,
-    })),
+    // C-884: rules that may contradict both stay loaded: a warning only.
+    ...merge.conflicts
+      .filter((c) => c.kind !== "rule_contradiction")
+      .map((c) => ({
+        group: "overridden" as const,
+        layer: c.layer,
+        key: c.key,
+        title: `${MEMORY_LAYER_LABELS[c.against_layer]}同键${c.against_kind === "rule" ? "规则" : "条目"}优先`,
+        revision: c.revision,
+        text: "",
+        cut: false,
+      })),
   ];
   return {
     rows,

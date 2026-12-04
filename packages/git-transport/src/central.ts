@@ -1373,6 +1373,62 @@ export class CentralGitTransport
       throw new Error("Delivery needs a unique merge base");
     return this.changedPaths(repository, ancestor, commit);
   }
+  /**
+   * C-884: commits of `head` (a full commit SHA, the baseline) not reachable
+   * from `cited` that touch `path`, newest first, at most `limit`. `cited`
+   * is the hex commit a memory source wrote, possibly abbreviated: one that
+   * names no unique commit is `unknown_commit`, one that `head` does not
+   * contain is `not_on_baseline`. The path is literal (no pathspec magic).
+   */
+  async pathCommitsSince(
+    repository: string,
+    cited: string,
+    head: string,
+    path: string,
+    limit: number,
+  ): Promise<
+    | { readonly status: "checked"; readonly commits: readonly string[] }
+    | { readonly status: "unknown_commit" }
+    | { readonly status: "not_on_baseline" }
+  > {
+    await this.requireCommit(repository, head);
+    treePath(path);
+    if (!/^[a-f0-9]{7,64}$/u.test(cited))
+      throw new Error("Invalid cited commit");
+    if (!Number.isInteger(limit) || limit < 1) throw new Error("Invalid limit");
+    const resolved = await this.command(repository, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${cited}^{commit}`,
+    ]);
+    const commit = resolved.stdout.trim();
+    if (
+      resolved.code !== 0 ||
+      !fullSha.test(commit) ||
+      !commit.startsWith(cited)
+    )
+      return { status: "unknown_commit" };
+    if (!(await this.isAncestor(repository, commit, head)))
+      return { status: "not_on_baseline" };
+    const out = await this.checked(
+      repository,
+      [
+        "rev-list",
+        `--max-count=${limit}`,
+        "--end-of-options",
+        head,
+        `^${commit}`,
+        "--",
+        path,
+      ],
+      literalPathspecs,
+    );
+    return {
+      status: "checked",
+      commits: out.split("\n").filter((line) => fullSha.test(line)),
+    };
+  }
   async changedPaths(
     repository: string,
     base: string,
