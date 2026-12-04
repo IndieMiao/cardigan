@@ -6,6 +6,7 @@ import type {
   Assignment,
   Clock,
   DispatchRunParams,
+  MemoryLaunchBriefing,
   ProjectId,
   Role,
   Run,
@@ -73,6 +74,7 @@ import {
   confirmReviewNotSent,
   finishBellAttempt,
   getRoleVersion,
+  launchProjectMemory,
   type ReadRepositories,
   recordToolCatalogSnapshot,
   type Store,
@@ -1187,6 +1189,19 @@ async function launch(
       assignment.machine_id,
       workItem?.requirements,
     );
+    // C-881: pinned project memory for this role; advisory, never fails a launch.
+    let projectMemory: MemoryLaunchBriefing | undefined;
+    try {
+      projectMemory = launchProjectMemory(
+        host.store,
+        project,
+        assignment.id,
+        role.role_id,
+        clock.now(),
+      );
+    } catch {
+      projectMemory = undefined;
+    }
     const compiled = compileAssignmentLaunch({
       ...(employee !== undefined
         ? { employee: { launch_profile_ref: profileRef, identity: employee } }
@@ -1240,6 +1255,7 @@ async function launch(
       ...(capabilityNotes === undefined
         ? {}
         : { capability_notes: capabilityNotes }),
+      ...(projectMemory === undefined ? {} : { project_memory: projectMemory }),
       ...(execution.mode === "agent-ssh" && execution.env
         ? { worker_env: execution.env }
         : {}),

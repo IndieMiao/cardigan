@@ -3,12 +3,14 @@ import {
   authorizeCapabilityGuideWrite,
   type CapabilityGuideEntry,
   type CapabilityGuideTarget,
+  capabilityMemoryKey,
   type DomainError,
   type MergedCapabilityGuides,
   mergeCapabilityGuides,
   validateCapabilityGuideTarget,
   validateUsageNote,
 } from "@cardigan/domain";
+import { getMemory } from "./memory.js";
 import type { Store } from "./store.js";
 
 /**
@@ -58,6 +60,24 @@ function writable(store: Store, actor: Actor, project: string) {
   return writer;
 }
 
+/**
+ * C-881: a project-level note migrated into memory is edited there only, so
+ * the project never keeps two versions of it.
+ */
+function notMigrated(
+  store: Store,
+  project: string,
+  target: CapabilityGuideTarget,
+) {
+  if (target.scope !== "project") return;
+  const key = capabilityMemoryKey(target.key);
+  if (getMemory(store, project, key))
+    throw new CapabilityGuideError({
+      code: "illegal_transition",
+      message: `该项目级说明已并入项目记忆（键 ${key}），请在记忆里修改`,
+    });
+}
+
 /** Every entry of a project, ordered by scope, key and machine. */
 export function listCapabilityGuides(
   store: Store,
@@ -100,6 +120,7 @@ export function setCapabilityGuide(
     validateCapabilityGuideTarget(target),
   );
   const note = checked(validateUsageNote(usage_note));
+  notMigrated(store, project, parsed);
   store.uow.run(() => {
     store.database
       .prepare(
@@ -127,6 +148,7 @@ export function deleteCapabilityGuide(
 ): boolean {
   writable(store, actor, project);
   const parsed = checked(validateCapabilityGuideTarget(target));
+  notMigrated(store, project, parsed);
   return store.uow.run(
     () =>
       store.database

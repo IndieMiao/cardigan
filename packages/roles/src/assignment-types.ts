@@ -1,4 +1,4 @@
-import type { Employee, Harness } from "@cardigan/domain";
+import type { Employee, Harness, MemoryLaunchBriefing } from "@cardigan/domain";
 import type { CapabilityNoteInput } from "./capability-notes.js";
 import type { CompiledFile } from "./launch-types.js";
 import type { LaunchConfig } from "./schema-definition.js";
@@ -177,6 +177,11 @@ export interface CompileAssignmentInput {
    * and quoted at the end of the Core Prompt; omitted or empty adds nothing.
    */
   readonly capability_notes?: readonly CapabilityNoteInput[];
+  /**
+   * C-881: the project's memory for this role: pinned summaries and the
+   * entry count. Quoted after the role rules; omitted adds nothing.
+   */
+  readonly project_memory?: MemoryLaunchBriefing;
   readonly test_max_workers?: number;
   /**
    * C-686: values only the host knows for the Claude status line: the

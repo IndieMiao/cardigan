@@ -1,0 +1,250 @@
+import {
+  type CapabilityGuideEntry,
+  capabilityMemoryKey,
+  capabilityNoteMemoryInput,
+  capabilityTopicOfMemoryKey,
+  type MemoryBriefing,
+  type MemoryChannel,
+  type MemoryLaunchBriefing,
+  type MemorySeen,
+  type MemoryWorkContext,
+  memoryBriefing,
+  memoryLaunchBriefing,
+  memoryLoadItems,
+} from "@cardigan/domain";
+import { listCapabilityGuides } from "./capability-guides.js";
+import { editMemoryEntry, getMemory, listMemory } from "./memory.js";
+import type { Store } from "./store.js";
+
+/**
+ * C-881: project memory reaching Agents (plan §4) and the migration of
+ * project-level capability notes into memory (plan §7). The selection rules
+ * live in `@cardigan/domain` (memory-load.ts); this file reads the entries,
+ * keeps the per-Assignment "seen" rows of `memory_briefings` and writes the
+ * migrated entries through the ordinary memory write path.
+ */
+
+type Row = Record<string, unknown>;
+
+function seenRows(
+  store: Store,
+  project: string,
+  assignment_id: string,
+): MemorySeen[] {
+  return (
+    store.database
+      .prepare(
+        "SELECT entry_id, key, revision, channel FROM memory_briefings WHERE project_id = ? AND assignment_id = ? ORDER BY key",
+      )
+      .all(project, assignment_id) as Row[]
+  ).map((row) => ({
+    entry_id: String(row.entry_id),
+    key: String(row.key),
+    revision: Number(row.revision),
+    channel: String(row.channel) as MemoryChannel,
+  }));
+}
+
+function replaceSeen(
+  store: Store,
+  project: string,
+  assignment_id: string,
+  seen: readonly MemorySeen[],
+  now: string,
+) {
+  store.database
+    .prepare(
+      "DELETE FROM memory_briefings WHERE project_id = ? AND assignment_id = ?",
+    )
+    .run(project, assignment_id);
+  const insert = store.database.prepare(
+    "INSERT INTO memory_briefings (project_id, assignment_id, entry_id, key, revision, channel, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  for (const s of seen)
+    insert.run(
+      project,
+      assignment_id,
+      s.entry_id,
+      s.key,
+      s.revision,
+      s.channel,
+      now,
+    );
+}
+
+/** What this Assignment's session has been shown (empty before any launch). */
+export function memorySeenBy(
+  store: Store,
+  project: string,
+  assignment_id: string,
+): MemorySeen[] {
+  return store.uow.read(() => seenRows(store, project, assignment_id));
+}
+
+/**
+ * The launch's project memory: pinned summaries for the role and the count
+ * of active entries. Replaces the Assignment's seen rows, since a new
+ * session starts from what this launch injects. Undefined when the project
+ * has no active entry, so the Core Prompt stays as before.
+ */
+export function launchProjectMemory(
+  store: Store,
+  project: string,
+  assignment_id: string,
+  role_id: string,
+  now: string,
+): MemoryLaunchBriefing | undefined {
+  const items = memoryLoadItems(listMemory(store, project));
+  const { launch, seen } = memoryLaunchBriefing(items, role_id);
+  store.uow.run(() => replaceSeen(store, project, assignment_id, seen, now));
+  return launch.total === 0 ? undefined : launch;
+}
+
+/**
+ * What one `get_updates` tells the caller about memory: on_match entries its
+ * work item hits that it has not seen, and changes to entries it has seen.
+ * Records the new view, so each notice is given once per session.
+ */
+export function readMemoryBriefing(
+  store: Store,
+  project: string,
+  input: {
+    readonly assignment_id: string;
+    readonly role_id: string;
+    readonly work?: MemoryWorkContext | undefined;
+    readonly now: string;
+  },
+): MemoryBriefing {
+  const items = memoryLoadItems(listMemory(store, project));
+  // Read first: most reads change nothing and need no write lock.
+  const before = memorySeenBy(store, project, input.assignment_id);
+  const { briefing, seen } = memoryBriefing(
+    items,
+    input.role_id,
+    input.work,
+    before,
+  );
+  const same =
+    before.length === seen.length &&
+    seen.every((s) =>
+      before.some(
+        (b) =>
+          b.entry_id === s.entry_id &&
+          b.revision === s.revision &&
+          b.channel === s.channel,
+      ),
+    );
+  if (!same)
+    store.uow.run(() =>
+      replaceSeen(store, project, input.assignment_id, seen, input.now),
+    );
+  return briefing;
+}
+
+// ------------------------------------------------ capability guide migration
+
+export interface CapabilityMigrationReport {
+  /** Topics written to memory by this run. */
+  readonly migrated: readonly string[];
+  /** Topics already in memory (by this migration or by hand): untouched. */
+  readonly existing: readonly string[];
+  /** Topics that could not be written, with the reason. */
+  readonly failed: readonly {
+    readonly topic: string;
+    readonly reason: string;
+  }[];
+}
+
+const MIGRATION_SCOPE = "system:capability-memory-migration";
+
+/**
+ * Move a project's project-level capability notes into memory (plan §7):
+ * one `capability/<topic>` reference entry each, on_match for work items
+ * requiring that capability, the note as body. Safe to run again: a topic
+ * whose memory entry exists (in any state) is left alone. The old rows stay
+ * as they are and become read-only (see `setCapabilityGuide`).
+ */
+export function migrateProjectCapabilityGuides(
+  store: Store,
+  project: string,
+  now: string,
+): CapabilityMigrationReport {
+  const migrated: string[] = [];
+  const existing: string[] = [];
+  const failed: { topic: string; reason: string }[] = [];
+  const notes = listCapabilityGuides(store, project).filter(
+    (entry) => entry.scope === "project",
+  );
+  for (const note of notes) {
+    const key = capabilityMemoryKey(note.key);
+    if (getMemory(store, project, key)) {
+      existing.push(note.key);
+      continue;
+    }
+    const input = capabilityNoteMemoryInput(note.key, note.usage_note);
+    try {
+      editMemoryEntry(store, project, { kind: "system" }, input, now, {
+        idempotency: { scope: MIGRATION_SCOPE, key, request: input },
+      });
+      migrated.push(note.key);
+    } catch (error) {
+      failed.push({
+        topic: note.key,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return { migrated, existing, failed };
+}
+
+/**
+ * The project-level note of a topic as Agents read it: the confirmed body of
+ * its memory entry once migrated (null when that entry is retired or not yet
+ * effective), otherwise the old row.
+ */
+export function projectCapabilityNote(
+  store: Store,
+  project: string,
+  topic: string,
+  legacy: readonly CapabilityGuideEntry[] = listCapabilityGuides(
+    store,
+    project,
+  ),
+): string | null {
+  const detail = getMemory(store, project, capabilityMemoryKey(topic));
+  if (detail)
+    return detail.entry.status === "active" && detail.current
+      ? detail.current.body
+      : null;
+  return (
+    legacy.find((entry) => entry.scope === "project" && entry.key === topic)
+      ?.usage_note ?? null
+  );
+}
+
+/** Topics with a project-level note: active migrated entries plus unmigrated rows. */
+export function projectCapabilityTopics(
+  store: Store,
+  project: string,
+  legacy: readonly CapabilityGuideEntry[] = listCapabilityGuides(
+    store,
+    project,
+  ),
+): string[] {
+  const migrated = listMemory(store, project, {
+    statuses: ["pending", "active", "retired"],
+    key_prefix: "capability/",
+  });
+  const inMemory = new Set<string>();
+  const topics = new Set<string>();
+  for (const item of migrated) {
+    const topic = capabilityTopicOfMemoryKey(item.entry.key);
+    if (topic === undefined) continue;
+    inMemory.add(topic);
+    if (item.entry.status === "active" && item.current) topics.add(topic);
+  }
+  for (const entry of legacy)
+    if (entry.scope === "project" && !inMemory.has(entry.key))
+      topics.add(entry.key);
+  return [...topics].sort();
+}

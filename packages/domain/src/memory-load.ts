@@ -1,0 +1,394 @@
+import type { Card, WorkItem } from "./entities.js";
+import { parseCapabilityRequirement } from "./machine-requirements.js";
+import {
+  type MemoryAppliesTo,
+  type MemoryKind,
+  type MemoryListItem,
+  type MemoryLoad,
+  memoryAppliesToRole,
+} from "./memory.js";
+
+/**
+ * C-881: which project memory reaches an Agent, and when (plan §4). Nothing
+ * is loaded in full: a launch gets the pinned summaries that apply to its
+ * role, a work item gets the on_match summaries it hits, and the next
+ * `get_updates` says which of those changed since the session last saw
+ * them. Only active entries and their confirmed current revision count.
+ * Pure rules only (§20.2): no IO here.
+ */
+
+/** Default launch budget: pinned summaries listed at most. */
+export const MEMORY_PINNED_MAX_ENTRIES = 10;
+/** Default launch budget: characters (code points) of the listed lines. */
+export const MEMORY_PINNED_MAX_CHARS = 1500;
+/** Default work item budget: on_match summaries pushed at most. */
+export const MEMORY_MATCH_MAX_ENTRIES = 8;
+/** Default length of one pushed summary, in characters (code points). */
+export const MEMORY_MATCH_SUMMARY_MAX = 300;
+/** At most this many change lines in one `get_updates`; the rest are counted. */
+export const MEMORY_UPDATE_MAX_ENTRIES = 10;
+
+/** One entry as the loading rules see it: its confirmed current revision. */
+export interface MemoryLoadItem {
+  readonly entry_id: string;
+  readonly key: string;
+  readonly kind: MemoryKind;
+  readonly revision: number;
+  readonly title: string;
+  readonly summary: string;
+  readonly load: MemoryLoad;
+  readonly applies_to: MemoryAppliesTo;
+}
+
+/** What a work item offers for matching (plan §4 “派工作项”). */
+export interface MemoryWorkContext {
+  readonly role_id: string;
+  /** Capability keys the work item requires (versions stripped). */
+  readonly capabilities: readonly string[];
+  /** Card template, card risk tags and the work item's machine tags. */
+  readonly tags: readonly string[];
+  /** Repository paths the work item touches; empty while unknown. */
+  readonly paths: readonly string[];
+}
+
+/** How the session got an entry: launch summary or work item push. */
+export type MemoryChannel = "pinned" | "on_match";
+
+/** An entry this Assignment's session has been shown, at a revision. */
+export interface MemorySeen {
+  readonly entry_id: string;
+  readonly key: string;
+  readonly revision: number;
+  readonly channel: MemoryChannel;
+}
+
+const byKey = (a: { key: string }, b: { key: string }) =>
+  a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+
+/** Active entries with a confirmed current revision, ordered by key. */
+export function memoryLoadItems(
+  items: readonly MemoryListItem[],
+): MemoryLoadItem[] {
+  return items
+    .flatMap((item) =>
+      item.entry.status === "active" &&
+      item.current !== null &&
+      item.current.status === "confirmed" &&
+      item.current.id === item.entry.current_revision_id
+        ? [
+            {
+              entry_id: item.entry.id,
+              key: item.entry.key,
+              kind: item.entry.kind,
+              revision: item.current.number,
+              title: item.current.title,
+              summary: item.current.summary,
+              load: item.current.load,
+              applies_to: item.current.applies_to,
+            },
+          ]
+        : [],
+    )
+    .sort(byKey);
+}
+
+/** Pinned entries for one role (empty `roles` = every role), by key. */
+export function pinnedMemoryFor(
+  items: readonly MemoryLoadItem[],
+  role_id: string,
+): MemoryLoadItem[] {
+  return items
+    .filter(
+      (item) =>
+        item.load === "pinned" && memoryAppliesToRole(item.applies_to, role_id),
+    )
+    .sort(byKey);
+}
+
+/** `art/**` style globs: `*` stays within a segment, `**` spans segments. */
+function globMatches(glob: string, path: string): boolean {
+  let pattern = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i] as string;
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        pattern += ".*";
+        i++;
+      } else pattern += "[^/]*";
+    } else if (ch === "?") pattern += "[^/]";
+    else pattern += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${pattern}$`, "u").test(path);
+}
+
+const intersects = (a: readonly string[], b: readonly string[]) =>
+  a.some((value) => b.includes(value));
+
+/**
+ * Does an on_match entry hit this work item? The role must be admitted
+ * (empty `roles` = every role). When the entry names capabilities, tags or
+ * paths, at least one of them must meet the work item's; an entry naming
+ * none of the three hits every work item of an admitted role.
+ */
+export function memoryMatchesWork(
+  applies: MemoryAppliesTo,
+  work: MemoryWorkContext,
+): boolean {
+  if (!memoryAppliesToRole(applies, work.role_id)) return false;
+  const conditioned =
+    applies.capabilities.length > 0 ||
+    applies.tags.length > 0 ||
+    applies.paths.length > 0;
+  if (!conditioned) return true;
+  return (
+    intersects(applies.capabilities, work.capabilities) ||
+    intersects(applies.tags, work.tags) ||
+    applies.paths.some((glob) =>
+      work.paths.some((path) => globMatches(glob, path)),
+    )
+  );
+}
+
+/** On_match entries the work item hits, by key. */
+export function matchedMemoryFor(
+  items: readonly MemoryLoadItem[],
+  work: MemoryWorkContext,
+): MemoryLoadItem[] {
+  return items
+    .filter(
+      (item) =>
+        item.load === "on_match" && memoryMatchesWork(item.applies_to, work),
+    )
+    .sort(byKey);
+}
+
+/**
+ * The matching context of a work item: its required capability keys, and as
+ * tags the card's template (`ui`, `design`, `release`…), the card's risk tags
+ * and the work item's machine tags. Work items carry no path list yet.
+ */
+export function memoryWorkContext(
+  role_id: string,
+  card: Pick<Card, "template" | "risk_tags"> | undefined,
+  workItem: Pick<WorkItem, "requirements"> | undefined,
+): MemoryWorkContext {
+  const capabilities = (workItem?.requirements?.capabilities ?? []).flatMap(
+    (requirement) => {
+      const parsed = parseCapabilityRequirement(requirement);
+      return parsed.ok ? [parsed.value.key] : [];
+    },
+  );
+  const tags = [
+    ...(card?.template ? [card.template] : []),
+    ...(card?.risk_tags ?? []),
+    ...(workItem?.requirements?.tags ?? []),
+  ];
+  return {
+    role_id,
+    capabilities: [...new Set(capabilities)],
+    tags: [...new Set(tags)],
+    paths: [],
+  };
+}
+
+/** One line, whitespace collapsed, cut to `max` code points with an ellipsis. */
+export function condenseMemoryText(text: string, max: number): string {
+  const line = text.replace(/\s+/gu, " ").trim();
+  const chars = [...line];
+  return chars.length <= max ? line : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+/** A summary line of an entry shown to an Agent. */
+export interface MemoryBriefingItem {
+  readonly key: string;
+  readonly revision: number;
+  readonly title: string;
+  readonly summary: string;
+}
+
+export interface MemoryBriefingUpdate extends MemoryBriefingItem {
+  /** The revision the session saw before; null when it is new to the session. */
+  readonly from_revision: number | null;
+  /** `记忆已更新：art/palette r1 → r2` */
+  readonly line: string;
+}
+
+export interface MemoryBriefingRemoval {
+  readonly key: string;
+  readonly line: string;
+}
+
+/** What one `get_updates` tells the session about memory. */
+export interface MemoryBriefing {
+  /** On_match entries the work item hits that the session has not seen. */
+  readonly matched: readonly MemoryBriefingItem[];
+  /** Entries seen at an older revision, and pinned entries new to the session. */
+  readonly updated: readonly MemoryBriefingUpdate[];
+  /** Entries seen before that were retired or no longer apply. */
+  readonly removed: readonly MemoryBriefingRemoval[];
+  /** Lines left out by the budgets; `list_memory` still lists them. */
+  readonly omitted: number;
+}
+
+export interface MemoryBriefingResult {
+  readonly briefing: MemoryBriefing;
+  /** The session's view after this read: every entry that now applies. */
+  readonly seen: readonly MemorySeen[];
+}
+
+function itemView(item: MemoryLoadItem): MemoryBriefingItem {
+  return {
+    key: item.key,
+    revision: item.revision,
+    title: item.title,
+    summary: condenseMemoryText(item.summary, MEMORY_MATCH_SUMMARY_MAX),
+  };
+}
+
+/**
+ * Compare what applies now (pinned for the role, plus on_match for the work
+ * item) with what the session has seen. Everything that applies is recorded
+ * as seen, also lines a budget left out: they stay one `list_memory` away
+ * and are not pushed again on every read.
+ */
+export function memoryBriefing(
+  items: readonly MemoryLoadItem[],
+  role_id: string,
+  work: MemoryWorkContext | undefined,
+  seen: readonly MemorySeen[],
+): MemoryBriefingResult {
+  const now = new Map<
+    string,
+    { item: MemoryLoadItem; channel: MemoryChannel }
+  >();
+  for (const item of pinnedMemoryFor(items, role_id))
+    now.set(item.entry_id, { item, channel: "pinned" });
+  if (work)
+    for (const item of matchedMemoryFor(items, work))
+      if (!now.has(item.entry_id))
+        now.set(item.entry_id, { item, channel: "on_match" });
+  const before = new Map(seen.map((s) => [s.entry_id, s]));
+  const matched: MemoryBriefingItem[] = [];
+  const updated: MemoryBriefingUpdate[] = [];
+  for (const { item, channel } of [...now.values()].sort((a, b) =>
+    byKey(a.item, b.item),
+  )) {
+    const prior = before.get(item.entry_id);
+    if (prior?.revision === item.revision) continue;
+    if (!prior && channel === "on_match") {
+      matched.push(itemView(item));
+      continue;
+    }
+    const from = prior?.revision ?? null;
+    updated.push({
+      ...itemView(item),
+      from_revision: from,
+      line:
+        from === null
+          ? `记忆已新增：${item.key} r${item.revision}`
+          : `记忆已更新：${item.key} r${from} → r${item.revision}`,
+    });
+  }
+  const removed = seen
+    .filter((s) => !now.has(s.entry_id))
+    .sort(byKey)
+    .map((s) => ({ key: s.key, line: `记忆已作废或不再适用：${s.key}` }));
+  const keptMatched = matched.slice(0, MEMORY_MATCH_MAX_ENTRIES);
+  const keptUpdated = updated.slice(0, MEMORY_UPDATE_MAX_ENTRIES);
+  return {
+    briefing: {
+      matched: keptMatched,
+      updated: keptUpdated,
+      removed,
+      omitted:
+        matched.length -
+        keptMatched.length +
+        updated.length -
+        keptUpdated.length,
+    },
+    seen: [...now.values()].map(({ item, channel }) => ({
+      entry_id: item.entry_id,
+      key: item.key,
+      revision: item.revision,
+      channel,
+    })),
+  };
+}
+
+/** True when a briefing has nothing to tell. */
+export function memoryBriefingEmpty(briefing: MemoryBriefing): boolean {
+  return (
+    briefing.matched.length === 0 &&
+    briefing.updated.length === 0 &&
+    briefing.removed.length === 0 &&
+    briefing.omitted === 0
+  );
+}
+
+/** What the launch shows: pinned summaries for the role and the entry count. */
+export interface MemoryLaunchBriefing {
+  /** Active entries of the project, every load. */
+  readonly total: number;
+  readonly pinned: readonly MemoryBriefingItem[];
+}
+
+/** The launch view and the seen rows that replace the session's old ones. */
+export function memoryLaunchBriefing(
+  items: readonly MemoryLoadItem[],
+  role_id: string,
+): { readonly launch: MemoryLaunchBriefing; readonly seen: MemorySeen[] } {
+  const pinned = pinnedMemoryFor(items, role_id);
+  return {
+    launch: {
+      total: items.length,
+      pinned: pinned.map((item) => ({
+        key: item.key,
+        revision: item.revision,
+        title: item.title,
+        summary: item.summary,
+      })),
+    },
+    seen: pinned.map((item) => ({
+      entry_id: item.entry_id,
+      key: item.key,
+      revision: item.revision,
+      channel: "pinned",
+    })),
+  };
+}
+
+// ------------------------------------------------ capability guide migration
+
+/** Memory key a project-level capability note (topic) migrates to. */
+export const CAPABILITY_MEMORY_PREFIX = "capability/";
+
+export function capabilityMemoryKey(topic: string): string {
+  return `${CAPABILITY_MEMORY_PREFIX}${topic}`;
+}
+
+/** The topic of a migrated key, or undefined for any other key. */
+export function capabilityTopicOfMemoryKey(key: string): string | undefined {
+  if (!key.startsWith(CAPABILITY_MEMORY_PREFIX)) return undefined;
+  const topic = key.slice(CAPABILITY_MEMORY_PREFIX.length);
+  return topic.length > 0 && !topic.includes("/") ? topic : undefined;
+}
+
+/**
+ * The memory content a project-level capability note migrates to (plan §7):
+ * reference, on_match for work items requiring the capability named by the
+ * topic, body = the note verbatim, so `get_capability_guide` reads back the
+ * same text.
+ */
+export function capabilityNoteMemoryInput(topic: string, usage_note: string) {
+  return {
+    key: capabilityMemoryKey(topic),
+    kind: "reference" as const,
+    title: topic,
+    summary: condenseMemoryText(usage_note, MEMORY_MATCH_SUMMARY_MAX),
+    body: usage_note,
+    load: "on_match" as const,
+    applies_to: { capabilities: [topic] },
+    sources: [{ kind: "quote" as const, ref: `能力说明 project/${topic}` }],
+    reason: `迁移项目级能力说明 ${topic}（C-881）`,
+  };
+}

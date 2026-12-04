@@ -86,6 +86,7 @@ export {
   catalogCache,
   catalogEntries,
 } from "./model-catalog.js";
+export { projectMemoryPrompt } from "./project-memory.js";
 export { REDACTED, redactLaunch } from "./redact.js";
 export {
   exportRoleMarkdown,

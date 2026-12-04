@@ -32,6 +32,7 @@ import {
   type CompiledLaunch,
   compileResolvedLaunch,
 } from "./compile.js";
+import { projectMemoryPrompt } from "./project-memory.js";
 import { composeRolePrompt } from "./prompt.js";
 import type {
   BrowserLaunchDefinition,
@@ -107,6 +108,11 @@ export function compileAssignmentLaunch(
   // check such as the browser boundary below.
   const capabilityRule = capabilityNotesPrompt(
     input.capability_notes,
+    input.role.allowed_tools,
+  );
+  // C-881: after the role rules and outside `corePrompt`, like the notes.
+  const memoryRule = projectMemoryPrompt(
+    input.project_memory,
     input.role.allowed_tools,
   );
   const corePrompt =
@@ -394,7 +400,7 @@ export function compileAssignmentLaunch(
       {
         path: coreFile,
         content: withTrailingNewline(
-          corePrompt + projectRule + resourceRule + capabilityRule,
+          corePrompt + projectRule + resourceRule + memoryRule + capabilityRule,
         ),
         mode: 0o600,
       },

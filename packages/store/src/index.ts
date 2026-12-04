@@ -51,6 +51,7 @@ export * from "./machine-capabilities.js";
 export { updateMachineDescription } from "./machines.js";
 export { persistMemberEffect } from "./members.js";
 export * from "./memory.js";
+export * from "./memory-briefing.js";
 export {
   type AppliedMigration,
   defaultMigrationsDir,
