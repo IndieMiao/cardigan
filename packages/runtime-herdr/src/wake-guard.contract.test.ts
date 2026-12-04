@@ -468,6 +468,45 @@ test.each(["claude-code", "codex"] as const)(
   },
 );
 
+test("C-886: the macOS Claude Code screen (⏺ error, turn-closing line, status line) counts as a disconnect", async () => {
+  const raw = client(),
+    runtime = value(await HerdrRuntime.create({ client: raw }));
+  const binding = {
+    project_id: "fixture",
+    assignment_id: "A-1",
+    harness: "claude-code" as const,
+    require_upstream_error: "disconnect" as const,
+  };
+  const stuck = [
+    "⏺ API Error: upstream stream disconnected: unexpected EOF",
+    "✻ Baked for 37s · done 6:03 PM",
+    "──────────",
+    "❯",
+    "──────────",
+    "  A-1 · R-1",
+    "  ? for shortcuts",
+  ].join("\n");
+  let screen = stuck;
+  raw.exec = async (args) => {
+    if (args[0] === "get")
+      return JSON.stringify({
+        address: ref.terminal_ref,
+        state: "live",
+        status: { state: "error" },
+        labels: { project: "fixture", assignment: "A-1" },
+        foreground: { pid: 10, name: "claude" },
+        created_ms: 1000,
+      });
+    if (args[0] === "read") return screen;
+    return "{}";
+  };
+  expect(value(await runtime.observe_prompt(ref, binding))).toBe(true);
+  // A new message after the turn-closing line: the error is not the last
+  // thing shown.
+  screen = stuck.replace("✻ Baked", "⏺ 继续处理。\n✻ Baked");
+  expect(value(await runtime.observe_prompt(ref, binding))).toBe(false);
+});
+
 test.each(["idle", "done"])(
   "kept %s still requires an empty editor before the original bell",
   async (state) => {

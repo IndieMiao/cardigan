@@ -296,9 +296,16 @@ export function runHeldByUpstreamOutage(
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
 /** The first line of a model API error as Claude Code or Codex prints it. */
 const ERROR_START =
-  /^(?:[⎿●■⚠✗✘]\s*)*(?:API Error\b|unexpected status\b|stream error\b|stream disconnected\b|exceeded retry limit\b)/iu;
+  /^(?:[⎿●⏺■⚠✗✘]\s*)*(?:API Error\b|unexpected status\b|stream error\b|stream disconnected\b|exceeded retry limit\b)/iu;
 /** A new message, prompt or spinner: the error is not the last thing shown. */
 const NEW_BLOCK = /^(?:[●⏺>›❯✻✶✳✢·*]\s|[●⏺✻✶✳✢]$)/u;
+/**
+ * C-886: the line Claude Code closes a turn with, e.g. "✻ Baked for 37s ·
+ * done 6:03 PM" (the verb varies). It ends the turn the error ended, so it is
+ * not a new block.
+ */
+const TURN_DONE =
+  /^[✻✶✳✢·*]\s+\p{L}+ for (?:\d+[hms]\s*)+(?:·\s*done(?:\s+\d{1,2}:\d{2}(?:\s*[AP]M)?)?)?$/iu;
 const STATUS =
   /(?:API Error:?|unexpected status|last status:?)\s*\(?(\d{3})\b/iu;
 const OUTAGE_TEXT =
@@ -321,7 +328,7 @@ export function upstreamApiError(
     .slice(-SCAN_LINES);
   const start = recent.findLastIndex((line) => ERROR_START.test(line));
   if (start < 0) return;
-  const block = recent.slice(start);
+  const block = recent.slice(start).filter((line) => !TURN_DONE.test(line));
   if (block.slice(1).some((line) => NEW_BLOCK.test(line))) return;
   const joined = block.join(" ");
   if (DISCONNECT.test(joined)) return "disconnect";
