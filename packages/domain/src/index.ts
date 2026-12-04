@@ -174,6 +174,7 @@ export * from "./mcp-session.js";
 export * from "./member.js";
 export * from "./memory.js";
 export * from "./memory-governance.js";
+export * from "./memory-layers.js";
 export * from "./memory-load.js";
 export * from "./merge-batch.js";
 export * from "./merge-override.js";

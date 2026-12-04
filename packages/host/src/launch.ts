@@ -1198,6 +1198,8 @@ async function launch(
         assignment.id,
         role.role_id,
         clock.now(),
+        // C-883: the employee's own notes follow them across Assignments.
+        assignment.employee_id,
       );
     } catch {
       projectMemory = undefined;

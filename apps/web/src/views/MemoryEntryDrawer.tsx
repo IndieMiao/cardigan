@@ -354,7 +354,8 @@ function EntryView({
               }}
             />
           </SettingsFact>
-          {entry.owner_confirm && group && (
+          {/* C-882: delegation is a project grant; other layers stay the owner's. */}
+          {entry.owner_confirm && group && entry.scope === "project" && (
             <SettingsFact label={delegationLabel}>
               <Switch
                 aria-label={delegationLabel}

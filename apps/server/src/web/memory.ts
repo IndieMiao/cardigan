@@ -4,12 +4,16 @@ import {
   activeOwner,
   type Clock,
   diffMemoryRevisions,
+  employeeInProject,
   MEMORY_ASSET_MAX_BYTES,
   MEMORY_ENTRY_STATUSES,
+  MEMORY_SCOPES,
   type MemoryEntryStatus,
   MemoryError,
   type MemoryPrincipal,
   type MemoryRevision,
+  type MemoryScope,
+  type MemorySpace,
   validateMemoryAssetInput,
 } from "@cardigan/domain";
 import { fileAttachmentStore } from "@cardigan/mcp-server";
@@ -25,6 +29,8 @@ import {
   listMemoryOwnerQueue,
   listMemoryProposals,
   memoryVersion,
+  projectMemoryConflicts,
+  projectMemorySpace,
   retireMemoryEntry,
   rollbackMemoryEntry,
   type Store,
@@ -69,6 +75,13 @@ import {
  * PUT    /memory/delegations/<group>                 {delegated} (owner only)
  *
  * C-882: list items carry `usage` (get_memory reads and injections).
+ *
+ * C-883 (M3): the list and every `/memory/entries/<key>…` route take
+ * `?layer=project|role|global|employee&ref=<role id|employee id>` (default:
+ * the project layer). Role and global entries are shared by every project;
+ * employee notes belong to this project. The owner writes every layer.
+ * GET    /memory/layers                              every layer's entries,
+ *        the project's employees and the layer conflicts (role preview)
  */
 interface Context {
   readonly req: IncomingMessage;
@@ -125,6 +138,27 @@ function statuses(value: string | null): readonly MemoryEntryStatus[] {
   throw new HttpRejection(400, "validation_failed", "无效的 status");
 }
 
+const ROLE_REF = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
+const EMPLOYEE_REF = /^E-[1-9]\d*$/u;
+
+/** C-883: the layer a request addresses (`layer`, `ref`); the project's by default. */
+function spaceOf(url: URL, project: string): MemorySpace {
+  const layer = url.searchParams.get("layer") ?? "project";
+  if (!(MEMORY_SCOPES as readonly string[]).includes(layer))
+    throw new HttpRejection(400, "validation_failed", "无效的 layer");
+  const scope = layer as MemoryScope;
+  const ref = url.searchParams.get("ref") ?? "";
+  if (scope === "project") return projectMemorySpace(project);
+  if (scope === "global") return { scope, scope_ref: "" };
+  if (!(scope === "role" ? ROLE_REF : EMPLOYEE_REF).test(ref))
+    throw new HttpRejection(
+      400,
+      "validation_failed",
+      scope === "role" ? "须指定角色（ref）" : "须指定员工（ref）",
+    );
+  return { scope, scope_ref: ref };
+}
+
 function revisionNumber(value: string | null, label: string): number {
   const n = Number(value);
   if (value === null || !Number.isSafeInteger(n) || n < 1)
@@ -176,14 +210,23 @@ export async function serveMemory(c: Context, project: string, rest: string) {
   c.authorize();
   const now = c.clock.now();
   try {
+    const space = spaceOf(c.url, project);
+    const inSpace = { space };
     if (rest === "") {
       if (c.req.method !== "GET") methodNotAllowed(["GET"]);
       return sendJson(c.res, 200, {
-        entries: listMemory(c.store, project, {
-          statuses: statuses(c.url.searchParams.get("status")),
-        }),
+        entries: listMemory(
+          c.store,
+          project,
+          { statuses: statuses(c.url.searchParams.get("status")) },
+          space,
+        ),
         version: memoryVersion(c.store, project),
       });
+    }
+    if (rest === "/layers") {
+      if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+      return sendJson(c.res, 200, memoryLayers(c, project));
     }
     if (rest === "/proposals") {
       if (c.req.method !== "GET") methodNotAllowed(["GET"]);
@@ -282,7 +325,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
     const action = entry[2] ?? "";
     if (action === "") {
       if (c.req.method === "GET") {
-        const detail = getMemory(c.store, project, key);
+        const detail = getMemory(c.store, project, key, space);
         if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
         return sendJson(c.res, 200, detail);
       }
@@ -311,14 +354,14 @@ export async function serveMemory(c: Context, project: string, rest: string) {
           { ...input, key },
           now,
           base === undefined
-            ? {}
-            : { expected_revision: base as number | null },
+            ? inSpace
+            : { ...inSpace, expected_revision: base as number | null },
         ),
       );
     }
     if (action === "/diff") {
       if (c.req.method !== "GET") methodNotAllowed(["GET"]);
-      const detail = getMemory(c.store, project, key);
+      const detail = getMemory(c.store, project, key, space);
       if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
       const find = (n: number) => {
         const r = detail.revisions.find((x) => x.number === n);
@@ -330,7 +373,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       return sendJson(c.res, 200, diffMemoryRevisions(from, to));
     }
     if (c.req.method !== "POST") methodNotAllowed(["POST"]);
-    if (action === "/assets") return await upload(c, project, key, now);
+    if (action === "/assets") return await upload(c, project, key, now, space);
     const body = await readJsonBody(c.req);
     if (action === "/retire" || action === "/restore") {
       only(body, action === "/retire" ? ["reason"] : []);
@@ -346,6 +389,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
           action === "/retire",
           body.reason,
           now,
+          inSpace,
         ),
       );
     }
@@ -368,6 +412,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
           key,
           { target_revision_id: body.target_revision_id, reason: body.reason },
           now,
+          inSpace,
         ),
       );
     }
@@ -390,6 +435,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
           key,
           body.owner_confirm,
           now,
+          inSpace,
         ),
       );
     }
@@ -411,7 +457,13 @@ export async function serveMemory(c: Context, project: string, rest: string) {
  * one in a new revision (caption and polarity carry over unless given);
  * the old revision keeps the old image.
  */
-async function upload(c: Context, project: string, key: string, now: string) {
+async function upload(
+  c: Context,
+  project: string,
+  key: string,
+  now: string,
+  space: MemorySpace,
+) {
   const body = await readJsonBody(c.req, MAX_UPLOAD_BODY, "参考图最大 10 MiB");
   only(body, [
     "filename",
@@ -438,7 +490,7 @@ async function upload(c: Context, project: string, key: string, now: string) {
     throw new HttpRejection(400, "validation_failed", parsed.error.message);
   if (!sniffImage(content, parsed.value.mime))
     throw new HttpRejection(400, "validation_failed", "文件内容与图片类型不符");
-  const detail = getMemory(c.store, project, key);
+  const detail = getMemory(c.store, project, key, space);
   if (!detail) throw new HttpRejection(404, "not_found", "没有这条记忆");
   const replace = body.replace_asset_id;
   if (
@@ -465,7 +517,17 @@ async function upload(c: Context, project: string, key: string, now: string) {
     parsed.value.sha256,
     content,
   );
-  const asset = addMemoryAsset(c.store, project, OWNER, key, parsed.value, now);
+  const asset = addMemoryAsset(
+    c.store,
+    project,
+    OWNER,
+    key,
+    parsed.value,
+    now,
+    {
+      space,
+    },
+  );
   if (typeof replace !== "string" || !current)
     return sendJson(c.res, 200, { asset, revision: null });
   const edited = editMemoryEntry(
@@ -486,8 +548,33 @@ async function upload(c: Context, project: string, key: string, now: string) {
       reason: body.reason ?? `替换参考图 ${replace}`,
     },
     now,
+    { space },
   );
   return sendJson(c.res, 200, { asset, revision: edited.revision });
+}
+
+/**
+ * C-883: everything the role preview merges, in one read: the project, every
+ * role's layer, the global layer, every employee note of this project, the
+ * project's active employees (name and role) and the current conflicts.
+ */
+function memoryLayers(c: Context, project: string) {
+  const all = (scope: MemoryScope) =>
+    listMemory(c.store, project, {}, { scope, scope_ref: null });
+  const employees = c.store.uow.read((tx) =>
+    tx.employees
+      .list()
+      .filter((e) => e.status === "active" && employeeInProject(e, project))
+      .map((e) => ({ id: e.id, name: e.name, role_id: e.role_id })),
+  );
+  return {
+    project: listMemory(c.store, project),
+    role: all("role"),
+    global: all("global"),
+    employee: all("employee"),
+    employees,
+    conflicts: projectMemoryConflicts(c.store, project),
+  };
 }
 
 const SIGNATURES: Readonly<Record<string, (b: Buffer) => boolean>> = {

@@ -334,13 +334,10 @@ describe("permissions (§3)", () => {
     }
   });
 
-  test("M1 opens the project layer only", () => {
-    expect(validateMemoryScope("project").ok).toBe(true);
-    for (const scope of ["global", "role", "employee"])
-      expect(validateMemoryScope(scope)).toMatchObject({
-        ok: false,
-        error: { message: "当前只开放项目层记忆" },
-      });
+  test("scopes are the four layers (C-883 opens all of them)", () => {
+    for (const scope of ["project", "global", "role", "employee"])
+      expect(validateMemoryScope(scope).ok).toBe(true);
+    expect(validateMemoryScope("team")).toMatchObject({ ok: false });
   });
 });
 

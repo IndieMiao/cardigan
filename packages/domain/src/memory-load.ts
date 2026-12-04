@@ -6,6 +6,7 @@ import {
   type MemoryKind,
   type MemoryListItem,
   type MemoryLoad,
+  type MemoryScope,
   memoryAppliesToRole,
 } from "./memory.js";
 
@@ -39,6 +40,11 @@ export interface MemoryLoadItem {
   readonly summary: string;
   readonly load: MemoryLoad;
   readonly applies_to: MemoryAppliesTo;
+  /**
+   * C-883: the layer the entry comes from; absent means the project layer.
+   * Set by `mergeMemoryLayers` (memory-layers.ts).
+   */
+  readonly layer?: MemoryScope;
 }
 
 /** What a work item offers for matching (plan §4 “派工作项”). */
@@ -65,6 +71,26 @@ export interface MemorySeen {
 
 const byKey = (a: { key: string }, b: { key: string }) =>
   a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+
+/**
+ * C-883: loading order of the layers, most specific first. Budgets cut from
+ * the end, so project memory is kept before role, global and employee notes.
+ */
+export const MEMORY_LAYER_ORDER: readonly MemoryScope[] = [
+  "project",
+  "role",
+  "global",
+  "employee",
+];
+
+const layerRank = (item: { layer?: MemoryScope | undefined }) =>
+  MEMORY_LAYER_ORDER.indexOf(item.layer ?? "project");
+
+/** Layer (project first), then key: one layer alone sorts by key as before. */
+export const byMemoryLayerKey = (
+  a: { key: string; layer?: MemoryScope | undefined },
+  b: { key: string; layer?: MemoryScope | undefined },
+) => layerRank(a) - layerRank(b) || byKey(a, b);
 
 /** Active entries with a confirmed current revision, ordered by key. */
 export function memoryLoadItems(
@@ -103,7 +129,7 @@ export function pinnedMemoryFor(
       (item) =>
         item.load === "pinned" && memoryAppliesToRole(item.applies_to, role_id),
     )
-    .sort(byKey);
+    .sort(byMemoryLayerKey);
 }
 
 /** `art/**` style globs: `*` stays within a segment, `**` spans segments. */
@@ -160,7 +186,7 @@ export function matchedMemoryFor(
       (item) =>
         item.load === "on_match" && memoryMatchesWork(item.applies_to, work),
     )
-    .sort(byKey);
+    .sort(byMemoryLayerKey);
 }
 
 /**
@@ -205,6 +231,8 @@ export interface MemoryBriefingItem {
   readonly revision: number;
   readonly title: string;
   readonly summary: string;
+  /** C-883: set for role, global and employee layers; absent = project. */
+  readonly layer?: MemoryScope;
 }
 
 /** A pinned summary as the launch injects it. */
@@ -237,14 +265,30 @@ export interface MemoryMatchSelection {
   readonly budget: { readonly entries: number; readonly summary_chars: number };
 }
 
-/** The core.md line of a pinned entry: summary folded to one quoted line. */
+/** C-883: how a line names a layer other than the project's. */
+export const MEMORY_LAYER_TAGS: Readonly<Record<MemoryScope, string>> = {
+  project: "",
+  role: "（角色层）",
+  global: "（全局层）",
+  employee: "（员工笔记）",
+};
+
+/**
+ * The core.md line of a pinned entry: summary folded to one quoted line.
+ * Entries of other layers than the project's carry their layer after the
+ * revision (`- review/checklist r2（角色层）："…"`).
+ */
 export function memoryPinnedLine(
-  item: Pick<MemoryLoadItem, "key" | "revision" | "summary">,
+  item: Pick<MemoryLoadItem, "key" | "revision" | "summary" | "layer">,
 ): string {
-  return `- ${item.key} r${item.revision}：${JSON.stringify(
+  return `- ${item.key} r${item.revision}${MEMORY_LAYER_TAGS[item.layer ?? "project"]}：${JSON.stringify(
     condenseMemoryText(item.summary, MEMORY_SUMMARY_MAX_LENGTH),
   )}`;
 }
+
+/** Layer of a briefing line, only when it is not the project's. */
+const layerOf = (item: { layer?: MemoryScope | undefined }) =>
+  item.layer && item.layer !== "project" ? { layer: item.layer } : {};
 
 /**
  * The pinned entries a launch of `role_id` injects: ordered by key, cut at
@@ -272,6 +316,7 @@ export function selectPinnedMemory(
       revision: item.revision,
       title: item.title,
       summary: item.summary,
+      ...layerOf(item),
       line,
     });
     chars += size;
@@ -297,6 +342,7 @@ export function selectMatchedMemory(
     revision: item.revision,
     title: item.title,
     summary: condenseMemoryText(item.summary, budget.summary_chars),
+    ...layerOf(item),
   }));
   return { selected, omitted: matched.length - selected.length, budget };
 }
@@ -313,6 +359,12 @@ export interface MemoryBriefingRemoval {
   readonly line: string;
 }
 
+/** C-883: a layer conflict PM Office has not been told about yet. */
+export interface MemoryBriefingConflict {
+  readonly key: string;
+  readonly line: string;
+}
+
 /** What one `get_updates` tells the session about memory. */
 export interface MemoryBriefing {
   /** On_match entries the work item hits that the session has not seen. */
@@ -323,6 +375,8 @@ export interface MemoryBriefing {
   readonly removed: readonly MemoryBriefingRemoval[];
   /** Lines left out by the budgets; `list_memory` still lists them. */
   readonly omitted: number;
+  /** C-883: PM Office only, layer conflicts new to the session. */
+  readonly conflicts?: readonly MemoryBriefingConflict[];
 }
 
 export interface MemoryBriefingResult {
@@ -337,8 +391,12 @@ function itemView(item: MemoryLoadItem): MemoryBriefingItem {
     revision: item.revision,
     title: item.title,
     summary: condenseMemoryText(item.summary, MEMORY_MATCH_SUMMARY_MAX),
+    ...layerOf(item),
   };
 }
+
+const tagOf = (item: { layer?: MemoryScope | undefined }) =>
+  MEMORY_LAYER_TAGS[item.layer ?? "project"];
 
 /**
  * Compare what applies now (pinned for the role, plus on_match for the work
@@ -366,7 +424,7 @@ export function memoryBriefing(
   const matched: MemoryBriefingItem[] = [];
   const updated: MemoryBriefingUpdate[] = [];
   for (const { item, channel } of [...now.values()].sort((a, b) =>
-    byKey(a.item, b.item),
+    byMemoryLayerKey(a.item, b.item),
   )) {
     const prior = before.get(item.entry_id);
     if (prior?.revision === item.revision) continue;
@@ -380,8 +438,8 @@ export function memoryBriefing(
       from_revision: from,
       line:
         from === null
-          ? `记忆已新增：${item.key} r${item.revision}`
-          : `记忆已更新：${item.key} r${from} → r${item.revision}`,
+          ? `记忆已新增：${item.key} r${item.revision}${tagOf(item)}`
+          : `记忆已更新：${item.key} r${from} → r${item.revision}${tagOf(item)}`,
     });
   }
   const removed = seen
@@ -416,7 +474,8 @@ export function memoryBriefingEmpty(briefing: MemoryBriefing): boolean {
     briefing.matched.length === 0 &&
     briefing.updated.length === 0 &&
     briefing.removed.length === 0 &&
-    briefing.omitted === 0
+    briefing.omitted === 0 &&
+    (briefing.conflicts?.length ?? 0) === 0
   );
 }
 
@@ -425,6 +484,11 @@ export interface MemoryLaunchBriefing {
   /** Active entries of the project, every load. */
   readonly total: number;
   readonly pinned: MemoryPinnedSelection;
+  /**
+   * C-883: entries loaded per layer (after merging) when any layer other
+   * than the project's has one; absent for project memory alone.
+   */
+  readonly layers?: Readonly<Record<MemoryScope, number>>;
 }
 
 /**
@@ -436,8 +500,19 @@ export function memoryLaunchBriefing(
   items: readonly MemoryLoadItem[],
   role_id: string,
 ): { readonly launch: MemoryLaunchBriefing; readonly seen: MemorySeen[] } {
+  const layers = Object.fromEntries(
+    MEMORY_LAYER_ORDER.map((layer) => [
+      layer,
+      items.filter((item) => (item.layer ?? "project") === layer).length,
+    ]),
+  ) as Record<MemoryScope, number>;
+  const layered = layers.role + layers.global + layers.employee > 0;
   return {
-    launch: { total: items.length, pinned: selectPinnedMemory(items, role_id) },
+    launch: {
+      total: items.length,
+      pinned: selectPinnedMemory(items, role_id),
+      ...(layered ? { layers } : {}),
+    },
     seen: pinnedMemoryFor(items, role_id).map((item) => ({
       entry_id: item.entry_id,
       key: item.key,

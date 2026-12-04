@@ -7,6 +7,7 @@ import {
   type DomainError,
   decideMemoryAsOwner,
   editMemory,
+  MEMORY_LAYER_ORDER,
   MEMORY_RELEASE_LEDGER_KEY,
   type MemoryAsset,
   type MemoryAssetInput,
@@ -28,8 +29,10 @@ import {
   type MemoryProposalEdits,
   type MemoryProposalInput,
   type MemoryRevision,
+  type MemoryScope,
   type MemorySearchHit,
   type MemorySnapshot,
+  type MemorySpace,
   type MemoryUsage,
   type MemoryUseKind,
   type MemoryWriteResult,
@@ -38,6 +41,7 @@ import {
   memoryLedgerKey,
   memoryLedgerLine,
   memoryLedgerSources,
+  memoryNoteChars,
   proposeMemoryChange,
   type Result,
   reviewMemoryProposal,
@@ -46,6 +50,7 @@ import {
   setMemoryRetired,
   validateMemoryKey,
   validMemoryKeyGroup,
+  writeEmployeeNote,
 } from "@cardigan/domain";
 import type { Store } from "./store.js";
 
@@ -57,6 +62,25 @@ import type { Store } from "./store.js";
  * transaction. Callers (MCP tools, Workbench routes) establish who acts.
  */
 type Row = Record<string, unknown>;
+
+/**
+ * C-883: the cross-project layers (role, global) live in this storage space
+ * instead of a project's: one row set shared by every project. Project ids
+ * only use letters, digits, `.`, `_` and `-`, so `*` never collides.
+ */
+export const MEMORY_SHARED_SPACE = "*";
+
+export const projectMemorySpace = (project: string): MemorySpace => ({
+  scope: "project",
+  scope_ref: project,
+});
+
+/** Which storage space (`project_id` column) holds a layer. */
+export function memoryStorageOf(project: string, space: MemorySpace): string {
+  return space.scope === "role" || space.scope === "global"
+    ? MEMORY_SHARED_SPACE
+    : project;
+}
 
 function checked<T>(result: Result<T>): T {
   if (!result.ok) throw new MemoryError(result.error);
@@ -138,16 +162,21 @@ function delegationsOf(store: Store, project: string): string[] {
   ).map((row) => String(row.key_group));
 }
 
+/**
+ * An entry by id, or by key within `space` (the project layer by default).
+ * `storage` is the row space: the project, or `*` for role and global.
+ */
 function entryRow(
   store: Store,
-  project: string,
+  storage: string,
   ref: string,
+  space: MemorySpace = projectMemorySpace(storage),
 ): MemoryEntry | undefined {
   const row = store.database
     .prepare(
-      `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND (id = ? OR (scope = 'project' AND scope_ref = ? AND key = ?))`,
+      `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND (id = ? OR (scope = ? AND scope_ref = ? AND key = ?))`,
     )
-    .get(project, ref, project, ref) as Row | undefined;
+    .get(storage, ref, space.scope, space.scope_ref, ref) as Row | undefined;
   return row ? entryOf(row) : undefined;
 }
 
@@ -169,8 +198,9 @@ function snapshotOf(
   store: Store,
   project: string,
   ref: string,
+  space?: MemorySpace,
 ): MemorySnapshot {
-  const entry = entryRow(store, project, ref);
+  const entry = entryRow(store, project, ref, space);
   return {
     entry,
     revisions: entry ? revisionsOf(store, project, entry.id) : [],
@@ -198,15 +228,20 @@ function nextSeq(store: Store, table: string): number {
   return Number(row.n);
 }
 
-/** Entry ids are numbered per project; nothing is ever deleted. */
+/**
+ * Entry ids are numbered per storage space; nothing is ever deleted. The
+ * shared space numbers `MEMS-n`, so ids never repeat between a project and
+ * the role and global layers it loads.
+ */
 function allocate(store: Store, project: string): MemoryIds {
   const row = store.database
     .prepare(
       "SELECT COUNT(*) + 1 AS n FROM memory_entries WHERE project_id = ?",
     )
     .get(project) as Row;
+  const prefix = project === MEMORY_SHARED_SPACE ? "MEMS" : "MEM";
   return {
-    entry_id: `MEM-${Number(row.n)}`,
+    entry_id: `${prefix}-${Number(row.n)}`,
     revision_id: `MR-${nextSeq(store, "memory_revisions")}`,
   };
 }
@@ -384,7 +419,7 @@ function allocateAssets(store: Store, count: number): string[] {
 
 function write(
   store: Store,
-  project: string,
+  context: string,
   principal: MemoryPrincipal,
   ref: string,
   idempotency: MemoryIdempotency | undefined,
@@ -392,19 +427,26 @@ function write(
   plan: (
     snapshot: MemorySnapshot,
     ids: MemoryIds,
+    storage: string,
   ) => {
     plan: MemoryPlan;
     assets?: { ids: string[]; inputs: readonly MemoryAssetInput[] };
   },
+  space: MemorySpace = projectMemorySpace(context),
 ): MemoryWriteResult {
-  requireProject(store, project);
+  requireProject(store, context);
+  const project = memoryStorageOf(context, space);
   return store.uow.run(() => {
     const replayed = replay<MemoryWriteResult>(store, project, idempotency);
     if (replayed.found) return replayed.value;
-    const before = snapshotOf(store, project, ref);
-    const planned = plan(before, allocate(store, project));
+    const before = snapshotOf(store, project, ref, space);
+    const planned = plan(before, allocate(store, project), project);
     const { plan: p } = planned;
-    if (p.entry.project_id !== project)
+    if (
+      p.entry.project_id !== project ||
+      p.entry.scope !== space.scope ||
+      p.entry.scope_ref !== space.scope_ref
+    )
       fail("unauthorized", "身份不属于该项目");
     if (planned.assets && planned.assets.inputs.length > 0) {
       // The entry must exist before assets reference it.
@@ -460,7 +502,7 @@ export type MemoryChangeInput = Omit<
 > & { readonly key: unknown; readonly owner_summary?: unknown };
 
 function proposalInput(
-  project: string,
+  space: MemorySpace,
   input: MemoryChangeInput,
   extraAssets: readonly unknown[],
   current: MemoryRevision | undefined,
@@ -479,8 +521,8 @@ function proposalInput(
         ];
   return {
     ...input,
-    scope: "project",
-    scope_ref: project,
+    scope: space.scope,
+    scope_ref: space.scope_ref,
     key,
     ...(assets === undefined ? {} : { assets }),
   };
@@ -518,7 +560,7 @@ export function proposeMemory(
         proposeMemoryChange(
           snapshot,
           proposalInput(
-            project,
+            projectMemorySpace(project),
             input,
             assetIds.map((asset_id, i) => {
               const extra = options.newAssets?.[i];
@@ -560,9 +602,12 @@ export function editMemoryEntry(
   options: {
     readonly idempotency?: MemoryIdempotency;
     readonly expected_revision?: number | null;
+    /** C-883: the layer written; the project layer by default. */
+    readonly space?: MemorySpace;
   } = {},
 ): MemoryWriteResult {
   const key = checked(validateMemoryKey(input.key));
+  const space = options.space ?? projectMemorySpace(project);
   return write(
     store,
     project,
@@ -570,7 +615,7 @@ export function editMemoryEntry(
     key,
     options.idempotency,
     now,
-    (snapshot, ids) => {
+    (snapshot, ids, storage) => {
       const expected = options.expected_revision;
       if (expected !== undefined) {
         const current = currentMemoryRevision(snapshot)?.number ?? null;
@@ -582,26 +627,100 @@ export function editMemoryEntry(
               : `这条记忆已被别人改到 r${current}，请先查看最新版本`,
           );
       }
-      return editPlan(snapshot, ids);
-    },
-  );
-  function editPlan(snapshot: MemorySnapshot, ids: MemoryIds) {
-    return {
-      plan: checked(
-        editMemory(
-          snapshot,
-          proposalInput(project, input, [], currentMemoryRevision(snapshot)),
-          {
-            project_id: project,
-            principal,
-            ids,
-            now,
-            owner_delegations: delegationsOf(store, project),
-          },
+      return {
+        plan: checked(
+          editMemory(
+            snapshot,
+            proposalInput(space, input, [], currentMemoryRevision(snapshot)),
+            {
+              project_id: storage,
+              principal,
+              ids,
+              now,
+              owner_delegations: delegationsOf(store, storage),
+            },
+          ),
         ),
-      ),
-    };
-  }
+      };
+    },
+    space,
+  );
+}
+
+/** Notes of one employee in a project with their current revision. */
+function employeeNotes(
+  store: Store,
+  project: string,
+  employee_id: string,
+): MemoryListItem[] {
+  return listItems(
+    store,
+    project,
+    { statuses: ["active"] },
+    { scope: "employee", scope_ref: employee_id },
+  );
+}
+
+/**
+ * C-883: an employee writes or takes down (`change: "retire"`) their own
+ * note; it takes effect at once. The quota counts the employee's other
+ * active notes, read in the same transaction.
+ */
+export function writeEmployeeNoteEntry(
+  store: Store,
+  project: string,
+  principal: MemoryPrincipal,
+  input: MemoryChangeInput,
+  now: string,
+  options: { readonly idempotency?: MemoryIdempotency } = {},
+): MemoryWriteResult {
+  const key = checked(validateMemoryKey(input.key));
+  const employee_id =
+    principal.kind === "agent" || principal.kind === "pm_office"
+      ? principal.employee_id
+      : undefined;
+  if (!employee_id)
+    fail("unauthorized", "没有员工身份的 Assignment 不能写员工笔记");
+  const space: MemorySpace = {
+    scope: "employee",
+    scope_ref: employee_id as string,
+  };
+  return write(
+    store,
+    project,
+    principal,
+    key,
+    options.idempotency,
+    now,
+    (snapshot, ids, storage) => {
+      const others = employeeNotes(store, project, space.scope_ref).filter(
+        (item) => item.entry.key !== key && item.current,
+      );
+      return {
+        plan: checked(
+          writeEmployeeNote(
+            snapshot,
+            proposalInput(space, input, [], currentMemoryRevision(snapshot)),
+            {
+              project_id: storage,
+              principal,
+              ids,
+              now,
+              usage: {
+                entries: others.length,
+                chars: others.reduce(
+                  (sum, item) =>
+                    sum + memoryNoteChars(item.current as MemoryRevision),
+                  0,
+                ),
+              },
+            },
+          ),
+        ),
+      };
+    },
+    space,
+  );
 }
 
 function entryRefOfRevision(
@@ -707,7 +826,10 @@ export function rollbackMemoryEntry(
   ref: string,
   input: { readonly target_revision_id: string; readonly reason?: unknown },
   now: string,
-  options: { readonly idempotency?: MemoryIdempotency } = {},
+  options: {
+    readonly idempotency?: MemoryIdempotency;
+    readonly space?: MemorySpace;
+  } = {},
 ): MemoryWriteResult {
   return write(
     store,
@@ -728,6 +850,7 @@ export function rollbackMemoryEntry(
         ),
       };
     },
+    options.space,
   );
 }
 
@@ -740,7 +863,10 @@ export function retireMemoryEntry(
   retired: boolean,
   reason: unknown,
   now: string,
-  options: { readonly idempotency?: MemoryIdempotency } = {},
+  options: {
+    readonly idempotency?: MemoryIdempotency;
+    readonly space?: MemorySpace;
+  } = {},
 ): MemoryWriteResult {
   return write(
     store,
@@ -755,6 +881,7 @@ export function retireMemoryEntry(
         plan: checked(setMemoryRetired(s, retired, { principal, now, reason })),
       };
     },
+    options.space,
   );
 }
 
@@ -766,7 +893,10 @@ export function setMemoryEntryOwnerConfirm(
   ref: string,
   owner_confirm: boolean,
   now: string,
-  options: { readonly idempotency?: MemoryIdempotency } = {},
+  options: {
+    readonly idempotency?: MemoryIdempotency;
+    readonly space?: MemorySpace;
+  } = {},
 ): MemoryWriteResult {
   return write(
     store,
@@ -783,6 +913,7 @@ export function setMemoryEntryOwnerConfirm(
         ),
       };
     },
+    options.space,
   );
 }
 
@@ -793,20 +924,27 @@ export function setMemoryEntryOwnerConfirm(
  */
 export function addMemoryAsset(
   store: Store,
-  project: string,
+  context: string,
   principal: MemoryPrincipal,
   ref: string,
   asset: MemoryAssetInput,
   now: string,
-  options: { readonly idempotency?: MemoryIdempotency } = {},
+  options: {
+    readonly idempotency?: MemoryIdempotency;
+    readonly space?: MemorySpace;
+  } = {},
 ): MemoryAsset {
   if (principal.kind === "agent")
     fail("unauthorized", "Agent 通过提议附带参考图，不能直接上传到记忆");
-  requireProject(store, project);
+  requireProject(store, context);
+  const space = options.space ?? projectMemorySpace(context);
+  if (space.scope !== "project" && principal.kind !== "owner")
+    fail("unauthorized", "只有所有者可以给这一层的记忆上传图片");
+  const project = memoryStorageOf(context, space);
   return store.uow.run(() => {
     const replayed = replay<MemoryAsset>(store, project, options.idempotency);
     if (replayed.found) return replayed.value;
-    const entry = entryRow(store, project, ref);
+    const entry = entryRow(store, project, ref, space);
     if (!entry) return fail("not_found", "没有这条记忆");
     if (entry.status === "retired")
       fail("illegal_transition", "该记忆已作废，先恢复再上传");
@@ -840,68 +978,94 @@ export function addMemoryAsset(
 
 // ---------------------------------------------------------------- reads
 
-/** Entries of the project layer with their current revision, by key. */
+/**
+ * Entries of one layer (the project layer by default) with their current
+ * revision, by key. C-883: `space.scope_ref` null lists every role's (or
+ * every employee's) entries of that layer.
+ */
 export function listMemory(
   store: Store,
-  project: string,
+  context: string,
   filter: MemoryListFilter = {},
+  space: {
+    readonly scope: MemoryScope;
+    readonly scope_ref: string | null;
+  } = projectMemorySpace(context),
+): MemoryListItem[] {
+  return store.uow.read(() => listItems(store, context, filter, space));
+}
+
+/** `listMemory` inside a transaction that is already open. */
+function listItems(
+  store: Store,
+  context: string,
+  filter: MemoryListFilter,
+  space: { readonly scope: MemoryScope; readonly scope_ref: string | null },
 ): MemoryListItem[] {
   const statuses = filter.statuses ?? ["active"];
-  return store.uow.read(() => {
-    const entries = (
-      store.database
-        .prepare(
-          `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = 'project' AND scope_ref = ? ORDER BY key`,
-        )
-        .all(project, project) as Row[]
+  const project = memoryStorageOf(context, {
+    scope: space.scope,
+    scope_ref: space.scope_ref ?? "",
+  });
+  const entries = (
+    (space.scope_ref === null
+      ? store.database
+          .prepare(
+            `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = ? ORDER BY key, scope_ref`,
+          )
+          .all(project, space.scope)
+      : store.database
+          .prepare(
+            `SELECT ${ENTRY_COLUMNS} FROM memory_entries WHERE project_id = ? AND scope = ? AND scope_ref = ? ORDER BY key`,
+          )
+          .all(project, space.scope, space.scope_ref)) as Row[]
+  )
+    .map(entryOf)
+    .filter((e) => statuses.includes(e.status))
+    .filter((e) => !filter.kind || e.kind === filter.kind)
+    .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
+  // C-882: usage is counted per project, also for role and global entries.
+  const usage = usageOf(store, context);
+  return entries.flatMap((entry) => {
+    const revisions = revisionsOf(store, project, entry.id);
+    const current =
+      revisions.find((r) => r.id === entry.current_revision_id) ?? null;
+    const shown = current ?? revisions.at(-1);
+    if (filter.load && shown?.load !== filter.load) return [];
+    const applies = shown?.applies_to;
+    if (
+      filter.role &&
+      applies &&
+      applies.roles.length > 0 &&
+      !applies.roles.includes(filter.role)
     )
-      .map(entryOf)
-      .filter((e) => statuses.includes(e.status))
-      .filter((e) => !filter.kind || e.kind === filter.kind)
-      .filter((e) => !filter.key_prefix || e.key.startsWith(filter.key_prefix));
-    const usage = usageOf(store, project);
-    return entries.flatMap((entry) => {
-      const revisions = revisionsOf(store, project, entry.id);
-      const current =
-        revisions.find((r) => r.id === entry.current_revision_id) ?? null;
-      const shown = current ?? revisions.at(-1);
-      if (filter.load && shown?.load !== filter.load) return [];
-      const applies = shown?.applies_to;
-      if (
-        filter.role &&
-        applies &&
-        applies.roles.length > 0 &&
-        !applies.roles.includes(filter.role)
-      )
-        return [];
-      if (
-        filter.capability &&
-        !applies?.capabilities.includes(filter.capability)
-      )
-        return [];
-      if (filter.tag && !applies?.tags.includes(filter.tag)) return [];
-      const open = revisions.filter((r) => r.status === "proposed");
-      return [
-        {
-          entry,
-          current,
-          open_proposals: open.length,
-          owner_pending: open.filter((r) => r.review_stage === "owner").length,
-          usage: usage.get(entry.id) ?? NO_USAGE,
-        },
-      ];
-    });
+      return [];
+    if (filter.capability && !applies?.capabilities.includes(filter.capability))
+      return [];
+    if (filter.tag && !applies?.tags.includes(filter.tag)) return [];
+    const open = revisions.filter((r) => r.status === "proposed");
+    return [
+      {
+        entry,
+        current,
+        open_proposals: open.length,
+        owner_pending: open.filter((r) => r.review_stage === "owner").length,
+        usage: usage.get(entry.id) ?? NO_USAGE,
+      },
+    ];
   });
 }
 
 /** One entry by key or id with every revision (newest first) and its assets. */
 export function getMemory(
   store: Store,
-  project: string,
+  context: string,
   ref: string,
+  space: MemorySpace = projectMemorySpace(context),
 ): MemoryDetail | undefined {
+  const project = memoryStorageOf(context, space);
   return store.uow.read(() => {
-    const entry = entryRow(store, project, ref);
+    const entry = entryRow(store, project, ref, space);
     if (!entry) return undefined;
     const revisions = revisionsOf(store, project, entry.id);
     const group = entry.key.includes("/") ? entry.key.split("/")[0] : null;
@@ -911,7 +1075,7 @@ export function getMemory(
         revisions.find((r) => r.id === entry.current_revision_id) ?? null,
       revisions: [...revisions].reverse(),
       assets: assetsOf(store, project, entry.id),
-      usage: usageOf(store, project).get(entry.id) ?? NO_USAGE,
+      usage: usageOf(store, context).get(entry.id) ?? NO_USAGE,
       owner_delegation:
         group && delegationsOf(store, project).includes(group) ? group : null,
     };
@@ -920,19 +1084,24 @@ export function getMemory(
 
 /**
  * Case-insensitive search over the confirmed content of active entries
- * (key, title, summary, body, tags). Every whitespace-separated term must
- * match; title and key hits rank first.
+ * (key, title, summary, body, tags) of the given layers. Every
+ * whitespace-separated term must match; title and key hits rank first, then
+ * the layers in load order (project, role, global, employee).
  */
 export function searchMemory(
   store: Store,
   project: string,
   query: string,
   limit = 20,
+  spaces: readonly MemorySpace[] = [projectMemorySpace(project)],
 ): MemorySearchHit[] {
   const terms = query.toLowerCase().split(/\s+/u).filter(Boolean);
   if (terms.length === 0) return [];
   const hits: (MemorySearchHit & { score: number })[] = [];
-  for (const item of listMemory(store, project)) {
+  const items = spaces.flatMap((space) =>
+    listMemory(store, project, {}, space),
+  );
+  for (const item of items) {
     const r = item.current;
     if (!r) continue;
     const head = `${item.entry.key}\n${r.title}`.toLowerCase();
@@ -955,12 +1124,18 @@ export function searchMemory(
     });
   }
   return hits
-    .sort((a, b) => b.score - a.score || (a.entry.key < b.entry.key ? -1 : 1))
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        MEMORY_LAYER_ORDER.indexOf(a.entry.scope) -
+          MEMORY_LAYER_ORDER.indexOf(b.entry.scope) ||
+        (a.entry.key < b.entry.key ? -1 : 1),
+    )
     .slice(0, limit)
     .map(({ score: _score, ...hit }) => hit);
 }
 
-/** An asset of this project, by id. */
+/** An asset of this project, or of the shared role and global layers, by id. */
 export function getMemoryAsset(
   store: Store,
   project: string,
@@ -969,9 +1144,9 @@ export function getMemoryAsset(
   return store.uow.read(() => {
     const row = store.database
       .prepare(
-        `SELECT ${ASSET_COLUMNS} FROM memory_assets WHERE project_id = ? AND id = ?`,
+        `SELECT ${ASSET_COLUMNS} FROM memory_assets WHERE project_id IN (?, ?) AND id = ?`,
       )
-      .get(project, id) as Row | undefined;
+      .get(project, MEMORY_SHARED_SPACE, id) as Row | undefined;
     return row ? assetOf(row) : undefined;
   });
 }
@@ -1063,7 +1238,10 @@ export function listMemoryProposals(
   });
 }
 
-/** Memory events of a project after `since` (seq), oldest first. */
+/**
+ * Memory events of a project after `since` (seq), oldest first, with those
+ * of the shared role and global layers (C-883).
+ */
 export function listMemoryEvents(
   store: Store,
   project: string,
@@ -1074,9 +1252,9 @@ export function listMemoryEvents(
     (
       store.database
         .prepare(
-          "SELECT seq, type, entry_id, revision_id, actor, payload, created_at FROM memory_events WHERE project_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+          "SELECT seq, type, entry_id, revision_id, actor, payload, created_at FROM memory_events WHERE project_id IN (?, ?) AND seq > ? ORDER BY seq LIMIT ?",
         )
-        .all(project, since, limit) as Row[]
+        .all(project, MEMORY_SHARED_SPACE, since, limit) as Row[]
     ).map((row) => ({
       seq: Number(row.seq),
       type: String(row.type),
@@ -1096,9 +1274,9 @@ export function memoryVersion(
 ): number {
   const row = store.database
     .prepare(
-      "SELECT COALESCE(MAX(seq), 0) AS n FROM memory_events WHERE project_id = ?",
+      "SELECT COALESCE(MAX(seq), 0) AS n FROM memory_events WHERE project_id IN (?, ?)",
     )
-    .get(project) as Row;
+    .get(project, MEMORY_SHARED_SPACE) as Row;
   return Number(row.n);
 }
 
@@ -1389,11 +1567,16 @@ export function appendMemoryLedger(
  */
 export function memoryToolHost(store: Store) {
   return {
-    list: (project: string, filter: MemoryListFilter) =>
-      listMemory(store, project, filter),
-    get: (project: string, ref: string) => getMemory(store, project, ref),
-    search: (project: string, query: string, limit: number) =>
-      searchMemory(store, project, query, limit),
+    list: (project: string, filter: MemoryListFilter, space?: MemorySpace) =>
+      listMemory(store, project, filter, space),
+    get: (project: string, ref: string, space?: MemorySpace) =>
+      getMemory(store, project, ref, space),
+    search: (
+      project: string,
+      query: string,
+      limit: number,
+      spaces?: readonly MemorySpace[],
+    ) => searchMemory(store, project, query, limit, spaces),
     propose: (
       project: string,
       principal: MemoryPrincipal,
@@ -1411,6 +1594,47 @@ export function memoryToolHost(store: Store) {
         input as MemoryChangeInput,
         now,
         options,
+      ),
+    // C-883: an employee's own notes, written at once.
+    writeNote: (
+      project: string,
+      principal: MemoryPrincipal,
+      input: Record<string, unknown>,
+      now: string,
+      options: { readonly idempotency: MemoryIdempotency },
+    ) =>
+      writeEmployeeNoteEntry(
+        store,
+        project,
+        principal,
+        input as MemoryChangeInput,
+        now,
+        options,
+      ),
+    // C-883: PM Office takes down (作废) an employee's note.
+    revokeNote: (
+      project: string,
+      principal: MemoryPrincipal,
+      input: {
+        readonly employee_id: string;
+        readonly key: string;
+        readonly reason: string;
+      },
+      now: string,
+      options: { readonly idempotency: MemoryIdempotency },
+    ) =>
+      retireMemoryEntry(
+        store,
+        project,
+        principal,
+        checked(validateMemoryKey(input.key)),
+        true,
+        input.reason,
+        now,
+        {
+          ...options,
+          space: { scope: "employee", scope_ref: input.employee_id },
+        },
       ),
     review: (
       project: string,
