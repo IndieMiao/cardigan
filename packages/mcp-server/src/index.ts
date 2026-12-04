@@ -183,6 +183,11 @@ export {
 } from "./tools/generate-image.js";
 export { CheckLogReadLimitError } from "./tools/get-check-log.js";
 export {
+  createGetUpdatesTool,
+  type GetUpdatesToolOptions,
+  MEMORY_BRIEFING_NOTICE,
+} from "./tools/get-updates.js";
+export {
   ackEventsTool,
   defineTool,
   getCardTool,
