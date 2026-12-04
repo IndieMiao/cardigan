@@ -144,9 +144,15 @@ for (const stage of ["before", "after"]) {
         await new Promise((r) =>
           requestAnimationFrame(() => requestAnimationFrame(r)),
         );
+        // Lazy images below the fold never load; wait at most 3 s for them.
         await Promise.all(
           [...document.images].map((img) =>
-            img.complete ? null : new Promise((r) => (img.onload = r)),
+            img.complete
+              ? null
+              : Promise.race([
+                  new Promise((r) => (img.onload = r)),
+                  new Promise((r) => setTimeout(r, 3000)),
+                ]),
           ),
         );
       });
