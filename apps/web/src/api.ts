@@ -678,6 +678,10 @@ export interface HumanActionView {
   readonly why_human: string;
   readonly expected_return: string;
   readonly status: string;
+  /** C-890: one-click results; completing sends only the chosen key. */
+  readonly quick_results?: readonly import("@cardigan/domain").HumanActionQuickResult[];
+  /** C-817: answered through the device endpoint, not by completing. */
+  readonly device_enablement?: unknown;
 }
 
 /** Attachment metadata; the blob is a separate request (`download_path`). */
@@ -3143,6 +3147,13 @@ export interface CardiganClient {
     idempotencyKey?: string,
     conclusion?: "exited" | "false_alarm" | "unconfirmed",
   ): Promise<void>;
+  /** C-891: complete with one of the action's quick result keys. */
+  completeActionOption(
+    projectId: string,
+    id: string,
+    option: string,
+    idempotencyKey?: string,
+  ): Promise<void>;
   session(): Promise<SessionInfo>;
   /** Upload limit from the latest session read; unknown before it. */
   attachmentMaxBytes?(): number | undefined;
@@ -4670,6 +4681,19 @@ export class HttpCardiganClient implements CardiganClient {
       projectId,
       `human-actions/${encodeURIComponent(id)}/complete`,
       { text, conclusion },
+      idempotencyKey,
+    );
+  }
+  async completeActionOption(
+    projectId: string,
+    id: string,
+    option: string,
+    idempotencyKey: string = crypto.randomUUID(),
+  ): Promise<void> {
+    await this.write(
+      projectId,
+      `human-actions/${encodeURIComponent(id)}/complete`,
+      { option },
       idempotencyKey,
     );
   }

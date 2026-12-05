@@ -859,6 +859,103 @@ test("execution results require text; errors preserve the draft for retry", asyn
   );
 });
 
+test("C-891: a quick result completes in one click; a refusal stays in the row for a retry", async () => {
+  const data = page([]);
+  const quick = [
+    { key: "done", label: "已执行 /clear", text: "已在会话执行 /clear" },
+    { key: "skip", label: "不需要", text: "会话已结束，不需要" },
+  ];
+  let completed = false;
+  let release: (() => void) | undefined;
+  const completeActionOption = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("待办已被关闭"))
+    .mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = () => {
+            completed = true;
+            resolve();
+          };
+        }),
+    );
+  const completeAction = vi.fn();
+  const needsYou = vi.fn(async () => ({
+    ...data,
+    human_actions: completed
+      ? []
+      : data.human_actions.map((a) => ({ ...a, quick_results: quick })),
+  }));
+  render(
+    <NeedsYouPage
+      client={fakeClient({ needsYou, completeAction, completeActionOption })}
+      projectId="p-1"
+    />,
+  );
+  const row = await screen.findByRole("article", { name: "执行 H-1" });
+  const option = within(row).getByRole("button", { name: "已执行 /clear H-1" });
+  expect(option.textContent).toBe("已执行 /clear");
+  expect(
+    within(row).getByRole("button", { name: "不需要 H-1" }).textContent,
+  ).toBe("不需要");
+  // Above the result field; free text and “确认已完成” stay.
+  const field = within(row).getByLabelText("H-1 执行结果");
+  expect(
+    option.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(within(row).getByRole("button", { name: "确认已完成" })).toBeTruthy();
+  // “处理” lands on the first option.
+  fireEvent.click(within(row).getByRole("button", { name: "处理 H-1" }));
+  await waitFor(() => expect(document.activeElement).toBe(option));
+
+  fireEvent.click(option);
+  expect(await within(row).findByText("待办已被关闭")).toBeTruthy();
+  expect(completeActionOption).toHaveBeenCalledWith(
+    "p-1",
+    "H-1",
+    "done",
+    expect.any(String),
+  );
+  expect(screen.getByRole("article", { name: "执行 H-1" })).toBe(row);
+
+  fireEvent.click(option);
+  await waitFor(() => expect(completeActionOption).toHaveBeenCalledTimes(2));
+  // One request at a time: every result control waits.
+  for (const name of ["已执行 /clear H-1", "不需要 H-1"])
+    expect(
+      (within(row).getByRole("button", { name }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  fireEvent.click(option);
+  expect(completeActionOption).toHaveBeenCalledTimes(2);
+  // The retry reuses the request's idempotency key.
+  expect(completeActionOption.mock.calls[1]?.[3]).toBe(
+    completeActionOption.mock.calls[0]?.[3],
+  );
+  const reads = needsYou.mock.calls.length;
+  // Still listed until the server answers; then the list is read again.
+  expect(screen.getByRole("article", { name: "执行 H-1" })).toBeTruthy();
+  await act(async () => release?.());
+  await waitFor(() =>
+    expect(screen.queryByRole("article", { name: "执行 H-1" })).toBeNull(),
+  );
+  expect(needsYou.mock.calls.length).toBeGreaterThan(reads);
+  expect(completeAction).not.toHaveBeenCalled();
+});
+
+test("C-891: an action without quick results keeps only the result field", async () => {
+  render(
+    <NeedsYouPage
+      client={fakeClient({ needsYou: async () => page([]) })}
+      projectId="p-1"
+    />,
+  );
+  const row = await screen.findByRole("article", { name: "执行 H-1" });
+  const form = within(row).getByLabelText("H-1 执行结果").closest("form");
+  expect(
+    [...(form?.querySelectorAll("button") ?? [])].map((b) => b.textContent),
+  ).toEqual(["确认已完成"]);
+});
+
 test.each(["false_alarm", "unconfirmed", "exited"])(
   "remote loss records %s separately from the note",
   async (verdict) => {

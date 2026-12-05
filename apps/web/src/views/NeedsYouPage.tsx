@@ -21,6 +21,7 @@ import {
   type NoticeView,
   type PreMergeCheckView,
 } from "../api.js";
+import { ActionQuickResults } from "../components/ActionQuickResults.js";
 import { DecisionAffectedCards } from "../components/DecisionAffectedCards.js";
 import { DecisionAttachments } from "../components/DecisionAttachments.js";
 import {
@@ -1524,6 +1525,24 @@ function HumanAction({
   const action = useAction(done);
   // C-742: 张良's actions can be viewed and taken back, never completed here.
   const handler = actionHandler(item);
+  // C-891: one-click results above the result field; a loss conclusion
+  // still needs the form.
+  const quick =
+    !item.device_enablement &&
+    handler !== "operator" &&
+    !item.requires_loss_conclusion &&
+    item.quick_results?.length
+      ? item.quick_results
+      : undefined;
+  const feedback = (
+    <RequestFeedback
+      interactive
+      pending={action.busy}
+      pendingMessage="提交中…"
+      error={action.error}
+      message={action.message}
+    />
+  );
   if (item.completion_notice !== undefined)
     return (
       <NeedsRow
@@ -1784,6 +1803,27 @@ function HumanAction({
               </SelectControl>
             </label>
           )}
+          {quick && (
+            <NeedsFormActions>
+              <ActionQuickResults
+                id={item.id}
+                options={quick}
+                disabled={action.busy}
+                onChoose={(option) =>
+                  void action.run(
+                    [projectId, item.id, "complete", "option", option.key],
+                    (key) =>
+                      client.completeActionOption(
+                        projectId,
+                        item.id,
+                        option.key,
+                        key,
+                      ),
+                  )
+                }
+              />
+            </NeedsFormActions>
+          )}
           <label>
             执行结果
             <Textarea
@@ -1795,15 +1835,11 @@ function HumanAction({
           <button type="submit" disabled={action.busy || !text.trim()}>
             {conclusion === "unconfirmed" ? "记录核对结果" : "确认已完成"}
           </button>
+          {/* C-891: an option's refusal stays in this row for a retry. */}
+          {quick && <NeedsFormFeedback>{feedback}</NeedsFormFeedback>}
         </form>
       )}
-      <RequestFeedback
-        interactive
-        pending={action.busy}
-        pendingMessage="提交中…"
-        error={action.error}
-        message={action.message}
-      />
+      {!quick && feedback}
     </NeedsRow>
   );
 }
