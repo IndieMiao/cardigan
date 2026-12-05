@@ -177,13 +177,6 @@ export function reconcileStorageCorsAction(
       why_human:
         "修改存储桶跨域规则需要登录阿里云账号；Cardigan 只有读写对象的权限，不能也不会改桶配置。",
       expected_return: "规则保存后系统复检通过会自动结项，无需回填。",
-      quick_results: [
-        {
-          key: "saved",
-          label: "已保存跨域规则",
-          text: "已在存储桶保存跨域规则，等待系统复检",
-        },
-      ],
       blocked_work_items: [],
     });
     d.emit("human_action_requested", undefined, {

@@ -263,21 +263,11 @@ export function recordMergeExecutor(
               instructions: `合并检查执行器 ${p.executor} 的候选推送持续失败（${pushLabel}），合并检查正在排队等待。请检查 GitHub App 的仓库权限和推送规则、主机到 GitHub 的传输时限以及中心仓库；系统会继续重试，恢复后自动继续检查，此事项自动失效，无需手动重排。`,
               why_human: "候选推送已连续失败超过 30 分钟",
               expected_return: "恢复候选推送；无需手动重排合并检查",
-              quick_results: [
-                { key: "restored", label: "已恢复", text: "已恢复候选推送" },
-              ],
             }
           : {
               instructions: `远程检查机 ${p.executor} 不可达，合并检查正在排队等待。请检查机器、网络和 SSH 连接；系统会继续重试，恢复后自动继续检查，此事项自动失效，无需手动重排。`,
               why_human: "远程检查机已连续不可达超过 30 分钟",
               expected_return: "恢复远程检查机连接；无需手动重排合并检查",
-              quick_results: [
-                {
-                  key: "restored",
-                  label: "已恢复",
-                  text: "已恢复远程检查机连接",
-                },
-              ],
             }),
       };
       d.put("human_actions", action);

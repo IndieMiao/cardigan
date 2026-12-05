@@ -2750,6 +2750,8 @@ async function humanActionDone(
       "--conclusion 须为 exited、false_alarm 或 unconfirmed",
       EXIT.usage,
     );
+  if (parsed.flags.option !== undefined && !optional(parsed.flags, "option"))
+    throw new CliError("--option 需要一个选项 key", EXIT.usage);
   const option = optional(parsed.flags, "option");
   if (option !== undefined && parsed.flags.text !== undefined)
     throw new CliError("--option 和 --text 只能二选一", EXIT.usage);

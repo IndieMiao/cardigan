@@ -307,7 +307,11 @@ const action = z
     conclusion: z.enum(["false_alarm", "exited", "unconfirmed"]).optional(),
     attachments: z.array(text).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (p) => p.text !== undefined || p.option !== undefined,
+    "text or option is required",
+  );
 const attachment = z.object({
   file: z
     .string()
