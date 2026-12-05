@@ -9,6 +9,7 @@ import type { Actor, Assignment } from "../entities.js";
 import { HOST_OPS_ROLE_TOOLS } from "../host-ops.js";
 import { contextUsageThresholds } from "../preferences.js";
 import { recordContextUsageNotices } from "./context-usage.js";
+import { completeHumanAction } from "./coordination.js";
 import type { CommandState } from "./core.js";
 import { beginHostOpsAction, finishHostOpsAction } from "./host-ops-actions.js";
 import { notices as needsNotices } from "./notices.js";
@@ -249,6 +250,28 @@ test("external Office gets handoff inbox and one manual clear request without a 
     triage: "human",
     instructions: expect.stringContaining("/clear"),
     blocked_work_items: [],
+    // C-890: the clear result is only a confirmation.
+    quick_results: [
+      {
+        key: "cleared",
+        label: "已 /clear，新会话已读交接",
+        text: "已 /clear，新会话已读交接",
+      },
+    ],
+  });
+  const clearAction = next.human_actions.at(-1);
+  if (!clearAction) throw new Error("Expected clear action");
+  const byKey = value(
+    completeHumanAction(
+      next,
+      human,
+      { human_action_id: clearAction.id, option: "cleared" },
+      ports(),
+    ),
+  );
+  expect(byKey.data.result).toMatchObject({
+    text: "已 /clear，新会话已读交接",
+    option: "cleared",
   });
   expect(value(notices(next, u)).events).toHaveLength(0);
   expect(next.events.some((e) => e.type === "host_ops_action_taken")).toBe(

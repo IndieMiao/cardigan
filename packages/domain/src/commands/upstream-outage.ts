@@ -254,6 +254,10 @@ export function remindUpstreamOutage(
       why_human: "模型服务长时间未恢复，是否临时给员工换启动配置需要人决定。",
       expected_return:
         "换好启动配置或决定继续等待后标记完成；服务恢复时自动撤销。",
+      quick_results: [
+        { key: "switched", label: "已换启动配置", text: "已临时换好启动配置" },
+        { key: "wait", label: "继续等待", text: "决定继续等待模型服务恢复" },
+      ],
     });
     d.emit(
       "human_action_requested",

@@ -17,6 +17,7 @@ import type {
   DecisionResolution,
   HumanAction,
   HumanActionExecutor,
+  HumanActionQuickResult,
   HumanDecidedMergeBasis,
   MergeDecisionEvidence,
   OwnerRequiredDeclaration,
@@ -27,6 +28,7 @@ import type {
 } from "../entities.js";
 import { appendEvents } from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
+import { normalizeQuickResults, quickResultsProblem } from "../human-action.js";
 import {
   classifyHumanActionExecutor,
   HUMAN_ACTION_OPERATOR_NAME,
@@ -2014,10 +2016,13 @@ export function requestHumanAction(
     ready_when?: ReadyConditionInput;
     /** C-742: absent infers operator from the title prefix or reason. */
     executor?: HumanActionExecutor;
+    /** C-890: one-click results; an empty list means none. */
+    quick_results?: readonly HumanActionQuickResult[];
   },
   ports: CommandPorts,
 ) {
   return command(state, actor, "request_human_action", ports, (d) => {
+    const quick = quickResults(p.quick_results);
     ensure(
       p.executor === undefined || validExecutor(p.executor),
       "validation_failed",
@@ -2106,6 +2111,7 @@ export function requestHumanAction(
       ...(readyWhen ? { ready_when: readyWhen } : {}),
       ...(p.due ? { due: p.due } : {}),
       ...(p.blocks_merge ? { blocks_merge: true } : {}),
+      ...(quick?.length ? { quick_results: quick } : {}),
     };
     d.put("human_actions", action);
     d.emit(
@@ -2120,6 +2126,9 @@ export function requestHumanAction(
           : {}),
         executor,
         executor_basis: classified.basis,
+        ...(action.quick_results
+          ? { quick_results: action.quick_results.map((q) => q.key) }
+          : {}),
       },
       {
         type: "human_action",
@@ -2134,6 +2143,13 @@ export function requestHumanAction(
       emitOperatorActionRequested(d, action, "requested", classified.basis);
     return action;
   });
+}
+/** C-890: validated quick results; undefined when not supplied. */
+function quickResults(list: readonly HumanActionQuickResult[] | undefined) {
+  if (list === undefined) return undefined;
+  const problem = quickResultsProblem(list);
+  ensure(!problem, "validation_failed", problem ?? "");
+  return normalizeQuickResults(list);
 }
 // Execution fences and human prerequisites must never be closed with a comment.
 function reportableHostAction(action: HumanAction) {
@@ -2203,7 +2219,10 @@ export function completeHumanAction(
   p: {
     human_action_id: HumanActionId;
     conclusion?: "exited" | "false_alarm" | "unconfirmed";
-    text: string;
+    /** Free-text result; omit when `option` is chosen. */
+    text?: string;
+    /** C-890: complete with one of the action's quick result keys. */
+    option?: string;
     attachments?: readonly string[];
     /** C-742: set only by the operator-marked human CLI, never by web or Feishu. */
     as_operator?: true;
@@ -2272,6 +2291,8 @@ export function triageHumanAction(
     expected_outcome?: string;
     instructions?: string;
     expected_return?: string;
+    /** C-890: with host/human only; replaces the quick results, [] clears them. */
+    quick_results?: readonly HumanActionQuickResult[];
   },
   ports: CommandPorts,
 ) {
@@ -2300,6 +2321,14 @@ export function triageHumanAction(
       "Remote exit confirmation cannot be delegated",
     );
     text(p.rationale, "rationale");
+    ensure(
+      p.quick_results === undefined ||
+        p.disposition === "host" ||
+        p.disposition === "human",
+      "validation_failed",
+      "快捷选项只能在改写为 host 或 human 时设置",
+    );
+    const quick = quickResults(p.quick_results);
     ensure(
       !p.legacy_host_result ||
         (isPmOps(d) && p.disposition === "done" && action.triage === "host"),
@@ -2546,9 +2575,11 @@ export function triageHumanAction(
       host_assignment_id: _owner,
       ready_when: _ready,
       ready_released: _released,
+      quick_results: previousQuick,
       executor,
       ...rest
     } = classified;
+    const nextQuick = quick ?? previousQuick;
     const keptExecutor = executor && !internalHost ? { executor } : {};
     let owner = p.host_assignment_id;
     if (p.host_diagnostic) {
@@ -2578,6 +2609,7 @@ export function triageHumanAction(
         : {}),
       triage_rationale: p.rationale,
       handoff,
+      ...(nextQuick?.length ? { quick_results: nextQuick } : {}),
       ...(readyWhen ? { ready_when: readyWhen } : {}),
       // A new condition needs a new release; keeping the old one keeps it.
       ...(action.ready_released && !condition
@@ -2606,6 +2638,9 @@ export function triageHumanAction(
         ...(next.host_diagnostic ? { host_diagnostic: true } : {}),
         ...(executor && !next.executor ? { previous_executor: executor } : {}),
         ...(next.ready_when ? { ready_when: next.ready_when } : {}),
+        ...(quick
+          ? { quick_results: (next.quick_results ?? []).map((q) => q.key) }
+          : {}),
         reason: p.rationale,
         handoff,
         ...(reclassify

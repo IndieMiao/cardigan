@@ -1067,6 +1067,8 @@ export interface NeedsAction
   readonly executor?: "owner" | "operator";
   /** C-822: who acts on it now; every Needs You count reads this. */
   readonly handler?: PendingHandler;
+  /** C-890: one-click results; completing sends only the chosen key. */
+  readonly quick_results?: readonly import("@cardigan/domain").HumanActionQuickResult[];
   readonly handoff?: HumanActionHandoffView;
   readonly original_request?: {
     readonly instructions: string;

@@ -70,12 +70,39 @@ function legacyDeploymentEvidence(d: CommandDraft, action: HumanAction) {
   );
 }
 
+/**
+ * C-890: resolve a quick result key. A key replaces the free text, so passing
+ * both, or a key the action does not offer, is refused. Without a key the
+ * free text stays required.
+ */
+function quickResult(
+  action: HumanAction,
+  p: { readonly text?: string; readonly option?: string },
+) {
+  if (p.option === undefined) return undefined;
+  ensure(
+    p.text === undefined,
+    "validation_failed",
+    "快捷选项和自由文本只能二选一",
+  );
+  const chosen = action.quick_results?.find((q) => q.key === p.option);
+  ensure(
+    chosen,
+    "validation_failed",
+    `待办 ${action.id} 没有快捷选项 ${p.option}`,
+  );
+  return chosen;
+}
+
 /** All completion routes share the human-only fences, transition and audit. */
 export function completeActionDraft(
   d: CommandDraft,
   p: {
     human_action_id: HumanActionId;
-    text: string;
+    /** Free-text result; omitted when `option` is chosen. */
+    text?: string;
+    /** C-890: a quick result key of this action instead of free text. */
+    option?: string;
     conclusion?: "exited" | "false_alarm" | "unconfirmed";
     attachments?: readonly string[];
     as_operator?: true;
@@ -155,7 +182,9 @@ export function completeActionDraft(
     ensure(loss, "stale_target", "Loss has been superseded");
     correctRemoteLoss(d, loss);
   }
-  text(p.text, "result");
+  const chosen = quickResult(action, p);
+  const resultText = chosen?.text ?? p.text;
+  text(resultText, "result");
   if (action.card_id)
     ensure(
       d.card(action.card_id).status !== "cancelled" ||
@@ -179,7 +208,7 @@ export function completeActionDraft(
     const attachments = p.attachments ?? [];
     if (
       previous?.conclusion === "unconfirmed" &&
-      previous.text === p.text &&
+      previous.text === resultText &&
       previous.attachments.length === attachments.length &&
       previous.attachments.every((id, i) => id === attachments[i])
     )
@@ -188,7 +217,8 @@ export function completeActionDraft(
       ...action,
       result: {
         conclusion: p.conclusion,
-        text: p.text,
+        text: resultText,
+        ...(chosen ? { option: chosen.key } : {}),
         attachments,
         at: d.now,
       },
@@ -201,7 +231,7 @@ export function completeActionDraft(
       {
         type: "human_action",
         human_action_id: action.id,
-        body: `无法确认旧进程退出：${p.text}`,
+        body: `无法确认旧进程退出：${resultText}`,
       },
     );
     return pending;
@@ -211,7 +241,8 @@ export function completeActionDraft(
     status: unwrap(transition("human_action", action.status, "complete")),
     result: {
       ...(p.conclusion ? { conclusion: p.conclusion } : {}),
-      text: p.text,
+      text: resultText,
+      ...(chosen ? { option: chosen.key } : {}),
       attachments: p.attachments ?? [],
       at: d.now,
     },
@@ -232,14 +263,15 @@ export function completeActionDraft(
       ...(d.tool === "complete_host_action" && d.assignment
         ? { completed_by_host_assignment_id: d.assignment.id }
         : {}),
-      ...(d.actor.kind !== "human" ? { result: p.text } : {}),
+      ...(chosen ? { option: chosen.key } : {}),
+      ...(d.actor.kind !== "human" ? { result: resultText } : {}),
       resume_work_items: resumed.map((item) => item.id),
     },
     {
       type: "human_action",
-      body: p.text,
+      body: resultText,
       human_action_id: action.id,
-      refs: extractReferences(p.text),
+      refs: extractReferences(resultText),
     },
   );
   for (const item of resumed) queueResumedRun(d, item, event);
