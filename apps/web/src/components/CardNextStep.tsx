@@ -22,6 +22,10 @@ import {
   PRECHECK_LABEL,
 } from "../card-checking.js";
 import { routeHash } from "../route.js";
+import {
+  ActionQuickResults,
+  useActionQuickResult,
+} from "./ActionQuickResults.js";
 import { useCardDecision } from "./CardDecision.js";
 import { CardFormOutlet } from "./CardFormOutlet.js";
 import { useCardResume } from "./CardHold.js";
@@ -33,6 +37,7 @@ import {
   CardDetailInlineOwner,
   DetailChoiceTag,
   DetailNextStep,
+  DetailNextStepFeedback,
   DetailNextStepLine,
 } from "./layout/CardDetailLayout.js";
 import { mergeStageLabel } from "./MergeBatch.js";
@@ -282,6 +287,7 @@ export function CardNextStep({
   const { current, more, markDoneLater } = cardNextSteps(detail);
   const panel = useRef<HTMLElement>(null);
   const resume = useCardResume({ card, client, projectId, onSaved });
+  const quick = useActionQuickResult({ client, projectId, onSaved });
   const decision = useCardDecision({
     q: current.kind === "decision" ? current.q : undefined,
     client,
@@ -539,15 +545,41 @@ export function CardNextStep({
       );
       actions = comment;
       break;
-    case "human-action":
+    case "human-action": {
+      const id = current.item.ref;
+      const action = detail.human_actions.find((a) => a.id === id);
+      // C-891: the action's one-click results under its line, as in Needs
+      // You; the full form (free text, conclusions, device prompts) stays
+      // there.
+      const options =
+        action && !action.device_enablement && action.quick_results?.length
+          ? action.quick_results
+          : undefined;
       title = (
         <>
           {ACTION_STEP.owner}
-          <IdBadge id={current.item.ref} />
+          <IdBadge id={id} />
         </>
       );
-      lines = actionTitle(current.item.ref) && (
-        <DetailNextStepLine>{actionTitle(current.item.ref)}</DetailNextStepLine>
+      lines = (
+        <>
+          {actionTitle(id) && (
+            <DetailNextStepLine>{actionTitle(id)}</DetailNextStepLine>
+          )}
+          {options && (
+            <>
+              <DetailNextStepLine>
+                <ActionQuickResults
+                  id={id}
+                  options={options}
+                  disabled={quick.pending || busy}
+                  onChoose={(option) => void quick.choose(id, option)}
+                />
+              </DetailNextStepLine>
+              <DetailNextStepFeedback>{quick.feedback}</DetailNextStepFeedback>
+            </>
+          )}
+        </>
       );
       primary = { label: "处理人工事项" };
       actions = (
@@ -557,6 +589,7 @@ export function CardNextStep({
         </>
       );
       break;
+    }
     case "questions":
       title = <>等你回答 {current.open} 个问题</>;
       lines = card.story_progress && (

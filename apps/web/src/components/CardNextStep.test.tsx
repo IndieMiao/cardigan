@@ -734,6 +734,100 @@ test("a human action on a development card opens Needs You", () => {
   ).toBe("#/p/p%201/needs-you");
 });
 
+test("C-891: quick results complete your action from the card panel", async () => {
+  const quick = [
+    { key: "done", label: "已执行 /clear", text: "已在会话执行 /clear" },
+  ];
+  let release: (() => void) | undefined;
+  const completeActionOption = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("待办已被关闭"))
+    .mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+  const onSaved = vi.fn();
+  const { region, emphasis } = panel(
+    cardDetail({
+      card: {
+        ...card,
+        waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+      },
+      human_actions: [
+        {
+          id: "H-4",
+          instructions: "清理会话",
+          why_human: "",
+          expected_return: "",
+          status: "open",
+          quick_results: quick,
+        },
+      ],
+    }),
+    { client: fakeClient({ completeActionOption }), onSaved },
+  );
+  // Under the action's line; the action row and its emphasis are unchanged.
+  expect(emphasis).toHaveLength(1);
+  const option = within(region).getByRole("button", {
+    name: "已执行 /clear H-4",
+  });
+  expect(option.textContent).toBe("已执行 /clear");
+  expect(option.closest("[data-next-actions]")).toBeNull();
+  expect(
+    within(region).getByText("清理会话").compareDocumentPosition(option) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    [...region.querySelectorAll("[data-next-actions] [data-ui='button']")].map(
+      (b) => b.textContent,
+    ),
+  ).toEqual(["处理人工事项", "写评论"]);
+
+  fireEvent.click(option);
+  expect(await within(region).findByText("待办已被关闭")).toBeTruthy();
+  expect(onSaved).not.toHaveBeenCalled();
+  fireEvent.click(option);
+  await waitFor(() => expect(completeActionOption).toHaveBeenCalledTimes(2));
+  expect((option as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(option);
+  expect(completeActionOption).toHaveBeenCalledTimes(2);
+  expect(completeActionOption.mock.calls[1]).toEqual([
+    "p 1",
+    "H-4",
+    "done",
+    completeActionOption.mock.calls[0]?.[3],
+  ]);
+  await act(async () => release?.());
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+});
+
+test("C-891: an action without quick results keeps the panel unchanged", () => {
+  const { region } = panel(
+    cardDetail({
+      card: {
+        ...card,
+        waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+      },
+      human_actions: [
+        {
+          id: "H-4",
+          instructions: "轮换凭据",
+          why_human: "",
+          expected_return: "",
+          status: "open",
+        },
+      ],
+    }),
+  );
+  expect(
+    [...region.querySelectorAll("[data-next-actions] [data-ui='button']")].map(
+      (b) => b.textContent,
+    ),
+  ).toEqual(["处理人工事项", "写评论"]);
+});
+
 test.each([
   ["operator", "交给张良"],
   ["pm", "PM 处理中"],
