@@ -499,7 +499,9 @@ export function recordHelperUpgradeChecks(
   actor: Actor,
   p: {
     human_action_id: HumanActionId;
-    text: string;
+    text?: string;
+    /** C-890: shares the completion rules; helper actions offer no options. */
+    option?: string;
     attachments?: readonly string[];
     machine_id: string | null;
     binding: string | null;

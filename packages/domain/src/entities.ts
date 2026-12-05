@@ -1511,6 +1511,15 @@ export interface DeviceEnablementPrompt {
   readonly phase: "pending" | "initializing" | "failed";
   readonly failure?: string;
 }
+/**
+ * C-890: a one-click result for an action whose result is only a
+ * confirmation. Completing with `key` records `text` as the result.
+ */
+export interface HumanActionQuickResult {
+  readonly key: string;
+  readonly label: string;
+  readonly text: string;
+}
 export interface HumanAction {
   readonly terminal?: ActionCommand;
   /** Host-authored only. Never derive a check target from display text. */
@@ -1587,10 +1596,14 @@ export interface HumanAction {
   readonly follow_up_work_items?: readonly WorkItemId[];
   /** C-760: merge-blocking reclassifications, oldest first. */
   readonly merge_blocking_changes?: readonly HumanActionMergeBlockingChange[];
+  /** C-890: at most four quick results; absent means free text only. */
+  readonly quick_results?: readonly HumanActionQuickResult[];
   readonly status: HumanActionStatus;
   readonly result?: {
     readonly conclusion?: "exited" | "false_alarm" | "unconfirmed";
     readonly text: string;
+    /** C-890: the quick result key chosen; `text` is that option's text. */
+    readonly option?: string;
     readonly attachments: readonly AttachmentId[];
     readonly at: Timestamp;
   };

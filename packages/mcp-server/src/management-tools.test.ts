@@ -2904,6 +2904,76 @@ test("C-383 external Office completes only its bound host action through MCP and
   await expect(caller.listTools()).rejects.toThrow();
 });
 
+test("C-890 MCP sets quick results on request and completes a host action by key", async () => {
+  const external = store.uow.run((tx): Assignment => {
+    const identity: Assignment = {
+      id: tx.ids.next(project, "assignment"),
+      scope: "standing",
+      standing_mode: "office",
+      external: true,
+      role_id: "pm",
+      role_version: 1,
+      status: "active",
+      runtime_state: "not_provisioned",
+      runtime_ref: null,
+      machine_id: "local",
+      mcp_token_id: "external-quick-fixture",
+      created_at: "2026-01-01T00:00:00Z",
+    };
+    tx.assignments.put(project, identity);
+    return identity;
+  });
+  const caller = await connect(external);
+  const quick = { key: "read", label: "已读取", text: "已读取只读证据" };
+  const request = {
+    card_id: card.id,
+    category: "general",
+    instructions: "Read evidence",
+    why_human: "Host access",
+    expected_return: "Evidence",
+    blocked_work_items: [],
+  };
+  for (const quick_results of [
+    [quick, quick],
+    [{ ...quick, label: "" }],
+    [1, 2, 3, 4, 5].map((n) => ({ ...quick, key: `k${n}` })),
+  ])
+    expect(
+      (await raw(caller, "request_human_action", { ...request, quick_results }))
+        .isError,
+    ).toBe(true);
+  const action = await ok<HumanAction>(caller, "request_human_action", {
+    ...request,
+    quick_results: [quick],
+  });
+  expect(action.quick_results).toEqual([quick]);
+  store.uow.run((tx) =>
+    tx.human_actions.put(project, {
+      ...action,
+      triage: "host",
+      host_operator: "external",
+      host_assignment_id: external.id,
+    }),
+  );
+  for (const params of [
+    { human_action_id: action.id, option: "missing" },
+    { human_action_id: action.id, option: "read", text: "also text" },
+    { human_action_id: action.id },
+  ])
+    expect((await raw(caller, "complete_host_action", params)).isError).toBe(
+      true,
+    );
+  expect(
+    await ok<HumanAction>(caller, "complete_host_action", {
+      human_action_id: action.id,
+      option: "read",
+    }),
+  ).toMatchObject({
+    status: "done",
+    result: { text: quick.text, option: "read" },
+  });
+});
+
 test("C-370 MCP preserves explicit dependency fields and rejects cycles or unaudited early start", async () => {
   const next = (await ok(office, "create_card", {
     title: "Dependent",

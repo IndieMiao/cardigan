@@ -153,7 +153,8 @@ const USAGE = [
   "    已是最新版本时不做改动。先用 cardigan role upgrade pm --from-default 追加新版本。",
   "  cardigan needs-you [--project <p>]                   看待你拍板、待你执行的事项和知会",
   "  cardigan needs-you read <知会编号...>|--all [--project <p>]  把知会标为已读",
-  "  cardigan human-action done <H-n> --text <结果> [--conclusion exited|false_alarm|unconfirmed] [--operator] [--project <p>]",
+  "  cardigan human-action done <H-n> --text <结果>|--option <key> [--conclusion exited|false_alarm|unconfirmed] [--operator] [--project <p>]",
+  "    --option：用待办自带的快捷选项结项，结果记为该选项的文字；不能和 --text 同用",
   "    --operator：以主机操作员（张良）身份结项交给张良的待办",
   "  cardigan human-action reassign <H-n> --to owner|operator --reason <理由> [--project <p>]",
   "  cardigan human-action merge-blocking <H-n> --to follow-up|hold [--prerequisite credential|external_account] --reason <理由> [--project <p>]",
@@ -2730,7 +2731,7 @@ async function humanActionDone(
   const [sub, ...rest] = args;
   if (sub !== "done") {
     throw new CliError(
-      "用法：cardigan human-action done <H-n> --text <结果> [--conclusion exited|false_alarm|unconfirmed]",
+      "用法：cardigan human-action done <H-n> --text <结果>|--option <key> [--conclusion exited|false_alarm|unconfirmed]",
       EXIT.usage,
       [USAGE],
     );
@@ -2749,7 +2750,13 @@ async function humanActionDone(
       "--conclusion 须为 exited、false_alarm 或 unconfirmed",
       EXIT.usage,
     );
-  const text = required(parsed.flags, "text");
+  const option = optional(parsed.flags, "option");
+  if (option !== undefined && parsed.flags.text !== undefined)
+    throw new CliError("--option 和 --text 只能二选一", EXIT.usage);
+  const result =
+    option === undefined
+      ? { text: required(parsed.flags, "text") }
+      : { option };
 
   const store = await openPlacementStore(io, parsed.flags);
   try {
@@ -2769,7 +2776,7 @@ async function humanActionDone(
           actor,
           {
             human_action_id: humanActionId,
-            text,
+            ...result,
             ...(asOperator ? { as_operator: true as const } : {}),
             ...(conclusion === "exited" ||
             conclusion === "false_alarm" ||

@@ -1290,6 +1290,81 @@ test("human-action done completes the action and requires --text", async () => {
   }
 });
 
+test("C-890 human-action done --option completes with the quick result text", async () => {
+  await bootstrap();
+  await run([
+    "card",
+    "create",
+    "--template",
+    "dev",
+    "--title",
+    "T",
+    "--goal",
+    "G",
+    "--acceptance",
+    "A",
+    "--repo",
+    "r/x",
+  ]);
+  const store = Store.open({ dataDir });
+  let action: HumanAction;
+  try {
+    action = runCommand(store, {
+      project_id: "p-work" as never,
+      actor: { kind: "human", project_id: "p-work" as never },
+      reduce: (state, actor, ports) =>
+        requestHumanAction(
+          state,
+          actor,
+          {
+            card_id: "C-1" as never,
+            instructions: "Fictional manual step",
+            why_human: "needs the owner",
+            expected_return: "confirmation",
+            blocked_work_items: [],
+            quick_results: [
+              { key: "done-it", label: "已完成", text: "已按说明完成" },
+            ],
+          },
+          ports,
+        ),
+    });
+  } finally {
+    store.close();
+  }
+  expect(
+    await run([
+      "human-action",
+      "done",
+      action.id,
+      "--option",
+      "done-it",
+      "--text",
+      "x",
+    ]),
+  ).toBe(2);
+  expect(errors.join("\n")).toContain("二选一");
+  expect(
+    await run(["human-action", "done", action.id, "--option", "missing"]),
+  ).not.toBe(0);
+  expect(
+    await run(["human-action", "done", action.id, "--option", "done-it"]),
+  ).toBe(0);
+  const reopened = Store.open({ dataDir });
+  try {
+    const stored = reopened.uow.read((tx) =>
+      tx.human_actions.get("p-work" as never, action.id),
+    );
+    expect(stored?.status).toBe("done");
+    expect(stored?.result).toMatchObject({
+      text: "已按说明完成",
+      option: "done-it",
+    });
+  } finally {
+    reopened.close();
+  }
+});
+
 test("C-742 张良's action needs --operator to complete; reassign hands it back to the owner", async () => {
   await bootstrap();
   await run([

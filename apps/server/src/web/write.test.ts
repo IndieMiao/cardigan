@@ -2045,6 +2045,70 @@ test("C-742 the owner cannot complete 张良's action on the web but can take it
   });
 });
 
+test("C-890 the web completes an action with a quick result key and lists its options", async () => {
+  const quick = {
+    key: "restarted",
+    label: "已重启",
+    text: "已在主机上重启服务",
+  };
+  const action = s.command((state, actor, ports) =>
+    requestHumanAction(
+      state,
+      actor,
+      {
+        card_id: s.card.id,
+        instructions: "请重启服务",
+        why_human: "需要所有者登录",
+        executor: "owner",
+        expected_return: "重启结果",
+        blocked_work_items: [],
+        quick_results: [quick],
+      },
+      ports,
+    ),
+  );
+  s.command((state, actor, ports) =>
+    triageHumanAction(
+      state,
+      actor,
+      {
+        human_action_id: action.id,
+        disposition: "human",
+        rationale: "交给所有者",
+        title: "重启服务",
+        summary: "重启服务",
+        why_human: "需要所有者登录",
+        instructions: "登录后重启",
+        expected_outcome: "服务恢复",
+        expected_return: "重启结果",
+      },
+      ports,
+    ),
+  );
+  const listed = await (
+    await fetch(web.url + path("/needs-you"), { headers: { cookie } })
+  ).json();
+  expect(listed.human_actions).toContainEqual(
+    expect.objectContaining({ id: action.id, quick_results: [quick] }),
+  );
+  const complete = `/human-actions/${action.id}/complete`;
+  const before = snapshot();
+  for (const body of [
+    { option: "nope" },
+    { option: "restarted", text: "也写一句" },
+    {},
+  ])
+    expect(await request(complete, body)).toMatchObject({ status: 400 });
+  expect(snapshot()).toBe(before);
+  expect(await request(complete, { option: "restarted" })).toMatchObject({
+    status: 200,
+    body: {
+      status: "done",
+      result: { text: quick.text, option: "restarted" },
+    },
+  });
+});
+
 test("C-760 the owner switches a credential hold to a post-merge follow-up and back on the web", async () => {
   const action = s.command((state, actor, ports) =>
     requestHumanAction(

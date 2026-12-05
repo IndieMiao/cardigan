@@ -61,6 +61,12 @@ import {
 import { entryId, id, idempotency_key, plainSummary } from "./schemas.js";
 
 const text = z.string().min(1);
+/** C-890: one-click results; the domain enforces key format and uniqueness. */
+const quickResultsDescription =
+  "快捷结果按钮，最多 4 项，每项 key（小写字母、数字、- 或 _）、label（按钮文字，一行）、text（选中后原样记为结果）。只在结果只是确认、无需回传内容时添加（如“已重启”“已 /clear”）；需要回传数值、链接、核对说明的待办不要加。";
+const quickResults = z
+  .array(z.strictObject({ key: text, label: text, text }))
+  .max(4);
 const pausePlan = z
   .object({
     owner: id("assignment"),
@@ -461,7 +467,14 @@ const schemas = {
   },
   complete_host_action: {
     human_action_id: id("human_action"),
-    text,
+    text: text
+      .optional()
+      .describe("Execution result; omit when choosing option."),
+    option: text
+      .optional()
+      .describe(
+        "A quick_results key of this action; its text becomes the result. Do not pass text with it.",
+      ),
   },
   triage_human_action: {
     human_action_id: id("human_action"),
@@ -528,6 +541,11 @@ const schemas = {
     instructions: text.optional(),
     terminal,
     expected_return: text.optional(),
+    quick_results: quickResults
+      .optional()
+      .describe(
+        `With host/human only. ${quickResultsDescription}省略保持原样，传 [] 清空。`,
+      ),
   },
   record_decision: {
     pause_plan: pausePlan,
@@ -574,6 +592,7 @@ const schemas = {
       .describe(
         "执行人：owner 为所有者本人，operator 为主机操作员张良（主机、凭据文件、OSS 上传、送签批准、云助手）。不填时标题以“张良：”开头或 why_human 写明这类操作即为 operator；operator 待办不推给所有者，只能由张良结项。",
       ),
+    quick_results: quickResults.optional().describe(quickResultsDescription),
   },
   create_card: {
     parent_card_id: id("card").optional(),
@@ -1102,7 +1121,7 @@ export function managementTools(
     ),
     wire(
       "complete_host_action",
-      "Complete your assigned external host action as PM Office, with a required execution result. This does not grant host execution authority.",
+      "Complete your assigned external host action as PM Office, with a required execution result: free text, or one of the action's quick_results keys as option (not both). This does not grant host execution authority.",
       completeHumanAction,
     ),
     defineTool({

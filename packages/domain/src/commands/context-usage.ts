@@ -21,6 +21,13 @@ import {
 } from "./human-action-completion.js";
 import { projectPreferences } from "./preferences.js";
 
+/** C-890: the manual clear result is only a confirmation. */
+export const CONTEXT_CLEAR_QUICK_RESULT = {
+  key: "cleared",
+  label: "已 /clear，新会话已读交接",
+  text: "已 /clear，新会话已读交接",
+} as const;
+
 /** Each clear request is an alarm episode. A fresh recovery rearms it even if
  * a human already completed it; this does not reset the session's notice history. */
 function reconcileClearEpisodes(
@@ -189,6 +196,7 @@ export function recordContextUsageNotices(
         instructions: body,
         why_human: "外接会话由人管理，只能由人在终端清空上下文。",
         expected_return: "执行 /clear 并读取交接文档后标记完成。",
+        quick_results: [CONTEXT_CLEAR_QUICK_RESULT],
       });
       d.emit(
         "human_action_requested",

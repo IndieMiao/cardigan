@@ -1875,6 +1875,10 @@ export function needsYou(
         ? { host_operator: action.host_operator ?? "host_ops" }
         : {}),
       executor: action.executor ?? "owner",
+      // C-890: one-click results the person may complete with.
+      ...(action.quick_results?.length
+        ? { quick_results: action.quick_results }
+        : {}),
       // C-822: who handles it now; every Needs You count reads this.
       handler: action.handler,
       triage_rationale: action.triage_rationale ?? null,
