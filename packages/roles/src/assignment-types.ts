@@ -197,6 +197,15 @@ export interface CompileAssignmentInput {
   readonly agent_local_tests?: boolean;
   /** Read-only directory of the prebuilt attachment tools on this machine. */
   readonly agent_tools_dir?: string;
+  /**
+   * C-892: a PM session without a worktree reads code from this machine's
+   * base clone, read-only (`CARDIGAN_REPO_GIT_DIR`, `CARDIGAN_REPO_REF`).
+   * The host sets it only when the clone and its baseline ref exist here.
+   */
+  readonly repository_mirror?: {
+    readonly git_dir: string;
+    readonly ref: string;
+  };
   readonly run_resources?: { source: string; target: string };
   /** Remote worker's administrator-preinstalled, non-replaceable lock inode. */
   readonly worker_test_lock?: { path: string; python: string; helper: string };

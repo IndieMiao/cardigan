@@ -98,6 +98,7 @@ import { launchFingerprint } from "./launch-fingerprint.js";
 import { LaunchPublication, launchFailureReason } from "./launch-publish.js";
 import { agentNameFor } from "./naming.js";
 import { piTrustedWorktreePath } from "./pi-trust.js";
+import { repositoryMirrorFor } from "./pm-repository.js";
 import {
   preparationPolicy,
   withPreparationQueue,
@@ -1165,6 +1166,19 @@ async function launch(
     );
 
     step = "launch compilation";
+    // C-892: a PM session without a worktree reads code from this machine's
+    // base clone. A remote worker's filesystem is not visible here, so only
+    // the control host's own clone is offered.
+    const repositoryMirror =
+      role.role_id === "pm" && worktree === undefined && !remote
+        ? await repositoryMirrorFor(
+            repositoriesRoot,
+            project,
+            card?.base_branch ??
+              host.store.getProject(project)?.base_branch ??
+              "main",
+          )
+        : undefined;
     const profileRef =
       current.launch_profile_ref ??
       employee?.launch_profile_ref ??
@@ -1264,6 +1278,7 @@ async function launch(
       agent_nice: execution.agentNice ?? 10,
       agent_local_tests: true,
       ...(agentTools ? { agent_tools_dir: agentTools } : {}),
+      ...(repositoryMirror ? { repository_mirror: repositoryMirror } : {}),
       run_resources: resourceEntry(
         project,
         assignment.machine_id,

@@ -215,6 +215,42 @@ test.each([false, true])(
   },
 );
 
+test("C-892: the read-only repository mirror reaches launch material only when the host passes it", () => {
+  const base = {
+    assignment: { assignment_id: "A-1", run_id: "R-1" },
+    role: roleFor("claude-code", "claude-agent", "pm"),
+    launch: launchConfig,
+    mcp: { url: MCP_URL },
+    run_dir: RUN_DIR,
+    work_dir: RUN_DIR,
+    first_prompt: "fixture",
+    secrets,
+  };
+  const withMirror = compileAssignmentLaunch({
+    ...base,
+    repository_mirror: {
+      git_dir: "/srv/agent/repos/example/.git",
+      ref: "refs/remotes/origin/main",
+    },
+  });
+  expect(withMirror.env).toMatchObject({
+    CARDIGAN_REPO_GIT_DIR: "/srv/agent/repos/example/.git",
+    CARDIGAN_REPO_REF: "refs/remotes/origin/main",
+  });
+  const material =
+    withMirror.files.find((file) => file.path.endsWith("/launch.sh"))
+      ?.content ?? "";
+  expect(material).toContain(
+    "export CARDIGAN_REPO_GIT_DIR='/srv/agent/repos/example/.git'",
+  );
+  expect(material).toContain(
+    "export CARDIGAN_REPO_REF='refs/remotes/origin/main'",
+  );
+  const without = compileAssignmentLaunch(base);
+  expect(without.env).not.toHaveProperty("CARDIGAN_REPO_GIT_DIR");
+  expect(without.env).not.toHaveProperty("CARDIGAN_REPO_REF");
+});
+
 test("a worker tool variable cannot shadow a provider setting or credential, including custom names", () => {
   const input = {
     assignment: { assignment_id: "A-1", run_id: "R-1" },

@@ -44,6 +44,10 @@ export const PM_VERIFICATION_RULES = [
   "被人质疑时，先复核再回答；错了就直接承认，撤回不成立的说法。",
 ] as const;
 
+/** C-892: a PM session without a worktree reads code from the machine's base clone. */
+export const PM_REPOSITORY_READ_RULE =
+  '没有工作区的 PM 会话（常驻 PM Office、PM Ops）要看代码时，用系统设置的环境变量：`CARDIGAN_REPO_GIT_DIR` 是本机给开发工作区用的仓库副本，`CARDIGAN_REPO_REF` 是基线分支引用。只用只读命令，例如 `git --git-dir="$CARDIGAN_REPO_GIT_DIR" show "$CARDIGAN_REPO_REF:<路径>"`，以及同样带 `--git-dir` 的 `ls-tree`、`grep`、`log`；不 checkout、fetch、pull、worktree、commit、branch、tag、reset、gc，也不做任何其它写操作，这份副本是系统给开发工作区用的。读到的是基线分支，可能比中心仓库落后，引用代码时写明提交号（`git --git-dir="$CARDIGAN_REPO_GIT_DIR" rev-parse "$CARDIGAN_REPO_REF"`）。变量没设置或命令读不了时如实写“未核”，不估。有工作区的工作项级 PM 照常用 `whoami` 的 `worktree_path`。';
+
 export const PM_CARD_DEPENDENCY_RULE =
   "界面卡同时包含页面框架／布局和复杂写入交互时，拆成先合并的框架卡（is_ui_framework=true）和单独的交互卡，交互卡依赖框架卡；只需要框架的后续卡只依赖框架卡，不等交互卡。收到框架等待超时提醒时，评估能否继续拆分或按上述规则提前开工。普通界面卡不要求拆分。" +
   "卡片依赖用 create_card/update_card 的 depends_on_cards 设置同项目前置卡，传 [] 清空；wait_for_dependencies=true 只让仍在 backlog 且未暂停的卡在全部前置正常完成后自动转 todo。加边不代替排期。需提前开工时由有排期权限的常驻 PM 或人设置 early_start=true 并填写 dependency_reason，需要开工时显式转为 todo，清除标记也要写理由；工作项 PM 不因此获得后台排期权限。提前开工不豁免完成申请和最终合并的前置门禁，前置完成后按提醒同步基线。前置取消/被取代时检查并明确改边，不自动追随替代卡。同优先级派活参考 project_snapshot 的最长未完成后继路径顺序，保留人工暂停、资格和原优先级。" +
@@ -448,6 +452,7 @@ const ROLE_BODIES: Record<
     `- ${PM_DECISION_SUGGESTION_RULE}`,
     `- ${PM_PLAIN_SUMMARY_RULE}`,
     "- 工作项上的 PM 验收审的是完成申请（`kind=card_completion`），不审产出交付；需要核对代码时用 `whoami` 的 `worktree_path`，卡片里没有主机路径。常驻 PM 不直接提交审核：验收在独立的工作项 `pm` Assignment 会话里完成。流程版本 ≥5 时由系统指派模板保留的完成验收项；≤4 时按验证项自动指派开关处理。`dev@2` 没有 PM 完成验收项，不能为机械收尾额外补项。",
+    `- ${PM_REPOSITORY_READ_RULE}`,
     "",
     "## 界面实现验收（C-268，待上线后试行）",
     "",
