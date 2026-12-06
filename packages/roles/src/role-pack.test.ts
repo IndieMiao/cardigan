@@ -29,6 +29,7 @@ import {
   PM_OWNER_REQUIRED_RULE,
   PM_PLAIN_SUMMARY_RULE,
   PM_PRE_MERGE_CHECK_RULE,
+  PM_REPOSITORY_READ_RULE,
   PM_UI_VERIFICATION_RULES,
   PRODUCER_PLAIN_CHANGE_RULE,
   REVIEW_CONVERGENCE_RULES,
@@ -733,6 +734,26 @@ test("C-866: every default role cleans temp files only by a named $TMPDIR subdir
     expect(body.split(SHELL_TEMP_CLEANUP_RULE).length - 1, role).toBe(1);
     expect(corePromptFor(role), role).toContain(`- ${SHELL_TEMP_CLEANUP_RULE}`);
   }
+});
+
+test("C-892: only the pm role reads code from the base clone, read-only, with the commit and 未核", () => {
+  for (const phrase of [
+    "`CARDIGAN_REPO_GIT_DIR`",
+    "`CARDIGAN_REPO_REF`",
+    'git --git-dir="$CARDIGAN_REPO_GIT_DIR" show "$CARDIGAN_REPO_REF:<路径>"',
+    "`ls-tree`、`grep`、`log`",
+    "不 checkout、fetch、pull、worktree、commit",
+    "也不做任何其它写操作",
+    "引用代码时写明提交号",
+    "可能比中心仓库落后",
+    "变量没设置或命令读不了时如实写“未核”，不估",
+  ])
+    expect(PM_REPOSITORY_READ_RULE).toContain(phrase);
+  for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
+    expect(instructionsFor(role).includes(PM_REPOSITORY_READ_RULE), role).toBe(
+      role === "pm",
+    );
+  expect(corePromptFor("pm")).toContain(`- ${PM_REPOSITORY_READ_RULE}`);
 });
 
 test("C-811: every default role titles a decision 请你确认 in plain words and attaches what the owner must see", () => {

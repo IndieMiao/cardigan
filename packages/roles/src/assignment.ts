@@ -378,6 +378,10 @@ export function compileAssignmentLaunch(
   }
   if (input.agent_local_tests) env.CARDIGAN_AGENT_LOCAL_TESTS = "1";
   if (input.agent_tools_dir) env.CARDIGAN_AGENT_TOOLS = input.agent_tools_dir;
+  if (input.repository_mirror) {
+    env.CARDIGAN_REPO_GIT_DIR = input.repository_mirror.git_dir;
+    env.CARDIGAN_REPO_REF = input.repository_mirror.ref;
+  }
   const testLimit =
     input.test_max_workers === undefined
       ? undefined
