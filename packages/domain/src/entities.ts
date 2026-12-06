@@ -515,6 +515,33 @@ export interface MergeCheckView {
     readonly delivery_id?: DeliveryId;
   };
   /**
+   * C-893: host fingerprint of each step a finished card check requested,
+   * fixed when the result is recorded. Only evidence for batch reuse.
+   */
+  readonly check_fingerprints?: readonly {
+    readonly name: string;
+    readonly fingerprint: string;
+  }[];
+  /** C-893: host fingerprint of the executor that ran this card check. */
+  readonly executor_fingerprint?: string;
+  /**
+   * C-893: this single-card batch check is an explicit reuse of the card's
+   * passed card check on the same tree and baseline; nothing was executed.
+   */
+  readonly reused_card_check?: {
+    readonly card_id: CardId;
+    readonly attempt_id: string;
+    readonly candidate_sha: string;
+    readonly tree_sha: string;
+    readonly base_sha: string;
+    readonly executor_fingerprint: string;
+    readonly check_fingerprints: readonly {
+      readonly name: string;
+      readonly fingerprint: string;
+    }[];
+    readonly workflow_sha?: string;
+  };
+  /**
    * C-116: the check supervisor classified every failure as a timeout (for
    * example vitest "Test timed out"). Only drives the one automatic rerun; it
    * never widens PM authority over human-only merges.

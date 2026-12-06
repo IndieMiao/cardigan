@@ -64,6 +64,7 @@ export * from "./commands/member.js";
 export * from "./commands/merge.js";
 export * from "./commands/merge-attention.js";
 export * from "./commands/merge-batch.js";
+export * from "./commands/merge-batch-card-reuse.js";
 export * from "./commands/merge-check.js";
 export * from "./commands/merge-check-blockers.js";
 export * from "./commands/merge-check-reuse.js";
