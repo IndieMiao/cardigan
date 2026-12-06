@@ -40,6 +40,7 @@ import {
   type GithubStepShape,
   githubStepShape,
 } from "./github-step-contract.js";
+import { githubStepTiming } from "./github-step-timing.js";
 import type { CheckoutResult } from "./temporary-checkout.js";
 
 export { GITHUB_CHECK_NAMES };
@@ -565,8 +566,13 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
       jobs,
       this.options.stepContract,
     );
-    const result = this.settle(state, run, jobs, mapped);
-    if (!result) return;
+    const settled = this.settle(state, run, jobs, mapped);
+    if (!settled) return;
+    // C-894: timing comes from this same jobs response, never a new request.
+    const result: CheckoutResult =
+      jobs.length === 1 && jobs[0]
+        ? { ...settled, githubTiming: githubStepTiming(run, jobs[0]) }
+        : settled;
     state.failedJob = result.logSource?.jobId;
     if (state.failedJob && result.checks.length && jobs[0])
       state.logSteps = jobs[0].steps;

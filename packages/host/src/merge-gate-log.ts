@@ -5,6 +5,7 @@ import { stripVTControlCharacters } from "node:util";
 import { BoundedOutput, outputScanState } from "./bounded-check-output.js";
 import { MIN_REDACTED_ENV_BYTES } from "./check-environment.js";
 import { pruneCheckLogs, saveCheckLog } from "./check-log-storage.js";
+import { formatGithubStepTiming } from "./github-step-timing.js";
 import { checkInfraFlaky, checkTimedOutOnly } from "./merge-check-timeout.js";
 import type { CheckoutResult } from "./temporary-checkout.js";
 import {
@@ -353,8 +354,13 @@ export async function createMergeCheckLog(input: {
     ) {
       if (finished) throw new Error("Merge check log is already closed");
       finished = true;
+      // C-894: timing is written to the log only, never returned or stored.
+      const { githubTiming, ...rest } = result;
+      const timing = githubTiming
+        ? `\n${filter.redact(formatGithubStepTiming(githubTiming))}`
+        : "";
       const safe: CheckoutResult = {
-        ...result,
+        ...rest,
         checks: result.checks.map((c) => ({
           ...c,
           name: redactMetadata(c.name),
@@ -483,7 +489,9 @@ export async function createMergeCheckLog(input: {
         () => privateDirectory(directory, false),
         async (handle) => {
           await handle.writeFile(
-            header + (result.status === "passed" ? "" : `\n${summary}\n`),
+            header +
+              (result.status === "passed" ? "" : `\n${summary}\n`) +
+              timing,
           );
           for (const name of names) {
             await handle.writeFile(

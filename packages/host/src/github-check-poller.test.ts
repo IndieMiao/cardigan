@@ -1317,3 +1317,35 @@ test("C-873: a failing re-read while settling keeps the settle interval, never e
   expect(f.client.pollRuns).toHaveBeenCalledTimes(3);
   expect(await result).toMatchObject({ status: "passed" });
 });
+test("C-894: a settled run carries step timing from the jobs it already read", async () => {
+  const f = setup(1);
+  f.complete();
+  const timed = job(1);
+  f.client.jobs.mockResolvedValueOnce([
+    {
+      ...timed,
+      started_at: "2026-11-15T00:02:00Z",
+      steps: timed.steps.map((step, index) => ({
+        ...step,
+        started_at: new Date(start + 120_000 + index * 1000).toISOString(),
+        completed_at: new Date(start + 121_000 + index * 1000).toISOString(),
+      })),
+    },
+  ]);
+  const result = f.poller.poll(external(1));
+  await f.poller.tick();
+  const settled = await result;
+  expect(settled.status).toBe("passed");
+  expect(f.client.jobs).toHaveBeenCalledOnce();
+  expect(settled.githubTiming).toMatchObject({
+    run_created_at: identity(1).created_at,
+    job_started_at: "2026-11-15T00:02:00Z",
+  });
+  expect(settled.githubTiming?.steps).toHaveLength(timed.steps.length);
+  expect(settled.githubTiming?.steps[0]).toEqual({
+    name: "Set up job",
+    conclusion: "success",
+    started_at: "2026-11-15T00:02:00.000Z",
+    completed_at: "2026-11-15T00:02:01.000Z",
+  });
+});
