@@ -209,6 +209,9 @@ export interface GithubJob {
   readonly name: string;
   readonly status: string;
   readonly conclusion: string | null;
+  /** C-894: reported by the jobs API; used only for the timing log. */
+  readonly started_at?: string | null;
+  readonly completed_at?: string | null;
   readonly steps: readonly GithubStep[];
 }
 export class GithubClient {

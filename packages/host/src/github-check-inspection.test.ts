@@ -165,7 +165,13 @@ test.each(samples)(
     poller.register(external, request, f.expectedRun);
     const result = poller.poll(external);
     await poller.tick();
-    expect(await result).toEqual(diagnostic);
+    // C-894: polling adds log-only step timing from the same jobs response.
+    const { githubTiming, ...mapped } = await result;
+    expect(mapped).toEqual(diagnostic);
+    expect(githubTiming?.steps.map((step) => step.name)).toEqual(
+      at(f.jobs, 0).steps.map((step) => step.name),
+    );
+    expect(f.client.jobs).toHaveBeenCalledTimes(2);
   },
 );
 

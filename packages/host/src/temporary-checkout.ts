@@ -25,6 +25,7 @@ import type { CheckFlakeId } from "./check-flake-cases.js";
 import { CHECKOUT_LIMITS } from "./checkout-limits.js";
 import { CHECKOUT_WORKER } from "./checkout-worker.js";
 import type { ExecutorFailure } from "./executor-diagnostics.js";
+import type { GithubStepTiming } from "./github-step-timing.js";
 import { type ExecutionOwner, executionOwner } from "./merge-check-capacity.js";
 import {
   type VerifiedCheckoutContext,
@@ -76,6 +77,8 @@ export interface CheckoutResult {
   readonly logFailureDetail?: string;
   /** C-681: structured executor failure; `reason` stays the readable text. */
   readonly executorFailure?: ExecutorFailure;
+  /** C-894: GitHub step timing from the already-read jobs response; log only. */
+  readonly githubTiming?: GithubStepTiming;
 }
 export interface CheckoutInput {
   readonly execution: ExecutionConfig;
