@@ -299,6 +299,18 @@ test.each<[string, CardCheck, ((b: string) => string) | undefined]>([
     undefined,
   ],
   [
+    // C-893#3: a docs_only card check skipped a step; the batch runs it.
+    "a docs_only skipped step",
+    {
+      scope: { kind: "docs_only" },
+      checks: [
+        { name: "test", status: "skipped", reason: "docs_only" },
+        { name: "e2e", status: "passed", exit_code: 0 },
+      ],
+    },
+    undefined,
+  ],
+  [
     "a missing required step",
     { checks: [{ name: "test", status: "passed", exit_code: 0 }] },
     undefined,
