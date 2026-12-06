@@ -40,7 +40,9 @@ import {
   recordMergeExecutor,
   recordMergePreparation,
   recordMergeResult,
+  reusableCardCheck,
   reusablePrecheck,
+  reuseCardCheckForBatch,
   reusePrecheckForCardCheck,
   validateBatchStartupObservation,
   validateMergeBatchMembers,
@@ -73,6 +75,7 @@ import {
   type ExternalGithubRun,
   executionOwner,
   executorExecution,
+  executorFingerprint,
   GITHUB_POLL_DEFAULTS,
   GithubBranchCleaner,
   GithubBudgetJournal,
@@ -1084,6 +1087,7 @@ export class MergeChecks {
     )
       return undefined;
     if (await this.reusePrecheck(task)) return undefined;
+    if (await this.reuseCardCheck(task)) return undefined;
     const scope = task.batch
       ? { kind: "full" as const }
       : candidate.previous_sha
@@ -1184,6 +1188,76 @@ export class MergeChecks {
       // State moved between the read and the write: run a real check.
       if (!String((error as Error)?.message).startsWith("illegal_transition"))
         this.options.onError(new Error("沿用作者预检失败，改为正常检查"));
+      return false;
+    }
+    return true;
+  }
+  /**
+   * C-893: with the project's `reuse_card_check` switch, a single-card batch
+   * reuses the card's passed card check on the same tree, baseline, executor
+   * and step fingerprints instead of dispatching the same work again. Domain
+   * re-derives every condition (single member, no skipped step, full scope,
+   * fingerprints) in the recording transaction; publication still re-reads
+   * the baseline and every member's authorization.
+   */
+  private async reuseCardCheck(task: Task): Promise<boolean> {
+    const batch = task.batch;
+    if (!batch || !task.settings.queue?.reuseCardCheck) return false;
+    if (batch.members.length !== 1) return false;
+    const project = task.project.project_id;
+    const required = requestChecks(task.settings, { kind: "full" }, "batch");
+    if (!required.length || required.some((check) => check.skipReason))
+      return false;
+    const input = {
+      batch_id: batch.id,
+      required_checks: required.map((check) => ({
+        name: check.name,
+        fingerprint: checkStepFingerprint(check),
+      })),
+      ...(task.settings.executor
+        ? {
+            executor: {
+              name: task.settings.executor.name,
+              type: task.settings.executor.type ?? ("ssh" as const),
+            },
+          }
+        : {}),
+      executor_fingerprint: executorFingerprint(task.settings.executor),
+    };
+    const reuse = reusableCardCheck(this.state(project), batch.id, input);
+    if (!reuse) return false;
+    const attempt = randomUUID();
+    const source = reuse.check.attempt_id;
+    const card = batch.members[0]?.card_id ?? task.plan.card_id;
+    try {
+      const log = await createMergeCheckLog({
+        dataDir: this.options.execution.dataDir,
+        project,
+        attempt,
+        env: task.settings.env,
+      });
+      await log.waiting(
+        `批次 ${batch.id} 沿用卡级合并检查 ${source}（树 ${batch.final_tree_sha}、基线 ${batch.base_sha}）的通过结果，本次未执行检查。\n卡级检查日志：get_check_log(card_id=${card}, attempt_id=${source})`,
+      );
+    } catch {
+      // The pointer log is a convenience; the reuse fact is the domain record.
+      this.options.onError(new Error("沿用卡级检查的指引日志无法创建"));
+    }
+    try {
+      this.command(project, (s, a, p) => {
+        if (this.fenced(project)) throw new CheckAdmissionClosed();
+        return reuseCardCheckForBatch(
+          s,
+          a,
+          { ...input, attempt_id: attempt },
+          p,
+        );
+      });
+    } catch (error) {
+      if (error instanceof CheckAdmissionClosed) throw error;
+      // State moved between the read and the write: run a real check.
+      if (!String((error as Error)?.message).startsWith("illegal_transition"))
+        this.options.onError(new Error("沿用卡级检查失败，改为正常检查"));
       return false;
     }
     return true;
@@ -2000,6 +2074,13 @@ export class MergeChecks {
     };
     let bound = check.external_run;
     const executedOn = task.settings.executor;
+    // C-893: the exact steps sent to the executor; a passed card check keeps
+    // their fingerprints so a single-card batch can prove it ran the same.
+    const requested = requestChecks(
+      task.settings,
+      check.scope,
+      task.batch ? "batch" : "card",
+    );
     // Reserve before any worker can execute, including the ready handshake window.
     try {
       releaseCapacity = acquireMergeCheckCapacity(
@@ -2174,11 +2255,7 @@ export class MergeChecks {
           attempt: check.attempt_id,
           sha: check.candidate_sha,
           tree: check.tree_sha,
-          checks: requestChecks(
-            task.settings,
-            check.scope,
-            task.batch ? "batch" : "card",
-          ),
+          checks: requested,
           env: task.settings.env,
           totalTimeoutMs: task.settings.totalTimeoutMs,
           serialize: true,
@@ -2460,6 +2537,18 @@ export class MergeChecks {
         ? { failure_excerpt: finished.failure_excerpt }
         : {}),
       ...(failure_class ? { failure_class } : {}),
+      ...(!task.batch &&
+      task.settings.queue &&
+      finished.status === "passed" &&
+      requested.length
+        ? {
+            check_fingerprints: requested.map((step) => ({
+              name: step.name,
+              fingerprint: checkStepFingerprint(step),
+            })),
+            executor_fingerprint: executorFingerprint(executedOn),
+          }
+        : {}),
     });
     this.githubActive.delete(check.attempt_id);
     this.seen.delete(check.attempt_id);

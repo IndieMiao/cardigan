@@ -11,8 +11,13 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import {
   checkStepFingerprint,
+  executorFingerprint,
   loadMergeGateConfig,
 } from "./merge-gate-config.js";
+import type {
+  GithubMergeGateExecutor,
+  SshMergeGateExecutor,
+} from "./merge-gate-executors.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -414,6 +419,129 @@ test("C-781: precheck reuse defaults on, can be switched off, and rejects non-bo
     status: "invalid",
     reason: expect.stringContaining("reuse_precheck"),
   });
+});
+test("C-893: batch reuse of a card check is per project, defaults off, and rejects non-booleans", async () => {
+  const f = await fixture({
+    projects: {
+      p: { ...valid, queue: { enabled: true, reuse_card_check: true } },
+      q: { ...valid, queue: { enabled: true, reuse_card_check: "yes" } },
+    },
+  });
+  const config = await f.load();
+  expect(config.forProject("p")).toMatchObject({
+    queue: { reuseCardCheck: true },
+  });
+  expect(config.forProject("q")).toMatchObject({
+    status: "invalid",
+    reason: expect.stringContaining("reuse_card_check"),
+  });
+  await writeFile(
+    f.file,
+    JSON.stringify({
+      projects: {
+        p: { ...valid, queue: { enabled: true, reuse_card_check: false } },
+        q: { ...valid, queue: { enabled: true } },
+      },
+    }),
+  );
+  const off = await f.load();
+  for (const project of ["p", "q"]) {
+    const settings = off.forProject(project);
+    expect(settings).toMatchObject({
+      status: "enabled",
+      queue: { maxBatchSize: 4 },
+    });
+    expect(
+      settings.status === "enabled" &&
+        !!settings.queue &&
+        "reuseCardCheck" in settings.queue,
+    ).toBe(false);
+  }
+});
+test("C-893: the executor fingerprint covers what runs, not credentials or admission policy", () => {
+  const local = executorFingerprint();
+  expect(local).toMatch(/^[a-f0-9]{64}$/u);
+  const ssh: SshMergeGateExecutor = {
+    name: "remote",
+    type: "ssh",
+    host: "worker.invalid",
+    port: 22,
+    user: "ci",
+    hostKeyAlias: "worker",
+    identityFile: "/data/id",
+    knownHostsFile: "/data/known",
+    agentRoot: "/srv/ci",
+    maxConcurrent: 1,
+  };
+  const sshPrint = executorFingerprint(ssh);
+  expect(sshPrint).not.toBe(local);
+  expect(
+    executorFingerprint({
+      ...ssh,
+      identityFile: "/data/other",
+      maxConcurrent: 3,
+    }),
+  ).toBe(sshPrint);
+  expect(executorFingerprint({ ...ssh, host: "other.invalid" })).not.toBe(
+    sshPrint,
+  );
+  const github: GithubMergeGateExecutor = {
+    name: "gh",
+    type: "github",
+    repo: "acme/repo",
+    workflow: ".github/workflows/check.yml",
+    appId: 1,
+    installationId: 2,
+    privateKeyFile: "/data/key.pem",
+    botLogin: "bot[bot]",
+    maxConcurrent: 2,
+  };
+  const githubPrint = executorFingerprint(github);
+  expect(
+    executorFingerprint({
+      ...github,
+      privateKeyFile: "/data/rotated.pem",
+      maxConcurrent: 6,
+      pollIntervalMs: 1_000,
+    }),
+  ).toBe(githubPrint);
+  for (const changed of [
+    { ...github, workflow: ".github/workflows/other.yml" },
+    { ...github, repo: "acme/other" },
+    { ...github, scopedChecks: true },
+    { ...github, jobConclusionAuthoritative: true },
+    {
+      ...github,
+      stepContract: {
+        steps: [{ name: "Install" }],
+        postSteps: [],
+        branches: new Map([["release", { steps: [], postSteps: [] }]]),
+      },
+    },
+  ])
+    expect(executorFingerprint(changed)).not.toBe(githubPrint);
+  const contract = (order: [string, string][]) =>
+    executorFingerprint({
+      ...github,
+      stepContract: {
+        steps: [],
+        postSteps: [],
+        branches: new Map(
+          order.map(([name]) => [name, { steps: [], postSteps: [] }]),
+        ),
+      },
+    });
+  expect(
+    contract([
+      ["a", ""],
+      ["b", ""],
+    ]),
+  ).toBe(
+    contract([
+      ["b", ""],
+      ["a", ""],
+    ]),
+  );
 });
 test.each([0, 9, 1.5, "4"])(
   "C-391: rejects invalid max batch size %s",

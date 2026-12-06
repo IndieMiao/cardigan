@@ -41,6 +41,7 @@ import {
   type CheckRequest,
   checkStepFingerprint,
   ExecutorPreparationError,
+  executorFingerprint,
   loadMergeGateConfig,
   type ProjectMergeGate,
   runCapacitySnapshot,
@@ -9280,4 +9281,130 @@ test("C-798: an unchanged configuration and a newest passing attempt still reuse
     status: "passed",
     reused_precheck: { attempt_id: "pre-2" },
   });
+});
+
+/**
+ * C-893: one SSH queue card through its card check, confirmation and a
+ * single-card batch. `tree` is the batch member's tree; `reuse` the project
+ * switch.
+ */
+async function singleCardBatch(options: {
+  reuse: boolean;
+  tree?: string;
+  checks?: Extract<ProjectMergeGate, { status: "enabled" }>["checks"];
+}) {
+  const { f, scenario, check } = await fixture();
+  const c = controller(f);
+  c.setConfig({
+    status: "enabled",
+    checks: options.checks ?? [{ name: "test", run: "true" }],
+    env: { SECRET: "fixture-secret" },
+    totalTimeoutMs: 1000,
+    queue: {
+      maxBatchSize: 4,
+      conflictThreshold: 2,
+      windowTimeoutMs: 86_400_000,
+      windowHoldLimitMs: 7_200_000,
+      ...(options.reuse ? { reuseCardCheck: true as const } : {}),
+    },
+  });
+  const publish = vi.fn(async () => ({ status: "published" as const }));
+  Object.assign(c.git, {
+    prepareBatch: async (
+      _project: CentralProject,
+      plans: readonly MergePlan[],
+    ) => ({
+      base_sha: "a".repeat(40),
+      conflicts: [],
+      noops: [],
+      members: plans.map((plan) => ({
+        card_id: plan.card_id,
+        completion_id: plan.completion_id,
+        merge_sha: "b".repeat(40),
+        tree_sha: options.tree ?? "c".repeat(40),
+      })),
+    }),
+    pinBatch: vi.fn(async () => {}),
+    publishBatch: publish,
+  });
+  await c.gate.tick([f.project_id]);
+  await c.gate.idle();
+  const card = required(check());
+  expect(card).toMatchObject({ level: "card", status: "passed" });
+  expect(c.run).toHaveBeenCalledTimes(1);
+  f.decide(required(mergeConfirmation(f, scenario.card.id)), "merge");
+  await vi.waitFor(async () => {
+    await c.gate.tick([f.project_id]);
+    await c.gate.idle();
+    expect(mergeBatches(f.state().events)[0]?.status).toBe("published");
+  });
+  const batch = required(mergeBatches(f.state().events)[0]);
+  return { f, c, card, batch, publish, scenario };
+}
+
+test("C-893: with the switch on, a single-card batch on the card check's tree and baseline reuses it instead of running", async () => {
+  const { f, c, card, batch, publish, scenario } = await singleCardBatch({
+    reuse: true,
+  });
+  // The card check recorded what it ran: each step and the executor.
+  expect(card.check_fingerprints).toEqual([
+    {
+      name: "test",
+      fingerprint: checkStepFingerprint({ name: "test", run: "true" }),
+    },
+  ]);
+  expect(card.executor_fingerprint).toBe(executorFingerprint());
+  expect(c.run).toHaveBeenCalledTimes(1);
+  expect(batch.check).toMatchObject({
+    level: "batch",
+    status: "passed",
+    reused_card_check: {
+      attempt_id: card.attempt_id,
+      tree_sha: "c".repeat(40),
+      base_sha: "a".repeat(40),
+    },
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(f.card().status).toBe("done");
+  const reused = f
+    .state()
+    .events.find(
+      (e) =>
+        e.type === "batch_check_reused_card_check" &&
+        e.card_id === scenario.card.id,
+    );
+  expect(reused?.payload).toMatchObject({
+    source_attempt_id: card.attempt_id,
+    tree_sha: "c".repeat(40),
+    base_sha: "a".repeat(40),
+  });
+  // The pointer log is readable under the batch attempt.
+  const log = await readFile(
+    `${f.dataDir}/merge-gate/logs/${f.project_id}/${required(batch.check).attempt_id}.log`,
+    "utf8",
+  );
+  expect(log).toContain(`attempt_id=${card.attempt_id}`);
+  expect(c.errors).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["the switch is off", { reuse: false }],
+  ["the batch tree differs", { reuse: true, tree: "f".repeat(40) }],
+  [
+    "the card tier skipped a batch step",
+    {
+      reuse: true,
+      checks: [
+        { name: "test", run: "true" },
+        { name: "e2e", run: "true" },
+      ],
+    },
+  ],
+])("C-893: %s, so the batch check runs in full", async (_name, options) => {
+  const { c, batch, publish } = await singleCardBatch(options);
+  expect(c.run).toHaveBeenCalledTimes(2);
+  expect(batch.check).toMatchObject({ level: "batch", status: "passed" });
+  expect(batch.check?.reused_card_check).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(c.errors).not.toHaveBeenCalled();
 });

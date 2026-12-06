@@ -51,6 +51,49 @@ export function checkStepFingerprint(
     .digest("hex");
 }
 
+/**
+ * C-893: fingerprint of where and how a merge check executes: the host's
+ * default execution, an SSH worker, or a GitHub workflow with its result
+ * mapping. Credentials, admission limits and polling policy are excluded:
+ * they do not change what a check runs. A batch reuses a card check only when
+ * this fingerprint is unchanged.
+ */
+export function executorFingerprint(executor?: MergeGateExecutor): string {
+  const identity = !executor
+    ? { type: "local" }
+    : executor.type === "github"
+      ? {
+          name: executor.name,
+          type: executor.type,
+          repo: executor.repo,
+          workflow: executor.workflow,
+          scopedChecks: executor.scopedChecks === true,
+          jobConclusionAuthoritative:
+            executor.jobConclusionAuthoritative === true,
+          stepContract: executor.stepContract
+            ? {
+                steps: executor.stepContract.steps,
+                postSteps: executor.stepContract.postSteps,
+                // A Map does not serialize; keep branches in a stable order.
+                branches: [...(executor.stepContract.branches ?? [])].sort(
+                  ([a], [b]) => a.localeCompare(b),
+                ),
+              }
+            : null,
+        }
+      : {
+          name: executor.name,
+          type: "ssh",
+          host: executor.host,
+          port: executor.port,
+          user: executor.user,
+          agentRoot: executor.agentRoot,
+        };
+  return createHash("sha256")
+    .update(JSON.stringify(["cardigan.check-executor.v1", identity]))
+    .digest("hex");
+}
+
 export interface MergeGateAffected {
   /** Package directory -> directories of additional dependent packages. */
   readonly extraDependents?: Readonly<Record<string, readonly string[]>>;
@@ -77,6 +120,12 @@ export type ProjectMergeGate =
         readonly windowHoldLimitMs: number;
         /** C-781: absent means a card check reuses a passed same-head precheck. */
         readonly reusePrecheck?: false;
+        /**
+         * C-893: a single-card batch reuses the card's passed card check on
+         * the same tree, baseline and fingerprints. Absent (default) means
+         * every batch check runs.
+         */
+        readonly reuseCardCheck?: true;
       };
     };
 export interface MergeGateConfiguration {
@@ -167,6 +216,7 @@ async function projectConfig(
         windowTimeoutMs: number;
         windowHoldLimitMs: number;
         reusePrecheck?: false;
+        reuseCardCheck?: true;
       }
     | undefined;
   if (raw.queue !== undefined) {
@@ -178,6 +228,7 @@ async function projectConfig(
       "window_timeout_minutes",
       "window_hold_minutes",
       "reuse_precheck",
+      "reuse_card_check",
     ]);
     if (typeof raw.queue.enabled !== "boolean")
       invalid("queue.enabled 必须是布尔值");
@@ -201,6 +252,9 @@ async function projectConfig(
     const reuse = raw.queue.reuse_precheck ?? true;
     if (typeof reuse !== "boolean")
       invalid("queue.reuse_precheck 必须是布尔值");
+    const reuseCard = raw.queue.reuse_card_check ?? false;
+    if (typeof reuseCard !== "boolean")
+      invalid("queue.reuse_card_check 必须是布尔值");
     if (raw.queue.enabled)
       queue = {
         maxBatchSize: size,
@@ -208,6 +262,7 @@ async function projectConfig(
         windowTimeoutMs: timeout,
         windowHoldLimitMs: holdLimit,
         ...(reuse ? {} : { reusePrecheck: false as const }),
+        ...(reuseCard ? { reuseCardCheck: true as const } : {}),
       };
   }
   const executor = resolveProjectExecutor(raw.executor, executors);

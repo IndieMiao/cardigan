@@ -11,11 +11,13 @@ import type {
   Decision,
   Event,
   MergeCheckView,
+  PrecheckCheckFingerprint,
 } from "../entities.js";
 import { eventsOfType, eventsOfTypes } from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
 import type { CardId, DecisionId, DeliveryId } from "../ids.js";
 import { deferredMergeBatch } from "../merge-batch.js";
+import { validCheckFingerprints } from "../precheck.js";
 import { transition } from "../transitions.js";
 import {
   attempt,
@@ -336,9 +338,39 @@ export type CheckUpdate = Pick<
          * `HostCheckFailureClass` values pass validation.
          */
         readonly failure_class?: CheckFailureClass;
+        /** C-893: host fingerprints of the requested steps (card level only). */
+        readonly check_fingerprints?: readonly PrecheckCheckFingerprint[];
+        /** C-893: host fingerprint of the executor (card level only). */
+        readonly executor_fingerprint?: string;
       }
   );
 const sha = (value: string) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value);
+/**
+ * C-893: the batch-reuse evidence of a card check: present only on a passed
+ * card-level result that carries both fingerprints; malformed values are
+ * rejected, an omitted pair simply leaves the check unreusable.
+ */
+function reuseEvidenceOf(p: CheckUpdate) {
+  if (!("checks" in p)) return undefined;
+  const { check_fingerprints, executor_fingerprint } = p;
+  if (check_fingerprints === undefined && executor_fingerprint === undefined)
+    return undefined;
+  ensure(
+    p.level === "card" &&
+      p.status === "passed" &&
+      validCheckFingerprints(check_fingerprints) &&
+      typeof executor_fingerprint === "string" &&
+      /^[a-f0-9]{64}$/u.test(executor_fingerprint),
+    "validation_failed",
+    "Invalid card check fingerprints",
+  );
+  return {
+    check_fingerprints: (
+      check_fingerprints as readonly PrecheckCheckFingerprint[]
+    ).map((f) => ({ name: f.name, fingerprint: f.fingerprint })),
+    executor_fingerprint: executor_fingerprint as string,
+  };
+}
 /** D1 uses the approved D4 default as its evidence ceiling, in UTF-8 bytes. */
 export const FAILURE_EXCERPT_MAX_BYTES = 4 * 1024;
 function safeFailureExcerpt(value: unknown): value is string {
@@ -485,6 +517,8 @@ export function recordMergeCheck(
         "validation_failed",
         "Invalid failure classification",
       );
+    // C-893: reuse evidence is kept only on a host-recorded card-level pass.
+    const reuseEvidence = reuseEvidenceOf(p);
     const value: MergeCheckView = {
       ...(p.level ? { level: p.level } : {}),
       attempt_id: p.attempt_id,
@@ -507,6 +541,7 @@ export function recordMergeCheck(
         : {}),
       ...("checks" in p && p.timeout_only ? { timeout_only: true } : {}),
       ...("checks" in p && p.infra_flaky ? { infra_flaky: true } : {}),
+      ...(reuseEvidence ?? {}),
     };
     // C-116 / A1b: a host-classified timeout or v2 infrastructure failure is
     // queued again automatically, once per completion; any other or later
