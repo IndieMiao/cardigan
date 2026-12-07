@@ -406,6 +406,9 @@ export function recordDecisionResolution(
         rationale: resolution.rationale,
         // C-682: the owner's own words, verbatim, when "其他" was chosen.
         ...(other ? { other: true, other_text: resolution.raw_quote } : {}),
+        ...(resolution.attachments?.length
+          ? { attachments: [...resolution.attachments] }
+          : {}),
         raised_by: q.raised_by,
         via: resolution.via,
         ...(resolution.review_limit_target
@@ -460,6 +463,9 @@ export function recordDecisionResolution(
         type: "decision_resolved",
         decision_id: q.id,
         ...(reviewItemId ? { work_item_id: reviewItemId } : {}),
+        ...(resolution.attachments?.length
+          ? { attachment_ids: [...resolution.attachments] }
+          : {}),
         body: withOwnerEvidence(
           resolution.owner_record,
           waivedVerifiersNote(resolution) +

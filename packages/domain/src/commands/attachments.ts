@@ -196,6 +196,50 @@ function videoMetadata(p: AttachmentTarget): VideoMetadata | undefined {
   c("audio_codec");
   return Object.keys(out).length ? (out as VideoMetadata) : undefined;
 }
+/**
+ * The card a target belongs to. C-899: a decision or human action target is
+ * only for a human answering it, so it must still be pending; the record
+ * names the file when it is answered.
+ */
+function attachmentTargetCard(
+  d: CommandDraft,
+  target: AttachmentTarget["attach_to"],
+): string | undefined {
+  switch (target.kind) {
+    case "delivery":
+      return d.work(d.get("deliveries", target.id).work_item_id).card_id;
+    case "timeline_entry":
+      return d.state.timeline.find((e) => e.id === target.id)?.card_id;
+    case "decision": {
+      ensure(
+        d.actor.kind === "human",
+        "forbidden_tool",
+        "只有人可以把附件挂在拍板上",
+      );
+      const q = d.get("decisions", target.id);
+      ensure(
+        ["open", "provisional", "snoozed"].includes(q.status),
+        "illegal_transition",
+        "这条拍板已结项，不能再挂附件",
+      );
+      return q.card_id;
+    }
+    case "human_action": {
+      ensure(
+        d.actor.kind === "human",
+        "forbidden_tool",
+        "只有人可以把附件挂在待办上",
+      );
+      const action = d.get("human_actions", target.id);
+      ensure(
+        action.status === "open",
+        "illegal_transition",
+        "这条待办已结项，不能再挂附件",
+      );
+      return action.card_id;
+    }
+  }
+}
 /** The most files one comment may name as `attachment-new-N`. */
 export const MAX_REF_SLOT = 100;
 function validateTarget(d: CommandDraft, p: AttachmentTarget) {
@@ -223,14 +267,14 @@ function validateTarget(d: CommandDraft, p: AttachmentTarget) {
       "Attachment basis was not found",
     );
   ensure(
-    p.attach_to && ["timeline_entry", "delivery"].includes(p.attach_to.kind),
+    p.attach_to &&
+      ["timeline_entry", "delivery", "decision", "human_action"].includes(
+        p.attach_to.kind,
+      ),
     "validation_failed",
     "attach_to is required",
   );
-  const targetCard =
-    p.attach_to.kind === "delivery"
-      ? d.work(d.get("deliveries", p.attach_to.id).work_item_id).card_id
-      : d.state.timeline.find((e) => e.id === p.attach_to.id)?.card_id;
+  const targetCard = attachmentTargetCard(d, p.attach_to);
   ensure(targetCard, "not_found", "Attachment target was not found");
   ensure(
     targetCard === p.card_id,

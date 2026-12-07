@@ -1029,3 +1029,68 @@ test("child references inherit only currently readable parent attachment IDs, ne
   });
   expect(await own()).not.toHaveProperty("parent_reference");
 });
+
+test("C-899: a file uploaded to a decision or human action reads with that record of the same card only", async () => {
+  const f = fixture();
+  f.store.uow.run((tx) => {
+    tx.decisions.put(project_id, {
+      id: "Q-open" as never,
+      key: "Q-open" as never,
+      kind: "choose",
+      card_id: other,
+      raised_by: "human",
+      question: "open question",
+      context: "open context",
+      options: [],
+      recommended: "go",
+      affected_cards: [other],
+      affected_work_items: [],
+      blocking: false,
+      decider: "human",
+      doc_refs: [],
+      status: "open",
+    });
+    tx.decisions.put(project_id, {
+      id: "Q-elsewhere" as never,
+      key: "Q-elsewhere" as never,
+      kind: "choose",
+      card_id: serverCard.id,
+      raised_by: "human",
+      question: "other question",
+      context: "other context",
+      options: [],
+      recommended: "go",
+      affected_cards: [serverCard.id],
+      affected_work_items: [],
+      blocking: false,
+      decider: "human",
+      doc_refs: [],
+      status: "open",
+    });
+    const attachment = tx.attachments.get(project_id, "ATT-1" as never);
+    if (!attachment) throw new Error("missing fixture attachment");
+    tx.attachments.put(project_id, {
+      ...attachment,
+      id: "ATT-decision" as never,
+      attach_to: { kind: "decision", id: "Q-open" as never },
+    });
+    // Bound to a decision of another card: never readable through this card.
+    tx.attachments.put(project_id, {
+      ...attachment,
+      id: "ATT-mismatch" as never,
+      attach_to: { kind: "decision", id: "Q-elsewhere" as never },
+    });
+    tx.attachments.put(project_id, {
+      ...attachment,
+      id: "ATT-missing-action" as never,
+      attach_to: { kind: "human_action", id: "H-404" as never },
+    });
+  });
+  await expect(
+    f.attachment.handler({ attachment_id: "ATT-decision" }, f.context),
+  ).resolves.toBeDefined();
+  for (const attachment_id of ["ATT-mismatch", "ATT-missing-action"])
+    await expect(
+      f.attachment.handler({ attachment_id }, f.context),
+    ).rejects.toMatchObject({ code: "not_found" });
+});

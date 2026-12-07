@@ -122,6 +122,7 @@ import { snoozeMergeConfirmation } from "./merge-snooze.js";
 import { bindOwnerRecord, type OwnerRecordInput } from "./owner-record.js";
 import { buildPlainSummary, samePlainSummary } from "./plain-summary.js";
 import { authorPrecheckWait } from "./precheck-wait.js";
+import { resolutionAttachments } from "./resolution-attachments.js";
 import {
   type ReviewAlignmentComment,
   recordReviewAlignment,
@@ -1137,6 +1138,11 @@ export function recordDecision(
     via_suggestion?: boolean;
     suggestion_progress_token?: string;
     suggestion_version?: number;
+    /**
+     * C-899: same-card files given as the basis of this answer, e.g. ones the
+     * human uploaded to this decision first; shown beside the answer.
+     */
+    attachments?: readonly string[];
   },
   ports: CommandPorts,
 ) {
@@ -1290,6 +1296,11 @@ export function recordDecision(
       systemHeldMerge(held)
     ) {
       ensure(
+        !p.attachments?.length,
+        "validation_failed",
+        "PM 处理系统合并确认时不能带附件",
+      );
+      ensure(
         p.pause_plan === undefined && !p.delegate_future,
         "validation_failed",
         "系统处理的合并确认，PM 只能暂缓（hold）或退回修改（request_changes）",
@@ -1352,6 +1363,18 @@ export function recordDecision(
     else d.projectAccess();
     text(p.raw_quote, "raw_quote");
     text(p.rationale, "rationale");
+    const files = resolutionAttachments(d, p.attachments, {
+      kind: "decision",
+      id: decision.id,
+      card_id: decision.card_id,
+    });
+    ensure(
+      !files.length ||
+        (!returningConfirmed &&
+          !(decision.trigger === "merge_confirmation" && p.option === "hold")),
+      "validation_failed",
+      "退回已确认的合并或暂缓合并确认时不能带附件；请改在卡片上评论附上",
+    );
     ensure(
       other || decision.options.some((o) => o.key === p.option),
       "validation_failed",
@@ -1429,6 +1452,7 @@ export function recordDecision(
           : {}),
         ...(mergeOverride ? { merge_override: mergeOverride } : {}),
         ...(waivedVerifiers ? { waived_verifiers: waivedVerifiers } : {}),
+        attachments: files,
       },
       false,
     );
@@ -1486,6 +1510,8 @@ function resolveDecisionDraft(
       readonly notice: string;
       readonly proxy_authority: string;
     };
+    /** C-899: validated by the caller; recorded on the resolution. */
+    attachments?: readonly AttachmentId[];
   },
   delegated: boolean,
 ) {
@@ -1555,6 +1581,7 @@ function resolveDecisionDraft(
         ? { human_decided_merge_basis: p.human_decided_merge_basis }
         : {}),
       ...(p.owner_record ? { owner_record: p.owner_record } : {}),
+      ...(p.attachments?.length ? { attachments: [...p.attachments] } : {}),
       raw_quote: p.raw_quote,
       via_chain: [...(p.via_chain ?? []), d.author],
       ...(p.batch ? { batch: p.batch } : {}),
@@ -2223,6 +2250,8 @@ export function completeHumanAction(
     text?: string;
     /** C-890: complete with one of the action's quick result keys. */
     option?: string;
+    /** C-899: extra words added to the chosen quick result. */
+    supplement?: string;
     attachments?: readonly string[];
     /** C-742: set only by the operator-marked human CLI, never by web or Feishu. */
     as_operator?: true;

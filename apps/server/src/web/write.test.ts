@@ -2109,6 +2109,130 @@ test("C-890 the web completes an action with a quick result key and lists its op
   });
 });
 
+test("C-899 the web uploads to an action or decision first, then completes or answers with a supplement and the files", async () => {
+  const quick = { key: "restarted", label: "已重启", text: "已重启服务" };
+  const action = s.command((state, actor, ports) =>
+    requestHumanAction(
+      state,
+      actor,
+      {
+        card_id: s.card.id,
+        instructions: "请重启服务",
+        why_human: "需要所有者登录",
+        executor: "owner",
+        expected_return: "重启结果",
+        blocked_work_items: [],
+        quick_results: [quick],
+      },
+      ports,
+    ),
+  );
+  const q = s.command((state, actor, ports) =>
+    requestDecision(
+      state,
+      actor,
+      { ...question, category: "general", card_id: s.card.id },
+      ports,
+    ),
+  );
+  const file = (attach_to: { kind: string; id: string }, body = "截图") =>
+    request(cardPath("attachments"), {
+      file: Buffer.from(body).toString("base64"),
+      mime: "text/plain",
+      kind: "evidence",
+      attach_to,
+    });
+  // Over the comment attachment limit: refused naming the host limit.
+  const before = snapshot();
+  expect(
+    await request(cardPath("attachments"), {
+      file: "A".repeat(MAX_ATTACHMENT_BASE64 + 4),
+      mime: "text/plain",
+      kind: "evidence",
+      attach_to: { kind: "decision", id: q.id },
+    }),
+  ).toMatchObject({
+    status: 413,
+    body: {
+      error: {
+        code: "payload_too_large",
+        message: attachmentTooLargeMessage(),
+      },
+    },
+  });
+  expect(snapshot()).toBe(before);
+
+  const onAction = await file({ kind: "human_action", id: action.id });
+  expect(onAction).toMatchObject({
+    status: 200,
+    body: { attach_to: { kind: "human_action", id: action.id } },
+  });
+  const complete = `/human-actions/${action.id}/complete`;
+  expect(
+    await request(complete, {
+      option: "restarted",
+      supplement: "顺便清了缓存",
+      attachments: [onAction.body.id],
+    }),
+  ).toMatchObject({
+    status: 200,
+    body: {
+      status: "done",
+      result: {
+        text: "已重启服务\n补充：顺便清了缓存",
+        option: "restarted",
+        attachments: [onAction.body.id],
+      },
+    },
+  });
+
+  const onDecision = await file({ kind: "decision", id: q.id }, "依据");
+  expect(onDecision.status).toBe(200);
+  expect(
+    await request(resolvePath(q), {
+      option: "go",
+      raw_quote: "继续",
+      attachments: [onDecision.body.id],
+    }),
+  ).toMatchObject({
+    status: 200,
+    body: { resolution: { attachments: [onDecision.body.id] } },
+  });
+  // Answered: no more files on it.
+  expect(await file({ kind: "decision", id: q.id })).toMatchObject({
+    status: 409,
+  });
+
+  const detail = await (
+    await fetch(web.url + path(`/cards/${s.card.id}`), { headers: { cookie } })
+  ).json();
+  const entries = detail.timeline as {
+    type: string;
+    decision_id?: string;
+    human_action_id?: string;
+    attachment_ids?: string[];
+  }[];
+  expect(
+    entries.find(
+      (e) => e.type === "decision_resolved" && e.decision_id === q.id,
+    )?.attachment_ids,
+  ).toEqual([onDecision.body.id]);
+  expect(
+    entries.find(
+      (e) =>
+        e.type === "human_action" &&
+        e.human_action_id === action.id &&
+        e.attachment_ids,
+    )?.attachment_ids,
+  ).toEqual([onAction.body.id]);
+  expect(detail.attachments).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: onAction.body.id }),
+      expect.objectContaining({ id: onDecision.body.id }),
+    ]),
+  );
+});
+
 test("C-760 the owner switches a credential hold to a post-merge follow-up and back on the web", async () => {
   const action = s.command((state, actor, ports) =>
     requestHumanAction(

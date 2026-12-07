@@ -982,6 +982,11 @@ export interface TimelineEntry {
   readonly retracted: boolean;
   readonly body: string;
   readonly mentions: readonly string[];
+  /**
+   * C-899: files the human gave with this decision resolution or human action
+   * completion; the timeline shows them beside this entry.
+   */
+  readonly attachment_ids?: readonly AttachmentId[];
   readonly created_at: Timestamp;
 }
 export interface DeliverySubject {
@@ -1216,6 +1221,8 @@ export interface DecisionResolution {
   readonly via_suggestion?: true;
   /** C-617 / Q-1198: the owner's answer cited as evidence for PM's decision. */
   readonly owner_record?: OwnerEvidence;
+  /** C-899: same-card files the decider gave as the basis of this answer. */
+  readonly attachments?: readonly AttachmentId[];
   readonly at: Timestamp;
 }
 /**
@@ -1694,6 +1701,15 @@ export interface VideoInfo extends VideoMetadata {
   readonly poster_sha256?: string;
   readonly poster_size?: number;
 }
+/**
+ * Where an attachment hangs. C-899: a human may upload a file to a pending
+ * decision or open human action first, then name it when answering.
+ */
+export type AttachmentTargetRef =
+  | { readonly kind: "timeline_entry"; readonly id: TimelineEntryId }
+  | { readonly kind: "delivery"; readonly id: DeliveryId }
+  | { readonly kind: "decision"; readonly id: DecisionId }
+  | { readonly kind: "human_action"; readonly id: HumanActionId };
 interface AttachmentFields {
   readonly streamed_artifact?: StreamedArtifact;
   /** C-683: video attachments only. */
@@ -1708,9 +1724,7 @@ interface AttachmentFields {
   readonly card_id: CardId;
   readonly uploaded_by: Author;
   readonly storage_path: string;
-  readonly attach_to:
-    | { readonly kind: "timeline_entry"; readonly id: TimelineEntryId }
-    | { readonly kind: "delivery"; readonly id: DeliveryId };
+  readonly attach_to: AttachmentTargetRef;
   readonly supersedes?: AttachmentId;
   /**
    * C-615: the N of `attachment-new-N` this file fills in the body of the

@@ -120,6 +120,9 @@ function expire(
     if (
       !reason ||
       a.attach_to.kind === "delivery" ||
+      // C-899: files given with a decision or human action stay as evidence.
+      a.attach_to.kind === "decision" ||
+      a.attach_to.kind === "human_action" ||
       pins.has(a.id) ||
       hashes.has(a.sha256) ||
       (a.basis !== undefined && chains.has(a.basis))
