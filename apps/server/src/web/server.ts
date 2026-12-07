@@ -54,7 +54,6 @@ import { DEFAULT_HOST_OPS_PATROL_INTERVAL_MS } from "../host-ops-patrol.js";
 import { type ShutdownTimer, systemShutdownTimer } from "../lifecycle.js";
 import { mergeProjectSettings } from "../merge-push-loop.js";
 import { type ProcessRole, processHealthView } from "../process-health.js";
-import { runModeView } from "../run-mode.js";
 import { readActivity } from "./activity-state.js";
 import {
   ASSIGNMENT_OPS_ROUTE,
@@ -134,6 +133,7 @@ import {
 } from "./read-ops.js";
 import { type WorkbenchReadOptions, WorkbenchReadPool } from "./read-pool.js";
 import { releaseNotesView } from "./release-notes.js";
+import { serveRunMode } from "./run-mode.js";
 import { serveSharedFiles } from "./shared-files.js";
 import { emptyState } from "./sql-state.js";
 import { serveStatic } from "./static.js";
@@ -775,20 +775,17 @@ async function handleApi(context: RequestContext): Promise<void> {
     return;
   }
 
-  // C-896: the global run mode, read-only; switching is CLI and human only.
-  if (path === "/api/run-mode") {
-    if (req.method !== "GET") methodNotAllowed(["GET"]);
-    sendJson(
+  // C-896/C-897: the global run mode; switching needs the owner's session.
+  if (path === "/api/run-mode")
+    return serveRunMode({
+      req,
       res,
-      200,
-      runModeView(
-        context.store,
-        context.clock.now(),
+      store: context.store,
+      clock: context.clock,
+      normalPatrolMs:
         context.hostOpsPatrolIntervalMs ?? DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
-      ),
-    );
-    return;
-  }
+      authorize: () => requireSession(context),
+    });
 
   if (path === "/api/me") {
     if (req.method !== "GET") methodNotAllowed(["GET"]);

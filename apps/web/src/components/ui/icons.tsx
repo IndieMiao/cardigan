@@ -1,14 +1,17 @@
 import { ImageOff } from "lucide-react";
 
 export {
+  Activity as RunModeNormalIcon,
   ChevronDown as ChevronDownIcon,
   ChevronRight as ChevronRightIcon,
   Copy as CopyIcon,
   Download as DownloadIcon,
   Ellipsis as MoreHorizontalIcon,
   Eye as PreviewIcon,
+  Gauge as RunModeSlowIcon,
   Inbox as InboxIcon,
   ListFilter as FilterIcon,
+  Moon as RunModeRestIcon,
   Scan as FitIcon,
   TriangleAlert as AlertIcon,
   X as CloseIcon,
