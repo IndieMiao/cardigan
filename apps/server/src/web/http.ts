@@ -48,7 +48,7 @@ export const SESSION_COOKIE = "cardigan_session";
 /** Fixed templates only: neither identifiers nor query strings reach logs. */
 export function requestRoute(path: string): string {
   if (
-    /^\/api\/(login|logout|session|me|projects|offsite|process-health|shared-files(?:\/(?:versions|download|dirs|uploads|uploads\/commit|delete))?)$/.test(
+    /^\/api\/(login|logout|session|me|projects|offsite|process-health|run-mode|shared-files(?:\/(?:versions|download|dirs|uploads|uploads\/commit|delete))?)$/.test(
       path,
     )
   )

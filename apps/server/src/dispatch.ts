@@ -28,17 +28,20 @@ import {
   dispatchRun,
   dispatchRunKind,
   dispatchTier,
+  type EffectiveRunMode,
   eventById,
   eventsOfType,
   eventsOfTypes,
   expireMergeSnoozes,
   type HarnessActivity,
   hasRunTarget,
+  hostOpsPatrolIntervalMs,
   hostOpsPending,
   idleWakeGuard,
   isRunCapacityExempt,
   isStandingPm,
   launchSettings,
+  NORMAL_RUN_MODE,
   newPmNotification,
   notificationCardHeld,
   obsoleteDispatchAttention,
@@ -199,12 +202,16 @@ import {
   UpstreamOutageRecovery,
 } from "./dispatch-upstream-outage.js";
 import type { MergeGit } from "./git.js";
-import { patrolHostOps } from "./host-ops-patrol.js";
+import {
+  DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
+  patrolHostOps,
+} from "./host-ops-patrol.js";
 import { escalatePmMergeStalls } from "./pm-merge-stall-attention.js";
 import { orderPmCandidates } from "./pm-notification-order.js";
 import { recoverPmSession } from "./pm-recovery.js";
 import { QueuedRunPatrol } from "./queued-run-patrol.js";
 import { escalateReviewLimitWaits } from "./review-limit-attention.js";
+import { refreshRunMode } from "./run-mode.js";
 import { recordSessionEnvironment } from "./session-environment.js";
 import { runSystemReviewLimits, runSystemRules } from "./system-rules.js";
 import {
@@ -442,6 +449,8 @@ export class Dispatcher {
   private readonly pmRecoveryChecks = new Map<ProjectId, number>();
   readonly clock: Clock;
   private loadState: StateLoader = loadCommandState;
+  /** C-896: the global run mode read at the start of the current tick. */
+  private runMode: EffectiveRunMode = NORMAL_RUN_MODE;
   private serial: Promise<void> = Promise.resolve();
   /** C-244: per project; survives ticks, a restart starts empty and re-evaluates once. */
   private readonly followups = new Map<ProjectId, DecisionFollowupSchedule>();
@@ -629,6 +638,7 @@ export class Dispatcher {
       this.loadState = dispatchStateLoader(this.options.store);
       try {
         if (this.closing) return;
+        this.runMode = this.readRunMode();
         await profileSpan("startup_check", () => this.startupCheck());
         await profileSpan("host_ops", async () => this.options.hostOpsTick?.());
         if (this.options.roleUpgradePass === "beside") this.startRoleUpgrades();
@@ -666,6 +676,9 @@ export class Dispatcher {
           )
         )
           return;
+        // C-896: rest starts no Run and delivers no bell; Runs already going
+        // finish their round, and pending work goes out in order on resume.
+        if (this.runMode.mode === "rest") return;
         await profileSpan("deliver", async () => {
           // C-788: claims stay in this order; wakes and starts after a claim
           // overlap across machines (see LaunchLanes) and all settle here,
@@ -716,6 +729,19 @@ export class Dispatcher {
   }
   private state(project: ProjectId) {
     return this.options.store.uow.read((tx) => this.loadState(tx, project));
+  }
+  /** C-896: an unreadable mode is reported and treated as normal for this tick. */
+  private readRunMode(): EffectiveRunMode {
+    try {
+      return refreshRunMode(this.options.store, this.clock);
+    } catch (error) {
+      try {
+        this.options.onError?.(error);
+      } catch {
+        /* Reporting cannot interrupt dispatch. */
+      }
+      return NORMAL_RUN_MODE;
+    }
   }
   /**
    * C-788: idle retirement and default-role upgrades (runtime IO, up to tens
@@ -808,15 +834,16 @@ export class Dispatcher {
       }
       await yieldToLoop();
     }
-    step("patrol_host_ops", () =>
-      patrolHostOps(
-        store,
-        project,
-        this.clock,
-        this.options.hostOpsPatrolIntervalMs,
-        this.loadState,
-      ),
+    // C-896: slow mode stretches the patrol interval; rest pauses it.
+    const patrolMs = hostOpsPatrolIntervalMs(
+      this.runMode,
+      this.options.hostOpsPatrolIntervalMs ??
+        DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
     );
+    if (patrolMs !== null)
+      step("patrol_host_ops", () =>
+        patrolHostOps(store, project, this.clock, patrolMs, this.loadState),
+      );
     // C-244: only decisions whose row changed since the last committed pass,
     // unsettled ones, and waits whose 30-minute delay is over are evaluated
     // (DecisionFollowupSchedule); the schedule learns the answers and the feed
