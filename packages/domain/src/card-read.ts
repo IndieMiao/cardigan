@@ -265,6 +265,11 @@ export function referenceReadState(
       if (!scope.card(a.card_id)) return false;
       if (a.attach_to.kind === "timeline_entry")
         return entries.has(key(a.card_id, a.attach_to.id));
+      // C-899: a file uploaded to a decision or human action is read with it.
+      if (a.attach_to.kind === "decision")
+        return decisionIds.has(a.attach_to.id);
+      if (a.attach_to.kind === "human_action")
+        return actionIds.has(a.attach_to.id);
       const delivery = firstDelivery.get(a.attach_to.id);
       return (
         delivery !== undefined &&

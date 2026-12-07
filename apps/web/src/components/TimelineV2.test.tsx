@@ -574,3 +574,48 @@ test("C-822: a human action's entries say who handles it now, as Needs You does"
   expect(header("C-1#5")).toContain("人工事项已处理于");
   expect(header("C-1#6")).toContain("人工事项于");
 });
+
+test("C-899: files given with a decision answer or action completion show beside that entry only", () => {
+  const basis = attachment({
+    id: "attachment-7",
+    original_filename: "依据.png",
+    attach_to: { kind: "decision", id: "Q-1" },
+  });
+  const proof = attachment({
+    id: "attachment-8",
+    original_filename: "结果.png",
+    attach_to: { kind: "human_action", id: "H-1" },
+  });
+  const view = show(
+    [
+      timelineEntry({
+        id: "answer",
+        type: "decision_resolved",
+        decision_id: "Q-1",
+        body: "继续",
+        attachment_ids: [basis.id],
+      }),
+      timelineEntry({
+        id: "done",
+        event_seq: 2,
+        type: "human_action",
+        human_action_id: "H-1",
+        body: "已重启服务\n补充：顺便清了缓存",
+        attachment_ids: [proof.id],
+      }),
+      timelineEntry({
+        id: "note",
+        event_seq: 3,
+        type: "comment",
+        body: "别的评论",
+      }),
+    ],
+    [basis, proof],
+  );
+  const row = (id: string) =>
+    view.container.querySelector(`#entry-${id}`) as HTMLElement;
+  expect(within(row("answer")).getByText("依据.png")).toBeTruthy();
+  expect(within(row("answer")).queryByText("结果.png")).toBeNull();
+  expect(within(row("done")).getByText("结果.png")).toBeTruthy();
+  expect(within(row("note")).queryByText("依据.png")).toBeNull();
+});

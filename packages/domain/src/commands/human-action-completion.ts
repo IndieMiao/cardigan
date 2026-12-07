@@ -19,6 +19,7 @@ import { workerHelperAction } from "../worker-helper-action.js";
 import { type CommandDraft, ensure, text, unwrap } from "./core.js";
 import { mergeContentDecisions } from "./human-decided-merge.js";
 import { correctRemoteLoss } from "./remote-loss-recovery.js";
+import { resolutionAttachments } from "./resolution-attachments.js";
 import { queueResumedRun, resumeWork } from "./resumption.js";
 
 export function humanOnlyAction(d: CommandDraft, action: HumanAction) {
@@ -103,6 +104,11 @@ export function completeActionDraft(
     text?: string;
     /** C-890: a quick result key of this action instead of free text. */
     option?: string;
+    /**
+     * C-899: extra words the human adds to a chosen quick result; recorded as
+     * "选项文字\n补充：…". Only with `option`.
+     */
+    supplement?: string;
     conclusion?: "exited" | "false_alarm" | "unconfirmed";
     attachments?: readonly string[];
     as_operator?: true;
@@ -183,7 +189,17 @@ export function completeActionDraft(
     correctRemoteLoss(d, loss);
   }
   const chosen = quickResult(action, p);
-  const resultText = chosen?.text ?? p.text;
+  ensure(
+    p.supplement === undefined || p.option !== undefined,
+    "validation_failed",
+    "补充文字只能和快捷选项一起提交；自由文字结项请直接写在结果里",
+  );
+  const supplement = p.supplement?.trim();
+  const resultText = chosen
+    ? supplement
+      ? `${chosen.text}\n补充：${supplement}`
+      : chosen.text
+    : p.text;
   text(resultText, "result");
   if (action.card_id)
     ensure(
@@ -192,12 +208,12 @@ export function completeActionDraft(
       "illegal_transition",
       "已取消卡片的待办不能完成",
     );
-  for (const id of p.attachments ?? [])
-    ensure(
-      d.get("attachments", id).card_id === action.card_id,
-      "validation_failed",
-      "Attachment belongs to another card",
-    );
+  const attachments = resolutionAttachments(
+    d,
+    p.attachments,
+    { kind: "human_action", id: action.id, card_id: action.card_id },
+    "Attachment belongs to another card",
+  );
   if (p.conclusion === "unconfirmed") {
     ensure(
       action.status === "open",
@@ -205,7 +221,6 @@ export function completeActionDraft(
       "只能记录未结待办的核对结果",
     );
     const previous = action.result;
-    const attachments = p.attachments ?? [];
     if (
       previous?.conclusion === "unconfirmed" &&
       previous.text === resultText &&
@@ -219,7 +234,7 @@ export function completeActionDraft(
         conclusion: p.conclusion,
         text: resultText,
         ...(chosen ? { option: chosen.key } : {}),
-        attachments,
+        attachments: [...attachments],
         at: d.now,
       },
     };
@@ -232,6 +247,7 @@ export function completeActionDraft(
         type: "human_action",
         human_action_id: action.id,
         body: `无法确认旧进程退出：${resultText}`,
+        ...(attachments.length ? { attachment_ids: [...attachments] } : {}),
       },
     );
     return pending;
@@ -243,7 +259,7 @@ export function completeActionDraft(
       ...(p.conclusion ? { conclusion: p.conclusion } : {}),
       text: resultText,
       ...(chosen ? { option: chosen.key } : {}),
-      attachments: p.attachments ?? [],
+      attachments: [...attachments],
       at: d.now,
     },
   };
@@ -272,6 +288,7 @@ export function completeActionDraft(
       body: resultText,
       human_action_id: action.id,
       refs: extractReferences(resultText),
+      ...(attachments.length ? { attachment_ids: [...attachments] } : {}),
     },
   );
   for (const item of resumed) queueResumedRun(d, item, event);

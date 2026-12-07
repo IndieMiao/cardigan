@@ -255,6 +255,7 @@ type Entry = Pick<E.TimelineEntry, "type" | "body"> & {
       | "refs"
       | "supersedes"
       | "mentions"
+      | "attachment_ids"
     >
   >;
 const keyOf = (entity: CommandEntities[keyof CommandEntities]) =>

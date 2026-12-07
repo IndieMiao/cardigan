@@ -460,6 +460,8 @@ export interface TimelineEntryView extends AuthorView {
   readonly author_role?: string | null;
   readonly review_id?: string;
   readonly attachment_id?: string;
+  /** C-899: files given with this decision answer or action completion. */
+  readonly attachment_ids?: readonly string[];
   readonly decision_option?: string;
   readonly decision_via?: "delegated";
   /** Who answered a delegated decision: PM Ops (C-37/C-49) or the system timeout. */
@@ -820,6 +822,14 @@ export interface PostedComment {
   readonly created_at: string;
 }
 
+/** C-899: what a quick-result completion may add to the chosen option. */
+export interface ActionOptionExtra {
+  /** Recorded as "选项文字\n补充：…"; blank means none. */
+  readonly supplement?: string;
+  /** Same-card files, e.g. uploaded to this action first. */
+  readonly attachments?: readonly string[];
+}
+
 export interface UploadAttachmentInput {
   /** Canonical padded base64; or `upload_id` of a complete upload (video). */
   readonly file?: string;
@@ -831,9 +841,15 @@ export interface UploadAttachmentInput {
   readonly note?: string;
   readonly mime: string;
   readonly kind: "artifact" | "evidence";
+  /**
+   * C-899: `decision` / `human_action` hold a file for a pending decision or
+   * open human action until the answer names it in `attachments`.
+   */
   readonly attach_to:
     | { readonly kind: "timeline_entry"; readonly id: string }
-    | { readonly kind: "delivery"; readonly id: string };
+    | { readonly kind: "delivery"; readonly id: string }
+    | { readonly kind: "decision"; readonly id: string }
+    | { readonly kind: "human_action"; readonly id: string };
   readonly basis?: string;
   readonly sha256?: string;
   /** C-615: the `attachment-new-N` of the comment this file fills. */
@@ -3122,6 +3138,8 @@ export interface CardiganClient {
     mergeOverrideReason?: string,
     /** C-760: with an override, turn open merge holds into follow-ups. */
     mergeOverrideFollowUp?: boolean,
+    /** C-899: same-card files given as the basis of this answer. */
+    attachments?: readonly string[],
   ): Promise<void>;
   /** C-192: submit the decision's fresh suggestion ("按建议处理"). */
   applySuggestion(
@@ -3132,6 +3150,8 @@ export interface CardiganClient {
     idempotencyKey?: string,
     progressToken?: string,
     suggestionVersion?: number,
+    /** C-899: same-card files given as the basis of this answer. */
+    attachments?: readonly string[],
   ): Promise<void>;
   decisionComment(
     projectId: string,
@@ -3167,6 +3187,8 @@ export interface CardiganClient {
     text: string,
     idempotencyKey?: string,
     conclusion?: "exited" | "false_alarm" | "unconfirmed",
+    /** C-899: same-card files given with the result. */
+    attachments?: readonly string[],
   ): Promise<void>;
   /** C-891: complete with one of the action's quick result keys. */
   completeActionOption(
@@ -3174,6 +3196,8 @@ export interface CardiganClient {
     id: string,
     option: string,
     idempotencyKey?: string,
+    /** C-899: extra words and files given with the chosen option. */
+    extra?: ActionOptionExtra,
   ): Promise<void>;
   session(): Promise<SessionInfo>;
   /** Upload limit from the latest session read; unknown before it. */
@@ -4607,6 +4631,7 @@ export class HttpCardiganClient implements CardiganClient {
     snoozeUntil?: string,
     mergeOverrideReason?: string,
     mergeOverrideFollowUp?: boolean,
+    attachments?: readonly string[],
   ): Promise<void> {
     await this.write(
       projectId,
@@ -4620,6 +4645,7 @@ export class HttpCardiganClient implements CardiganClient {
           ? { merge_override_reason: mergeOverrideReason }
           : {}),
         ...(mergeOverrideFollowUp ? { merge_override_follow_up: true } : {}),
+        ...(attachments?.length ? { attachments } : {}),
       },
       idempotencyKey,
     );
@@ -4632,6 +4658,7 @@ export class HttpCardiganClient implements CardiganClient {
     idempotencyKey: string = crypto.randomUUID(),
     progressToken?: string,
     suggestionVersion?: number,
+    attachments?: readonly string[],
   ): Promise<void> {
     await this.write(
       projectId,
@@ -4642,6 +4669,7 @@ export class HttpCardiganClient implements CardiganClient {
         via_suggestion: true,
         suggestion_progress_token: progressToken,
         suggestion_version: suggestionVersion,
+        ...(attachments?.length ? { attachments } : {}),
       },
       idempotencyKey,
     );
@@ -4706,11 +4734,12 @@ export class HttpCardiganClient implements CardiganClient {
     text: string,
     idempotencyKey: string = crypto.randomUUID(),
     conclusion?: "exited" | "false_alarm" | "unconfirmed",
+    attachments?: readonly string[],
   ): Promise<void> {
     await this.write(
       projectId,
       `human-actions/${encodeURIComponent(id)}/complete`,
-      { text, conclusion },
+      { text, conclusion, ...(attachments?.length ? { attachments } : {}) },
       idempotencyKey,
     );
   }
@@ -4719,11 +4748,19 @@ export class HttpCardiganClient implements CardiganClient {
     id: string,
     option: string,
     idempotencyKey: string = crypto.randomUUID(),
+    extra?: ActionOptionExtra,
   ): Promise<void> {
+    const supplement = extra?.supplement?.trim();
     await this.write(
       projectId,
       `human-actions/${encodeURIComponent(id)}/complete`,
-      { option },
+      {
+        option,
+        ...(supplement ? { supplement } : {}),
+        ...(extra?.attachments?.length
+          ? { attachments: extra.attachments }
+          : {}),
+      },
       idempotencyKey,
     );
   }

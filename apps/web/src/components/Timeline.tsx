@@ -210,7 +210,9 @@ export function Timeline({
           a.attach_to.id === entry.id) ||
         (entry.type === "delivery" &&
           a.attach_to.kind === "delivery" &&
-          a.attach_to.id === entry.delivery_id),
+          a.attach_to.id === entry.delivery_id) ||
+        // C-899: files given with a decision answer or action completion.
+        !!entry.attachment_ids?.includes(a.id),
     );
     const { current, superseded } = splitSuperseded(related);
     const structured =

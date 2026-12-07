@@ -294,6 +294,8 @@ const decision = z.object({
   via_suggestion: z.boolean().optional(),
   suggestion_progress_token: z.string().optional(),
   suggestion_version: z.number().int().nonnegative().optional(),
+  /** C-899: files uploaded first (e.g. to this decision) given with the answer. */
+  attachments: z.array(text).optional(),
 });
 const clarification = z.object({
   action: z.enum(["request_information", "explain"]),
@@ -304,6 +306,8 @@ const action = z
     // C-890: free text, or one of the action's quick result keys.
     text: text.optional(),
     option: z.string().min(1).max(64).optional(),
+    // C-899: extra words added to the chosen quick result.
+    supplement: z.string().optional(),
     conclusion: z.enum(["false_alarm", "exited", "unconfirmed"]).optional(),
     attachments: z.array(text).optional(),
   })
@@ -338,6 +342,9 @@ const attachment = z.object({
   attach_to: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("delivery"), id: id("delivery") }),
     z.object({ kind: z.literal("timeline_entry"), id: entryId }),
+    // C-899: upload first, then name it when answering or completing.
+    z.object({ kind: z.literal("decision"), id: id("decision") }),
+    z.object({ kind: z.literal("human_action"), id: id("human_action") }),
   ]),
   basis: id("decision").optional(),
   sha256: z
@@ -1853,6 +1860,7 @@ export async function serveWrite(
               raw_quote: p.raw_quote ?? "",
               rationale:
                 p.rationale?.trim() || (returning ? (p.raw_quote ?? "") : ""),
+              ...(p.attachments ? { attachments: p.attachments } : {}),
             },
             { ...ports, human_confirmation: "workbench" },
           );
@@ -1872,6 +1880,7 @@ export async function serveWrite(
               ? { snooze_until: p.snooze_until }
               : {}),
             ...(p.delegate_future ? { delegate_future: true } : {}),
+            ...(p.attachments ? { attachments: p.attachments } : {}),
             raw_quote,
             rationale: p.rationale?.trim() ? p.rationale : raw_quote,
           },

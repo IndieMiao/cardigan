@@ -93,6 +93,28 @@ export function accessibleAttachment(id: AttachmentId, context: ToolContext) {
               ))
           );
         }
+        if (target.kind === "decision" || target.kind === "human_action") {
+          // C-899: a file uploaded to a decision or human action is readable
+          // exactly when that record of the same card is.
+          const project = identity.actor.project_id;
+          const scope = referenceReadScope(
+            {
+              project_id: project,
+              cards: tx.cards.list(project),
+              work_items: tx.work_items.list(project),
+              project_preferences: tx.project_preferences?.list(project) ?? [],
+            },
+            read.assignment,
+          );
+          if (target.kind === "decision") {
+            const q = tx.decisions.get(project, target.id);
+            return q?.card_id === attachment.card_id && scope.decision(q);
+          }
+          const action = tx.human_actions.get(project, target.id);
+          return (
+            action?.card_id === attachment.card_id && scope.humanAction(action)
+          );
+        }
         const delivery = tx.deliveries.get(
           identity.actor.project_id,
           target.id,
