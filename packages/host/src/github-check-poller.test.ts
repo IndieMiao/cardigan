@@ -547,7 +547,10 @@ test.each(["test", "build", "Validate object inputs"])(
     await f.poller.tick();
     const result = await pending;
     expect(result.status).toBe("failed");
-    expect(result.reason).toBeUndefined();
+    // C-902: not a contract rejection, but the failing step is named.
+    expect(result.reason).toBe(
+      `GitHub 作业结论为 success，但步骤 ${name} 结论 skipped，不在允许范围`,
+    );
     if (name === "test")
       expect(result.checks.find((c) => c.name === name)?.status).toBe(
         "not_run",

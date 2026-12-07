@@ -114,7 +114,7 @@ interface Pending {
   listed?: { etag: string; run: GithubRun };
   failedJob?: number | undefined;
   logSteps?: GithubJob["steps"];
-  /** C-661: a contract rejection's diagnostic, written as the failure log. */
+  /** C-661/C-902: host diagnostic written as the log when no job failed. */
   rejection?: string | undefined;
   boundByDispatchId: boolean;
   progress?: string;
@@ -576,9 +576,10 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
     state.failedJob = result.logSource?.jobId;
     if (state.failedJob && result.checks.length && jobs[0])
       state.logSteps = jobs[0].steps;
-    state.rejection = result.reason?.startsWith(GITHUB_CONTRACT_REJECTED)
-      ? result.reason
-      : undefined;
+    // C-661/C-902: without a failed job to download, the host's own
+    // diagnostic (contract rejection, or the step that kept a successful job
+    // from passing) is the failure log.
+    state.rejection = result.status !== "passed" ? result.reason : undefined;
     state.onTerminal?.();
     this.close(state, result);
   }
@@ -933,6 +934,12 @@ function mapGithubCheckSteps(
     (scope.scope === "docs_only" &&
       scope.skip_checks.split(",").includes(name)) ||
     (request.mergeTier === "card" && name === "e2e");
+  // C-902: a present infrastructure step the contract declares optional may
+  // be skipped by design (e.g. a cache save on a cache hit). Check steps are
+  // never optional, so their skip rules above are unchanged.
+  const optionalSteps = new Set(comparison.optionalSteps);
+  const allowedSkip = (name: string) =>
+    intentionalSkip(name) || optionalSteps.has(name);
   const checks: CheckoutResult["checks"] = GITHUB_CHECK_NAMES.map((name) => {
     const step = steps.find((step) => step.name === name);
     switch (step?.conclusion) {
@@ -958,17 +965,26 @@ function mapGithubCheckSteps(
         return { name, status: "interrupted", exit_code: null };
     }
   });
+  const disallowedStep = job.steps.find(
+    (step) =>
+      step.conclusion !== "success" &&
+      !(step.conclusion === "skipped" && allowedSkip(step.name)),
+  );
   const passed =
     run.conclusion === "success" &&
     job.conclusion === "success" &&
-    job.steps.every(
-      (step) =>
-        step.conclusion === "success" ||
-        (step.conclusion === "skipped" && intentionalSkip(step.name)),
-    ) &&
+    !disallowedStep &&
     checks.every(
       (step) => step.status === "passed" || step.status === "skipped",
     );
+  // C-902: a successful job has no failed job log to download. Name the
+  // exact reason instead of leaving only "job_unavailable" behind.
+  const successfulJobFailure =
+    !passed && job.conclusion === "success"
+      ? disallowedStep
+        ? `GitHub 作业结论为 success，但步骤 ${shown(disallowedStep.name)} 结论 ${shown(disallowedStep.conclusion)}，不在允许范围`
+        : `GitHub 作业结论为 success，但运行结论为 ${shown(run.conclusion)}`
+      : undefined;
   const recovered = checkFlakeIds.filter(
     (id) =>
       !configured &&
@@ -1010,6 +1026,7 @@ function mapGithubCheckSteps(
       : {}),
     ...(recovered.length ? { recovered } : {}),
     ...(failedGithubStep ? { failedGithubStep } : {}),
+    ...(successfulJobFailure ? { reason: successfulJobFailure } : {}),
     status: passed
       ? "passed"
       : run.conclusion === "timed_out" ||

@@ -15,7 +15,11 @@ import { validPushBranch } from "./merge-push-config.js";
  */
 export interface GithubStepMatcherName {
   readonly name: string;
-  /** C-661: may be absent; when present it must be at its declared place. */
+  /**
+   * C-661: may be absent; when present it must be at its declared place.
+   * C-902: when present, a `skipped` conclusion is normal (e.g. a cache save
+   * skipped on a cache hit); failure or timed_out still fail the check.
+   */
   readonly optional?: true;
 }
 export interface GithubStepMatcherUses {
@@ -266,7 +270,12 @@ export function describeGithubStepMatcher(matcher: GithubStepMatcher): string {
 
 /** C-661: why `names` does not match, at the first differing position. */
 export type GithubStepComparison =
-  | { readonly ok: true; readonly mainSteps: number }
+  | {
+      readonly ok: true;
+      readonly mainSteps: number;
+      /** C-902: present step names matched by an `optional: true` main matcher. */
+      readonly optionalSteps: readonly string[];
+    }
   | {
       readonly ok: false;
       /** 0-based position in `names`. */
@@ -294,24 +303,26 @@ export function compareGithubStepContract(
     seen.add(name);
   }
   const refs = new Map<string, string>();
+  const optionalSteps: string[] = [];
   let index = 0;
   for (const matcher of contract.steps) {
     const name = names[index];
-    if ("name" in matcher) {
-      if (name === matcher.name) {
-        index++;
-        continue;
-      }
-    } else {
+    let matched = false;
+    if ("name" in matcher) matched = name === matcher.name;
+    else {
       const ref =
         name === undefined
           ? undefined
           : generatedRef(name, `Run ${matcher.uses}@`);
       if (ref !== undefined) {
         refs.set(matcher.uses, ref);
-        index++;
-        continue;
+        matched = true;
       }
+    }
+    if (matched && name !== undefined) {
+      if (matcher.optional) optionalSteps.push(name);
+      index++;
+      continue;
     }
     if (matcher.optional) continue;
     return {
@@ -353,7 +364,7 @@ export function compareGithubStepContract(
         actual: name,
       };
   }
-  return { ok: true, mainSteps };
+  return { ok: true, mainSteps, optionalSteps };
 }
 
 /** True when `names` matches the shape; see `compareGithubStepContract`. */
