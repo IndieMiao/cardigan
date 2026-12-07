@@ -113,6 +113,8 @@ export interface SidebarNavProps {
   readonly needsCount: number;
   /** Brand row extra, e.g. the drawer's close button. */
   readonly brandAction?: ReactNode;
+  /** C-897: the run-mode switch, between the brand and the project switcher. */
+  readonly runMode?: ReactNode;
   /** Project switcher, rendered under the brand when projects are loaded. */
   readonly projectSwitcher?: ReactNode;
   /** Connection and logout feedback, shown right above the tools. */
@@ -129,6 +131,7 @@ export function SidebarNav({
   activeView,
   needsCount,
   brandAction,
+  runMode,
   projectSwitcher,
   feedback,
   loggingOut,
@@ -157,6 +160,7 @@ export function SidebarNav({
         </div>
         {brandAction}
       </div>
+      {runMode}
       {projectSwitcher}
       {projectId !== undefined && (
         <nav className="nav" aria-label="视图">

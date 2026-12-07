@@ -16,6 +16,7 @@ import {
 import { MergeBatchPage } from "./components/MergeBatch.js";
 import { PageLoader } from "./components/PageLoader.js";
 import { RequestFeedback } from "./components/RequestFeedback.js";
+import { RunModeControl } from "./components/RunMode.js";
 import { ServiceUpdatingFeedback } from "./components/ServiceUpdatingFeedback.js";
 import { NavIcon, SidebarNav } from "./components/SidebarNav.js";
 import * as Dialog from "./components/ui/dialog.js";
@@ -367,6 +368,11 @@ function Workbench({
             </Dialog.Portal>
           </Dialog.Root>
           <span className="brand">Cardigan</span>
+          <RunModeControl
+            client={client}
+            revision={live.revision}
+            placement="header"
+          />
           {selected !== undefined && (
             <a
               className="mobile-needs"
@@ -389,6 +395,15 @@ function Workbench({
       <AppSidebar className="sidebar sidebar-panel" aria-label="Workbench 导航">
         <SidebarNav
           {...navProps}
+          runMode={
+            !narrow && (
+              <RunModeControl
+                client={client}
+                revision={live.revision}
+                placement="sidebar"
+              />
+            )
+          }
           projectSwitcher={projectSwitcher}
           feedback={feedback}
         />

@@ -2597,6 +2597,23 @@ export interface ProcessHealthView {
     };
   }[];
 }
+/** C-896/C-897: the global run mode (`GET`/`POST /api/run-mode`). */
+export type RunMode = "normal" | "slow" | "rest";
+export interface RunModeView {
+  readonly mode: RunMode;
+  /** When set, the mode returns to normal at this instant. */
+  readonly until: string | null;
+  /** The effective host-ops patrol interval; null while rest pauses it. */
+  readonly patrol_interval_minutes: number | null;
+  readonly updated_at: string | null;
+  readonly updated_by: string | null;
+}
+export interface RunModeInput {
+  readonly mode: RunMode;
+  readonly until: string | null;
+  /** Slow mode only; the server checks the range. */
+  readonly patrol_interval_minutes?: number;
+}
 export interface OffsiteLoopDelay {
   readonly p99_ms: number;
   readonly max_ms: number;
@@ -2608,6 +2625,10 @@ export interface CardiganClient {
   offsiteStatus?(): Promise<OffsiteStatusView | null>;
   /** C-638: heap use and limit of the server processes. */
   processHealth?(): Promise<ProcessHealthView>;
+  /** C-897: the global run mode; absent clients show no switch. */
+  runMode?(): Promise<RunModeView>;
+  /** C-897: switch it; answers the server's view after the write. */
+  setRunMode?(input: RunModeInput): Promise<RunModeView>;
   feishuBinding?(action?: "code" | "unbind"): Promise<FeishuBindingView>;
   /** C-561: Feishu bot settings (human sessions only; 403 otherwise). */
   feishuSettings?(): Promise<FeishuSettingsView>;
@@ -3326,6 +3347,15 @@ export class HttpCardiganClient implements CardiganClient {
   }
   processHealth(): Promise<ProcessHealthView> {
     return this.request("/api/process-health");
+  }
+  runMode(): Promise<RunModeView> {
+    return this.request("/api/run-mode");
+  }
+  setRunMode(input: RunModeInput): Promise<RunModeView> {
+    return this.request("/api/run-mode", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
   }
   feishuBinding(action?: "code" | "unbind") {
     return this.request<FeishuBindingView>(
