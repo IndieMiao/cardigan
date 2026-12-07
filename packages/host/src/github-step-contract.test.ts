@@ -964,3 +964,227 @@ describe("C-661: per-baseline contracts and optional main steps", () => {
     );
   });
 });
+
+describe("C-902: skipped optional infrastructure steps", () => {
+  /**
+   * Synthesized in the shape of sensen run 47819297314 (SEN-C-471 added a
+   * Godot cache restore/save pair, both optional in the contract): on a
+   * cache hit godot_cache_save concludes skipped while the job succeeds.
+   */
+  const CACHE = parseGithubStepContract({
+    steps: [
+      ...SENSEN_RAW.steps.slice(0, 4),
+      { name: "godot_cache_restore", optional: true },
+      ...GITHUB_CHECK_NAMES,
+      { name: "godot_cache_save", optional: true },
+    ],
+    post_steps: SENSEN_RAW.post_steps,
+  });
+  const CACHE_MAIN = [
+    ...SENSEN_MAIN.slice(0, 5),
+    "godot_cache_restore",
+    ...GITHUB_CHECK_NAMES,
+    "godot_cache_save",
+  ];
+  const succeeded = { conclusion: "success" } as const;
+  const cacheHit = jobOf(
+    CACHE_MAIN,
+    SENSEN_POST,
+    { godot_cache_save: "skipped" },
+    succeeded,
+  );
+
+  test("a skipped optional step passes, like a run where it succeeded", async () => {
+    const hit = await inspect(cacheHit, CACHE);
+    expect(hit).toMatchObject({ status: "passed" });
+    expect(hit.reason).toBeUndefined();
+    expect(hit.checks.map((c) => c.status)).toEqual(
+      GITHUB_CHECK_NAMES.map(() => "passed"),
+    );
+    // Runs 47792825691/47776102195: the save step ran.
+    expect((await inspect(jobOf(CACHE_MAIN, SENSEN_POST), CACHE)).status).toBe(
+      "passed",
+    );
+    // Both optional steps skipped, and an optional `uses` step skipped.
+    expect(
+      (
+        await inspect(
+          jobOf(
+            CACHE_MAIN,
+            SENSEN_POST,
+            { godot_cache_restore: "skipped", godot_cache_save: "skipped" },
+            succeeded,
+          ),
+          CACHE,
+        )
+      ).status,
+    ).toBe("passed");
+    const uses = parseGithubStepContract({
+      steps: [{ uses: "actions/cache", optional: true }, ...GITHUB_CHECK_NAMES],
+      post_steps: [{ uses: "actions/cache" }],
+    });
+    expect(
+      (
+        await inspect(
+          jobOf(
+            ["Run actions/cache@v4", ...GITHUB_CHECK_NAMES],
+            ["Post Run actions/cache@v4"],
+            { "Run actions/cache@v4": "skipped" },
+            succeeded,
+          ),
+          uses,
+        )
+      ).status,
+    ).toBe("passed");
+  });
+
+  test.each(["failure", "timed_out"])(
+    "an optional step concluding %s still fails and is named",
+    async (conclusion) => {
+      const result = await inspect(
+        jobOf(CACHE_MAIN, SENSEN_POST, { godot_cache_save: conclusion }),
+        CACHE,
+      );
+      expect(result).toMatchObject({
+        status: "failed",
+        failedGithubStep: "godot_cache_save",
+        logSource: { url: run.html_url, jobId: 9001 },
+      });
+    },
+  );
+
+  test("undeclared or mandatory steps skipped still fail, now with the step named", async () => {
+    for (const [step, contract, main] of [
+      ["Initialize containers", CACHE, CACHE_MAIN],
+      ["Stop containers", CACHE, CACHE_MAIN],
+      ["Run actions/checkout@v4", SENSEN, SENSEN_MAIN],
+    ] as const) {
+      const result = await inspect(
+        jobOf(main, SENSEN_POST, { [step]: "skipped" }, succeeded),
+        contract,
+      );
+      expect(result).toMatchObject({
+        status: "failed",
+        reason: `GitHub 作业结论为 success，但步骤 ${step} 结论 skipped，不在允许范围`,
+      });
+      expect(result.logSource).toEqual({ url: run.html_url });
+    }
+  });
+
+  test("check step skip rules are unchanged", async () => {
+    const lint = await inspect(
+      jobOf(CACHE_MAIN, SENSEN_POST, { lint: "skipped" }, succeeded),
+      CACHE,
+    );
+    expect(lint).toMatchObject({
+      status: "failed",
+      reason:
+        "GitHub 作业结论为 success，但步骤 lint 结论 skipped，不在允许范围",
+    });
+    expect(lint.checks.find((c) => c.name === "lint")?.status).toBe("not_run");
+    // An optional step being skipped does not widen the check rules.
+    const both = await inspect(
+      jobOf(
+        CACHE_MAIN,
+        SENSEN_POST,
+        { godot_cache_save: "skipped", e2e: "skipped" },
+        succeeded,
+      ),
+      CACHE,
+    );
+    expect(both.status).toBe("failed");
+    expect(both.checks.find((c) => c.name === "e2e")?.status).toBe("not_run");
+    // The card tier's intentional e2e skip still passes, with the cache skip.
+    const card = await inspectGithubCheckRun({
+      client: {
+        run: vi.fn(async () => run),
+        jobs: vi.fn(async () => [
+          jobOf(
+            CACHE_MAIN,
+            SENSEN_POST,
+            { godot_cache_save: "skipped", e2e: "skipped" },
+            succeeded,
+          ),
+        ]),
+      },
+      runId: RUN_ID,
+      expectedRun: run,
+      request: { ...request, mergeTier: "card" },
+      stepContract: CACHE,
+    });
+    expect(card.status).toBe("passed");
+    expect(card.checks.find((c) => c.name === "e2e")).toMatchObject({
+      status: "skipped",
+      reason: "card_tier",
+    });
+  });
+
+  test("a successful job judged failed names the reason when the run disagrees", async () => {
+    const result = await inspect(
+      jobOf(CACHE_MAIN, SENSEN_POST),
+      CACHE,
+      "failure",
+    );
+    expect(result).toMatchObject({
+      status: "failed",
+      reason: "GitHub 作业结论为 success，但运行结论为 failure",
+    });
+  });
+
+  function poller(job: GithubJob) {
+    const external = {
+      provider: "github" as const,
+      run_id: RUN_ID,
+      run_attempt: 1 as const,
+      html_url: run.html_url,
+      workflow_sha: run.head_sha,
+    };
+    const client = {
+      pollRuns: vi.fn(async () => ({
+        unchanged: false,
+        runs: [run],
+        etag: '"e"',
+      })),
+      run: vi.fn(async () => run),
+      jobs: vi.fn(async () => [job]),
+      cancel: vi.fn(async () => {}),
+      jobLog: vi.fn(async () => {}),
+    };
+    const instance = new GithubCheckPoller({
+      client: client as never,
+      stepContract: CACHE,
+    });
+    instance.register(external, request, run);
+    return { instance, external, client };
+  }
+
+  test("the poller passes the cache-hit run", async () => {
+    const { instance, external } = poller(cacheHit);
+    const pending = instance.poll(external);
+    await instance.tick();
+    expect(await pending).toMatchObject({ status: "passed" });
+  });
+
+  test("without a failed job, the poller writes the named reason instead of job_unavailable", async () => {
+    const { instance, external, client } = poller(
+      jobOf(
+        CACHE_MAIN,
+        SENSEN_POST,
+        { "Stop containers": "skipped" },
+        succeeded,
+      ),
+    );
+    const pending = instance.poll(external);
+    await instance.tick();
+    const result = await pending;
+    expect(result.reason).toBe(
+      "GitHub 作业结论为 success，但步骤 Stop containers 结论 skipped，不在允许范围",
+    );
+    const written: string[] = [];
+    await instance.fetchFailureLog(external, () => (text: string) => {
+      written.push(text);
+    });
+    expect(client.jobLog).not.toHaveBeenCalled();
+    expect(written.join("")).toBe(`${result.reason}\n`);
+  });
+});
