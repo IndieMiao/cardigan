@@ -50,9 +50,11 @@ import {
 import { beginActivity } from "../activity.js";
 import { type BuildInfo, readBuildInfo } from "../build-info.js";
 import { DEFAULT_SHUTDOWN_GRACE_MS } from "../config.js";
+import { DEFAULT_HOST_OPS_PATROL_INTERVAL_MS } from "../host-ops-patrol.js";
 import { type ShutdownTimer, systemShutdownTimer } from "../lifecycle.js";
 import { mergeProjectSettings } from "../merge-push-loop.js";
 import { type ProcessRole, processHealthView } from "../process-health.js";
+import { runModeView } from "../run-mode.js";
 import { readActivity } from "./activity-state.js";
 import {
   ASSIGNMENT_OPS_ROUTE,
@@ -770,6 +772,21 @@ async function handleApi(context: RequestContext): Promise<void> {
   if (path === "/api/process-health") {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
     sendJson(res, 200, processHealthView(context.dataDir, context.processRole));
+    return;
+  }
+
+  // C-896: the global run mode, read-only; switching is CLI and human only.
+  if (path === "/api/run-mode") {
+    if (req.method !== "GET") methodNotAllowed(["GET"]);
+    sendJson(
+      res,
+      200,
+      runModeView(
+        context.store,
+        context.clock.now(),
+        context.hostOpsPatrolIntervalMs ?? DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
+      ),
+    );
     return;
   }
 

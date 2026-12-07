@@ -106,6 +106,7 @@ export * from "./commands/review-withdrawal.js";
 export * from "./commands/role.js";
 export * from "./commands/role-rule-implementation.js";
 export * from "./commands/run-limit.js";
+export * from "./commands/run-mode.js";
 export * from "./commands/run-target-wait.js";
 export * from "./commands/runtime.js";
 export * from "./commands/runtime-incident.js";

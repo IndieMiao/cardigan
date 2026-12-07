@@ -32,6 +32,8 @@ export const CLI_TOOLS = {
   "maintenance end": null,
   "maintenance abandon": null,
   "hc upgrade": null,
+  "mode get": null,
+  "mode set": null,
   "project create": null,
   "project set-repo": null,
   "project code": null,

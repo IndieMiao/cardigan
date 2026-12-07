@@ -101,6 +101,7 @@ export {
   writeRole,
 } from "./roles.js";
 export * from "./run-capacity.js";
+export * from "./run-mode.js";
 export { SharedFileStore } from "./shared-files.js";
 export {
   backfillStandingModesInTransaction,

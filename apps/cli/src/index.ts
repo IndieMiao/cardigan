@@ -23,6 +23,7 @@ import { runMergeCommand } from "./merge.js";
 import { runPreferenceCommand } from "./preference.js";
 import { resolveQualifiedArgs } from "./qualified-args.js";
 import { runReworkCommand } from "./rework.js";
+import { runModeCommand } from "./run-mode.js";
 import { runSelfDeployCommand } from "./self-deploy.js";
 import { runTemplateCommand } from "./template.js";
 import { runWebCommand } from "./web.js";
@@ -81,6 +82,7 @@ const TOP_LEVEL_USAGE = [
   "  config check     一次校验 merge-gate.yaml、run-capacity.yaml、runtime-workers.yaml（仅人类）",
   "  capacity show|resource|quota  资源名额和项目上限的数据库覆盖值，改后立即生效（仅人类）",
   "  maintenance begin|run|status|continue|end|abandon  人专用停服维护：暂停派活和自动部署，等在跑工作结束后停服，结束时核对并恢复",
+  "  mode get|set normal|slow|rest [--until <时间>] [--patrol-interval <分钟>]  全局运行模式：正常、调慢巡检或休息（不派新 Run），到点自动回到正常（仅人类）",
   "  hc upgrade --version <版本>  人专用 hc 升级：核 SHA-256、分版本目录预置，经维护入口切换、冒烟，失败自动回退",
   "  project create   创建项目（--code 必填，--from <现有项目> 同时复制角色和偏好）；project code 查看或登记项目代号",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
@@ -270,6 +272,7 @@ export async function main(
     if (command === "capacity") return await runCapacityCommand(rest, io);
     if (command === "maintenance") return await runMaintenanceCommand(rest, io);
     if (command === "hc") return await runHcCommand(rest, io);
+    if (command === "mode") return await runModeCommand(rest, io);
     if (command === "member") return await runMemberCommand(rest, io);
     if (command === "employee") return await runEmployeeCommand(rest, io);
     if (command === "avatar") return runAvatarCommand(rest, io);
