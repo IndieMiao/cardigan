@@ -75,6 +75,10 @@ import { PlainSummary } from "../components/PlainSummary.js";
 import { PmMergeTakeover } from "../components/PmMergeTakeover.js";
 import { PriorityBadge } from "../components/Priority.js";
 import { RequestFeedback } from "../components/RequestFeedback.js";
+import {
+  type ResolutionFiles,
+  useResolutionFiles,
+} from "../components/ResolutionFiles.js";
 import { SourceMergeSuggestion } from "../components/SourceMergeSuggestion.js";
 import {
   type StoryRefusal,
@@ -193,6 +197,13 @@ function Decision({
   const [option, setOption] = useState(""),
     [quote, setQuote] = useState("");
   const action = useAction(done);
+  const files = useResolutionFiles({
+    client,
+    projectId,
+    cardId: q.card_id,
+    target: { kind: "decision", id: q.id },
+    disabled: action.busy,
+  });
   const [delegateFuture, setDelegateFuture] = useState(false);
   const independentLimit =
     q.trigger === "review_limit" ? q.independent_review_limit : undefined;
@@ -255,19 +266,45 @@ function Decision({
       onSubmit={(e) => {
         e.preventDefault();
         if (selected === "" || (noteRequired && !quote.trim())) return;
+        if (files.uploading) return;
         void action.run(
-          [projectId, q.id, "resolve", selected, quote, grantCategory],
-          (key) =>
-            grantCategory
+          [
+            projectId,
+            q.id,
+            "resolve",
+            selected,
+            quote,
+            grantCategory,
+            files.key,
+          ],
+          async (key) => {
+            // C-900: files were uploaded to this decision when chosen.
+            const attachments = await files.ensure();
+            await (attachments.length
               ? client.recordDecision(
                   projectId,
                   q.id,
                   selected,
                   quote,
                   key,
-                  true,
+                  grantCategory,
+                  undefined,
+                  undefined,
+                  undefined,
+                  attachments,
                 )
-              : client.recordDecision(projectId, q.id, selected, quote, key),
+              : grantCategory
+                ? client.recordDecision(
+                    projectId,
+                    q.id,
+                    selected,
+                    quote,
+                    key,
+                    true,
+                  )
+                : client.recordDecision(projectId, q.id, selected, quote, key));
+            files.reset();
+          },
         );
       }}
     >
@@ -293,6 +330,7 @@ function Decision({
           projectId={projectId}
           done={done}
           quote={quote}
+          files={files}
           action={action}
         />
       )}
@@ -336,8 +374,13 @@ function Decision({
           onChange={(e) => setQuote(e.target.value)}
         />
       </label>
+      {files.node}
       <div className="action-row">
-        <button type="submit" disabled={action.busy || selected === ""}>
+        <Button
+          type="submit"
+          variant="primary"
+          disabled={action.busy || files.uploading || selected === ""}
+        >
           {q.grouped_decisions
             ? resumeOnly && !otherChosen
               ? `为 ${q.id} 增加一轮审核额度`
@@ -345,13 +388,11 @@ function Decision({
             : resumeOnly && !otherChosen
               ? "增加一轮审核额度"
               : "按所选拍板"}
-        </button>
+        </Button>
         {!paused &&
           (["request_information", "explain"] as const).map((kind) => (
-            <button
+            <Button
               key={kind}
-              type="button"
-              className="quiet"
               disabled={action.busy || !q.card_id}
               onClick={() =>
                 void action.run(
@@ -362,9 +403,19 @@ function Decision({
               }
             >
               {kind === "request_information" ? "要求补充信息" : "请 PM 解释"}
-            </button>
+            </Button>
           ))}
       </div>
+      {/* C-900: a refusal stays in this row, with the words and files. */}
+      <NeedsFormFeedback>
+        <RequestFeedback
+          interactive
+          pending={action.busy}
+          pendingMessage="提交中…"
+          error={action.error}
+          message={action.message}
+        />
+      </NeedsFormFeedback>
     </form>
   );
   return (
@@ -426,13 +477,6 @@ function Decision({
           command={cliCommand(projectId, "worktree diff", q.assignment_id)}
         />
       )}
-      <RequestFeedback
-        interactive
-        pending={action.busy}
-        pendingMessage="提交中…"
-        error={action.error}
-        message={action.message}
-      />
     </NeedsRow>
   );
 }
@@ -446,12 +490,15 @@ export function SuggestedDecision({
   projectId,
   done,
   quote = "",
+  files,
   action: shared,
 }: Props & {
   q: Pick<DecisionView, "id" | "suggestion" | "options">;
   done: () => void;
   /** Supplementary words the human typed elsewhere on the same card. */
   quote?: string;
+  /** C-900: files chosen in the same form, given with the suggestion. */
+  files?: ResolutionFiles;
   /** Share the surrounding form's busy and feedback state. */
   action?: ReturnType<typeof useAction>;
 }) {
@@ -469,10 +516,11 @@ export function SuggestedDecision({
           q.options.find((o) => o.key === suggestion.option)?.description ??
           suggestion.option
         }
-        busy={action.busy}
+        busy={action.busy || !!files?.uploading}
         reason={reason}
         onReason={setReason}
         onApply={() => {
+          if (files?.uploading) return;
           const said = suggestion.option === "request_changes" ? reason : quote;
           void action.run(
             [
@@ -483,17 +531,32 @@ export function SuggestedDecision({
               said,
               suggestion.progress?.token,
               suggestion.version,
+              ...(files?.key.length ? [files.key] : []),
             ],
-            (key) =>
-              client.applySuggestion(
-                projectId,
-                q.id,
-                suggestion.option,
-                said,
-                key,
-                suggestion.progress?.token,
-                suggestion.version,
-              ),
+            async (key) => {
+              const attachments = (await files?.ensure()) ?? [];
+              await (attachments.length
+                ? client.applySuggestion(
+                    projectId,
+                    q.id,
+                    suggestion.option,
+                    said,
+                    key,
+                    suggestion.progress?.token,
+                    suggestion.version,
+                    attachments,
+                  )
+                : client.applySuggestion(
+                    projectId,
+                    q.id,
+                    suggestion.option,
+                    said,
+                    key,
+                    suggestion.progress?.token,
+                    suggestion.version,
+                  ));
+              files?.reset();
+            },
           );
         }}
       />
@@ -1523,6 +1586,13 @@ function HumanAction({
     "exited" | "false_alarm" | "unconfirmed" | ""
   >("");
   const action = useAction(done);
+  const files = useResolutionFiles({
+    client,
+    projectId,
+    cardId: item.card_id,
+    target: { kind: "human_action", id: item.id },
+    disabled: action.busy,
+  });
   // C-742: 张良's actions can be viewed and taken back, never completed here.
   const handler = actionHandler(item);
   // C-891: one-click results above the result field; a loss conclusion
@@ -1762,18 +1832,32 @@ function HumanAction({
           onSubmit={(e) => {
             e.preventDefault();
             if (item.requires_loss_conclusion && !conclusion) return;
+            if (files.uploading) return;
             void action.run(
-              [projectId, item.id, "complete", text, conclusion],
+              [projectId, item.id, "complete", text, conclusion, files.key],
               async (key) => {
-                if (!conclusion)
+                // C-900: files were uploaded to this action when chosen.
+                const attachments = await files.ensure();
+                if (attachments.length) {
+                  await client.completeAction(
+                    projectId,
+                    item.id,
+                    text,
+                    key,
+                    conclusion || undefined,
+                    attachments,
+                  );
+                  files.reset();
+                } else if (!conclusion)
                   return client.completeAction(projectId, item.id, text, key);
-                await client.completeAction(
-                  projectId,
-                  item.id,
-                  text,
-                  key,
-                  conclusion,
-                );
+                else
+                  await client.completeAction(
+                    projectId,
+                    item.id,
+                    text,
+                    key,
+                    conclusion,
+                  );
                 if (conclusion === "unconfirmed") {
                   setText((draft) => (draft === text ? "" : draft));
                 }
@@ -1808,17 +1892,43 @@ function HumanAction({
               <ActionQuickResults
                 id={item.id}
                 options={quick}
-                disabled={action.busy}
+                disabled={action.busy || files.uploading}
                 onChoose={(option) =>
                   void action.run(
-                    [projectId, item.id, "complete", "option", option.key],
-                    (key) =>
-                      client.completeActionOption(
-                        projectId,
-                        item.id,
-                        option.key,
-                        key,
-                      ),
+                    [
+                      projectId,
+                      item.id,
+                      "complete",
+                      "option",
+                      option.key,
+                      ...(text.trim() || files.key.length
+                        ? [text.trim(), files.key]
+                        : []),
+                    ],
+                    async (key) => {
+                      // C-900: what was written and attached goes along;
+                      // with neither the option alone completes it.
+                      const attachments = await files.ensure();
+                      const supplement = text.trim();
+                      await (supplement || attachments.length
+                        ? client.completeActionOption(
+                            projectId,
+                            item.id,
+                            option.key,
+                            key,
+                            {
+                              ...(supplement ? { supplement } : {}),
+                              ...(attachments.length ? { attachments } : {}),
+                            },
+                          )
+                        : client.completeActionOption(
+                            projectId,
+                            item.id,
+                            option.key,
+                            key,
+                          ));
+                      files.reset();
+                    },
                   )
                 }
               />
@@ -1832,14 +1942,22 @@ function HumanAction({
               onChange={(e) => setText(e.target.value)}
             />
           </label>
-          <button type="submit" disabled={action.busy || !text.trim()}>
-            {conclusion === "unconfirmed" ? "记录核对结果" : "确认已完成"}
-          </button>
-          {/* C-891: an option's refusal stays in this row for a retry. */}
-          {quick && <NeedsFormFeedback>{feedback}</NeedsFormFeedback>}
+          {files.node}
+          <NeedsFormActions>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={action.busy || files.uploading || !text.trim()}
+            >
+              {conclusion === "unconfirmed" ? "记录核对结果" : "确认已完成"}
+            </Button>
+          </NeedsFormActions>
+          {/* C-891/C-900: a refusal stays in this row for a retry, with the
+              result and files kept. */}
+          <NeedsFormFeedback>{feedback}</NeedsFormFeedback>
         </form>
       )}
-      {!quick && feedback}
+      {(item.device_enablement || handler === "operator") && feedback}
     </NeedsRow>
   );
 }

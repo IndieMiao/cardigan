@@ -15,6 +15,7 @@ import { Button } from "./button.js";
  */
 export function FilePicker({
   label,
+  name,
   accept,
   multiple = true,
   disabled = false,
@@ -22,6 +23,8 @@ export function FilePicker({
   onChoosing,
 }: {
   label: string;
+  /** Accessible name when several pickers share a page; defaults to label. */
+  name?: string;
   accept?: string;
   multiple?: boolean;
   disabled?: boolean;
@@ -44,6 +47,7 @@ export function FilePicker({
         type="button"
         variant="ghost"
         className="ui-file-picker"
+        aria-label={name}
         disabled={disabled}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
@@ -59,7 +63,7 @@ export function FilePicker({
         type="file"
         hidden
         tabIndex={-1}
-        aria-label={label}
+        aria-label={name ?? label}
         accept={accept}
         multiple={multiple}
         disabled={disabled}

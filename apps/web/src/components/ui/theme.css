@@ -1308,6 +1308,16 @@
     width: var(--ui-icon);
     height: var(--ui-icon);
   }
+  /* C-900: an upload button with its chosen files under a form's field. */
+  .ui-file-attach {
+    display: grid;
+    justify-items: start;
+    gap: var(--ui-space-1);
+    min-width: 0;
+  }
+  .ui-file-attach > button.ui-file-picker {
+    margin-inline-start: 0;
+  }
   /* A box files can be dropped on: outlined while a file is dragged over. */
   .ui-drop-target[data-dragging] {
     outline: calc(var(--ui-stroke) * 2) dashed var(--ui-focus);

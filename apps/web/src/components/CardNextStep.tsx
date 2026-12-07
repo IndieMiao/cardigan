@@ -22,13 +22,10 @@ import {
   PRECHECK_LABEL,
 } from "../card-checking.js";
 import { routeHash } from "../route.js";
-import {
-  ActionQuickResults,
-  useActionQuickResult,
-} from "./ActionQuickResults.js";
 import { useCardDecision } from "./CardDecision.js";
 import { CardFormOutlet } from "./CardFormOutlet.js";
 import { useCardResume } from "./CardHold.js";
+import { useCardHumanAction } from "./CardHumanAction.js";
 import { DecisionBrief, DecisionOptionList } from "./DecisionBrief.js";
 import { NextOwners } from "./EmployeeIdentity.js";
 import { IdBadge, IdTag } from "./IdTag.js";
@@ -37,7 +34,6 @@ import {
   CardDetailInlineOwner,
   DetailChoiceTag,
   DetailNextStep,
-  DetailNextStepFeedback,
   DetailNextStepLine,
 } from "./layout/CardDetailLayout.js";
 import { mergeStageLabel } from "./MergeBatch.js";
@@ -287,7 +283,16 @@ export function CardNextStep({
   const { current, more, markDoneLater } = cardNextSteps(detail);
   const panel = useRef<HTMLElement>(null);
   const resume = useCardResume({ card, client, projectId, onSaved });
-  const quick = useActionQuickResult({ client, projectId, onSaved });
+  const humanAction = useCardHumanAction({
+    action:
+      current.kind === "human-action"
+        ? detail.human_actions.find((a) => a.id === current.item.ref)
+        : undefined,
+    client,
+    projectId,
+    onSaved,
+    busy,
+  });
   const decision = useCardDecision({
     q: current.kind === "decision" ? current.q : undefined,
     client,
@@ -547,14 +552,6 @@ export function CardNextStep({
       break;
     case "human-action": {
       const id = current.item.ref;
-      const action = detail.human_actions.find((a) => a.id === id);
-      // C-891: the action's one-click results under its line, as in Needs
-      // You; the full form (free text, conclusions, device prompts) stays
-      // there.
-      const options =
-        action && !action.device_enablement && action.quick_results?.length
-          ? action.quick_results
-          : undefined;
       title = (
         <>
           {ACTION_STEP.owner}
@@ -566,28 +563,28 @@ export function CardNextStep({
           {actionTitle(id) && (
             <DetailNextStepLine>{actionTitle(id)}</DetailNextStepLine>
           )}
-          {options && (
-            <>
-              <DetailNextStepLine>
-                <ActionQuickResults
-                  id={id}
-                  options={options}
-                  disabled={quick.pending || busy}
-                  onChoose={(option) => void quick.choose(id, option)}
-                />
-              </DetailNextStepLine>
-              <DetailNextStepFeedback>{quick.feedback}</DetailNextStepFeedback>
-            </>
-          )}
+          {humanAction?.body}
         </>
       );
-      primary = { label: "处理人工事项" };
-      actions = (
-        <>
-          {openNeedsYou(primary.label)}
-          {comment}
-        </>
-      );
+      // C-900: completed right here (quick results, result, files); a
+      // device prompt keeps its controls in Needs You.
+      if (humanAction) {
+        primary = { label: "确认已完成", disabled: humanAction.disabled };
+        actions = (
+          <>
+            {humanAction.action}
+            {comment}
+          </>
+        );
+      } else {
+        primary = { label: "处理人工事项" };
+        actions = (
+          <>
+            {openNeedsYou(primary.label)}
+            {comment}
+          </>
+        );
+      }
       break;
     }
     case "questions":

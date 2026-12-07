@@ -198,20 +198,6 @@
   {
     "path": "views/NeedsYouPage.tsx",
     "kind": "native-button",
-    "hash": "ec10b1e9f8880c97",
-    "text": "<button type=\"submit\" disabled={action.busy || selected === \"\"}>",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "c145001ab6e14ebe",
-    "text": "<button key={kind} type=\"button\" className=\"quiet\" disabled={action.busy || !q.card_id} onClick={() => void action.run( [projectId, q.id, \"comments\", kind, quot",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
     "hash": "667fe198b0debf60",
     "text": "<button type=\"submit\" form={`merge-${q.id}`} className={suggestion && !suggestion.stale ? \"quiet\" : undefined} disabled={action.busy || mergeBlocked} >",
     "count": 1
@@ -284,13 +270,6 @@
     "kind": "native-button",
     "hash": "b159db275e48c14b",
     "text": "<button type=\"button\" className=\"quiet\" disabled={action.busy}>",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "a87a97267f97ed36",
-    "text": "<button type=\"submit\" disabled={action.busy || !text.trim()}>",
     "count": 1
   }
 ]

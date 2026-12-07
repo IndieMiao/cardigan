@@ -34,13 +34,12 @@ import {
   isVideoType,
   numberPendingRefs,
   pendingToken,
-  toBase64,
   UPLOAD_ACCEPT,
-  uploadFilename,
 } from "../attachment-refs.js";
+import { uploadChosenFile } from "../attachment-upload.js";
 import { renderMarkdown } from "../markdown.js";
 import { useAttachmentRefs } from "../useAttachmentRefs.js";
-import { type MeasuredVideo, measureVideo } from "../video-probe.js";
+import type { MeasuredVideo } from "../video-probe.js";
 import { AttachmentRefBody } from "./AttachmentRefBody.js";
 import { EmployeeFace } from "./EmployeeIdentity.js";
 import { LargeFileRoute } from "./LargeFileRoute.js";
@@ -637,52 +636,27 @@ export function CommentBox({
       // comment never shifts what N names.
       for (const [index, file] of files.entries()) {
         if (file.uploaded) continue;
-        const filename = uploadFilename(file.file.name);
-        const update = (patch: Partial<PendingFile>) =>
-          setFiles((current) =>
-            current.map((item) =>
-              item.id === file.id ? { ...item, ...patch } : item,
-            ),
-          );
-        // C-683: the browser measures a video and draws its cover once (a
-        // retry resends the same request), then sends it in chunks; a retry
-        // resumes the upload.
-        const video = isVideoType(file.mime);
-        const measured = video
-          ? (file.measured ?? (await measureVideo(file.file, file.mime)))
-          : undefined;
-        if (measured && !file.measured) update({ measured });
-        const uploadId =
-          isVideoType(file.mime) && client.uploadVideo
-            ? await client.uploadVideo(projectId, file.file, file.mime, {
-                uploadId: file.uploadId,
-                onStarted: (id) => update({ uploadId: id }),
-                onProgress: (received) => update({ sent: received }),
-              })
-            : undefined;
-        const receipt = await client.uploadAttachment(
+        const uploaded = await uploadChosenFile(
+          client,
           projectId,
           cardId,
+          file,
           {
-            ...(uploadId
-              ? { upload_id: uploadId }
-              : { file: await toBase64(file.file) }),
-            ...(measured && Object.keys(measured.video).length
-              ? { video: measured.video }
-              : {}),
-            ...(measured?.poster ? { poster: measured.poster } : {}),
-            ...(filename ? { original_filename: filename } : {}),
-            ...(file.note.trim() ? { note: file.note } : {}),
-            mime: file.mime,
-            kind: "evidence",
+            note: file.note,
             attach_to: { kind: "timeline_entry", id: comment.id },
             ref_slot: index + 1,
           },
           file.idempotencyKey,
+          (progress) =>
+            setFiles((current) =>
+              current.map((item) =>
+                item.id === file.id ? { ...item, ...progress } : item,
+              ),
+            ),
         );
         setFiles((current) =>
           current.map((item) =>
-            item.id === file.id ? { ...item, uploaded: receipt.id } : item,
+            item.id === file.id ? { ...item, uploaded } : item,
           ),
         );
       }
