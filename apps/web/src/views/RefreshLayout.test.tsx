@@ -282,7 +282,7 @@ test.each(cases)(
       document.querySelector(
         method === "cards"
           ? ".cards-refresh-status"
-          : ".request-feedback-region",
+          : "body > .request-feedback-region",
       )?.textContent;
     const progress = method === "cards" ? "正在刷新" : "正在加载";
     stable();
@@ -342,17 +342,17 @@ test("a real SSE invalidation in Workbench refreshes Needs You silently without 
   });
   expect(read).toHaveBeenCalledTimes(2);
   act(() => vi.advanceTimersByTime(500));
-  expect(document.querySelector(".request-feedback-region")?.textContent).toBe(
-    "",
-  );
+  expect(
+    document.querySelector("body > .request-feedback-region")?.textContent,
+  ).toBe("");
   expect(flowLayout(view.container)).toEqual(before);
   await act(async () => request.resolve(needs));
   expect(view.container.querySelector(".needs-group")).toBe(content);
   expect(flowLayout(view.container)).toEqual(before);
   act(() => vi.advanceTimersByTime(1000));
-  expect(document.querySelector(".request-feedback-region")?.textContent).toBe(
-    "",
-  );
+  expect(
+    document.querySelector("body > .request-feedback-region")?.textContent,
+  ).toBe("");
 });
 
 test("saving preferences reports progress, failure and success without moving the form", async () => {

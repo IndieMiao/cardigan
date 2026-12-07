@@ -18,6 +18,7 @@ import {
   DetailNextStepLine,
 } from "./layout/CardDetailLayout.js";
 import { RequestFeedback } from "./RequestFeedback.js";
+import { useResolutionFiles } from "./ResolutionFiles.js";
 import { Button } from "./ui/button.js";
 import { Textarea } from "./ui/textarea.js";
 
@@ -84,6 +85,13 @@ export function useCardDecision({
   const suggestion = q?.suggestion;
   const fresh = suggestion && !suggestion.stale ? suggestion : undefined;
   const [reason, setReason] = usePrefilledReason(fresh);
+  const files = useResolutionFiles({
+    client,
+    projectId,
+    cardId: q?.card_id,
+    target: { kind: "decision", id: q?.id ?? "" },
+    disabled: pending,
+  });
   if (!decidableInCard(q)) return undefined;
   const options = humanDecisionOptions(q.options);
   const known = (key: string | undefined) =>
@@ -100,21 +108,46 @@ export function useCardDecision({
     selected === fresh.option &&
     fresh.option === "request_changes" &&
     fresh.return_reason !== undefined;
+  // C-900: one field: the decision for “其他”, words added to any other
+  // option; a suggested return keeps its own reason field instead.
   const typed = words?.id === q.id ? words.text : "";
-  const quote = other ? typed : returning ? reason : "";
+  const quote = returning ? reason : typed;
   const formId = `card-decision-${q.id}`;
   const submit = async () => {
     if (sending.current || !selected || (other && !quote.trim())) return;
+    if (files.uploading) return;
     sending.current = true;
-    const request = JSON.stringify([projectId, q.id, selected, quote]);
+    const request = JSON.stringify([
+      projectId,
+      q.id,
+      selected,
+      quote,
+      ...(files.key.length ? [files.key] : []),
+    ]);
     const key = keys.current.get(request) ?? crypto.randomUUID();
     keys.current.set(request, key);
     setPending(true);
     setError("");
     setMessage("");
     try {
-      await client.recordDecision(projectId, q.id, selected, quote, key);
+      // Files were uploaded to this decision when chosen.
+      const attachments = await files.ensure();
+      await (attachments.length
+        ? client.recordDecision(
+            projectId,
+            q.id,
+            selected,
+            quote,
+            key,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            attachments,
+          )
+        : client.recordDecision(projectId, q.id, selected, quote, key));
       keys.current.delete(request);
+      files.reset();
       setMessage("已提交");
       onSaved();
     } catch (cause) {
@@ -166,15 +199,19 @@ export function useCardDecision({
           )}
         </DetailNextStepLine>
       )}
-      {other && (
+      {!returning && (
         <DetailChoiceField
-          label="你的决定（必填，会作为你的原话记录）"
+          label={
+            other
+              ? "你的决定（必填，会作为你的原话记录）"
+              : "补充说明（可选，会作为你的原话记录）"
+          }
           htmlFor={`${formId}-words`}
         >
           <Textarea
             id={`${formId}-words`}
-            required
-            aria-label={`${q.id} 你的决定`}
+            required={other}
+            aria-label={other ? `${q.id} 你的决定` : `${q.id} 补充说明`}
             value={typed}
             disabled={pending}
             onChange={(event) =>
@@ -197,6 +234,7 @@ export function useCardDecision({
           />
         </DetailChoiceField>
       )}
+      {files.node}
       <DetailNextStepFeedback>
         <RequestFeedback
           interactive
@@ -213,7 +251,7 @@ export function useCardDecision({
       {form}
     </DecisionBrief>
   );
-  const disabled = pending || busy || !selected;
+  const disabled = pending || busy || files.uploading || !selected;
   const action = (
     <Button
       type="submit"

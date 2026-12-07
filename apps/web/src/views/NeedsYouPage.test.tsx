@@ -18,8 +18,10 @@ import {
   type NeedsPage,
   type NoticesPage,
   type NoticeView,
+  type UploadAttachmentInput,
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
+import { chooseFiles } from "../testing/files.js";
 import { attachment, fakeClient } from "../testing/fixtures.js";
 import { writeFailures } from "../testing/write-errors.js";
 import { NeedsYouPanel as NeedsYouPage } from "./NeedsYouPage.js";
@@ -953,7 +955,111 @@ test("C-891: an action without quick results keeps only the result field", async
   const form = within(row).getByLabelText("H-1 执行结果").closest("form");
   expect(
     [...(form?.querySelectorAll("button") ?? [])].map((b) => b.textContent),
-  ).toEqual(["确认已完成"]);
+  ).toEqual(["上传附件", "确认已完成"]);
+});
+
+test("C-900: a quick result takes the written result and files along", async () => {
+  const data = page([]);
+  const uploads: UploadAttachmentInput[] = [];
+  let finish: (() => void) | undefined;
+  const completeActionOption = vi.fn().mockResolvedValue(undefined);
+  render(
+    <NeedsYouPage
+      client={fakeClient({
+        needsYou: async () => ({
+          ...data,
+          human_actions: data.human_actions.map((a) => ({
+            ...a,
+            quick_results: [{ key: "done", label: "已执行", text: "已执行" }],
+          })),
+        }),
+        uploadAttachment: (_p, _c, input) =>
+          new Promise((resolve) => {
+            uploads.push(input);
+            finish = () => resolve({ id: "F-5" });
+          }),
+        completeActionOption,
+      })}
+      projectId="p-1"
+    />,
+  );
+  const row = await screen.findByRole("article", { name: "执行 H-1" });
+  fireEvent.change(within(row).getByLabelText("H-1 执行结果"), {
+    target: { value: "顺便清了缓存" },
+  });
+  chooseFiles(row, "H-1", new File(["x"], "after.png", { type: "image/png" }));
+  const option = within(row).getByRole("button", {
+    name: "已执行 H-1",
+  }) as HTMLButtonElement;
+  const submit = within(row).getByRole("button", {
+    name: "确认已完成",
+  }) as HTMLButtonElement;
+  // Uploading: neither the option nor the form can be sent.
+  await waitFor(() => expect(uploads).toHaveLength(1));
+  expect(uploads[0]?.attach_to).toEqual({ kind: "human_action", id: "H-1" });
+  expect(option.disabled).toBe(true);
+  expect(submit.disabled).toBe(true);
+  await act(async () => finish?.());
+  await waitFor(() => expect(option.disabled).toBe(false));
+  fireEvent.click(option);
+  await waitFor(() =>
+    expect(completeActionOption).toHaveBeenCalledWith(
+      "p-1",
+      "H-1",
+      "done",
+      expect.any(String),
+      { supplement: "顺便清了缓存", attachments: ["F-5"] },
+    ),
+  );
+});
+
+test("C-900: the result form sends its files; a failed upload is retried on submit", async () => {
+  let fail = true;
+  const uploadAttachment = vi.fn(async () => {
+    if (fail) {
+      fail = false;
+      throw new Error("网络中断");
+    }
+    return { id: "F-6" };
+  });
+  const completeAction = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("待办已被关闭"))
+    .mockResolvedValue(undefined);
+  render(
+    <NeedsYouPage
+      client={fakeClient({
+        needsYou: async () => page([]),
+        uploadAttachment,
+        completeAction,
+      })}
+      projectId="p-1"
+    />,
+  );
+  const row = await screen.findByRole("article", { name: "执行 H-1" });
+  fireEvent.change(within(row).getByLabelText("H-1 执行结果"), {
+    target: { value: "已完成" },
+  });
+  chooseFiles(row, "H-1", new File(["x"], "proof.txt", { type: "text/plain" }));
+  expect(await within(row).findByText(/proof\.txt：.*网络中断/u)).toBeTruthy();
+  fireEvent.click(within(row).getByRole("button", { name: "确认已完成" }));
+  // The refusal is shown in this row; the result and the file stay.
+  expect(await within(row).findByText("待办已被关闭")).toBeTruthy();
+  expect(
+    (within(row).getByLabelText("H-1 执行结果") as HTMLTextAreaElement).value,
+  ).toBe("已完成");
+  expect(within(row).getByRole("list", { name: "H-1 的附件" })).toBeTruthy();
+  fireEvent.click(within(row).getByRole("button", { name: "确认已完成" }));
+  await waitFor(() => expect(completeAction).toHaveBeenCalledTimes(2));
+  expect(completeAction).toHaveBeenLastCalledWith(
+    "p-1",
+    "H-1",
+    "已完成",
+    completeAction.mock.calls[0]?.[3],
+    undefined,
+    ["F-6"],
+  );
+  expect(uploadAttachment).toHaveBeenCalledTimes(2);
 });
 
 test.each(["false_alarm", "unconfirmed", "exited"])(
@@ -1642,13 +1748,17 @@ test("a paused review-limit decision keeps only raise_limit and explains its aut
   expect(
     article.getAllByRole("radio").map((r) => (r as HTMLInputElement).value),
   ).toEqual(["raise_limit", "_other"]);
-  // C-459: besides the row disclosure and "处理", the details hold one button.
+  // C-459: besides the row disclosure and "处理", the details hold the
+  // answer button (and, C-900, the upload button).
   const body = within(
     (await screen.findByRole("article", { name: "拍板 Q-1" })).querySelector(
       "[data-needs-row-body]",
     ) as HTMLElement,
   );
-  expect(body.getAllByRole("button")).toHaveLength(1);
+  expect(body.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "上传附件",
+    "增加一轮审核额度",
+  ]);
   expect(article.getByText(/审核上限加 1；没有其他阻塞/u)).toBeTruthy();
   expect(article.queryByText(/raise_limit|pause/u)).toBeNull();
   fireEvent.click(article.getByRole("button", { name: "增加一轮审核额度" }));
@@ -1661,6 +1771,95 @@ test("a paused review-limit decision keeps only raise_limit and explains its aut
       expect.any(String),
     ),
   );
+});
+
+test("C-900: a decision answer takes the supplement and files uploaded to it", async () => {
+  const decision = q({ trigger: null, recommended: "hold" });
+  const uploads: UploadAttachmentInput[] = [];
+  const recordDecision = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("拍板已结束"))
+    .mockResolvedValue(undefined);
+  render(
+    <NeedsYouPage
+      projectId="p-1"
+      client={fakeClient({
+        needsYou: async () => page([decision]),
+        recordDecision,
+        uploadAttachment: async (_p, _c, input) => {
+          uploads.push(input);
+          return { id: `F-${uploads.length}` };
+        },
+      })}
+    />,
+  );
+  const article = within(
+    await screen.findByRole("article", { name: "拍板 Q-1" }),
+  );
+  fireEvent.click(article.getByRole("radio", { name: /暂缓/u }));
+  fireEvent.change(article.getByLabelText("Q-1 原话或补充说明"), {
+    target: { value: "等下周" },
+  });
+  chooseFiles(
+    screen.getByRole("article", { name: "拍板 Q-1" }),
+    "Q-1",
+    new File(["a"], "a.png", { type: "image/png" }),
+    new File(["b"], "b.pdf", { type: "application/pdf" }),
+  );
+  const submit = article.getByRole("button", {
+    name: "按所选拍板",
+  }) as HTMLButtonElement;
+  const remove = article.getByRole("button", {
+    name: "移除 b.pdf",
+  }) as HTMLButtonElement;
+  // Uploading: the answer waits and the file cannot be removed meanwhile.
+  expect(submit.disabled).toBe(true);
+  expect(remove.disabled).toBe(true);
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  // Removed after its upload: the answer does not name it.
+  fireEvent.click(remove);
+  fireEvent.click(article.getByRole("button", { name: "按所选拍板" }));
+  // The refusal is shown in this row; the words and file stay.
+  expect(await article.findByText("拍板已结束")).toBeTruthy();
+  expect(
+    article.getByRole("list", { name: "Q-1 的附件" }).textContent,
+  ).toContain("a.png");
+  fireEvent.click(article.getByRole("button", { name: "按所选拍板" }));
+  await waitFor(() => expect(recordDecision).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenLastCalledWith(
+      "p-1",
+      "Q-1",
+      "hold",
+      "等下周",
+      expect.any(String),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      ["F-1"],
+    ),
+  );
+  expect(uploads.map((u) => [u.original_filename, u.attach_to])).toEqual([
+    ["a.png", { kind: "decision", id: "Q-1" }],
+    ["b.pdf", { kind: "decision", id: "Q-1" }],
+  ]);
+});
+
+test("C-900: a project-level decision has no upload", async () => {
+  render(
+    <NeedsYouPage
+      projectId="p-1"
+      client={fakeClient({
+        needsYou: async () =>
+          page([q({ trigger: null, card_id: null, affected_cards: [] })]),
+      })}
+    />,
+  );
+  const article = await screen.findByRole("article", { name: "拍板 Q-1" });
+  expect(
+    within(article).queryByRole("button", { name: /上传附件/u }),
+  ).toBeNull();
 });
 
 test("merge confirmation shows due time and a decreasing countdown", async () => {

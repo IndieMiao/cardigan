@@ -15,7 +15,9 @@ import type {
   CardiganClient,
   NeedsDecision,
   TemplateView,
+  UploadAttachmentInput,
 } from "../api.js";
+import { chooseFiles } from "../testing/files.js";
 import { card, cardDetail, fakeClient, NOW } from "../testing/fixtures.js";
 import { CardDetailPage } from "../views/CardDetailPage.js";
 import { MergePanel } from "../views/MergePanel.js";
@@ -530,6 +532,83 @@ test("C-698: a decision is answered in the panel, a fresh suggestion preselected
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
 });
 
+test("C-900: any option takes words and files; a refusal keeps them", async () => {
+  const recordDecision = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("拍板已结束"))
+    .mockResolvedValue(undefined);
+  const uploads: UploadAttachmentInput[] = [];
+  const onSaved = vi.fn();
+  const { region } = panel(
+    cardDetail({
+      card: quiet,
+      decisions: [decision({ card_id: "C-1" })],
+    }),
+    {
+      client: fakeClient({
+        recordDecision,
+        uploadAttachment: async (_p, _c, input) => {
+          uploads.push(input);
+          return { id: "F-3" };
+        },
+      }),
+      onSaved,
+    },
+  );
+  fireEvent.click(radios(region)[1] as HTMLInputElement);
+  const words = within(region).getByLabelText(
+    "Q-3 补充说明",
+  ) as HTMLTextAreaElement;
+  expect(words.required).toBe(false);
+  fireEvent.change(words, { target: { value: "顶部更显眼" } });
+  chooseFiles(
+    region,
+    "Q-3",
+    new File(["png"], "mock.png", { type: "image/png" }),
+  );
+  expect(confirm(region).disabled).toBe(true);
+  await waitFor(() => expect(confirm(region).disabled).toBe(false));
+  expect(uploads.map((u) => u.attach_to)).toEqual([
+    { kind: "decision", id: "Q-3" },
+  ]);
+  fireEvent.click(confirm(region));
+  expect(await within(region).findByText("拍板已结束")).toBeTruthy();
+  expect(recordDecision).toHaveBeenLastCalledWith(
+    "p 1",
+    "Q-3",
+    "b",
+    "顶部更显眼",
+    expect.any(String),
+    false,
+    undefined,
+    undefined,
+    undefined,
+    ["F-3"],
+  );
+  expect(words.value).toBe("顶部更显眼");
+  expect(
+    within(region).getByRole("list", { name: "Q-3 的附件" }).textContent,
+  ).toContain("mock.png");
+  fireEvent.click(confirm(region));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  expect(uploads).toHaveLength(1);
+  expect(recordDecision.mock.calls[1]?.[4]).toBe(
+    recordDecision.mock.calls[0]?.[4],
+  );
+});
+
+test("C-900: “其他” makes the same field the required decision", () => {
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [decision()] }),
+  );
+  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  expect(
+    (within(region).getByLabelText("Q-3 你的决定") as HTMLTextAreaElement)
+      .required,
+  ).toBe(true);
+  expect(within(region).queryByLabelText("Q-3 补充说明")).toBeNull();
+});
+
 test("C-698: without a suggestion nothing is preselected; the raiser's recommendation is marked", () => {
   const { region } = panel(
     cardDetail({
@@ -706,7 +785,7 @@ test("a decision PM decides is not yours", () => {
   expect(current).toEqual({ kind: "others", step: "处理拍板" });
 });
 
-test("a human action on a development card opens Needs You", () => {
+test("C-900: a human action on a development card is completed in the panel", () => {
   const { region, title, emphasis } = panel(
     cardDetail({
       card: {
@@ -716,6 +795,7 @@ test("a human action on a development card opens Needs You", () => {
       human_actions: [
         {
           id: "H-4",
+          card_id: "C-1",
           instructions: "轮换凭据",
           why_human: "",
           expected_return: "",
@@ -727,6 +807,38 @@ test("a human action on a development card opens Needs You", () => {
   expect(title).toBe("等你执行H-4");
   expect(region.textContent).toContain("轮换凭据");
   expect(emphasis).toHaveLength(1);
+  expect(emphasis[0]?.textContent).toBe("确认已完成");
+  expect(within(region).queryByRole("link", { name: "处理人工事项" })).toBe(
+    null,
+  );
+  expect(within(region).getByLabelText("H-4 执行结果")).toBeTruthy();
+  expect(
+    within(region).getByRole("button", { name: "上传附件 H-4" }),
+  ).toBeTruthy();
+});
+
+test("C-900: a device prompt still opens Needs You", () => {
+  const { region, emphasis } = panel(
+    cardDetail({
+      card: {
+        ...card,
+        waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+      },
+      human_actions: [
+        {
+          id: "H-4",
+          card_id: "C-1",
+          instructions: "启用设备",
+          why_human: "",
+          expected_return: "",
+          status: "open",
+          device_enablement: { phase: "enable" },
+        },
+      ],
+    }),
+  );
+  expect(emphasis).toHaveLength(1);
+  expect(within(region).queryByLabelText("H-4 执行结果")).toBeNull();
   expect(
     within(region)
       .getByRole("link", { name: "处理人工事项" })
@@ -783,8 +895,9 @@ test("C-891: quick results complete your action from the card panel", async () =
     [...region.querySelectorAll("[data-next-actions] [data-ui='button']")].map(
       (b) => b.textContent,
     ),
-  ).toEqual(["处理人工事项", "写评论"]);
+  ).toEqual(["确认已完成", "写评论"]);
 
+  // C-900: nothing written or attached: the option alone, in one click.
   fireEvent.click(option);
   expect(await within(region).findByText("待办已被关闭")).toBeTruthy();
   expect(onSaved).not.toHaveBeenCalled();
@@ -803,7 +916,24 @@ test("C-891: quick results complete your action from the card panel", async () =
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
 });
 
-test("C-891: an action without quick results keeps the panel unchanged", () => {
+test("C-900: an action without quick results is completed with its result and files", async () => {
+  let fail = true;
+  const uploads: UploadAttachmentInput[] = [];
+  const uploadAttachment = vi.fn(
+    async (_p: string, _c: string, input: UploadAttachmentInput) => {
+      if (fail) {
+        fail = false;
+        throw new Error("网络中断");
+      }
+      uploads.push(input);
+      return { id: "F-7" };
+    },
+  );
+  const completeAction = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("待办已被关闭"))
+    .mockResolvedValue(undefined);
+  const onSaved = vi.fn();
   const { region } = panel(
     cardDetail({
       card: {
@@ -813,6 +943,7 @@ test("C-891: an action without quick results keeps the panel unchanged", () => {
       human_actions: [
         {
           id: "H-4",
+          card_id: "C-1",
           instructions: "轮换凭据",
           why_human: "",
           expected_return: "",
@@ -820,12 +951,102 @@ test("C-891: an action without quick results keeps the panel unchanged", () => {
         },
       ],
     }),
+    { client: fakeClient({ uploadAttachment, completeAction }), onSaved },
+  );
+  const confirm = within(region).getByRole("button", {
+    name: "确认已完成",
+  }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  fireEvent.change(within(region).getByLabelText("H-4 执行结果"), {
+    target: { value: "已轮换" },
+  });
+  expect(confirm.disabled).toBe(false);
+  // Uploaded as soon as chosen, to the action; a failure stays on the file.
+  chooseFiles(region, "H-4", new File(["log"], "run.log", { type: "" }));
+  expect(await within(region).findByText(/run\.log：.*网络中断/u)).toBeTruthy();
+  expect(confirm.disabled).toBe(false);
+
+  // The submit retries the upload, then names it; a refusal keeps all.
+  fireEvent.click(confirm);
+  expect(await within(region).findByText("待办已被关闭")).toBeTruthy();
+  expect(uploads.map((u) => u.attach_to)).toEqual([
+    { kind: "human_action", id: "H-4" },
+  ]);
+  expect(uploadAttachment.mock.calls[1]?.[3]).toBe(
+    uploadAttachment.mock.calls[0]?.[3],
+  );
+  expect(completeAction).toHaveBeenLastCalledWith(
+    "p 1",
+    "H-4",
+    "已轮换",
+    expect.any(String),
+    undefined,
+    ["F-7"],
   );
   expect(
-    [...region.querySelectorAll("[data-next-actions] [data-ui='button']")].map(
-      (b) => b.textContent,
+    (within(region).getByLabelText("H-4 执行结果") as HTMLTextAreaElement)
+      .value,
+  ).toBe("已轮换");
+  expect(
+    within(region).getByRole("list", { name: "H-4 的附件" }).textContent,
+  ).toContain("run.log");
+  expect(onSaved).not.toHaveBeenCalled();
+
+  fireEvent.click(confirm);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  // Not uploaded twice; the retry reuses the write's key.
+  expect(uploads).toHaveLength(1);
+  expect(completeAction.mock.calls[1]?.[3]).toBe(
+    completeAction.mock.calls[0]?.[3],
+  );
+});
+
+test("C-900: a quick result takes the written words and files along", async () => {
+  const completeActionOption = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({
+      card: {
+        ...card,
+        waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+      },
+      human_actions: [
+        {
+          id: "H-4",
+          card_id: "C-1",
+          instructions: "清理会话",
+          why_human: "",
+          expected_return: "",
+          status: "open",
+          quick_results: [{ key: "done", label: "已执行", text: "已执行" }],
+        },
+      ],
+    }),
+    { client: fakeClient({ completeActionOption }) },
+  );
+  fireEvent.change(within(region).getByLabelText("H-4 执行结果"), {
+    target: { value: "  顺便重启了  " },
+  });
+  chooseFiles(
+    region,
+    "H-4",
+    new File(["png"], "shot.png", { type: "image/png" }),
+  );
+  const option = within(region).getByRole("button", {
+    name: "已执行 H-4",
+  }) as HTMLButtonElement;
+  // Disabled while the file is being uploaded.
+  expect(option.disabled).toBe(true);
+  await waitFor(() => expect(option.disabled).toBe(false));
+  fireEvent.click(option);
+  await waitFor(() =>
+    expect(completeActionOption).toHaveBeenCalledWith(
+      "p 1",
+      "H-4",
+      "done",
+      expect.any(String),
+      { supplement: "顺便重启了", attachments: ["F-9"] },
     ),
-  ).toEqual(["处理人工事项", "写评论"]);
+  );
 });
 
 test.each([
