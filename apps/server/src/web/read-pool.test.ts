@@ -550,7 +550,10 @@ test("C-774: on real workers a project's polls keep one version beside another p
     password: PASSWORD,
     diskStore: true,
     clock: { now: () => NOW },
-    workbenchReads: { workers: 2, maxQueue: 16, timeoutMs: 30_000 },
+    // One worker, started for another project first (below): the project
+    // under test joins it later and is never warmed, so its first Needs You
+    // read builds the state itself (C-905).
+    workbenchReads: { workers: 1, maxQueue: 16, timeoutMs: 30_000 },
     log: (event) => logs.push(event),
   });
   cleanups.push(() => f.close());
@@ -585,6 +588,12 @@ test("C-774: on real workers a project's polls keep one version beside another p
     expect(await version(project_id)).toBe(changed);
   }
 
+  // Version checks never place a project; this read starts the worker. (A
+  // card list would build every project's state: it reads queue dependencies.)
+  expect(
+    (await call(f.port, "/api/projects/p-other/cards/C-404", { cookie }))
+      .status,
+  ).toBe(404);
   const detail = await call(
     f.port,
     `/api/projects/${encodeURIComponent(project_id)}/cards/C-1`,
@@ -623,14 +632,8 @@ test("C-774: on real workers a project's polls keep one version beside another p
     (phases?.read_state ?? 0) + (phases?.read_query ?? 0),
   ).toBeLessThanOrEqual((phases?.read_worker ?? 0) + 0.5);
 
-  // Needs You builds command state: the read after a write rebuilds it, a
-  // repeat with nothing written finds it cached. (C-905: version checks no
-  // longer occupy the worker, so it may have warmed the state already.)
-  f.store.uow.run((tx) => {
-    const c = tx.cards.get(project_id, "C-1" as CardId);
-    if (!c) throw new Error("missing fixture");
-    tx.cards.put(project_id, { ...c, title: "Renamed again" });
-  });
+  // Needs You builds command state: the worker's first read rebuilds it, a
+  // repeat with nothing written finds it cached.
   const needs = async () => {
     const res = await call(
       f.port,
