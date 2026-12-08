@@ -1,4 +1,5 @@
 import {
+  modelRefusalCategory,
   type PromptObservation,
   type RuntimeRef,
   upstreamApiError,
@@ -24,7 +25,29 @@ const STATUS_LINES = 4;
 // a stock placeholder from a draft containing those same words.
 // Never export screen text, arguments, process ids or error messages.
 function editor(screen: string, binding: PromptObservation) {
-  if (Buffer.byteLength(screen) > 65536) return false;
+  const bottom = editorLines(screen, binding);
+  if (!bottom) return false;
+  if (binding.require_model_refusal)
+    return modelRefusalCategory(bottom) !== undefined;
+  if (binding.require_upstream_error)
+    return (
+      upstreamApiError(bottom) ===
+      (binding.require_upstream_error === true ? "outage" : "disconnect")
+    );
+  if (binding.require_disconnect === undefined) return true;
+  const disconnected =
+    /^(?:[⎿●■⚠]\s*)?(?:API Error:\s*Connection lost mid-response|stream disconnected(?: before completion)?)(?:[.: ].*)?$/iu.test(
+      bottom.at(-1) ?? "",
+    );
+  return disconnected === binding.require_disconnect;
+}
+
+/** The lines above the bound CLI's empty editor (rules dropped), or undefined. */
+function editorLines(
+  screen: string,
+  binding: PromptObservation,
+): string[] | undefined {
+  if (Buffer.byteLength(screen) > 65536) return;
   const lines = screen
     .split(/\r?\n/u)
     .map((s) => s.trim())
@@ -38,7 +61,7 @@ function editor(screen: string, binding: PromptObservation) {
         : /(?:\? for shortcuts|shift\+tab to cycle)/iu
     ).test(footer)
   )
-    return false;
+    return;
   const bottom = lines.slice(0, -1);
   if (!codex) {
     // C-746: Claude Code draws the session's status line (Cardigan's
@@ -54,27 +77,15 @@ function editor(screen: string, binding: PromptObservation) {
       }
     if (rule(bottom.at(-1))) bottom.pop();
   }
-  if (bottom.pop() !== (codex ? "›" : "❯")) return false;
+  if (bottom.pop() !== (codex ? "›" : "❯")) return;
   if (
     /esc to (?:interrupt|cancel)|press enter to confirm/iu.test(
       lines.slice(-8).join("\n"),
     )
   )
-    return false;
-  if (binding.require_upstream_error) {
-    while (/^─+$/u.test(bottom.at(-1) ?? "")) bottom.pop();
-    return (
-      upstreamApiError(bottom) ===
-      (binding.require_upstream_error === true ? "outage" : "disconnect")
-    );
-  }
-  if (binding.require_disconnect === undefined) return true;
+    return;
   while (/^─+$/u.test(bottom.at(-1) ?? "")) bottom.pop();
-  const disconnected =
-    /^(?:[⎿●■⚠]\s*)?(?:API Error:\s*Connection lost mid-response|stream disconnected(?: before completion)?)(?:[.: ].*)?$/iu.test(
-      bottom.at(-1) ?? "",
-    );
-  return disconnected === binding.require_disconnect;
+  return bottom;
 }
 
 /**
@@ -83,7 +94,9 @@ function editor(screen: string, binding: PromptObservation) {
  * accepts the state; the screen check itself proves the stop.
  */
 const errorScreen = (binding: PromptObservation) =>
-  !!binding.require_upstream_error || binding.require_disconnect === true;
+  !!binding.require_upstream_error ||
+  !!binding.require_model_refusal ||
+  binding.require_disconnect === true;
 
 /**
  * C-849: on a macOS worker the terminal's own program launches the CLI: the
@@ -98,6 +111,8 @@ export async function boundPrompt(
   ref: RuntimeRef,
   binding: PromptObservation,
   launcher = false,
+  /** C-924: the verified screen, for a match-only classification. */
+  onScreen?: (screen: string) => void,
 ) {
   if (
     !/^[a-z0-9_-]{1,32}$/u.test(ref.agent_name) ||
@@ -174,8 +189,30 @@ export async function boundPrompt(
       after.pid !== before.pid
     )
       return false;
+    onScreen?.(screen);
     return state;
   } catch {
     return false;
   }
+}
+
+/**
+ * C-924: the refusal category when the bound CLI's empty editor sits under a
+ * model safeguards refusal (same identity and editor checks as
+ * `boundPrompt`), else undefined. Only the category tokens leave this
+ * function, never terminal text.
+ */
+export async function boundModelRefusal(
+  raw: Pick<HcClient, "exec">,
+  ref: RuntimeRef,
+  binding: PromptObservation,
+  launcher = false,
+): Promise<string | undefined> {
+  const observed = { ...binding, require_model_refusal: true as const };
+  let category: string | undefined;
+  const state = await boundPrompt(raw, ref, observed, launcher, (screen) => {
+    const lines = editorLines(screen, observed);
+    category = lines && modelRefusalCategory(lines);
+  });
+  return state ? category : undefined;
 }

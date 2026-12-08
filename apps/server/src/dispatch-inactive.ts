@@ -92,6 +92,8 @@ export class InactiveRunReaper {
         if (this.closed) return;
         // Terminal history cannot become inactive; unfinished stop fences still settle.
         if (!run.inactivity_stop && run.status !== "running") continue;
+        // C-924: the model refusal recovery settles its own fence.
+        if (run.inactivity_stop?.cause === "model_refusal") continue;
         if (
           !run.inactivity_stop &&
           this.options.inspectionPending?.(project, run.id)

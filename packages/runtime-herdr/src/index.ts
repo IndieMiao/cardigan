@@ -64,7 +64,7 @@ import type {
 } from "@cardigan/domain";
 import { type AgentBinary, isAgentBinary } from "@cardigan/domain";
 import { registerAgentMachine } from "./agent-ssh.js";
-import { boundPrompt } from "./bound-prompt.js";
+import { boundModelRefusal, boundPrompt } from "./bound-prompt.js";
 import {
   type GovernedHcClient,
   governHcClient,
@@ -636,6 +636,19 @@ export class HerdrRuntime implements Runtime {
         binding,
         this.darwinLauncher(ref),
       ));
+    });
+  }
+  observe_model_refusal(ref: RuntimeRef, binding: PromptObservation) {
+    return result(async () => {
+      this.checkRef(ref);
+      return (
+        (await boundModelRefusal(
+          this.client,
+          ref,
+          binding,
+          this.darwinLauncher(ref),
+        )) ?? null
+      );
     });
   }
   wake(ref: RuntimeRef, doorbell: string, options?: RuntimeWakeOptions) {

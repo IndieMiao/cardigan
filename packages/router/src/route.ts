@@ -2974,6 +2974,24 @@ export function routeEvent(input: RouteInput): RouteResult {
           `${subject(input)} 会话再次卡住，已用完自动换代额度，需要 PM 核查`,
         );
       break;
+    case "model_refusal_detected":
+    case "model_refusal_rerun_skipped":
+      // C-924: a refusal that is not rerun automatically goes to PM.
+      if (
+        input.event.actor.kind === "system" &&
+        (input.event.type === "model_refusal_rerun_skipped" ||
+          payloadObject(input.event.payload).action === "handoff")
+      )
+        note(
+          input,
+          draft,
+          recipient.pm_ops(),
+          "run_attention",
+          "6.4/system rules",
+          payloadString(input.event.payload, "body") ??
+            `${subject(input)} 会话被模型安全拦截，需要 PM 处理`,
+        );
+      break;
     case "run_next_step_missing":
       note(
         input,

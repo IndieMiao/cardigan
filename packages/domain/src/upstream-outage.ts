@@ -311,17 +311,20 @@ const STATUS =
 const OUTAGE_TEXT =
   /No available accounts|overloaded|Service Unavailable|Bad Gateway|Gateway Timeout/iu;
 const DISCONNECT = /Connection lost mid-response|stream disconnected/iu;
+/**
+ * C-924: the model's own refusal, e.g. "API Error: Opus 5.5's safeguards
+ * flagged this message … Claude Code can't respond to this message with
+ * Opus 5.5 … Details: [reasoning_extraction]", or the older usage-policy
+ * refusal. Not an outage: resending in the same session is refused again.
+ */
+const REFUSAL =
+  /safeguards flagged this message|can[’']?t respond to this message|unable to respond to this request/iu;
+const REFUSAL_DETAILS = /Details:\s*\[([^\]]{1,200})\]/iu;
+const REFUSAL_CATEGORY = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
 const SCAN_LINES = 12;
 
-/**
- * C-821: which model API error the lines directly above an empty editor end
- * with: an outage (5xx, 429, "No available accounts", overloaded) or (C-842)
- * a dropped connection. The text is only matched, never returned. An
- * authentication or request error is neither.
- */
-export function upstreamApiError(
-  lines: readonly string[],
-): UpstreamApiError | undefined {
+/** The model API error block the lines directly above an empty editor end with. */
+function lastErrorBlock(lines: readonly string[]): string | undefined {
   const recent = lines
     .map((line) => line.replace(ANSI, "").trim())
     .filter(Boolean)
@@ -330,7 +333,39 @@ export function upstreamApiError(
   if (start < 0) return;
   const block = recent.slice(start).filter((line) => !TURN_DONE.test(line));
   if (block.slice(1).some((line) => NEW_BLOCK.test(line))) return;
-  const joined = block.join(" ");
+  return block.join(" ");
+}
+
+/**
+ * C-924: the category of a model safeguards refusal the lines directly above
+ * an empty editor end with ("reasoning_extraction"; several joined by ","),
+ * `"unclassified"` when it names none, undefined for no refusal. Only the
+ * bracketed category tokens are returned, never other terminal text.
+ */
+export function modelRefusalCategory(
+  lines: readonly string[],
+): string | undefined {
+  const joined = lastErrorBlock(lines);
+  if (!joined || !REFUSAL.test(joined)) return;
+  const tokens = (joined.match(REFUSAL_DETAILS)?.[1] ?? "")
+    .split(/[\s,]+/u)
+    .map((t) => t.toLowerCase())
+    .filter((t) => REFUSAL_CATEGORY.test(t));
+  return [...new Set(tokens)].slice(0, 5).join(",") || "unclassified";
+}
+
+/**
+ * C-821: which model API error the lines directly above an empty editor end
+ * with: an outage (5xx, 429, "No available accounts", overloaded) or (C-842)
+ * a dropped connection. The text is only matched, never returned. An
+ * authentication or request error is neither, and (C-924) neither is a
+ * model safeguards refusal.
+ */
+export function upstreamApiError(
+  lines: readonly string[],
+): UpstreamApiError | undefined {
+  const joined = lastErrorBlock(lines);
+  if (!joined || REFUSAL.test(joined)) return;
   if (DISCONNECT.test(joined)) return "disconnect";
   const status = Number(joined.match(STATUS)?.[1]);
   return (status >= 500 && status <= 599) ||
