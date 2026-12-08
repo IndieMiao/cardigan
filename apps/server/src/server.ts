@@ -623,6 +623,7 @@ async function assembleServer(
         ...(runCapacity.scarceInactiveCancel
           ? { scarceResources: runCapacity.scarceInactiveCancel.resources }
           : {}),
+        resourceLimits: runCapacity.resourcesForMachine,
         onError: (error) =>
           options.dispatcher?.onError?.(
             new Error(

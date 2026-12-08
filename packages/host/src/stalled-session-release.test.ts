@@ -7,6 +7,7 @@ import {
   managedReleaseCommand,
   stalledSessionDecision,
   stalledSessionReleaseMs,
+  stalledSessionRequest,
 } from "./stalled-session-release.js";
 
 test("C-739: the stalled session release threshold defaults to 3 minutes, 0 turns it off, invalid values fail", () => {
@@ -184,4 +185,78 @@ test("C-838: an ended turn with no reported activity is released only on the bou
       owner: "unknown",
     }),
   ).toEqual({ action: "release", workspace: "clean" });
+});
+
+test("C-910: a scarce-resource wait releases only an idle session by the same rules as turn_done, and names the waiter", () => {
+  const base = {
+    trigger: "scarce_wait" as const,
+    can_restart: false,
+    status: live("done"),
+    owner: "alive" as const,
+    workspace: "clean" as const,
+  };
+  expect(stalledSessionDecision(base)).toEqual({
+    action: "release",
+    workspace: "clean",
+    idle_basis: "terminal_status",
+  });
+  expect(
+    stalledSessionDecision({
+      ...base,
+      status: live("unknown"),
+      idle_prompt: true,
+    }),
+  ).toEqual({
+    action: "release",
+    workspace: "clean",
+    idle_basis: "bound_idle_prompt",
+  });
+  for (const agent of ["idle", "unknown", "working", "blocked", "error"])
+    expect(
+      stalledSessionDecision({
+        ...base,
+        status: live(agent as RuntimeObservation["agent"]),
+      }),
+    ).toEqual({ action: "skip", reason: `terminal_state=${agent}` });
+  expect(
+    stalledSessionDecision({ ...base, status: live("done", { kept: true }) }),
+  ).toEqual({ action: "skip", reason: "terminal_not_live" });
+  expect(stalledSessionDecision({ ...base, owner: "exited" })).toEqual({
+    action: "skip",
+    reason: "terminal_owner=exited",
+  });
+  // A dirty checkout is not released (the patrol keeps it quietly; the
+  // ordinary turn_done path still hands it to PM).
+  expect(stalledSessionDecision({ ...base, workspace: "dirty" })).toEqual({
+    action: "hand_off",
+    reason: "workspace=dirty",
+  });
+  const session = {
+    trigger: "scarce_wait" as const,
+    assignment: { id: "A-1528" } as never,
+    card_id: null,
+    incident: "t1@sensen/R-12369",
+    since: "2030-01-01T00:00:00.000Z",
+    waited_ms: 25_000,
+    waiter: {
+      project_id: "sensen",
+      run_id: "R-12369" as never,
+      assignment_id: "A-1528" as never,
+      resource: "godot",
+    },
+    notification_ids: [],
+  };
+  expect(stalledSessionRequest(session, "clean", "bound_idle_prompt")).toEqual({
+    trigger: "scarce_wait",
+    waiting_run_id: "R-12369",
+    waiting_assignment_id: "A-1528",
+    waiting_project_id: "sensen",
+    resource: "godot",
+    waited_ms: 25_000,
+    workspace: "clean",
+    idle_basis: "bound_idle_prompt",
+  });
+  expect(stalledSessionRequest(session, "no_worktree")).not.toHaveProperty(
+    "idle_basis",
+  );
 });
