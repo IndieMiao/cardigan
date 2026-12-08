@@ -21,6 +21,7 @@ import {
   requestHeldAssignmentResume,
   runsOf,
   STANDING_PM_STALL_EVENTS,
+  sessionTurnEnded,
   stoppedByHuman,
   systemTurnOwner,
   type WithdrawnRecoveryDiagnosis,
@@ -28,6 +29,7 @@ import {
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
 import type { ExecutionConfig } from "@cardigan/runtime-herdr";
 import {
+  type ReadRepositories,
   recordNotification,
   type Store,
   standingResolver,
@@ -45,7 +47,12 @@ import {
   idlePromptBinding,
   sessionHarness,
 } from "./idle-prompt.js";
+import {
+  scarceWaiters,
+  sessionScarceResources,
+} from "./idle-scarce-sessions.js";
 import { releaseExitedAgent } from "./idle-session-retirement.js";
+import type { ReadResourceLimits } from "./run-capacity.js";
 import {
   observeTurnOwner,
   sessionExitProof,
@@ -57,8 +64,10 @@ import {
   doneSessionReleaseMs,
   managedReleaseCommand,
   releaseStalledSession,
+  type ScarceRelease,
   SESSION_RELEASE_HELD,
   type StalledSession,
+  scarceSessionReleaseMs,
   sessionReleaseHandedOff,
   stalledSessionDecision,
   stalledSessionReleaseMs,
@@ -428,6 +437,10 @@ export class StallPatrol {
   private readonly releaseMs = stalledSessionReleaseMs();
   /** C-759: idle `done` sessions are released after a queued Run waited this long. */
   private readonly doneMs = doneSessionReleaseMs();
+  /** C-910: idle sessions holding a scarce resource someone waits for. */
+  private readonly scarceMs = scarceSessionReleaseMs();
+  /** C-910: waiters (project/Run) a session was released for, and when. */
+  private readonly scarceServed = new Map<string, number>();
   /** C-739: next observation of a kept incident (in memory). */
   private readonly releaseRetryAt = new Map<string, number>();
   constructor(
@@ -445,6 +458,11 @@ export class StallPatrol {
       assignment: Assignment["id"],
       ref: RuntimeRef | null,
     ) => Promise<void>,
+    /** C-910: scarce resources and the machines' resource slots. */
+    private scarce?: {
+      readonly resources: readonly string[];
+      readonly limits?: ReadResourceLimits | undefined;
+    },
   ) {
     this.standingPm = new StandingPmRecovery(
       store,
@@ -1021,15 +1039,61 @@ export class StallPatrol {
    * session; otherwise tell PM once, with the reason and the managed release
    * entry.
    */
+  /**
+   * C-910: the scarce resources this project's idle sessions hold and the
+   * queued Runs (every project) waiting for one; undefined when off or when
+   * nothing here holds one. A waiter a session was already released for
+   * within the `turn_done` threshold takes no other session than its own.
+   */
+  private scarceInput(
+    tx: ReadRepositories,
+    state: CommandState,
+  ): ScarceRelease | undefined {
+    const resources = this.scarce?.resources ?? [];
+    if (!this.scarceMs || !resources.length) return undefined;
+    const held = new Map<Assignment["id"], readonly string[]>();
+    for (const a of state.assignments)
+      if (
+        a.scope === "work_item" &&
+        a.status === "active" &&
+        !a.external &&
+        a.runtime_ref &&
+        sessionTurnEnded(state, a)
+      ) {
+        const keys = sessionScarceResources(tx, state, a, resources);
+        if (keys.length) held.set(a.id, keys);
+      }
+    if (!held.size) return undefined;
+    const now = Date.parse(this.clock.now());
+    const window = Math.max(this.doneMs, 10 * 60_000);
+    for (const [k, at] of this.scarceServed)
+      if (now - at >= window) this.scarceServed.delete(k);
+    // A served waiter may still take its own idle session, never another.
+    const waiters = scarceWaiters(
+      this.store,
+      tx,
+      resources,
+      this.scarce?.limits,
+    ).map((w) =>
+      this.scarceServed.has(`${w.project_id}/${w.run_id}`)
+        ? { ...w, free: [] }
+        : w,
+    );
+    return waiters.length ? { ms: this.scarceMs, held, waiters } : undefined;
+  }
   private stalledDue(project: ProjectId) {
-    if (!this.releaseMs && !this.doneMs) return [];
-    const state = this.store.uow.read((tx) => loadCommandState(tx, project));
+    if (!this.releaseMs && !this.doneMs && !this.scarceMs) return [];
+    const { state, scarce } = this.store.uow.read((tx) => {
+      const state = loadCommandState(tx, project);
+      return { state, scarce: this.scarceInput(tx, state) };
+    });
     const stalled = stalledSessions(
       state,
       this.liveNotes(project),
       this.clock.now(),
       this.releaseMs,
       this.doneMs,
+      scarce,
     );
     const key = (s: StalledSession) =>
       `${project}/${s.assignment.id}/${s.trigger}/${s.incident}`;
@@ -1048,12 +1112,24 @@ export class StallPatrol {
       const outcome = await this.releaseOne(state, stalled);
       // A kept incident is rechecked after two thresholds; one left to
       // another path (or transiently locked) after a minute, not every pass.
-      const ms = stalled.trigger === "turn_done" ? this.doneMs : this.releaseMs;
+      const ms =
+        stalled.trigger === "turn_done"
+          ? this.doneMs
+          : stalled.trigger === "scarce_wait"
+            ? this.scarceMs
+            : this.releaseMs;
+      if (outcome === "released" && stalled.waiter)
+        this.scarceServed.set(
+          `${stalled.waiter.project_id}/${stalled.waiter.run_id}`,
+          Date.parse(this.clock.now()),
+        );
       if (outcome !== "released")
         this.releaseRetryAt.set(
           key,
           Date.parse(this.clock.now()) +
-            (outcome === "kept" ? 2 * ms : Math.min(60_000, ms)),
+            (outcome === "kept"
+              ? Math.max(2 * ms, stalled.trigger === "scarce_wait" ? 60_000 : 0)
+              : Math.min(60_000, ms)),
         );
     }
   }
@@ -1079,7 +1155,7 @@ export class StallPatrol {
     )
       return "skipped";
     const execution = this.execution(project, a.machine_id);
-    // The ordinary turn recovery is preferred while its evidence allows it.
+    // The ordinary turn recovery is preferred once due (see can_restart).
     const view = turn
       ? await stallEvidence(
           state,
@@ -1111,7 +1187,7 @@ export class StallPatrol {
     // C-838: Claude Code and Codex never report activity to hc; their
     // ended turn counts as idle only on the bound empty editor.
     const idlePrompt =
-      stalled.trigger === "turn_done" &&
+      (stalled.trigger === "turn_done" || stalled.trigger === "scarce_wait") &&
       status?.ok &&
       status.value.process === "alive" &&
       status.value.agent === "unknown" &&
@@ -1125,7 +1201,17 @@ export class StallPatrol {
     const observedOwner = owner?.ok ? owner.value : "unobserved";
     const decision = stalledSessionDecision({
       trigger: stalled.trigger,
-      can_restart: view?.can_restart === true,
+      // C-910: the ordinary turn recovery is preferred only once it is due
+      // (its dispatch stall row exists, at the 10-minute bell deadline).
+      // Before that nothing would act on its evidence: a Claude Code session
+      // at its empty editor (owner confirmed) kept its queued successor
+      // waiting until a human stopped it.
+      can_restart:
+        view?.can_restart === true &&
+        !!turn &&
+        this.survey(state).turns.some(
+          (s) => s.assignment_id === a.id && s.system_finished_run_id === turn,
+        ),
       status: status?.ok ? status.value : undefined,
       owner: observedOwner,
       workspace,
@@ -1141,6 +1227,10 @@ export class StallPatrol {
         : {}),
     };
     if (decision.action === "skip") return "skipped";
+    // C-910: a session the fast path may not release stays with the
+    // ordinary `turn_done` path and its PM hand-off; nobody is told twice.
+    if (decision.action === "hand_off" && stalled.trigger === "scarce_wait")
+      return "kept";
     if (decision.action === "hand_off") {
       this.handOff(project, stalled, decision.reason, facts);
       return "kept";
@@ -1154,13 +1244,14 @@ export class StallPatrol {
       {
         execution,
         signal: this.signal,
-        stillWaiting: (fresh, current) =>
+        stillWaiting: (fresh, current, tx) =>
           stalledSessions(
             fresh,
             this.liveNotes(project),
             this.clock.now(),
             this.releaseMs,
             this.doneMs,
+            stalled.waiter ? this.scarceInput(tx, fresh) : undefined,
           ).some(
             (s) =>
               s.assignment.id === current.id &&
@@ -1173,6 +1264,7 @@ export class StallPatrol {
     );
     if (result.outcome === "settled") return "released";
     if (TRANSIENT_RELEASE_REFUSALS.has(result.reason)) return "skipped";
+    if (stalled.trigger === "scarce_wait") return "kept";
     this.handOff(project, stalled, result.reason, facts);
     return "kept";
   }

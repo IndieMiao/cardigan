@@ -7,7 +7,11 @@ import {
   untouchedQueuedRun,
   withAllAlternatives,
 } from "@cardigan/domain";
-import type { ReadRepositories } from "@cardigan/store";
+import type { ReadRepositories, Store } from "@cardigan/store";
+import {
+  type ReadResourceLimits,
+  runCapacitySnapshot,
+} from "./run-capacity.js";
 import { assignmentResourceKeys } from "./run-resources.js";
 
 /**
@@ -36,6 +40,136 @@ export interface IdleScarceSession {
   };
 }
 
+/**
+ * C-759/C-910: the scarce resources an idle work-item session holds: its
+ * work item's and role's (every option of an alternative), plus what its
+ * launch Run and its queued Runs claimed.
+ */
+export function sessionScarceResources(
+  tx: ReadRepositories,
+  state: CommandState,
+  a: Assignment,
+  scarce: readonly string[],
+): string[] {
+  if (!scarce.length) return [];
+  const runs = runsOf(state.runs, a.id);
+  const queued = runs.filter(untouchedQueuedRun);
+  const launch = a.runtime_ref?.launch_generation?.run_id ?? null;
+  const keys = new Set<string>();
+  try {
+    // C-815: an `android.any` session may take either of its options.
+    for (const k of withAllAlternatives(
+      assignmentResourceKeys(tx, state.project_id, a),
+    ))
+      keys.add(k);
+  } catch {
+    // An unreadable stored requirement names nothing; held keys still do.
+  }
+  for (const r of runs)
+    if (r.id === launch || queued.includes(r))
+      for (const k of r.resource_keys ?? []) keys.add(k);
+  return scarce.filter((k) => keys.has(k));
+}
+
+/**
+ * C-910: a never-started queued Run (any project) waiting to start on a
+ * machine, needing a scarce resource.
+ */
+export interface ScarceWaiter {
+  readonly project_id: string;
+  readonly run_id: Run["id"];
+  readonly assignment_id: Assignment["id"];
+  readonly machine_id: string;
+  /** Scarce keys its Run would claim (every option of an alternative). */
+  readonly resources: readonly string[];
+  /**
+   * Of those, the keys the machine still has a counted slot for. Idle
+   * sessions hold no counted slot (C-620): only then can another
+   * Assignment's idle session be what keeps this Run waiting.
+   */
+  readonly free: readonly string[];
+  /** When it entered the queue. */
+  readonly since: string;
+}
+
+/**
+ * C-910: the queued Runs of every project waiting for a scarce resource,
+ * longest waiting first. `limits` (the machines' resource slots) decides
+ * `free`; without it no key counts as free.
+ */
+export function scarceWaiters(
+  store: Store,
+  tx: ReadRepositories,
+  scarce: readonly string[],
+  limits?: ReadResourceLimits,
+): ScarceWaiter[] {
+  if (!scarce.length) return [];
+  const found: Omit<ScarceWaiter, "free">[] = [];
+  for (const project of store.listProjects()) {
+    const runs = tx.runs
+      .list(project.id)
+      .filter(
+        (r) =>
+          untouchedQueuedRun(r) &&
+          !!r.queue_entered_at &&
+          r.queue_reason !== "provider_unavailable",
+      );
+    if (!runs.length) continue;
+    const owners = new Map(
+      tx.assignments.list(project.id).map((a) => [a.id, a]),
+    );
+    for (const r of runs) {
+      const owner = owners.get(r.assignment_id);
+      if (
+        !owner ||
+        owner.scope !== "work_item" ||
+        owner.status !== "active" ||
+        owner.external
+      )
+        continue;
+      let keys: readonly string[];
+      try {
+        keys = withAllAlternatives(
+          assignmentResourceKeys(tx, project.id, owner),
+        );
+      } catch {
+        continue;
+      }
+      const resources = scarce.filter((k) => keys.includes(k));
+      if (!resources.length) continue;
+      found.push({
+        project_id: project.id,
+        run_id: r.id,
+        assignment_id: owner.id,
+        machine_id: owner.machine_id,
+        resources,
+        since: r.queue_entered_at!,
+      });
+    }
+  }
+  if (!found.length) return [];
+  const slots = limits
+    ? runCapacitySnapshot(store, tx, limits).resourcesForMachine
+    : undefined;
+  return found
+    .map((w) => {
+      const machine = slots?.(w.machine_id);
+      return {
+        ...w,
+        free: w.resources.filter((k) => {
+          const slot = machine?.get(k);
+          return !!slot && slot.occupied < slot.limit;
+        }),
+      };
+    })
+    .sort(
+      (x, y) =>
+        x.since.localeCompare(y.since) ||
+        x.project_id.localeCompare(y.project_id) ||
+        x.run_id.localeCompare(y.run_id, "en", { numeric: true }),
+    );
+}
+
 /** C-759: the idle sessions holding a scarce resource, oldest first. */
 export function idleScarceSessions(
   tx: ReadRepositories,
@@ -57,20 +191,7 @@ export function idleScarceSessions(
     const runs = runsOf(state.runs, a.id);
     const queued = runs.filter(untouchedQueuedRun);
     const launch = a.runtime_ref.launch_generation?.run_id ?? null;
-    const keys = new Set<string>();
-    try {
-      // C-815: an `android.any` session may take either of its options.
-      for (const k of withAllAlternatives(
-        assignmentResourceKeys(tx, state.project_id, a),
-      ))
-        keys.add(k);
-    } catch {
-      // An unreadable stored requirement names nothing; held keys still do.
-    }
-    for (const r of runs)
-      if (r.id === launch || queued.includes(r))
-        for (const k of r.resource_keys ?? []) keys.add(k);
-    const resources = scarce.filter((k) => keys.has(k));
+    const resources = sessionScarceResources(tx, state, a, scarce);
     if (!resources.length) continue;
     const last = Math.max(
       Date.parse(a.last_mcp_activity_at ?? "") || 0,

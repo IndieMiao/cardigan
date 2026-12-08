@@ -262,6 +262,27 @@ export type UnresponsiveRelease =
       readonly idle_basis?: TurnDoneIdleBasis;
     }
   /**
+   * C-910: the last turn of this session ended and it is idle (as
+   * `turn_done`), it holds the scarce `resource` (godot, an emulator...) and
+   * the never-started `waiting_run_id` of `waiting_assignment_id` (this
+   * Assignment or another one on the same machine, in `waiting_project_id`
+   * when that is another project) waits for that resource. Released right
+   * away instead of after the `turn_done` threshold, while the checkout was
+   * clean.
+   */
+  | {
+      readonly trigger: "scarce_wait";
+      readonly waiting_run_id: RunId;
+      readonly waiting_assignment_id: AssignmentId;
+      /** Omitted: this project. */
+      readonly waiting_project_id?: string;
+      readonly resource: string;
+      readonly waited_ms: number;
+      readonly workspace: "clean" | "no_worktree";
+      /** Omitted: `terminal_status` (the CLI reported `done`). */
+      readonly idle_basis?: TurnDoneIdleBasis;
+    }
+  /**
    * C-739: the system finished this Run, work is waiting for the Assignment,
    * and the old turn still could not be confirmed ended after `waited_ms`
    * while the checkout was clean.
@@ -271,6 +292,12 @@ export type UnresponsiveRelease =
       readonly system_finished_run_id: RunId;
       readonly waited_ms: number;
       readonly workspace: "clean" | "no_worktree";
+      /**
+       * C-910: released early because this queued successor needs the
+       * scarce `resource` the session holds (both or neither).
+       */
+      readonly queued_run_id?: RunId;
+      readonly resource?: string;
     }
   /**
    * C-739: work waited `waited_ms` without a new Run while idle retirement of
@@ -349,6 +376,7 @@ export function unresponsiveReleaseBlocker(
   | "session_maintenance"
   | "withdrawal_streak"
   | "run_not_silent"
+  | "no_longer_waiting"
   | undefined {
   if (a.scope !== "work_item" || a.external || a.status !== "active")
     return "not_managed";
@@ -394,12 +422,29 @@ export function unresponsiveReleaseBlocker(
   }
   if (runs.some((r) => r.status !== "queued" && unfinishedRun(r.status)))
     return "run_busy";
-  if (p.trigger === "turn_done") {
+  if (p.trigger === "turn_done" || p.trigger === "scarce_wait") {
     if (!sessionTurnEnded(state, a)) return "run_busy";
     if (a.idle_retirement && a.idle_retirement.phase !== "waiting")
       return "session_maintenance";
     // A system-ended turn has its own trigger and recovery.
     if (systemEndedTurn(state, a)) return "run_changed";
+    if (p.trigger === "scarce_wait") {
+      // C-910: another project's waiter is re-read by the host; one of this
+      // project must still be the same never-started queued Run.
+      if (
+        p.waiting_project_id !== undefined &&
+        p.waiting_project_id !== state.project_id
+      )
+        return undefined;
+      return state.runs.some(
+        (r) =>
+          r.id === p.waiting_run_id &&
+          r.assignment_id === p.waiting_assignment_id &&
+          untouchedQueuedRun(r),
+      )
+        ? undefined
+        : "no_longer_waiting";
+    }
     return runs.some((r) => r.id === p.queued_run_id && untouchedQueuedRun(r))
       ? undefined
       : "run_changed";
@@ -451,6 +496,22 @@ export function releaseUnresponsiveSession(
         "validation_failed",
         "Invalid probe limit",
       );
+    else if (p.trigger === "scarce_wait")
+      ensure(
+        Number.isSafeInteger(p.waited_ms) &&
+          p.waited_ms >= 0 &&
+          ["clean", "no_worktree"].includes(p.workspace) &&
+          /^R-[1-9][0-9]*$/u.test(p.waiting_run_id) &&
+          /^A-[1-9][0-9]*$/u.test(p.waiting_assignment_id) &&
+          (p.waiting_project_id === undefined ||
+            /^[^\s\p{C}]{1,128}$/u.test(p.waiting_project_id)) &&
+          /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(p.resource) &&
+          [undefined, "terminal_status", "bound_idle_prompt"].includes(
+            p.idle_basis,
+          ),
+        "validation_failed",
+        "Invalid scarce resource release",
+      );
     else if (
       p.trigger === "system_turn" ||
       p.trigger === "retirement_withdrawn" ||
@@ -460,7 +521,12 @@ export function releaseUnresponsiveSession(
         Number.isSafeInteger(p.waited_ms) &&
           p.waited_ms >= 0 &&
           ["clean", "no_worktree"].includes(p.workspace) &&
-          (p.trigger === "system_turn" ||
+          ((p.trigger === "system_turn" &&
+            (p.queued_run_id === undefined
+              ? p.resource === undefined
+              : /^R-[1-9][0-9]*$/u.test(p.queued_run_id) &&
+                typeof p.resource === "string" &&
+                /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(p.resource))) ||
             (p.trigger === "turn_done" &&
               /^R-[1-9][0-9]*$/u.test(p.queued_run_id) &&
               [undefined, "terminal_status", "bound_idle_prompt"].includes(
@@ -516,7 +582,9 @@ export function releaseUnresponsiveSession(
             ? "released after work waited while idle retirement kept withdrawing"
             : p.trigger === "turn_done"
               ? `released after ${p.queued_run_id} waited on an idle session`
-              : "released after the Agent stopped responding";
+              : p.trigger === "scarce_wait"
+                ? `released so ${p.waiting_run_id} can take ${p.resource}`
+                : "released after the Agent stopped responding";
     const cancelled = d
       .list("runs")
       .filter(
@@ -552,22 +620,37 @@ export function releaseUnresponsiveSession(
     const runsNote = cancelled.length
       ? `，已取消在该会话上的 ${cancelled.map((r) => r.id).join("、")}`
       : "";
+    const waiter =
+      p.trigger !== "scarce_wait"
+        ? ""
+        : p.waiting_assignment_id === a.id &&
+            (p.waiting_project_id ?? state.project_id) === state.project_id
+          ? `本指派排队的 ${p.waiting_run_id}`
+          : `${
+              (p.waiting_project_id ?? state.project_id) === state.project_id
+                ? ""
+                : `项目 ${p.waiting_project_id} 的`
+            }${p.waiting_assignment_id} 排队的 ${p.waiting_run_id}`;
     const handoff =
-      p.trigger === "turn_done"
-        ? `${a.id}（${a.machine_id}）上一轮已结束、会话空闲（${p.idle_basis === "bound_idle_prompt" ? "停在空输入框" : "done"}），排队的 ${p.queued_run_id} ${Math.round(p.waited_ms / 60_000)} 分钟仍未开始，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-        : p.trigger === "host_ops" && p.exit_basis === "terminal_gone"
-          ? `主机运维 ${p.requested_by} 请求停止会话：${a.id}（${a.machine_id}）的终端在运行时中已不存在，该指派登记的进程也已不在，系统确认旧会话已退出并结案回收${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-          : p.trigger === "host_ops" && p.tool === "host_ops_stop_assignment"
-            ? `主机运维 ${p.requested_by} 请求停止空闲会话：${a.id}（${a.machine_id}）上一轮已结束、会话空闲，已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-            : p.trigger === "retirement_withdrawn"
-              ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
-              : p.trigger === "system_turn"
-                ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-                : p.trigger === "host_ops" && p.silent_ms !== undefined
-                  ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Run 已报失活并静默 ${Math.floor(p.silent_ms / 60_000)} 分钟，会话观测无法判断其状态；已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
-                  : p.trigger === "host_ops"
-                    ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
-                    : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
+      p.trigger === "scarce_wait"
+        ? `${a.id}（${a.machine_id}）上一轮已结束、会话空闲（${p.idle_basis === "bound_idle_prompt" ? "停在空输入框" : "done"}），占着稀缺资源 ${p.resource}；${waiter}在等 ${p.resource}，已等 ${Math.round(p.waited_ms / 1000)} 秒，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统不等空闲阈值，已立即受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，之后有待办时按受管入口新起会话。`
+        : p.trigger === "turn_done"
+          ? `${a.id}（${a.machine_id}）上一轮已结束、会话空闲（${p.idle_basis === "bound_idle_prompt" ? "停在空输入框" : "done"}），排队的 ${p.queued_run_id} ${Math.round(p.waited_ms / 60_000)} 分钟仍未开始，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+          : p.trigger === "host_ops" && p.exit_basis === "terminal_gone"
+            ? `主机运维 ${p.requested_by} 请求停止会话：${a.id}（${a.machine_id}）的终端在运行时中已不存在，该指派登记的进程也已不在，系统确认旧会话已退出并结案回收${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+            : p.trigger === "host_ops" && p.tool === "host_ops_stop_assignment"
+              ? `主机运维 ${p.requested_by} 请求停止空闲会话：${a.id}（${a.machine_id}）上一轮已结束、会话空闲，已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+              : p.trigger === "retirement_withdrawn"
+                ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
+                : p.trigger === "system_turn" && p.resource !== undefined
+                  ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧会话仍在，占着稀缺资源 ${p.resource}；本指派排队的 ${p.queued_run_id}在等 ${p.resource}（资源机器每个 Run 都要新会话），已等 ${Math.round(p.waited_ms / 1000)} 秒，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统不等 3 分钟阈值，已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+                  : p.trigger === "system_turn"
+                    ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+                    : p.trigger === "host_ops" && p.silent_ms !== undefined
+                      ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Run 已报失活并静默 ${Math.floor(p.silent_ms / 60_000)} 分钟，会话观测无法判断其状态；已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                      : p.trigger === "host_ops"
+                        ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                        : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
     const replaced = d.emit(
       "session_replaced",
       card,
@@ -579,6 +662,7 @@ export function releaseUnresponsiveSession(
             : p.trigger === "retirement_withdrawn"
               ? "retirement_withdrawn"
               : p.trigger === "turn_done" ||
+                  p.trigger === "scarce_wait" ||
                   (p.trigger === "host_ops" &&
                     p.tool === "host_ops_stop_assignment")
                 ? "idle_session_stopped"
@@ -589,11 +673,27 @@ export function releaseUnresponsiveSession(
               system_finished_run_id: p.system_finished_run_id,
               waited_ms: p.waited_ms,
               workspace: p.workspace,
+              ...(p.resource !== undefined
+                ? { queued_run_id: p.queued_run_id, resource: p.resource }
+                : {}),
             }
           : {}),
         ...(p.trigger === "turn_done"
           ? {
               queued_run_id: p.queued_run_id,
+              waited_ms: p.waited_ms,
+              workspace: p.workspace,
+              idle_basis: p.idle_basis ?? "terminal_status",
+            }
+          : {}),
+        ...(p.trigger === "scarce_wait"
+          ? {
+              waiting_run_id: p.waiting_run_id,
+              waiting_assignment_id: p.waiting_assignment_id,
+              ...(p.waiting_project_id !== undefined
+                ? { waiting_project_id: p.waiting_project_id }
+                : {}),
+              resource: p.resource,
               waited_ms: p.waited_ms,
               workspace: p.workspace,
               idle_basis: p.idle_basis ?? "terminal_status",
@@ -643,6 +743,7 @@ export function releaseUnresponsiveSession(
 function rotationSignal(p: UnresponsiveRelease): RotationSignal | undefined {
   switch (p.trigger) {
     case "turn_done":
+    case "scarce_wait":
       return "idle_scarce";
     case "system_turn":
       return "bell_deferred";

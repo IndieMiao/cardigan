@@ -26,9 +26,14 @@ import {
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
 import type { ExecutionConfig } from "@cardigan/runtime-herdr";
-import { type Store, unfinishedBellAttempts } from "@cardigan/store";
+import {
+  type ReadRepositories,
+  type Store,
+  unfinishedBellAttempts,
+} from "@cardigan/store";
 import { tryHostOpsLock } from "./host-ops-lock.js";
 import { boundIdlePrompt } from "./idle-prompt.js";
+import type { ScarceWaiter } from "./idle-scarce-sessions.js";
 import { revokeRetiredTokens } from "./idle-session-retirement.js";
 import { sessionExitProof, stallWorkspace } from "./stall-evidence.js";
 import { stoppedSessionExited, stoppedSessionLive } from "./stop-run.js";
@@ -72,6 +77,25 @@ export function doneSessionReleaseMs(
   return value;
 }
 
+/**
+ * C-910: how long a never-started queued Run needing a scarce resource
+ * (godot, an emulator...) may wait on an idle session of the same machine
+ * holding that resource before the stall patrol releases the session (clean
+ * checkout only), instead of the `turn_done` threshold. The short grace lets
+ * the dispatcher use or replace the session itself first. `0` turns it off.
+ */
+export const DEFAULT_SCARCE_SESSION_RELEASE_MS = 20_000;
+export function scarceSessionReleaseMs(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+) {
+  const raw = env.CARDIGAN_SCARCE_SESSION_RELEASE_MS;
+  if (raw === undefined || raw === "") return DEFAULT_SCARCE_SESSION_RELEASE_MS;
+  const value = Number(raw);
+  if (!/^\d+$/u.test(raw) || !Number.isSafeInteger(value) || value > 3_600_000)
+    throw new Error("Invalid CARDIGAN_SCARCE_SESSION_RELEASE_MS");
+  return value;
+}
+
 /** C-739: retirements given up (withdrawn or handed back) before releasing. */
 export const RETIREMENT_WITHDRAWAL_LIMIT = 2;
 
@@ -83,8 +107,23 @@ export function managedReleaseCommand(id: Assignment["id"]) {
   return `cardigan assignment stop ${id}`;
 }
 
+/**
+ * C-910: what the patrol knows about scarce resources: the threshold, the
+ * scarce resources each idle session of this project holds, and the queued
+ * Runs of every project waiting for one (see `scarceWaiters`).
+ */
+export interface ScarceRelease {
+  readonly ms: number;
+  readonly held: ReadonlyMap<Assignment["id"], readonly string[]>;
+  readonly waiters: readonly ScarceWaiter[];
+}
+
 export interface StalledSession {
-  readonly trigger: "system_turn" | "retirement_withdrawn" | "turn_done";
+  readonly trigger:
+    | "system_turn"
+    | "retirement_withdrawn"
+    | "turn_done"
+    | "scarce_wait";
   readonly assignment: Assignment;
   readonly card_id: CardId | null;
   /** One key per incident: handoff dedupe and patrol backoff. */
@@ -97,6 +136,13 @@ export interface StalledSession {
   readonly since: string;
   readonly waited_ms: number;
   readonly queued_run_id?: Run["id"];
+  /** C-910 `scarce_wait`: the Run waiting for `resource`. */
+  readonly waiter?: {
+    readonly project_id: string;
+    readonly run_id: Run["id"];
+    readonly assignment_id: Assignment["id"];
+    readonly resource: string;
+  };
   readonly notification_ids: readonly string[];
 }
 
@@ -121,7 +167,9 @@ const unfinished = (r: Run) =>
  * - `system_turn`: the system finished the Run, and a never-started queued
  *   Run or a deferred notification is still undelivered since the
  *   dispatcher first deferred it, before the dispatcher's own turn recovery
- *   deadline (from then on that recovery owns the incident);
+ *   deadline (from then on that recovery owns the incident); C-910: after
+ *   only `scarce.ms` when that queued Run needs a scarce resource the session
+ *   holds (`waiter` names it);
  * - `retirement_withdrawn`: no Run is running, a notification for the
  *   Assignment or a never-started queued Run has waited since `since`, and
  *   idle retirement of this session was given up at least twice since its
@@ -133,6 +181,15 @@ const unfinished = (r: Run) =>
  *   both its queueing and the session's last sign of life. The patrol also
  *   requires the CLI to report `done`, or (C-838) to report nothing while
  *   showing its bound empty editor, before releasing.
+ * - C-910 `scarce_wait` (`scarce.ms`, `0` off): the session's previous turn
+ *   ended and it holds a scarce resource that a never-started queued Run on
+ *   the same machine needs, waiting at least `scarce.ms` since both its
+ *   queueing and the session's last sign of life: the Assignment's own Run
+ *   (its work ready to start, as for `turn_done`), or another Assignment's
+ *   (any project) while the machine has a counted slot of that resource
+ *   free, so the slots are not what keeps it waiting. Each waiter takes the
+ *   longest idle such session only. The session is released like
+ *   `turn_done`; with no waiter nothing changes.
  * `ms` of `0` turns the first two triggers off.
  */
 export function stalledSessions(
@@ -141,6 +198,7 @@ export function stalledSessions(
   now: string,
   ms: number,
   doneMs = 0,
+  scarce?: ScarceRelease,
 ): StalledSession[] {
   const live = notes.filter((n) => LIVE.has(n.status));
   const liveIds = new Set(live.map((n) => n.id));
@@ -156,6 +214,7 @@ export function stalledSessions(
     }),
   );
   const found: StalledSession[] = [];
+  const scarceFound: (StalledSession & { idle_since: number })[] = [];
   for (const a of state.assignments) {
     if (
       a.scope !== "work_item" ||
@@ -170,7 +229,23 @@ export function stalledSessions(
     const queued = runs.find((r) => untouchedStallSuccessor(state, a, r));
     const turn = systemEndedTurn(state, a);
     if (turn) {
-      if (!(ms > 0)) continue;
+      // C-910: a queued successor needing a scarce resource this session
+      // holds (a resource machine needs a fresh session for it) waits only
+      // the short scarce threshold, not the 3-minute one.
+      const scarceWaiter =
+        queued && scarce && scarce.ms > 0
+          ? scarce.waiters.find(
+              (w) =>
+                w.project_id === state.project_id &&
+                w.run_id === queued.id &&
+                w.machine_id === a.machine_id,
+            )
+          : undefined;
+      const resource = scarceWaiter?.resources.find((k) =>
+        (scarce?.held.get(a.id) ?? []).includes(k),
+      );
+      const threshold = resource && scarce ? scarce.ms : ms;
+      if (!(threshold > 0)) continue;
       if (due.has(`${a.id}/${turn.id}`)) continue;
       const own = deferrals.filter((e) => {
         const p = e.payload as { assignment_id?: string; run_id?: string };
@@ -179,7 +254,7 @@ export function stalledSessions(
       const since = earliest(own.map((e) => e.created_at));
       if (!since) continue;
       const waited_ms = Date.parse(now) - Date.parse(since);
-      if (!(waited_ms >= ms)) continue;
+      if (!(waited_ms >= threshold)) continue;
       const notification_ids = [
         ...new Set(
           own.flatMap(
@@ -199,23 +274,48 @@ export function stalledSessions(
         since,
         waited_ms,
         ...(queued ? { queued_run_id: queued.id } : {}),
+        ...(queued && resource
+          ? {
+              waiter: {
+                project_id: state.project_id,
+                run_id: queued.id,
+                assignment_id: a.id,
+                resource,
+              },
+            }
+          : {}),
         notification_ids,
       });
       continue;
     }
-    if (runs.some((r) => unfinished(r) && r !== queued)) continue;
     if (a.idle_retirement && a.idle_retirement.phase !== "waiting") continue;
     // Only work the dispatcher would start now; a held card, an unmet
     // dependency or a waiting work item is not a stalled session.
     const item = state.work_items.find((w) => w.id === a.work_item_id);
-    if (
-      !item ||
-      !ACTIONABLE.has(item.status) ||
-      assignmentCardHeld(a, state) ||
-      !assignmentDependenciesAllowStart(state, a) ||
-      !hasRunTarget(a, state)
-    )
-      continue;
+    const ready =
+      !!item &&
+      ACTIONABLE.has(item.status) &&
+      !assignmentCardHeld(a, state) &&
+      assignmentDependenciesAllowStart(state, a) &&
+      hasRunTarget(a, state);
+    const wait =
+      scarce && scarce.ms > 0
+        ? scarceWait(state, a, scarce, ready, now)
+        : undefined;
+    if (wait && wait.waited_ms >= scarce!.ms)
+      scarceFound.push({
+        trigger: "scarce_wait",
+        assignment: a,
+        card_id,
+        incident: `${a.runtime_ref.terminal_ref}@${wait.waiter.project_id}/${wait.waiter.run_id}`,
+        since: wait.since,
+        waited_ms: wait.waited_ms,
+        waiter: wait.waiter,
+        notification_ids: [],
+        idle_since: wait.idle_since,
+      });
+    if (runs.some((r) => unfinished(r) && r !== queued)) continue;
+    if (!ready) continue;
     const withdrawals = retirementWithdrawals(state, a);
     if (!(ms > 0) || withdrawals < RETIREMENT_WITHDRAWAL_LIMIT) {
       const done = doneMs > 0 && queued && turnDone(state, a, queued, now);
@@ -257,7 +357,72 @@ export function stalledSessions(
       notification_ids: waiting.map((n) => n.id),
     });
   }
+  // C-910: one idle session per waiter, the longest idle one; the
+  // Assignment's own waiter is only ever its own session's.
+  const taken = new Set<string>();
+  for (const s of scarceFound.sort((x, y) => x.idle_since - y.idle_since)) {
+    const w = s.waiter!;
+    const key = `${w.project_id}/${w.run_id}`;
+    if (taken.has(key)) continue;
+    taken.add(key);
+    const { idle_since: _idle, ...row } = s;
+    found.push(row);
+  }
   return found;
+}
+
+/** The session's last sign of life: MCP activity, a Run start or finish. */
+function lastActivity(state: CommandState, a: Assignment) {
+  return Math.max(
+    Date.parse(a.last_mcp_activity_at ?? "") || 0,
+    ...runsOf(state.runs, a.id).flatMap((r) =>
+      [r.started_at, r.finished_at].map((at) => Date.parse(at ?? "") || 0),
+    ),
+  );
+}
+
+/**
+ * C-910: the waiter this idle session holds a scarce resource from, if any:
+ * its own queued Run first (when its work is ready), else the longest
+ * waiting Run of another Assignment on the same machine needing a resource
+ * the session holds while the machine has a counted slot of it free.
+ */
+function scarceWait(
+  state: CommandState,
+  a: Assignment,
+  scarce: ScarceRelease,
+  ready: boolean,
+  now: string,
+) {
+  if (!sessionTurnEnded(state, a)) return;
+  const held = scarce.held.get(a.id) ?? [];
+  if (!held.length) return;
+  const own = (w: ScarceWaiter) =>
+    w.project_id === state.project_id && w.assignment_id === a.id;
+  const pick = (w: ScarceWaiter) =>
+    w.machine_id === a.machine_id &&
+    (own(w)
+      ? ready && w.resources.find((k) => held.includes(k))
+      : w.free.find((k) => held.includes(k)));
+  const mine = scarce.waiters.filter(own);
+  const waiter =
+    mine.find((w) => pick(w)) ?? scarce.waiters.find((w) => !own(w) && pick(w));
+  if (!waiter) return;
+  const resource = pick(waiter) as string;
+  const idle_since = lastActivity(state, a);
+  const since = Math.max(Date.parse(waiter.since) || 0, idle_since);
+  if (!since) return;
+  return {
+    waiter: {
+      project_id: waiter.project_id,
+      run_id: waiter.run_id,
+      assignment_id: waiter.assignment_id,
+      resource,
+    },
+    since: new Date(since).toISOString(),
+    waited_ms: Date.parse(now) - since,
+    idle_since,
+  };
 }
 /** C-759: since when `queued` waits on this ended turn's idle session. */
 function turnDone(
@@ -331,14 +496,17 @@ export function stalledSessionDecision(input: {
   // (C-838) on no reported activity while the bound CLI shows its empty
   // editor.
   const idle_basis: TurnDoneIdleBasis | undefined =
-    input.trigger !== "turn_done"
+    input.trigger !== "turn_done" && input.trigger !== "scarce_wait"
       ? undefined
       : s.agent === "done"
         ? "terminal_status"
         : s.agent === "unknown" && input.idle_prompt === true
           ? "bound_idle_prompt"
           : undefined;
-  if (input.trigger === "turn_done" && !idle_basis)
+  if (
+    (input.trigger === "turn_done" || input.trigger === "scarce_wait") &&
+    !idle_basis
+  )
     return { action: "skip", reason: `terminal_state=${s.agent}` };
   if (input.owner !== "alive" && input.owner !== "unknown")
     return { action: "skip", reason: `terminal_owner=${input.owner}` };
@@ -357,6 +525,17 @@ export function stalledSessionRequest(
   workspace: "clean" | "no_worktree",
   idle_basis?: TurnDoneIdleBasis,
 ): UnresponsiveRelease {
+  if (s.trigger === "scarce_wait" && s.waiter)
+    return {
+      trigger: "scarce_wait",
+      waiting_run_id: s.waiter.run_id,
+      waiting_assignment_id: s.waiter.assignment_id,
+      waiting_project_id: s.waiter.project_id,
+      resource: s.waiter.resource,
+      waited_ms: s.waited_ms,
+      workspace,
+      ...(idle_basis && idle_basis !== "terminal_status" ? { idle_basis } : {}),
+    };
   if (s.trigger === "turn_done" && s.queued_run_id)
     return {
       trigger: "turn_done",
@@ -371,6 +550,9 @@ export function stalledSessionRequest(
         system_finished_run_id: s.turn.id,
         waited_ms: s.waited_ms,
         workspace,
+        ...(s.waiter
+          ? { queued_run_id: s.waiter.run_id, resource: s.waiter.resource }
+          : {}),
       }
     : {
         trigger: "retirement_withdrawn",
@@ -422,7 +604,11 @@ export async function releaseStalledSession(
     readonly execution?: ExecutionConfig | undefined;
     readonly signal?: AbortSignal | undefined;
     /** Still the same incident with work waiting (fresh state). */
-    readonly stillWaiting: (state: CommandState, a: Assignment) => boolean;
+    readonly stillWaiting: (
+      state: CommandState,
+      a: Assignment,
+      tx: ReadRepositories,
+    ) => boolean;
     /**
      * C-838 `turn_done`: the session counted as idle on the bound empty
      * editor (hc reports no activity); it is read again right before closing.
@@ -460,7 +646,7 @@ export async function releaseStalledSession(
           if (blocker) return { reason: blocker } as const;
           if (unfinishedBellAttempts(store.database, project, a.id).length)
             return { reason: "delivery_in_progress" } as const;
-          if (!deps.stillWaiting(state, owner))
+          if (!deps.stillWaiting(state, owner, tx))
             return { reason: "no_longer_waiting" } as const;
           return { state, owner } as const;
         });
@@ -482,7 +668,10 @@ export async function releaseStalledSession(
       const checked = current();
       if ("reason" in checked) return refused(checked.reason);
       if (deps.signal?.aborted) return refused("aborted");
-      if (stalled.trigger === "turn_done") {
+      if (
+        stalled.trigger === "turn_done" ||
+        stalled.trigger === "scarce_wait"
+      ) {
         // C-759: the CLI must still report `done` right before closing;
         // C-838: or still report nothing while showing its empty editor.
         const again = await runtime.status(ref).catch(() => undefined);

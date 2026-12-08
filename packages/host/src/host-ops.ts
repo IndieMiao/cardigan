@@ -121,6 +121,7 @@ import {
   settlementIdentityHolds,
   writerPlacementSeal,
 } from "./retained-writer.js";
+import type { ReadResourceLimits } from "./run-capacity.js";
 import { DEFAULT_SCARCE_RESOURCES } from "./run-capacity-config.js";
 import {
   darwinTurnTarget,
@@ -217,6 +218,12 @@ interface Options {
   unresponsiveProof?: UnresponsiveProof;
   /** C-759: resources flagged in `idle_scarce_sessions` (default: emulator, simulator, godot). */
   scarceResources?: readonly string[];
+  /**
+   * C-910: the machines' resource slots, so the stall patrol releases an
+   * idle session holding a scarce resource only when slots are not what
+   * keeps another Assignment's Run waiting.
+   */
+  resourceLimits?: ReadResourceLimits;
 }
 /** Requests commit first. The dispatch loop drains intents; a restart resumes unfinished work. */
 export class HostOpsService {
@@ -269,6 +276,10 @@ export class HostOpsService {
       this.contextAbort.signal,
       (ref) => options.ownsRuntimeRef?.(ref) !== false,
       options.scrubCredentials,
+      {
+        resources: options.scarceResources ?? DEFAULT_SCARCE_RESOURCES,
+        limits: options.resourceLimits,
+      },
     );
   }
   /** A project-local worker may have a different account and workspace root

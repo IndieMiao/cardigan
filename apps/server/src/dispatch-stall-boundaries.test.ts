@@ -2524,6 +2524,121 @@ test.each(["notice", "queued"] as const)(
   },
 );
 
+// C-910 (sensen SEN-C-383, SEN-C-413, SEN-C-467#15: A-1528, godot on a
+// resource machine): request_decision ended the Run, PM approved within
+// seconds, and the resumed Run of the same Assignment queued behind the old
+// Claude Code session sitting at its empty editor. That evidence confirmed
+// the turn's owner, so the 3-minute release kept deferring to the ordinary
+// turn recovery, which only acts at the 10-minute deadline; a human stopped
+// the session after 6–7 minutes each time.
+test.each(["godot", "plain"] as const)(
+  "C-910: a confirmed-idle system-ended turn with its resumed Run queued (%s) is released without waiting for the 10-minute recovery",
+  async (mode) => {
+    const ended = endedReviewer();
+    const { f, a, item, run } = ended;
+    if (mode === "godot")
+      f.store.uow.run((tx) =>
+        tx.work_items.put(f.project, {
+          ...tx.work_items.get(f.project, item.id)!,
+          requirements: { capabilities: ["godot"] },
+        }),
+      );
+    const successor = f.apply((state, actor, p) =>
+      queueRun(
+        state,
+        actor,
+        { assignment_id: a.id, model: "fixture", agent_cli_version: "fixture" },
+        p,
+      ),
+    );
+    const queuedAt = Date.parse(f.clock.now());
+    let released = false;
+    // hc reports no activity for Claude Code; the turn's owner is confirmed
+    // (its bound empty editor), as in production.
+    vi.mocked(f.runtime.status).mockImplementation(async () => ({
+      ok: true,
+      value: {
+        process: released ? "exited" : "alive",
+        agent: "unknown",
+        observed_seq: 1,
+      },
+    }));
+    f.runtime.observe_retirement = vi.fn(async () => ({
+      ok: true as const,
+      value: released ? ("exited" as const) : ("alive" as const),
+    }));
+    vi.mocked(f.runtime.release).mockImplementation(async () => {
+      released = true;
+      return { ok: true, value: undefined };
+    });
+    const ref = f.refFor(a);
+    const dispatcher = new Dispatcher({
+      ...f.options,
+      resourceLimits: () => new Map([["godot", 1]]),
+    });
+    const events = (type: string) =>
+      f.state().events.filter((e) => e.type === type);
+    try {
+      await dispatcher.tick();
+      expect(events("bell_wake_deferred")).toMatchObject([
+        { payload: { reason: "system_finished_turn", run_id: run.id } },
+      ]);
+      expect(f.options.startRun).not.toHaveBeenCalled();
+      if (mode === "godot") {
+        // The resumed Run needs godot: one patrol pass after the short grace.
+        f.advance(25_000);
+      } else {
+        // Inside the 3-minute window nothing is touched.
+        f.advance(150_000);
+        await patrolPass(f.service);
+        expect(f.runtime.release).not.toHaveBeenCalled();
+        f.advance(31_000);
+      }
+      await f.service.tick();
+      await vi.waitFor(() =>
+        expect(events("session_replaced")).toMatchObject([
+          {
+            payload: {
+              assignment_id: a.id,
+              reason: "system_turn_unconfirmed",
+              trigger: "system_turn",
+              system_finished_run_id: run.id,
+              workspace: "clean",
+              old_runtime_ref: ref,
+              cancelled_run_ids: [],
+              ...(mode === "godot"
+                ? { queued_run_id: successor.id, resource: "godot" }
+                : {}),
+            },
+          },
+        ]),
+      );
+      const payload = events("session_replaced")[0]!.payload;
+      if (mode === "plain") expect(payload).not.toHaveProperty("resource");
+      else
+        expect(
+          f.state().timeline.find((t) => t.body.includes("稀缺资源 godot"))
+            ?.body,
+        ).toContain(`本指派排队的 ${successor.id}在等 godot`);
+      expect(events(SESSION_RELEASE_HELD)).toEqual([]);
+      expect(events("bell_turn_recovery_due")).toEqual([]);
+      await dispatcher.tick();
+      await dispatcher.tick();
+      expect(f.options.startRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          run: expect.objectContaining({ id: successor.id }),
+        }),
+      );
+      if (mode === "godot")
+        // Queued to dispatched within a minute, without host operations.
+        expect(Date.parse(f.clock.now()) - queuedAt).toBeLessThan(60_000);
+      expect(events("host_ops_action_taken")).toEqual([]);
+    } finally {
+      await dispatcher.close();
+    }
+  },
+);
+
 test.each(["dirty", "working", "conflict", "exit_unconfirmed"] as const)(
   "C-739: an unconfirmed turn is kept (%s); PM gets the reason and the managed release entry",
   async (mode) => {
