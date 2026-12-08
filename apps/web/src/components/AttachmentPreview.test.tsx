@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { attachment } from "../testing/fixtures.js";
-import { AttachmentGrid } from "./AttachmentGrid.js";
+import { AttachmentGrid, AttachmentList } from "./AttachmentGrid.js";
 import { AttachmentPreview } from "./AttachmentPreview.js";
 import { DecisionAttachments } from "./DecisionAttachments.js";
 
@@ -92,8 +92,11 @@ test("C-614: the lightbox shows the preview route and falls back to the local or
 test("C-820: the shared tile puts previews first, keeps one line of facts and opens the full note", async () => {
   const note =
     "截图 A 模拟器 Sensen_P0 原型 3f26e951d19a145628d81c4885f44b961c8754fd：默认 60° 倾斜，Streets 立体楼 + 光照（无阴影）+ 占位模型";
+  // C-904: the timeline and decisions keep previews first; the attachments
+  // tab (AttachmentGrid) lists the newest upload first instead.
   render(
-    <AttachmentGrid
+    <AttachmentList
+      anchor
       attachments={[
         attachment({
           id: "F-7",
@@ -118,7 +121,7 @@ test("C-820: the shared tile puts previews first, keeps one line of facts and op
   const tiles = document.querySelectorAll<HTMLElement>(
     "[data-ui=attachment-tile]",
   );
-  // The attachments tab: each tile is its attachment's anchor.
+  // With `anchor`, each tile is its attachment's anchor.
   expect([...tiles].map((tile) => [tile.id, tile.dataset.kind])).toEqual([
     ["attachment-F-1", "media"],
     ["attachment-F-7", "file"],
