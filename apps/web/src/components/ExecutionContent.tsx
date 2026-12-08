@@ -698,7 +698,9 @@ export function GroupLabel({ group }: { readonly group: ExecutionGroup }) {
   const name = group.label ?? group.employee?.name ?? "未分配员工";
   return (
     <IdentityRow>
-      {group.machine ? (
+      {group.standing ? (
+        <span className="table-group-label">{name}</span>
+      ) : group.machine ? (
         <MachineBadge id={group.id} />
       ) : (
         <EmployeeIdentity

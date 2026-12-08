@@ -137,17 +137,22 @@ test.each([false, true])(
     changeControl(screen.getByRole("combobox", { name: /^机器：/ }), {
       target: { value: "remote" },
     });
-    expect(ids()).toEqual(["A-8", "A-6", "A-4", "A-2"]);
+    expect(ids()).toEqual(["A-8", "A-4", "A-6", "A-2"]);
     expect(location.hash).toContain("machine=remote");
     displayItem("分组字段：机器");
     const collapse = screen.getByRole("button", { name: "折叠远端构建机分组" });
     fireEvent.click(collapse);
-    expect(screen.queryByRole("button", { name: "查看 A-4 详情" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看 A-6 详情" })).toBeNull();
+    // C-919: the standing PM stays in its own group, not the machine's.
+    expect(screen.getByRole("button", { name: "查看 A-4 详情" })).toBeTruthy();
     fireEvent.click(collapse);
     fireEvent.click(screen.getByRole("button", { name: "卡片" }));
     const lane = screen.getByRole("region", { name: "远端构建机泳道" });
-    expect(within(lane).getAllByRole("listitem")).toHaveLength(4);
-    const pmCard = within(lane).getByRole("listitem", { name: "王熙凤 A-4" });
+    expect(within(lane).getAllByRole("listitem")).toHaveLength(2);
+    const standing = screen.getByRole("region", { name: "常驻泳道" });
+    const pmCard = within(standing).getByRole("listitem", {
+      name: "王熙凤 A-4",
+    });
     expect(within(pmCard).getByText("王熙凤")).toBeTruthy();
     changeControl(screen.getByRole("combobox", { name: /^机器：/ }), {
       target: { value: "" },
@@ -280,5 +285,5 @@ test("C-522 the page has no machine info section; machine column, filter and mac
   fireEvent.change(screen.getByRole("searchbox"), {
     target: { value: "远端构建机" },
   });
-  expect(ids()).toEqual(["A-8", "A-6", "A-4", "A-2"]);
+  expect(ids()).toEqual(["A-8", "A-4", "A-6", "A-2"]);
 });

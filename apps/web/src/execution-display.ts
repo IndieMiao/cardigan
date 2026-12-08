@@ -44,6 +44,8 @@ export interface ExecutionGroup {
   readonly id: string;
   readonly label?: string;
   readonly machine?: boolean;
+  /** C-919: the pinned group of in-service standing Assignments. */
+  readonly standing?: boolean;
   readonly employee: ExecutionAssignment["employee"];
   readonly rows: ExecutionAssignment[];
 }
@@ -64,4 +66,43 @@ export function groupExecution(
   return groupRows(rows, (row) => row.employee?.id ?? "unassigned").map(
     (group) => ({ ...group, employee: group.rows[0]?.employee }),
   );
+}
+
+/** C-919: cannot collide with an employee id ("E-n") or a machine id. */
+export const STANDING_GROUP_ID = "@standing";
+const standingRank = (a: ExecutionAssignment) => {
+  if (a.role_id === "pm")
+    return a.standing_mode === "office" ? 0 : a.standing_mode === "ops" ? 1 : 3;
+  return a.role_id === "host_ops" ? 2 : 3;
+};
+/**
+ * C-919: in-service standing Assignments (no work item) leave the sorted
+ * rows for a pinned group in a fixed order: PM front desk, PM Ops, host ops,
+ * then any other standing role by id. Released ones stay with the rest.
+ */
+export function splitStanding(rows: readonly ExecutionAssignment[]): {
+  readonly standing: ExecutionGroup | undefined;
+  readonly rest: ExecutionAssignment[];
+} {
+  const pinned = (a: ExecutionAssignment) =>
+    !a.work_item_id && a.status !== "released";
+  const standing = rows
+    .filter(pinned)
+    .sort(
+      (a, b) =>
+        standingRank(a) - standingRank(b) ||
+        a.id.localeCompare(b.id, "en", { numeric: true }),
+    );
+  return {
+    standing: standing.length
+      ? {
+          id: STANDING_GROUP_ID,
+          label: "常驻",
+          standing: true,
+          employee: undefined,
+          rows: standing,
+        }
+      : undefined,
+    rest: rows.filter((a) => !pinned(a)),
+  };
 }

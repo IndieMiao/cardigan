@@ -327,12 +327,13 @@ test("C-436: seven columns put employee, task, state and context first and fold 
   expect(outside.context).toBe("—");
   expect(within(outside.row).queryByRole("meter")).toBeNull();
 
-  // C-73: newest activity first is unchanged.
+  // C-919: the standing group heading and its fixed order come first; the
+  // rest keep C-73's newest activity first.
   expect(
     [...document.querySelectorAll(".execution-table tbody tr")].map(
       (row) => row.querySelector(".execution-open")?.textContent,
     ),
-  ).toEqual(["A-1", "A-7", "A-9"]);
+  ).toEqual([undefined, "A-9", "A-7", "A-1"]);
 });
 
 test("C-504: the list meter follows the reading's length and level; no reading has no meter", async () => {
@@ -493,9 +494,11 @@ test("C-207: below 760px the same Assignments render as cards only, in reading o
       name: "查看 A-1 详情",
     });
     expect(document.querySelector(".execution-table")).toBeNull();
-    const list = screen.getByRole("list", { name: "执行列表" });
-    const cards = [...list.querySelectorAll(":scope > li")];
-    expect(cards).toHaveLength(3);
+    // C-919: the standing pair has its own group above the rest.
+    const lists = screen.getAllByRole("list", { name: "执行列表" });
+    expect(
+      lists.map((list) => list.querySelectorAll(":scope > li").length),
+    ).toEqual([2, 1]);
     const card = trigger.closest("li") as HTMLElement;
     const text = card.textContent ?? "";
     // Person and state, then task, then context, then id and activity.
