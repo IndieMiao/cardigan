@@ -190,9 +190,11 @@ import { dispatchRecovery, retryDispatchedRuns } from "./dispatch-retry.js";
 import { DispatchSkips } from "./dispatch-skips.js";
 import { dispatchStateLoader, type StateLoader } from "./dispatch-state.js";
 import {
+  ContinuingTurnPrompt,
   handoffUnread,
   keptPromptBinding,
   previousInboxTurn,
+  recordContinuingPromptBell,
   recordTurnWait,
   settleRefusedWake,
   systemTurnWaitingNotes,
@@ -310,6 +312,8 @@ export interface DispatcherOptions {
   readonly inactivityGraceMs?: number;
   readonly dispatchTimeoutMs?: number;
   readonly deliveryRetryBaseMs?: number;
+  /** C-922: spacing of empty-editor reads for one continuing turn (default 30 s). */
+  readonly continuingPromptIntervalMs?: number;
   /**
    * C-788: post-claim wakes and starts running at once, across machines (one
    * per machine). Defaults to the smaller of the hc call and preparation
@@ -474,6 +478,7 @@ export class Dispatcher {
   private readonly skips: DispatchSkips;
   private readonly queuedRunPatrol: QueuedRunPatrol;
   private readonly clientRecovery: ClientRecovery;
+  private readonly continuingPrompt: ContinuingTurnPrompt;
   private readonly inactivityAlerts: InactivityAlerts;
   private readonly upstreamOutage: UpstreamOutageRecovery | undefined;
   /** C-247: set once shutdown begins; no Run is claimed, woken or launched after it. */
@@ -497,6 +502,10 @@ export class Dispatcher {
     this.inactivityGraceMs = options.inactivityGraceMs ?? 15 * 60_000;
     this.dispatchTimeoutMs = options.dispatchTimeoutMs ?? 10 * 60_000;
     this.deliveryRetryBaseMs = options.deliveryRetryBaseMs ?? 30_000;
+    this.continuingPrompt = new ContinuingTurnPrompt(
+      options.runtime,
+      options.continuingPromptIntervalMs,
+    );
     this.launchConcurrency =
       options.launchConcurrency ??
       Math.min(preparationPolicy().maxConcurrent, hcCallPolicy().concurrency);
@@ -1481,6 +1490,22 @@ export class Dispatcher {
       }
       if (retirementHeld || guardedTurn || changedEnvironment) {
         guard ??= observed?.ok ? idleWakeGuard(observed.value) : undefined;
+        // C-922: a running Run whose CLI ended its own turn and sits on the
+        // bound empty editor, while hc reports no activity, takes the bell now.
+        if (!guard && continuing && !retirementHeld && observed?.ok) {
+          const binding = await this.continuingPrompt.observe(
+            state,
+            a,
+            continuing,
+            runtimeRef,
+            observed.value,
+            this.clock.now(),
+          );
+          if (binding) {
+            guard = { prompt_binding: binding };
+            observation = "bound_idle_prompt";
+          }
+        }
         // An explicit finish does not waive the idle check for a retirement-held session.
         if (
           !guard &&
@@ -2074,6 +2099,15 @@ export class Dispatcher {
         ? a
         : undefined,
     );
+    if (sent && live && continuing && !retirementHeld && guard?.prompt_binding)
+      recordContinuingPromptBell(
+        this.options.store,
+        job.assignment,
+        job.attempt,
+        continuing,
+        notes,
+        this.clock.now(),
+      );
   }
   private catalogCompatible(previous: string, current: string): boolean {
     const compatible = this.options.toolCatalogCompatible;

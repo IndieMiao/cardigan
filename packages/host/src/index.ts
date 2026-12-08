@@ -63,6 +63,7 @@ export * from "./host-config-check.js";
 export * from "./host-memory-pressure.js";
 export * from "./host-ops.js";
 export * from "./host-ops-lock.js";
+export * from "./idle-prompt.js";
 export * from "./idle-scarce-sessions.js";
 export * from "./idle-session-retirement.js";
 export * from "./idle-session-stop.js";
