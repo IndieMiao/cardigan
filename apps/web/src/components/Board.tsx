@@ -414,7 +414,12 @@ export function Board({
             );
           })}
         </section>
-        <BoardDependencies board={scroller} frame={frame} cards={cards} />
+        <BoardDependencies
+          board={scroller}
+          frame={frame}
+          cards={cards}
+          story={storyFilter}
+        />
         {more && <span className="board-fade" aria-hidden="true" />}
       </div>
     </>

@@ -8,6 +8,10 @@ import {
   LINE_SPREAD,
   type LineEnd,
   linkSides,
+  PARENT_DEPTH,
+  PARENT_INSET,
+  PARENT_RADIUS,
+  roundedPath,
   spreadAnchors,
 } from "./board-dependency-lines.js";
 
@@ -215,4 +219,148 @@ test("slivers under 8px do not count as visible", () => {
     box(0, 92, 100, 100),
   );
   expect(intersectBoxes(box(0, 0, 10, 10), box(20, 0, 30, 10))).toBeNull();
+});
+
+test("C-909: rounded orthogonal paths", () => {
+  expect(
+    roundedPath(
+      [
+        [0, 0],
+        [12, 0],
+        [12, 100],
+        [20, 100],
+      ],
+      6,
+    ),
+  ).toBe("M0 0L6 0Q12 0 12 6L12 96Q12 100 16 100L20 100");
+});
+
+test("C-909: a plain link to a farther lane runs through the gaps and below", () => {
+  const story = card(0, 100),
+    child = card(700, 300);
+  const plain = hubPaths(
+    story,
+    [{ other: child, outgoing: true, plain: true }],
+    viewport,
+  )[0];
+  // From the story's facing side 16px above its bottom, down the middle of
+  // the gap beside it, 40px below the lower card, up the gap beside the
+  // child and into its facing side 16px above its bottom: no arrow.
+  expect(plain).toBe(
+    roundedPath(
+      [
+        [330, 200 - PARENT_INSET],
+        [342, 184],
+        [342, 400 + PARENT_DEPTH],
+        [692, 440],
+        [692, 400 - PARENT_INSET],
+        [704, 384],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  // Seen from the child (the story's end is the other one) it is the same.
+  expect(
+    hubPaths(child, [{ other: story, outgoing: false, plain: true }], viewport),
+  ).toEqual([plain]);
+  // A dependency line keeps its side edges, middles and arrow.
+  const arrow = cubic(
+    hubPaths(story, [{ other: child, outgoing: true }], viewport)[0] as string,
+  );
+  expect([arrow.x3, arrow.y0, arrow.y3]).toEqual([704 - LINE_ARROW, 150, 350]);
+});
+
+test("C-909: plain lines from one card nest; a neighbouring lane is joined directly", () => {
+  const hub = card(0, 100);
+  const [far, near, dependency, farthest] = hubPaths(
+    hub,
+    [
+      { other: card(700, 100), outgoing: true, plain: true },
+      { other: card(350, 100), outgoing: true, plain: true },
+      { other: card(350, 300), outgoing: true },
+      { other: card(1050, 100), outgoing: true, plain: true },
+    ],
+    viewport,
+  ) as [string, string, string, string];
+  // The farther the child, the lower it leaves, the nearer the story it
+  // drops and the deeper it runs: no two cross or overlap.
+  expect(farthest).toBe(
+    roundedPath(
+      [
+        [330, 184],
+        [336, 184],
+        [336, 252],
+        [1042, 252],
+        [1042, 184],
+        [1054, 184],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  expect(far).toBe(
+    roundedPath(
+      [
+        [330, 178],
+        [342, 178],
+        [342, 246],
+        [692, 246],
+        [692, 184],
+        [704, 184],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  // No lane between: straight across the gap, still without an arrow.
+  expect(near).toBe(
+    curvePath([330, 172], "right", [354, 184], "left", viewport, 0),
+  );
+  // The dependency line, alone on its side, still leaves from the middle.
+  expect([cubic(dependency).x0, cubic(dependency).y0]).toEqual([330, 150]);
+});
+
+test("C-909: plain lines into one lane's gap rise there apart, deepest nearest", () => {
+  const hub = card(0, 100);
+  const [upper, lower] = hubPaths(
+    hub,
+    [
+      { other: card(700, 100), outgoing: true, plain: true },
+      { other: card(700, 300), outgoing: true, plain: true },
+    ],
+    viewport,
+  ) as [string, string];
+  expect(upper).toBe(
+    roundedPath(
+      [
+        [330, 178],
+        [345, 178],
+        [345, 240],
+        [689, 240],
+        [689, 184],
+        [704, 184],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  expect(lower).toBe(
+    roundedPath(
+      [
+        [330, 184],
+        [339, 184],
+        [339, 440],
+        [695, 440],
+        [695, 384],
+        [704, 384],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+});
+
+test("C-909: the bottom run stays inside the visible board", () => {
+  const [path] = hubPaths(
+    card(0, 700),
+    [{ other: card(700, 750), outgoing: true, plain: true }],
+    { ...viewport, bottom: 870 },
+  );
+  expect(path).toContain("L342 863Q342 869");
 });

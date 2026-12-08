@@ -30,6 +30,14 @@
   .arrow {
     fill: var(--ui-dependency-line);
   }
+  /* C-909: a story's line to its child: the same colour, dashed, with no
+     arrow, glow or dots, so it never reads as "must finish first". */
+  .parent {
+    fill: none;
+    stroke: var(--ui-dependency-line);
+    stroke-width: calc(1.5 * var(--ui-stroke));
+    stroke-dasharray: calc(6 * var(--ui-stroke)) calc(4 * var(--ui-stroke));
+  }
   /* C-673: round dots (zero-length dashes). C-689: brighter than the line,
      each over three glow rings that move with it (same dashes, wider caps):
      stacked, they fade out from the dot like a soft halo. */

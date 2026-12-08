@@ -10,10 +10,13 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CardListItem, CardStatus, DependencyCard } from "../api.js";
 import {
+  curvePath,
   hubPaths,
   LINE_ARROW,
   LINE_SPREAD,
   type LineEnd,
+  PARENT_RADIUS,
+  roundedPath,
 } from "../board-dependency-lines.js";
 import { DEFAULT_CARD_DISPLAY } from "../card-display.js";
 import { card } from "../testing/fixtures.js";
@@ -133,11 +136,16 @@ const CARDS = [
   tile("C-6", "done", ["C-2"]),
 ];
 
-function setup(cards = CARDS, lanes: BoardLanes = { done: true }) {
+function setup(
+  cards = CARDS,
+  lanes: BoardLanes = { done: true },
+  story?: string,
+) {
   const props = {
     projectId: "p-1",
     onLaneChange: () => {},
     display: DEFAULT_CARD_DISPLAY,
+    storyFilter: story,
   };
   const view = render(<Board {...props} cards={cards} lanes={lanes} />);
   const board = screen.getByRole("region", { name: "看板" });
@@ -314,4 +322,213 @@ test("unrelated lanes folding while hovering redraws to the strip", async () => 
       container.querySelector('[data-edge="C-2>C-3"]')?.getAttribute("d"),
     ).toMatch(new RegExp(`${STRIP.left - LINE_ARROW} 50$`)),
   );
+});
+
+/** C-909: story C-1 with children C-2, C-3 and C-6 (folded "done" lane). */
+const child = (item: CardListItem, parent: string): CardListItem => ({
+  ...item,
+  parent_card_id: parent,
+});
+const STORY = [
+  tile("C-1", "todo"),
+  child(tile("C-2", "in_progress", [], ["C-3"]), "C-1"),
+  child(tile("C-3", "review", ["C-2"]), "C-1"),
+  tile("C-4", "in_progress"),
+  child(tile("C-6", "done"), "C-1"),
+];
+const pathOf = (container: HTMLElement, key: string) =>
+  container.querySelector(`[data-edge="${key}"]`)?.getAttribute("d") ?? "";
+const parents = (container: HTMLElement) =>
+  [...container.querySelectorAll("[data-parent]")].map((e) =>
+    e.getAttribute("data-edge"),
+  );
+
+test("a story filter keeps the story's lines to its children and between them, without hovering", async () => {
+  const { container, board } = setup(STORY, { done: true }, "C-1");
+  await waitFor(() => expect(edges(container)).toHaveLength(4));
+  expect(edges(container)).toEqual([
+    "C-1~C-2",
+    "C-1~C-3",
+    "C-1~C-6",
+    "C-2>C-3",
+  ]);
+  expect(parents(container)).toEqual(["C-1~C-2", "C-1~C-3", "C-1~C-6"]);
+  // Nothing is highlighted until a card is hovered.
+  expect(related(board)).toEqual([]);
+  const strip: LineEnd = {
+    box: {
+      left: STRIP.left,
+      right: STRIP.right,
+      top: COUNT.top,
+      bottom: COUNT.bottom,
+    },
+    column: {
+      left: COLUMNS.done?.left ?? 0,
+      right: COLUMNS.done?.right ?? 0,
+    },
+  };
+  expect(
+    ["C-1~C-2", "C-1~C-3", "C-1~C-6"].map((key) => pathOf(container, key)),
+  ).toEqual(
+    hubPaths(
+      endOf("C-1", "todo"),
+      [
+        { other: endOf("C-2", "in_progress"), outgoing: true, plain: true },
+        { other: endOf("C-3", "review"), outgoing: true, plain: true },
+        { other: strip, outgoing: true, plain: true },
+      ],
+      BOARD,
+    ),
+  );
+  expect(pathOf(container, "C-2>C-3")).toEqual(
+    hubPaths(
+      endOf("C-2", "in_progress"),
+      [{ other: endOf("C-3", "review"), outgoing: true }],
+      BOARD,
+    )[0],
+  );
+  // Parent lines leave the story's facing side near its bottom and run
+  // through the gaps and below the cards into each child's facing side
+  // (a folded lane's count at its middle); the neighbouring lane's C-2 is
+  // joined straight across the gap. No arrow, no dots.
+  expect(pathOf(container, "C-1~C-2")).toBe(
+    curvePath([326, 172], "right", [350, 184], "left", BOARD, 0),
+  );
+  expect(pathOf(container, "C-1~C-3")).toBe(
+    roundedPath(
+      [
+        [326, 178],
+        [338, 178],
+        [338, 440],
+        [688, 440],
+        [688, 384],
+        [700, 384],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  expect(pathOf(container, "C-1~C-6")).toBe(
+    roundedPath(
+      [
+        [326, 184],
+        [332, 184],
+        [332, 446],
+        [1288, 446],
+        [1288, 50],
+        [1300, 50],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  const line = (key: string) =>
+    container.querySelector(`[data-edge="${key}"]`) as SVGPathElement;
+  expect(line("C-1~C-2").getAttribute("marker-end")).toBeNull();
+  expect(line("C-2>C-3").getAttribute("marker-end")).toMatch(/^url\(#/);
+  const flows = [...container.querySelectorAll("[data-flow]")].map((e) =>
+    e.getAttribute("data-flow"),
+  );
+  expect(flows).toEqual(["C-2>C-3"]);
+  // Leaving the board keeps them.
+  fireEvent.pointerLeave(board);
+  expect(edges(container)).toHaveLength(4);
+});
+
+test("hovering a card under a story filter highlights its related cards without doubling lines", async () => {
+  const { container, board, linkOf } = setup(STORY, { done: true }, "C-1");
+  await waitFor(() => expect(edges(container)).toHaveLength(4));
+  hover(linkOf("C-2"));
+  expect(edges(container)).toEqual([
+    "C-1~C-2",
+    "C-1~C-3",
+    "C-1~C-6",
+    "C-2>C-3",
+  ]);
+  expect(related(board)).toEqual(["C-3"]);
+  hover(board);
+  expect(related(board)).toEqual([]);
+  expect(edges(container)).toHaveLength(4);
+});
+
+test("on the plain board, hovering a story shows its child lines and leaving clears them", () => {
+  const { container, board, linkOf } = setup(STORY);
+  expect(svg(container)).toBeNull();
+  hover(linkOf("C-1"));
+  expect(edges(container)).toEqual(["C-1~C-2", "C-1~C-3", "C-1~C-6"]);
+  expect(parents(container)).toEqual(["C-1~C-2", "C-1~C-3", "C-1~C-6"]);
+  expect(related(board).sort()).toEqual(["C-2", "C-3"]);
+  // A child's own dependency lines are unchanged and not dashed.
+  hover(linkOf("C-2"));
+  expect(edges(container)).toEqual(["C-2>C-3"]);
+  expect(parents(container)).toEqual([]);
+  fireEvent.pointerLeave(board);
+  expect(svg(container)).toBeNull();
+});
+
+test("a story scrolled out of view draws no child lines; children's dependencies stay", async () => {
+  rects["C-1"] = { left: 0, top: 905, right: 326, bottom: 1005 };
+  const { container } = setup(STORY, { done: true }, "C-1");
+  await waitFor(() => expect(edges(container)).toEqual(["C-2>C-3"]));
+});
+
+test("a child scrolled out of view gets no line", async () => {
+  rects["C-3"] = { left: 700, top: 905, right: 1026, bottom: 1005 };
+  const { container } = setup(STORY, { done: true }, "C-1");
+  await waitFor(() => expect(edges(container)).toEqual(["C-1~C-2", "C-1~C-6"]));
+});
+
+test("a story in a folded lane joins its visible children from the strip", async () => {
+  const { container } = setup(STORY, { todo: true, done: true }, "C-1");
+  await waitFor(() => expect(edges(container)).toHaveLength(3));
+  // C-6 is folded too: neither end shows, so it has no line.
+  expect([...edges(container)].sort()).toEqual([
+    "C-1~C-2",
+    "C-1~C-3",
+    "C-2>C-3",
+  ]);
+  expect(pathOf(container, "C-1~C-2")).toMatch(
+    // The strip stands for the todo lane, left of C-2 (the synthetic strip
+    // box sits at the far right): from its count into C-2's left side near
+    // its bottom.
+    /^M1340 50C.* 350 184$/,
+  );
+  expect(pathOf(container, "C-1~C-3")).toMatch(/^M1340 50C.* 700 384$/);
+});
+
+test("story lines follow scrolling and folding without hovering", async () => {
+  const { container, rerender } = setup(STORY, { done: true }, "C-1");
+  await waitFor(() => expect(edges(container)).toHaveLength(4));
+  rects["C-3"] = { left: 700, top: 500, right: 1026, bottom: 600 };
+  fireEvent.scroll(container.querySelector(".board-lane-cards") as Element);
+  await waitFor(() =>
+    expect(pathOf(container, "C-1~C-3")).toMatch(/L700 584$/),
+  );
+  expect(pathOf(container, "C-2>C-3")).toMatch(
+    new RegExp(` ${700 - LINE_ARROW} 550$`),
+  );
+  // Folding the children's lane moves both lines to its strip.
+  rerender({ done: true, review: true });
+  await waitFor(() =>
+    expect(pathOf(container, "C-1~C-3")).toMatch(/L1300 50$/),
+  );
+  expect(pathOf(container, "C-2>C-3")).toMatch(
+    new RegExp(` ${STRIP.left - LINE_ARROW} 50$`),
+  );
+  // Unfolding brings them back to the card.
+  rerender({ done: true });
+  await waitFor(() =>
+    expect(pathOf(container, "C-1~C-3")).toMatch(/L700 584$/),
+  );
+});
+
+test("a hover change measures the board once", () => {
+  const { container, linkOf } = setup();
+  const scan = vi.spyOn(Element.prototype, "querySelectorAll");
+  const draws = () =>
+    scan.mock.calls.filter(([selector]) => selector === "[data-card-id]")
+      .length;
+  hover(linkOf("C-2"));
+  expect(edges(container)).toContain("C-1>C-2");
+  expect(draws()).toBe(1);
+  hover(linkOf("C-1"));
+  expect(draws()).toBe(2);
 });
