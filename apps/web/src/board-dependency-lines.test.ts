@@ -8,6 +8,7 @@ import {
   LINE_SPREAD,
   type LineEnd,
   linkSides,
+  PLAIN_RAIL,
   spreadAnchors,
 } from "./board-dependency-lines.js";
 
@@ -234,6 +235,12 @@ test("C-909: a plain (story to child) link has no arrow and ends on the edge", (
   );
   expect(cubic(plain).x3).toBe(354);
   expect(cubic(arrow).x3).toBe(354 - LINE_ARROW);
+  // On both cards' top rail, not their middles.
+  expect([cubic(plain).y0, cubic(plain).y3]).toEqual([
+    100 + PLAIN_RAIL,
+    300 + PLAIN_RAIL,
+  ]);
+  expect([cubic(arrow).y0, cubic(arrow).y3]).toEqual([150, 350]);
   // Into the story (an incoming plain link) it also ends on the edge.
   const incoming = hubPaths(
     child,
@@ -242,4 +249,21 @@ test("C-909: a plain (story to child) link has no arrow and ends on the edge", (
   )[0] as string;
   expect(cubic(incoming).x0).toBe(330);
   expect(cubic(incoming).x3).toBe(354);
+});
+
+test("C-909: plain links stay on the rail and leave the spread to the others", () => {
+  const hub = card(0, 100);
+  const paths = hubPaths(
+    hub,
+    [
+      { other: card(350, 100), outgoing: true, plain: true },
+      { other: card(350, 300), outgoing: true },
+      { other: card(700, 100), outgoing: true, plain: true },
+    ],
+    viewport,
+  ).map(cubic);
+  // Both plain lines leave on the rail; the one dependency line, alone on
+  // its side once they are left out, leaves from the middle.
+  expect(paths.map((p) => p.y0)).toEqual([106, 150, 106]);
+  expect(paths.map((p) => p.y3)).toEqual([106, 350, 106]);
 });

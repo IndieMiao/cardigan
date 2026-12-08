@@ -384,10 +384,11 @@ test("a story filter keeps the story's lines to its children and between them, w
       BOARD,
     )[0],
   );
-  // A parent line runs right up to the child's edge: no arrow, no dots.
-  expect(pathOf(container, "C-1~C-2")).toMatch(/ 350 150$/);
+  // A parent line runs right up to the child's edge, on both cards' top
+  // rail (6px below the top edge): no arrow, no dots.
+  expect(pathOf(container, "C-1~C-2")).toMatch(/^M326 106C.* 350 106$/);
   expect(pathOf(container, "C-1~C-6")).toMatch(
-    new RegExp(` ${STRIP.left} 50$`),
+    new RegExp(` ${STRIP.left} 46$`),
   );
   const line = (key: string) =>
     container.querySelector(`[data-edge="${key}"]`) as SVGPathElement;
@@ -457,9 +458,9 @@ test("a story in a folded lane joins its visible children from the strip", async
   expect(pathOf(container, "C-1~C-2")).toMatch(
     // The strip stands for the todo lane, left of C-2: its facing (right)
     // edge to C-2's left edge, ending right on it.
-    new RegExp(`^M${STRIP.right} 50C.* 350 150$`),
+    new RegExp(`^M${STRIP.right} 46C.* 350 106$`),
   );
-  expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 350$/);
+  expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 306$/);
 });
 
 test("story lines follow scrolling and folding without hovering", async () => {
@@ -468,7 +469,7 @@ test("story lines follow scrolling and folding without hovering", async () => {
   rects["C-3"] = { left: 700, top: 500, right: 1026, bottom: 600 };
   fireEvent.scroll(container.querySelector(".board-lane-cards") as Element);
   await waitFor(() =>
-    expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 550$/),
+    expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 506$/),
   );
   expect(pathOf(container, "C-2>C-3")).toMatch(
     new RegExp(` ${700 - LINE_ARROW} 550$`),
@@ -477,7 +478,7 @@ test("story lines follow scrolling and folding without hovering", async () => {
   rerender({ done: true, review: true });
   await waitFor(() =>
     expect(pathOf(container, "C-1~C-3")).toMatch(
-      new RegExp(` ${STRIP.left} 50$`),
+      new RegExp(` ${STRIP.left} 46$`),
     ),
   );
   expect(pathOf(container, "C-2>C-3")).toMatch(
@@ -486,6 +487,6 @@ test("story lines follow scrolling and folding without hovering", async () => {
   // Unfolding brings them back to the card.
   rerender({ done: true });
   await waitFor(() =>
-    expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 550$/),
+    expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 506$/),
   );
 });

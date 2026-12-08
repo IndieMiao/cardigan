@@ -54,6 +54,14 @@ const HANDLE = {
   across: { min: 24, perHeight: 0.5, max: 200 },
   loop: { min: 24, perHeight: 0.35, max: 180 },
 } as const;
+/**
+ * C-909: a plain (story to child) line joins both cards this far below their
+ * top edge, in the card's top padding: lanes usually hold a story and its
+ * children at one height, so the line passes the cards between them above
+ * their text instead of through their titles, and apart from the dependency
+ * lines at the cards' middles.
+ */
+export const PLAIN_RAIL = 6;
 /** A sliver smaller than this is treated as scrolled out of view. */
 const MIN_VISIBLE = 8;
 
@@ -71,6 +79,7 @@ export function intersectBoxes(a: LineBox, b: LineBox): LineBox | null {
 }
 
 const middle = (box: LineBox) => (box.top + box.bottom) / 2;
+const rail = (box: LineBox) => Math.min(box.top + PLAIN_RAIL, middle(box));
 const round = (value: number) => Math.round(value * 10) / 10;
 const outward = (side: Side) => (side === "right" ? 1 : -1);
 const opposite = (side: Side): Side => (side === "right" ? "left" : "right");
@@ -170,7 +179,8 @@ export function curvePath(
  * on a tie), so they cross as few other lines as possible. Links
  * meeting the hub on one side are spread along it, ordered by the other
  * end's height so that neighbouring lines do not cross at the hub; the
- * other end always takes the middle of its card's side.
+ * other end always takes the middle of its card's side. Plain links join
+ * both cards on their top rail (`PLAIN_RAIL`) instead, and are not spread.
  */
 export function hubPaths(
   hub: LineEnd,
@@ -189,7 +199,7 @@ export function hubPaths(
   for (const side of ["left", "right"] as const) {
     const at = links
       .map((link, i) => ({ i, y: middle(link.other.box) }))
-      .filter(({ i }) => sides[i]?.hub === side)
+      .filter(({ i }) => sides[i]?.hub === side && !links[i]?.plain)
       .sort((a, b) => a.y - b.y);
     const ys = spreadAnchors(hub.box, at.length);
     at.forEach(({ i }, n) => {
@@ -198,10 +208,13 @@ export function hubPaths(
   }
   return links.map((link, i) => {
     const side = sides[i] as { hub: Side; other: Side };
-    const atHub: Point = [edge(hub.box, side.hub), anchors[i] as number],
+    const atHub: Point = [
+        edge(hub.box, side.hub),
+        link.plain ? rail(hub.box) : (anchors[i] as number),
+      ],
       atOther: Point = [
         edge(link.other.box, side.other),
-        middle(link.other.box),
+        link.plain ? rail(link.other.box) : middle(link.other.box),
       ];
     const arrow = link.plain ? 0 : LINE_ARROW;
     return link.outgoing
