@@ -142,7 +142,7 @@ def main():
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs): return None
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        request = urllib.request.Request(c['mcp_url'], data=b'{}', headers={'Content-Type':'application/json'}, method='POST')
+        request = urllib.request.Request(c['mcp_url'], data=b'{}', headers={'Content-Type':'application/json', 'X-Cardigan-Probe':'reachability'}, method='POST')
         try:
             with opener.open(request, timeout=c['timeout']): pass
             require(False)

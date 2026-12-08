@@ -200,6 +200,8 @@ export interface McpBackend {
   ): McpToken | undefined;
   readonly runResources?: { signState(data: string): string };
   verifyToken(token: string): McpToken | undefined;
+  /** C-923: the row of a token hash, revoked or not; only for 401 logs. */
+  findTokenByHash?(hash: string): McpToken | undefined;
   /**
    * M3.2: record the last authenticated MCP call for the watchdog (§3.3).
    * Optional so pure routing tests can use a bare backend.

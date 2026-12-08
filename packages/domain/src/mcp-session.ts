@@ -22,6 +22,13 @@ export function dispatchReasonText(reason: string): string {
  * the per-launch session key; the endpoint stores only its SHA-256.
  */
 export const MCP_SESSION_HEADER = "X-Cardigan-Session";
+/**
+ * C-923: the unauthenticated machine reachability probe names itself so the
+ * endpoint logs it as a probe, not as a rejected credential. The reply is the
+ * same 401 challenge the probe relies on.
+ */
+export const MCP_PROBE_HEADER = "X-Cardigan-Probe";
+export const MCP_PROBE_REACHABILITY = "reachability";
 /** C-600: shape of a session key (URL-safe, no quoting needed anywhere). */
 export const MCP_SESSION_KEY_PATTERN = /^[A-Za-z0-9_-]{22,128}$/u;
 

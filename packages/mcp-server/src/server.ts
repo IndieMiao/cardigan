@@ -8,6 +8,8 @@ import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  MCP_PROBE_HEADER,
+  MCP_PROBE_REACHABILITY,
   MCP_SESSION_FAILURE,
   MCP_SESSION_HEADER,
   MCP_SESSION_KEY_PATTERN,
@@ -24,6 +26,7 @@ import {
 import {
   authenticate,
   bearerToken,
+  describeRejectedToken,
   type Identity,
   recordIdentity,
 } from "./auth.js";
@@ -483,13 +486,42 @@ export async function startMcpServer(
       : authenticate(options.store, bearerToken(req.headers.authorization));
     if (!identity.ok) {
       // Unknown, revoked and orphaned tokens all look like this on purpose.
-      log({
-        event: "auth",
-        method: req.method,
-        code: "unauthorized",
-        status: 401,
-        duration_ms: Date.now() - startedAt,
-      });
+      // C-923: only the log says which token row and Assignment it was.
+      // C-923: a machine reachability probe carries no credential on purpose
+      // and expects this challenge; it is not a rejected token.
+      const probe =
+        !resource &&
+        req.headers.authorization === undefined &&
+        req.headers[MCP_PROBE_HEADER.toLowerCase()] === MCP_PROBE_REACHABILITY;
+      const rejected = resource
+        ? {
+            reason: "invalid_resource_proof",
+            ...(typeof id === "string" && /^tok_[0-9a-f]{24}$/u.test(id)
+              ? { token_id: id }
+              : {}),
+          }
+        : describeRejectedToken(
+            options.store,
+            bearerToken(req.headers.authorization),
+          );
+      log(
+        probe
+          ? {
+              event: "probe",
+              method: req.method,
+              code: MCP_PROBE_REACHABILITY,
+              status: 401,
+              duration_ms: Date.now() - startedAt,
+            }
+          : {
+              event: "auth",
+              method: req.method,
+              code: "unauthorized",
+              status: 401,
+              duration_ms: Date.now() - startedAt,
+              ...rejected,
+            },
+      );
       res.writeHead(401, {
         "Content-Type": "application/json",
         "WWW-Authenticate": "Bearer",

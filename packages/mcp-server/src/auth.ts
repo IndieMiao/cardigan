@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   Actor,
   Assignment,
@@ -122,6 +123,55 @@ export function recordIdentity(
       assignment: lookup.assignment,
       role,
     },
+  };
+}
+
+/**
+ * C-923: why a request was refused, for the server log only. The caller still
+ * gets the same anonymous 401; the log names the token row (`tokens.id`, never
+ * the token value) and its Assignment so an operator can find the sender.
+ */
+export interface RejectedToken {
+  readonly reason:
+    | "missing_token"
+    | "unknown_token"
+    | "revoked_token"
+    | "orphaned_token"
+    | "inactive_assignment";
+  readonly token_id?: string;
+  readonly project_id?: string;
+  readonly assignment_id?: string;
+  readonly revoked_at?: string;
+  readonly assignment_status?: string;
+  /** Unknown tokens only: first 8 hex digits of the sha256, to group repeats. */
+  readonly token_hash_prefix?: string;
+}
+
+export function describeRejectedToken(
+  store: McpBackend,
+  token: string | undefined,
+): RejectedToken {
+  if (token === undefined || token.length === 0)
+    return { reason: "missing_token" };
+  const hash = createHash("sha256").update(token, "utf8").digest("hex");
+  const record = store.findTokenByHash?.(hash);
+  if (record === undefined)
+    return { reason: "unknown_token", token_hash_prefix: hash.slice(0, 8) };
+  const row = {
+    token_id: record.id,
+    project_id: record.project_id,
+    assignment_id: record.assignment_id,
+  };
+  if (record.revoked_at !== null)
+    return { reason: "revoked_token", ...row, revoked_at: record.revoked_at };
+  const assignment = store.uow.read((tx) =>
+    tx.assignments.get(record.project_id, record.assignment_id),
+  );
+  if (assignment === undefined) return { reason: "orphaned_token", ...row };
+  return {
+    reason: "inactive_assignment",
+    ...row,
+    assignment_status: assignment.status,
   };
 }
 

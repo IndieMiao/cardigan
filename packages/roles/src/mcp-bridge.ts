@@ -1,4 +1,8 @@
-import { MCP_SESSION_HEADER } from "@cardigan/domain";
+import {
+  MCP_PROBE_HEADER,
+  MCP_PROBE_REACHABILITY,
+  MCP_SESSION_HEADER,
+} from "@cardigan/domain";
 
 /**
  * C-600: Codex reads the macOS system proxy but not its exception list, so its
@@ -27,6 +31,8 @@ import { MCP_SESSION_HEADER } from "@cardigan/domain";
 export const MCP_BRIDGE_SOURCE = String.raw`import http.client, ipaddress, json, os, socket, ssl, sys, threading, urllib.parse
 
 SESSION_HEADER = ${JSON.stringify(MCP_SESSION_HEADER)}
+PROBE_HEADER = ${JSON.stringify(MCP_PROBE_HEADER)}
+PROBE_REACHABILITY = ${JSON.stringify(MCP_PROBE_REACHABILITY)}
 SESSION_ENV = "CARDIGAN_MCP_SESSION"
 REPLY_LIMIT = 64 << 20
 BRIDGE_TIMEOUT = 300
@@ -42,7 +48,7 @@ def loopback(host):
     except ValueError:
         return False
 
-def card_post(url, token, session, payload, timeout, limit, version=None):
+def card_post(url, token, session, payload, timeout, limit, version=None, probe=False):
     # The only Card MCP connection: straight to the configured address.
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
@@ -67,6 +73,8 @@ def card_post(url, token, session, payload, timeout, limit, version=None):
             connection.putheader(SESSION_HEADER, session)
         if version:
             connection.putheader("MCP-Protocol-Version", version)
+        if probe and not token:
+            connection.putheader(PROBE_HEADER, PROBE_REACHABILITY)
         connection.putheader("Content-Length", str(len(payload)))
         connection.endheaders(payload)
         response = connection.getresponse()
@@ -105,7 +113,8 @@ def probe():
         "protocolVersion": "2025-03-26", "capabilities": {},
         "clientInfo": {"name": "cardigan-worker-preflight", "version": "1"}}}).encode()
     try:
-        status, _, challenge, raw = card_post(url, token, None, body, timeout, 65536)
+        status, _, challenge, raw = card_post(url, token, None, body, timeout, 65536,
+            probe=not authenticate)
     except Exception as error:
         return failure(error)
     if 500 <= status < 600:
