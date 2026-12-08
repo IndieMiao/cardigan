@@ -31,6 +31,47 @@ export function splitSuperseded(attachments: readonly AttachmentView[]): {
 
 const hasPreview = (a: AttachmentView) => isBitmap(a) || isVideo(a);
 
+function uploadedTime(a: AttachmentView): number | undefined {
+  const time = a.uploaded_at ? Date.parse(a.uploaded_at) : Number.NaN;
+  return Number.isFinite(time) ? time : undefined;
+}
+
+/** Digits ending the id (`attachment-10000` → `10000`), leading zeros dropped. */
+function idNumber(id: string): string | undefined {
+  const digits = /(\d+)$/.exec(id)?.[1];
+  return digits === undefined ? undefined : digits.replace(/^0+(?=\d)/, "");
+}
+
+/** Larger number first, compared by value rather than as text. */
+function compareIdsDescending(a: string, b: string): number {
+  const x = idNumber(a);
+  const y = idNumber(b);
+  if (x !== undefined && y !== undefined && x !== y) {
+    return x.length !== y.length ? y.length - x.length : y < x ? -1 : 1;
+  }
+  if (x !== undefined && y === undefined) return -1;
+  if (x === undefined && y !== undefined) return 1;
+  return a === b ? 0 : a < b ? 1 : -1;
+}
+
+/**
+ * C-904: the attachments tab lists the newest upload first. Equal upload
+ * times fall back to the id number, largest first; files without a known
+ * upload time follow, also by id number.
+ */
+export function newestFirst(
+  attachments: readonly AttachmentView[],
+): AttachmentView[] {
+  return [...attachments].sort((a, b) => {
+    const x = uploadedTime(a);
+    const y = uploadedTime(b);
+    if (x !== undefined && y !== undefined && x !== y) return y - x;
+    if (x !== undefined && y === undefined) return -1;
+    if (x === undefined && y !== undefined) return 1;
+    return compareIdsDescending(a.id, b.id);
+  });
+}
+
 /** Short type name of a file without a preview. */
 export function fileTypeLabel(mime: string): string {
   const type = mime.toLowerCase().split(";")[0]?.trim() ?? "";
@@ -114,8 +155,8 @@ function AttachmentCard({
 
 /**
  * C-820: the attachment grid of the attachments tab, the timeline and a
- * decision. Files with a preview come first; the lightbox steps through the
- * images in that order.
+ * decision. Files with a preview come first unless `ordered` keeps the given
+ * order (C-904); the lightbox steps through the images in the shown order.
  */
 export function AttachmentList({
   attachments,
@@ -123,6 +164,7 @@ export function AttachmentList({
   basis = "shown",
   flow = false,
   anchor = false,
+  ordered = false,
   more,
 }: {
   attachments: readonly AttachmentView[];
@@ -132,13 +174,17 @@ export function AttachmentList({
   flow?: boolean;
   /** The attachments tab: each tile is the `attachment-<id>` anchor. */
   anchor?: boolean;
+  /** Show the attachments in the given order. */
+  ordered?: boolean;
   /** A last entry after the tiles, e.g. a decision's “还有 N 个”. */
   more?: ReactNode;
 }) {
-  const sorted = [
-    ...attachments.filter(hasPreview),
-    ...attachments.filter((a) => !hasPreview(a)),
-  ];
+  const sorted = ordered
+    ? attachments
+    : [
+        ...attachments.filter(hasPreview),
+        ...attachments.filter((a) => !hasPreview(a)),
+      ];
   const images = sorted.filter(isBitmap);
   return (
     <AttachmentTileGrid label={label} flow={flow} more={more}>
@@ -163,11 +209,15 @@ export function AttachmentGrid({
   const { current, superseded } = splitSuperseded(attachments);
   return (
     <>
-      <AttachmentList attachments={current} anchor />
+      <AttachmentList attachments={newestFirst(current)} anchor ordered />
       {!!superseded.length && (
         <details>
           <summary>已取代的附件（{superseded.length}）</summary>
-          <AttachmentList attachments={superseded} anchor />
+          <AttachmentList
+            attachments={newestFirst(superseded)}
+            anchor
+            ordered
+          />
         </details>
       )}
     </>
