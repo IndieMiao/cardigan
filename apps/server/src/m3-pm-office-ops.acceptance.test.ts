@@ -921,12 +921,15 @@ test("C-740: the human closing a Needs You question rings the PM Office at once"
   const resolved = s.store
     .getUpdates({ project_id: s.project, card_id: s.card.id })
     .events.find((e) => e.type === "decision_resolved");
-  const closed = notices(s, s.office).filter(
-    (n) => n.event_id === resolved?.id,
-  );
-  expect(closed).toMatchObject([
-    { recipient: { kind: "pm_office" }, kind: "decision", status: "belled" },
-  ]);
+  // C-914: the fake runtime records the bell inside `wake`, before the
+  // dispatcher stores the notification as belled. Wait for the stored state.
+  const closed = () =>
+    notices(s, s.office).filter((n) => n.event_id === resolved?.id);
+  await expect
+    .poll(closed)
+    .toMatchObject([
+      { recipient: { kind: "pm_office" }, kind: "decision", status: "belled" },
+    ]);
   const bell = s.runtime.bells.filter((b) => b.id === s.office.id).at(-1);
   expect(bell?.text).toContain(`card=${s.card.id}`);
   expect(bell?.text).toContain('summary="1 decision"');

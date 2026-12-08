@@ -14,13 +14,29 @@ import { Dispatcher } from "./dispatch.js";
 
 // Replace the SSH hop only. The worker still uses its generation directory,
 // real Python no-follow opener, fd handoff and activity-only Node parser.
-vi.mock("@cardigan/runtime-herdr", async (original) => ({
-  ...(await original<typeof import("@cardigan/runtime-herdr")>()),
-  agentProcessCommand: async (
-    _execution: ExecutionConfig,
-    [file, ...args]: string[],
-  ) => ({ file, args }),
-}));
+// C-914: the hop also puts this test's Node first on the worker PATH. With
+// AGENT_PATH alone the opener's `execvp('node')` found whatever Node the
+// machine had (on CI runners /usr/local/bin/node, a different version never
+// loaded before), and the first worker case paid that cold start inside its
+// 5 s budget: every recorded C-541 timeout was `worker … (A)`.
+vi.mock("@cardigan/runtime-herdr", async (original) => {
+  const actual = await original<typeof import("@cardigan/runtime-herdr")>();
+  const { dirname } = await import("node:path");
+  return {
+    ...actual,
+    agentProcessCommand: async (
+      _execution: ExecutionConfig,
+      [file, ...args]: string[],
+    ) => ({
+      file: "/usr/bin/env",
+      args: [
+        `PATH=${dirname(process.execPath)}:${actual.AGENT_PATH}`,
+        file,
+        ...args,
+      ],
+    }),
+  };
+});
 const cases = [
   "A",
   "AB",

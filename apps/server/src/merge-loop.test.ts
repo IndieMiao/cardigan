@@ -224,7 +224,6 @@ test("C-799: a card merge registers its running Git step for restarts; under a r
 }, 30_000);
 
 test("C-854: a source sync that never returns fails its card with stage and deadline, frees the project and merges on the next pass", async () => {
-  vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
   try {
     const first = m4Scenario(f, "auto");
     const firstSha = agentCommit("agent/C-1/W-1", "first.txt", "first\n");
@@ -241,9 +240,16 @@ test("C-854: a source sync that never returns fails its card with stage and dead
     serverGit.sync = (view) => {
       if (!hang) return sync(view);
       hang = false;
+      // C-914: the deadline is read per step, and this step has armed its
+      // 300 ms. The real Git steps that follow keep the default deadline: a
+      // loaded runner must not time out a healthy merge (the card stayed
+      // awaiting_merge on the next pass).
+      vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", undefined);
       return new Promise<never>(() => {});
     };
     const loop = new MergeExecutor({ store: f.store, git: serverGit });
+    // The sync is the first step of the pass (merge-loop.ts).
+    vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
     await loop.tick(f.project_id);
     const card = (id: string) => f.state().cards.find((c) => c.id === id);
     const failed = f
@@ -1460,7 +1466,6 @@ test("C-589: a queue branch that cannot sync records its step; other branches st
 }, 30_000);
 
 test("C-854: in the merge queue a sync that never returns fails the queued card visibly and frees batch formation", async () => {
-  vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
   try {
     const [queued] = await queuedCards(1);
     const { options, binding, errors } = await gated("true", true);
@@ -1472,6 +1477,10 @@ test("C-854: in the merge queue a sync that never returns fails the queued card 
       if (!hang) return sync(view);
       return new Promise<never>(() => {});
     });
+    // C-914: only the stuck passes run under the short deadline; their sync
+    // is the first step of batch formation. The card check before and the
+    // real merge after keep the default, so load cannot time them out.
+    vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", "300");
     // Batch formation stops at the sync: the pass still ends.
     await executor.tick();
     const card = () => f.state().cards.find((c) => c.id === queued);
@@ -1497,6 +1506,7 @@ test("C-854: in the merge queue a sync that never returns fails the queued card 
     ).toHaveLength(1);
     expect(errors).toEqual([]);
     hang = false;
+    vi.stubEnv("CARDIGAN_MERGE_STEP_TIMEOUT_MS", undefined);
     for (let i = 0; i < 3; i++) await executor.tick();
     expect(card()?.status).toBe("done");
   } finally {
