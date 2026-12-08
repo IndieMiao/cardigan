@@ -105,6 +105,8 @@ export const toolNames = [
   "list_roles",
   "record_decision",
   "resolve_delegated_decision",
+  // C-921: standing PM withdraws or supersedes a still-open decision.
+  "withdraw_decision",
   "triage_human_action",
   "complete_host_action",
   "host_ops_read_diagnostics",

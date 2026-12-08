@@ -25,6 +25,7 @@ export const HOST_OPS_TOOLS = [
 export const HOST_OPS_FORBIDDEN_TOOLS = [
   "record_decision",
   "resolve_delegated_decision",
+  "withdraw_decision",
   "triage_human_action",
   "complete_host_action",
   "submit_delivery",

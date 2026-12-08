@@ -46,6 +46,7 @@ import {
   validateWorkItemRequirements,
   validationFailed,
   watchCard,
+  withdrawDecision,
   writeReleaseNote,
 } from "@cardigan/domain";
 import { z } from "zod";
@@ -371,6 +372,19 @@ const schemas = {
       .optional()
       .describe(
         "Existing attachments on this card or affected_cards to show with the question, in display order. When the owner must look at a screenshot or video to decide, attach it here (upload_attachment it to the card first if needed); naming an attachment ID or file name only in context is not enough.",
+      ),
+  },
+  withdraw_decision: {
+    decision_id: id("decision").describe(
+      "Still-open decision raised by an Agent or the human in this project",
+    ),
+    reason: text.describe(
+      "Why it no longer needs an answer; shown on the timeline",
+    ),
+    superseded_by: id("decision")
+      .optional()
+      .describe(
+        "Another decision on the same card that replaces it; omit to withdraw",
       ),
   },
   resolve_delegated_decision: {
@@ -1113,6 +1127,11 @@ export function managementTools(
       "resolve_delegated_decision",
       "Resolve an authorized decision as PM Ops, with a rationale, or escalate it to the human. Merge confirmations: hold records a required rationale and optional snooze_until (default 240 minutes, configurable); it reopens automatically at expiry. Choose merge only when list_needs_you shows no merge_blockers, and pass a notice (what changed, impact on the human, risks or follow-ups) for the Needs You notices. When the current merge check failed or timed out (list_needs_you pm_queue.failed_merge_checks, including confirmed merges), choose request_changes (real failure; rationale names the failing case and fix direction) or recheck (flaky: timeout or load), always with a notice; human-decided scope/permission merges require decision_evidence when the human-only project preference is enabled; other human-only conditions remain enforced. A system-held merge confirmation (decider=system) accepts only hold or request_changes, with the rationale and a notice citing the basis (e.g. the human's answer or a review); merge stays with the system or the human. When the owner already answered a PM-routed decision on the card, decide it yourself and pass owner_record to cite the owner's verbatim comment as evidence instead of asking again; your answer and rationale stay yours, and it adds no authority.",
       resolveDelegatedDecision,
+    ),
+    wire(
+      "withdraw_decision",
+      "Standing PM: withdraw a still-open decision that no longer needs an answer, or with superseded_by mark it as replaced by another decision on the same card; reason required. Answered, withdrawn, superseded and system-raised decisions (merge confirmations, review limits, acceptance and other control-plane questions) are refused. It leaves Needs You and the card's open decisions; the timeline records who, why and the replacement, and work it blocked resumes unless another open decision still holds it.",
+      withdrawDecision,
     ),
     wire(
       "triage_human_action",

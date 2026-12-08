@@ -348,7 +348,10 @@ function satisfied(
   }
   if (c.kind === "decision_resolved") {
     const q = d.list("decisions").find((q) => q.id === c.target_id);
-    return q?.status === "resolved" ? q.id : undefined;
+    // C-921: a withdrawn or superseded decision will never be answered.
+    return q && ["resolved", "withdrawn", "superseded"].includes(q.status)
+      ? q.id
+      : undefined;
   }
   if (c.kind === "deployment_ready") return deploymentEvidence(d, c.target_id);
   // C-789: nothing to observe here. The wake is a full-weight trigger, so the
