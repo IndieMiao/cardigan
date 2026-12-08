@@ -783,13 +783,14 @@ test("C-811: every default role titles a decision 请你确认 in plain words an
 });
 
 test("C-918: pm checks the card's pending owner decisions before handing the owner another", () => {
-  const [check, overlap, distinct, refresh] = PM_SAME_CARD_DECISION_RULES;
+  const [check, overlap, supersede, distinct, refresh] =
+    PM_SAME_CARD_DECISION_RULES;
   for (const phrase of [
     "`decider=human`",
     "`escalate`",
     "先用 `get_card` 查本卡和 `affected_cards` 的 `open_decisions`",
     "系统自动发起的验收拍板和合并确认也要列进来",
-    "不受下面三条约束",
+    "不受下面几条约束",
   ])
     expect(check).toContain(phrase);
   for (const phrase of [
@@ -800,6 +801,14 @@ test("C-918: pm checks the card's pending owner decisions before handing the own
     "等所有者答了旧的那条",
   ])
     expect(overlap).toContain(phrase);
+  for (const phrase of [
+    "新拍板要取代旧拍板",
+    "必须同时把旧拍板撤回或标为被取代",
+    "不能只在新拍板正文里写“以这条为准”",
+    "手上没有撤回或标为被取代的入口时，不发取代它的新拍板",
+    "先等旧的答完，再只就剩下的部分发新的一条",
+  ])
+    expect(supersede).toContain(phrase);
   for (const phrase of [
     "内容不重叠就照常发",
     "`context` 的第一段写明同卡还有哪条待拍",
