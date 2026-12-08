@@ -1043,7 +1043,7 @@ export class StallPatrol {
    * C-910: the scarce resources this project's idle sessions hold and the
    * queued Runs (every project) waiting for one; undefined when off or when
    * nothing here holds one. A waiter a session was already released for
-   * within the `turn_done` threshold takes no other session.
+   * within the `turn_done` threshold takes no other session than its own.
    */
   private scarceInput(
     tx: ReadRepositories,
@@ -1068,16 +1068,16 @@ export class StallPatrol {
     const window = Math.max(this.doneMs, 10 * 60_000);
     for (const [k, at] of this.scarceServed)
       if (now - at >= window) this.scarceServed.delete(k);
+    // A served waiter may still take its own idle session, never another.
     const waiters = scarceWaiters(
       this.store,
       tx,
       resources,
       this.scarce?.limits,
-    ).filter(
-      (w) =>
-        !this.scarceServed.has(`${w.project_id}/${w.run_id}`) ||
-        (w.project_id === state.project_id &&
-          held.has(w.assignment_id as Assignment["id"])),
+    ).map((w) =>
+      this.scarceServed.has(`${w.project_id}/${w.run_id}`)
+        ? { ...w, free: [] }
+        : w,
     );
     return waiters.length ? { ms: this.scarceMs, held, waiters } : undefined;
   }

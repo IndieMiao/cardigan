@@ -300,4 +300,13 @@ test("C-910: another Assignment's Run waiting for godot on the same machine take
   expect(
     f.state().timeline.find((t) => t.body.includes("占着稀缺资源 godot"))?.body,
   ).toContain(`${other.assignment.id} 排队的 ${waiting.id}在等 godot`);
+  // The third Assignment's session is idle with godot too now; the same
+  // waiter (not started yet) never takes a second session.
+  expect(f.runtime.release).toHaveBeenCalledOnce();
+  f.advance(31_000);
+  await f.pass();
+  f.advance(31_000);
+  await f.pass();
+  expect(f.runtime.release).toHaveBeenCalledOnce();
+  expect(f.events("session_replaced")).toHaveLength(1);
 });
