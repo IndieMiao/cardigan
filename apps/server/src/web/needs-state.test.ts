@@ -60,8 +60,11 @@ function legacyProjection(view: ReturnType<typeof needsYou>) {
       },
       // C-540 thumbnails and C-614 previews postdate the golden response.
       // C-760 adds blocking_human_actions to merge confirmations, C-768
-      // optional_pending.
+      // optional_pending. C-917 adds each decision's same_card_pending and
+      // possibly_stale.
       (key, value) =>
+        key === "same_card_pending" ||
+        key === "possibly_stale" ||
         key === "thumbnail_path" ||
         key === "preview_path" ||
         key === "blocking_human_actions" ||

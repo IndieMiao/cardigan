@@ -71,6 +71,7 @@ import {
   decisionAttachments,
   referencedDecisionAttachments,
 } from "./decision-attachments.js";
+import { decisionRevisable } from "./decision-siblings.js";
 import {
   buildSuggestion,
   type DecisionSuggestionInput,
@@ -664,7 +665,141 @@ export type RequestDecisionParams = Pick<
   readonly owner_required?: { readonly reason: string; readonly basis: string };
   /** C-212: defer when a human decision is shown in Needs You. */
   readonly ready_when?: ReadyConditionInput;
+  /**
+   * C-917: the raiser updates its own still-open question in place (same
+   * id): title, context, options, recommendation, suggestion, plain summary
+   * and attachments. Routing, blocking and targets stay as raised.
+   */
+  readonly revises?: DecisionId;
 };
+function validateDecisionOptions(
+  p: Pick<RequestDecisionParams, "options" | "recommended" | "suggestion">,
+) {
+  ensure(
+    p.options.length > 0 &&
+      new Set(p.options.map((o) => o.key)).size === p.options.length &&
+      p.options.every(
+        (o) => o.key.trim() && o.description.trim() && o.impact.trim(),
+      ) &&
+      p.options.some((o) => o.key === p.recommended),
+    "validation_failed",
+    "Options and recommendation must be explicit",
+  );
+  // C-682: the system appends "其他" itself; raisers cannot claim its key.
+  ensure(
+    p.options.every((o) => o.key !== DECISION_OTHER_OPTION),
+    "validation_failed",
+    `选项编号 ${DECISION_OTHER_OPTION} 由系统保留给“其他”，请换一个编号`,
+  );
+  ensure(
+    !p.suggestion || p.suggestion.option === p.recommended,
+    "validation_failed",
+    "suggestion.option 必须与 recommended 一致",
+  );
+}
+/**
+ * C-917: the raiser brings its own open question up to date, e.g. after the
+ * owner answered another question of the same card. The id, routing,
+ * blocking, targets and ready condition stay; a new suggestion must be given
+ * again (the old one may name a removed option). Clears “可能过时”.
+ */
+function reviseDecision(
+  d: CommandDraft,
+  p: RequestDecisionParams & { readonly revises: DecisionId },
+) {
+  const old = d.get("decisions", p.revises);
+  ensure(
+    old.raised_by === d.author,
+    "unauthorized",
+    "只有这条拍板的发起方可以更新它",
+  );
+  ensure(
+    decisionRevisable(old),
+    "illegal_transition",
+    "这条拍板已结项，或由系统维护，不能更新；需要时请重新发起",
+  );
+  ensure(
+    (p.card_id ?? undefined) === (old.card_id ?? undefined) &&
+      p.kind === old.kind &&
+      p.category === (old.category ?? p.category),
+    "validation_failed",
+    "更新拍板时 card_id、kind 和 category 须与原拍板一致",
+  );
+  ensure(
+    p.owner_required === undefined &&
+      p.human_required_reason === undefined &&
+      p.ready_when === undefined &&
+      p.merge_related === undefined &&
+      p.target === undefined,
+    "validation_failed",
+    "更新拍板只改 question、context、options、recommended、suggestion、plain_summary 和 attachment_ids；其它字段沿用原拍板，不要填写",
+  );
+  text(p.question, "question");
+  text(p.context, "context");
+  validateDecisionOptions(p);
+  const plainSummary = p.plain_summary
+    ? buildPlainSummary(p.plain_summary)
+    : old.plain_summary;
+  ensure(
+    old.decider !== "human" || !!plainSummary,
+    "validation_failed",
+    "这条拍板交给人处理，必须带人话概述（plain_summary）",
+  );
+  const cards = [
+    ...new Set([...(old.card_id ? [old.card_id] : []), ...old.affected_cards]),
+  ];
+  const attachmentSelection = referencedDecisionAttachments(
+    d,
+    decisionAttachments(d, p.attachment_ids, cards),
+    p.context,
+    old.card_id,
+  );
+  const {
+    attachment_ids: _ids,
+    attachments_omitted: _omitted,
+    suggestion: _suggestion,
+    plain_summary: _summary,
+    ...kept
+  } = old;
+  const suggestion = p.suggestion
+    ? buildSuggestion(
+        d,
+        {
+          options: p.options,
+          ...(old.trigger ? { trigger: old.trigger } : {}),
+          ...(old.suggestion ? { suggestion: old.suggestion } : {}),
+          ...(old.card_id ? { card_id: old.card_id } : {}),
+          affected_cards: old.affected_cards,
+          affected_work_items: old.affected_work_items,
+          ...(old.kind === "approve" ? { target: old.target } : {}),
+        },
+        p.suggestion,
+      )
+    : undefined;
+  const decision: Decision = {
+    ...kept,
+    question: p.question,
+    context: p.context,
+    options: p.options,
+    recommended: p.recommended,
+    ...attachmentSelection,
+    ...(suggestion ? { suggestion } : {}),
+    ...(plainSummary ? { plain_summary: plainSummary } : {}),
+  };
+  d.put("decisions", decision);
+  for (const card of cards.length ? cards : [undefined])
+    d.emit(
+      "decision_revised",
+      card,
+      { decision_id: decision.id },
+      {
+        type: "status_change",
+        body: `发起方更新了 ${decision.id}：${p.question}`,
+        decision_id: decision.id,
+      },
+    );
+  return decision;
+}
 export function requestDecision(
   state: CommandState,
   actor: Actor,
@@ -674,6 +809,15 @@ export function requestDecision(
   return command(state, actor, "request_decision", ports, (d) => {
     if (p.card_id) d.card(p.card_id);
     else d.projectAccess();
+    const revises = p.revises;
+    if (revises !== undefined) {
+      // Same reply shape as a new question; a revision is never re-routed.
+      const revised: Decision & {
+        routed_to?: Decision["decider"];
+        routing_reason?: string;
+      } = reviseDecision(d, { ...p, revises });
+      return revised;
+    }
     text(p.question, "question");
     text(p.context, "context");
     text(p.decider, "decider");
@@ -731,27 +875,7 @@ export function requestDecision(
       "validation_failed",
       "Unknown decision kind",
     );
-    ensure(
-      p.options.length > 0 &&
-        new Set(p.options.map((o) => o.key)).size === p.options.length &&
-        p.options.every(
-          (o) => o.key.trim() && o.description.trim() && o.impact.trim(),
-        ) &&
-        p.options.some((o) => o.key === p.recommended),
-      "validation_failed",
-      "Options and recommendation must be explicit",
-    );
-    // C-682: the system appends "其他" itself; raisers cannot claim its key.
-    ensure(
-      p.options.every((o) => o.key !== DECISION_OTHER_OPTION),
-      "validation_failed",
-      `选项编号 ${DECISION_OTHER_OPTION} 由系统保留给“其他”，请换一个编号`,
-    );
-    ensure(
-      !p.suggestion || p.suggestion.option === p.recommended,
-      "validation_failed",
-      "suggestion.option 必须与 recommended 一致",
-    );
+    validateDecisionOptions(p);
     // C-202: every decision raised for the human carries a plain summary.
     // A decision for PM that falls back to the human (no PM Ops able to take
     // it) is checked after routing below.

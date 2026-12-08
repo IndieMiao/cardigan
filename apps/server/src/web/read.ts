@@ -34,6 +34,7 @@ import {
   contextUsageLevel,
   currentMergeConfirmations,
   decisionActionView,
+  decisionPossiblyStale,
   deriveCardStatus,
   deriveReviewMatrix,
   effectivePreMergeChecks,
@@ -258,6 +259,8 @@ export function webDecisionView(
       : {}),
     ...(suggestion ? { suggestion } : {}),
     affected_card_views: affectedCardViews(state, decision.affected_cards),
+    // C-917: another question of this card was answered after this one.
+    possibly_stale: decisionPossiblyStale(state, decision) ?? null,
     ...webAuthorView(state, decision.raised_by ?? "system"),
     attachments: decisionAttachmentViews(state, decision),
     decider_view:
@@ -1571,6 +1574,21 @@ function decisionActionWebView(
     kind: "decision" as const,
     id: decision.id,
     card_id: decision.card_id ?? null,
+    // C-917: the card's other questions waiting on the owner, with who
+    // raised each, and whether an answer may have outdated this one.
+    same_card_pending: decision.same_card_pending.flatMap((id) => {
+      const other = state.decisions.find((q) => q.id === id);
+      return other
+        ? [
+            {
+              id: other.id,
+              question: other.question,
+              ...webAuthorView(state, other.raised_by ?? "system"),
+            },
+          ]
+        : [];
+    }),
+    possibly_stale: decision.possibly_stale,
     card_priority:
       state.cards.find((card) => card.id === decision.card_id)?.priority ?? 0,
     attachments: decisionAttachmentViews(state, decision),

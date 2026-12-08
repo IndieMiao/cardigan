@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type CardiganClient,
   type DecisionView,
+  describeDecisionWriteError,
   describeError,
   describeWriteError,
   type IncidentHandling,
@@ -28,6 +29,8 @@ import {
   DecisionBrief,
   DecisionChoices,
   DecisionOptionList,
+  DecisionStaleTag,
+  sameCardPendingLabel,
 } from "../components/DecisionBrief.js";
 import { DecisionRouting } from "../components/DecisionRouting.js";
 import {
@@ -159,6 +162,14 @@ function DecisionStatus({ q }: { readonly q: NeedsDecision }) {
       {isPausedReview(q) && (
         <StatusTag status="suspended" label="已暂停（临时决定）" />
       )}
+      {/* C-917: other questions of this card wait on you too. */}
+      {!!q.same_card_pending?.length && (
+        <StatusTag
+          status="open"
+          label={sameCardPendingLabel(q.same_card_pending.length)}
+        />
+      )}
+      {q.possibly_stale && <DecisionStaleTag />}
     </>
   );
 }
@@ -196,7 +207,7 @@ function Decision({
 }: Props & { q: NeedsDecision; done: () => void; elapsed: number }) {
   const [option, setOption] = useState(""),
     [quote, setQuote] = useState("");
-  const action = useAction(done);
+  const action = useAction(done, describeDecisionWriteError);
   const files = useResolutionFiles({
     client,
     projectId,
@@ -466,7 +477,12 @@ function Decision({
           </DecisionBriefDetails>
         </>
       ) : (
-        <DecisionBrief decision={q} projectId={projectId} details={meta}>
+        <DecisionBrief
+          decision={q}
+          projectId={projectId}
+          siblings={q.same_card_pending}
+          details={meta}
+        >
           {form}
         </DecisionBrief>
       )}
@@ -502,7 +518,7 @@ export function SuggestedDecision({
   /** Share the surrounding form's busy and feedback state. */
   action?: ReturnType<typeof useAction>;
 }) {
-  const own = useAction(done);
+  const own = useAction(done, describeDecisionWriteError);
   const action = shared ?? own;
   const [reason, setReason] = usePrefilledReason(q.suggestion);
   const suggestion = q.suggestion;

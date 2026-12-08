@@ -72,6 +72,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   source_merge_unrelated_confirmed: "人确认来源与合并无关",
   decision_suggestion_updated: "复核更新了建议",
   decision_suggestion_progress: "提醒复核建议的新进展",
+  decision_revised: "更新了拍板",
   decision_resolved: "记录了拍板结果",
   decision_provisionally_resolved: "暂定了拍板结果",
   human_action_requested: "请求你执行操作",

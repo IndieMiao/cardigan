@@ -14,6 +14,7 @@ import type {
   CardiganClient,
   DecisionView,
   NeedsDecision,
+  SameCardDecisionView,
   WaitingOnItem,
 } from "../api.js";
 import {
@@ -112,6 +113,11 @@ export function cardNextSteps(detail: CardDetail): {
   readonly more: number;
   /** Marking done also waits on you, behind a more urgent item. */
   readonly markDoneLater?: boolean;
+  /**
+   * C-917: this card's other questions waiting on you, oldest first, when
+   * the panel shows one of them; answered here one after another.
+   */
+  readonly sameCard?: readonly SameCardDecisionView[];
 } {
   const { card } = detail;
   if (card.status === "done" || card.status === "cancelled")
@@ -177,6 +183,16 @@ export function cardNextSteps(detail: CardDetail): {
       current: first,
       more: rest.length,
       markDoneLater: rest.some((step) => step.kind === "mark-done"),
+      ...(first.kind === "decision"
+        ? {
+            sameCard: rest.flatMap((step) =>
+              (step.kind === "decision" || step.kind === "merge") &&
+              step.q?.card_id === card.id
+                ? [step.q]
+                : [],
+            ),
+          }
+        : {}),
     };
   const pm = confirmations.find(
     (q) => q.decider === "role:pm" && q.status !== "resolved",
@@ -280,7 +296,7 @@ export function CardNextStep({
   readonly dock?: HTMLElement | null;
 }) {
   const { card } = detail;
-  const { current, more, markDoneLater } = cardNextSteps(detail);
+  const { current, more, markDoneLater, sameCard = [] } = cardNextSteps(detail);
   const panel = useRef<HTMLElement>(null);
   const resume = useCardResume({ card, client, projectId, onSaved });
   const humanAction = useCardHumanAction({
@@ -295,6 +311,7 @@ export function CardNextStep({
   });
   const decision = useCardDecision({
     q: current.kind === "decision" ? current.q : undefined,
+    siblings: sameCard,
     client,
     projectId,
     onSaved,
@@ -368,7 +385,9 @@ export function CardNextStep({
       {checks.mergeCheck && <span>{MERGE_CHECK_LABEL}</span>}
     </DetailNextStepLine>
   );
-  const moreLink = more > 0 && <a href={needsYou}>还有 {more} 件</a>;
+  // C-917: the card's other questions are listed in the panel itself.
+  const others = more - sameCard.length;
+  const moreLink = others > 0 && <a href={needsYou}>还有 {others} 件</a>;
   let title: ReactNode;
   let mine = true;
   let lines: ReactNode = null;
@@ -523,7 +542,12 @@ export function CardNextStep({
         // Review limits, reworks and the like keep their controls in Needs
         // You; what to judge and the options still show here (C-810).
         lines = q && (
-          <DecisionBrief decision={q} projectId={projectId} question>
+          <DecisionBrief
+            decision={q}
+            projectId={projectId}
+            question
+            siblings={sameCard}
+          >
             <DecisionOptionList
               q={q}
               tag={(key) =>

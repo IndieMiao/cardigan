@@ -27,6 +27,7 @@ export * from "./commands/context-usage.js";
 export * from "./commands/coordination.js";
 export * from "./commands/core.js";
 export * from "./commands/decision-followup.js";
+export * from "./commands/decision-siblings.js";
 export * from "./commands/decision-suggestion.js";
 export * from "./commands/delegation.js";
 export * from "./commands/delivery.js";
