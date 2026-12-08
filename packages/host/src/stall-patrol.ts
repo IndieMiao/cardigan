@@ -1155,7 +1155,7 @@ export class StallPatrol {
     )
       return "skipped";
     const execution = this.execution(project, a.machine_id);
-    // The ordinary turn recovery is preferred while its evidence allows it.
+    // The ordinary turn recovery is preferred once due (see can_restart).
     const view = turn
       ? await stallEvidence(
           state,
@@ -1201,7 +1201,17 @@ export class StallPatrol {
     const observedOwner = owner?.ok ? owner.value : "unobserved";
     const decision = stalledSessionDecision({
       trigger: stalled.trigger,
-      can_restart: view?.can_restart === true,
+      // C-910: the ordinary turn recovery is preferred only once it is due
+      // (its dispatch stall row exists, at the 10-minute bell deadline).
+      // Before that nothing would act on its evidence: a Claude Code session
+      // at its empty editor (owner confirmed) kept its queued successor
+      // waiting until a human stopped it.
+      can_restart:
+        view?.can_restart === true &&
+        !!turn &&
+        this.survey(state).turns.some(
+          (s) => s.assignment_id === a.id && s.system_finished_run_id === turn,
+        ),
       status: status?.ok ? status.value : undefined,
       owner: observedOwner,
       workspace,
@@ -1241,9 +1251,7 @@ export class StallPatrol {
             this.clock.now(),
             this.releaseMs,
             this.doneMs,
-            stalled.trigger === "scarce_wait"
-              ? this.scarceInput(tx, fresh)
-              : undefined,
+            stalled.waiter ? this.scarceInput(tx, fresh) : undefined,
           ).some(
             (s) =>
               s.assignment.id === current.id &&

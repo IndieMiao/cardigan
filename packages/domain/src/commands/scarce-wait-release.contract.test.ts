@@ -265,3 +265,88 @@ test("scarce_wait requests are validated", () => {
     releaseUnresponsiveSession(state, human, owner.id, ref, ok, ports()).ok,
   ).toBe(false);
 });
+
+test("system_turn released early for a queued successor names that Run and the scarce resource; both or neither", () => {
+  const { state, ref, ended, queued, owner } = setup();
+  const blocked = { ...ended, outcome: "blocked" } as Run;
+  const finished = {
+    id: "E-ended",
+    seq: 99,
+    type: "run_finished",
+    actor: system,
+    created_at: "2030-01-01T00:10:00Z",
+    payload: { run_id: blocked.id, finished_by: "system" },
+  };
+  const turnState = {
+    ...state,
+    runs: [blocked, queued],
+    events: [...state.events, finished],
+  } as CommandState;
+  const request: UnresponsiveRelease = {
+    trigger: "system_turn",
+    system_finished_run_id: blocked.id,
+    waited_ms: 25_000,
+    workspace: "clean",
+    queued_run_id: queued.id,
+    resource: "godot",
+  };
+  const settled = value(
+    releaseUnresponsiveSession(
+      turnState,
+      system,
+      owner.id,
+      ref,
+      request,
+      ports(),
+    ),
+  );
+  expect(settled.events.at(-1)).toMatchObject({
+    type: "session_replaced",
+    payload: {
+      reason: "system_turn_unconfirmed",
+      trigger: "system_turn",
+      system_finished_run_id: blocked.id,
+      queued_run_id: queued.id,
+      resource: "godot",
+      waited_ms: 25_000,
+    },
+  });
+  expect(settled.timeline[0]?.body).toContain(
+    `本指派排队的 ${queued.id}在等 godot`,
+  );
+  expect(settled.timeline[0]?.body).toContain("不等 3 分钟阈值");
+  // Without the scarce fields the record is unchanged.
+  const plain = value(
+    releaseUnresponsiveSession(
+      turnState,
+      system,
+      owner.id,
+      ref,
+      {
+        trigger: "system_turn",
+        system_finished_run_id: blocked.id,
+        waited_ms: 200_000,
+        workspace: "clean",
+      },
+      ports(),
+    ),
+  );
+  expect(plain.events.at(-1)?.payload).not.toHaveProperty("resource");
+  expect(plain.events.at(-1)?.payload).not.toHaveProperty("queued_run_id");
+  for (const bad of [
+    { resource: undefined },
+    { queued_run_id: undefined },
+    { resource: "God ot" },
+    { queued_run_id: "X-1" },
+  ])
+    expect(
+      releaseUnresponsiveSession(
+        turnState,
+        system,
+        owner.id,
+        ref,
+        { ...request, ...bad } as never,
+        ports(),
+      ).ok,
+    ).toBe(false);
+});

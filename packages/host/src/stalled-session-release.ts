@@ -167,7 +167,9 @@ const unfinished = (r: Run) =>
  * - `system_turn`: the system finished the Run, and a never-started queued
  *   Run or a deferred notification is still undelivered since the
  *   dispatcher first deferred it, before the dispatcher's own turn recovery
- *   deadline (from then on that recovery owns the incident);
+ *   deadline (from then on that recovery owns the incident); C-910: after
+ *   only `scarce.ms` when that queued Run needs a scarce resource the session
+ *   holds (`waiter` names it);
  * - `retirement_withdrawn`: no Run is running, a notification for the
  *   Assignment or a never-started queued Run has waited since `since`, and
  *   idle retirement of this session was given up at least twice since its
@@ -227,7 +229,23 @@ export function stalledSessions(
     const queued = runs.find((r) => untouchedStallSuccessor(state, a, r));
     const turn = systemEndedTurn(state, a);
     if (turn) {
-      if (!(ms > 0)) continue;
+      // C-910: a queued successor needing a scarce resource this session
+      // holds (a resource machine needs a fresh session for it) waits only
+      // the short scarce threshold, not the 3-minute one.
+      const scarceWaiter =
+        queued && scarce && scarce.ms > 0
+          ? scarce.waiters.find(
+              (w) =>
+                w.project_id === state.project_id &&
+                w.run_id === queued.id &&
+                w.machine_id === a.machine_id,
+            )
+          : undefined;
+      const resource = scarceWaiter?.resources.find((k) =>
+        (scarce?.held.get(a.id) ?? []).includes(k),
+      );
+      const threshold = resource && scarce ? scarce.ms : ms;
+      if (!(threshold > 0)) continue;
       if (due.has(`${a.id}/${turn.id}`)) continue;
       const own = deferrals.filter((e) => {
         const p = e.payload as { assignment_id?: string; run_id?: string };
@@ -236,7 +254,7 @@ export function stalledSessions(
       const since = earliest(own.map((e) => e.created_at));
       if (!since) continue;
       const waited_ms = Date.parse(now) - Date.parse(since);
-      if (!(waited_ms >= ms)) continue;
+      if (!(waited_ms >= threshold)) continue;
       const notification_ids = [
         ...new Set(
           own.flatMap(
@@ -256,6 +274,16 @@ export function stalledSessions(
         since,
         waited_ms,
         ...(queued ? { queued_run_id: queued.id } : {}),
+        ...(queued && resource
+          ? {
+              waiter: {
+                project_id: state.project_id,
+                run_id: queued.id,
+                assignment_id: a.id,
+                resource,
+              },
+            }
+          : {}),
         notification_ids,
       });
       continue;
@@ -522,6 +550,9 @@ export function stalledSessionRequest(
         system_finished_run_id: s.turn.id,
         waited_ms: s.waited_ms,
         workspace,
+        ...(s.waiter
+          ? { queued_run_id: s.waiter.run_id, resource: s.waiter.resource }
+          : {}),
       }
     : {
         trigger: "retirement_withdrawn",
