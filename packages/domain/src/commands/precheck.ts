@@ -309,6 +309,26 @@ export function recordPrecheck(
         "illegal_transition",
         "检查配置指纹只能在开始执行时记录",
       );
+    // C-915: the executor fingerprint follows the same rules.
+    if (p.executor_fingerprint !== undefined)
+      ensure(
+        typeof p.executor_fingerprint === "string" &&
+          /^[a-f0-9]{64}$/u.test(p.executor_fingerprint),
+        "validation_failed",
+        "执行器指纹无效",
+      );
+    if (old.executor_fingerprint !== undefined)
+      ensure(
+        old.executor_fingerprint === p.executor_fingerprint,
+        "stale_target",
+        "执行器指纹已变化",
+      );
+    else if (p.executor_fingerprint !== undefined)
+      ensure(
+        old.status === "queued",
+        "illegal_transition",
+        "执行器指纹只能在开始执行时记录",
+      );
     if (
       p.executor?.type === "github" &&
       ["running", "passed", "failed", "timed_out"].includes(p.status)

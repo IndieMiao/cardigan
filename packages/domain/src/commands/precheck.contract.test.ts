@@ -515,6 +515,62 @@ test("C-798 an attempt already running without fingerprints cannot gain them lat
     ),
   ).toMatchObject({ ok: false, error: { code: "illegal_transition" } });
 });
+test("C-915 the executor fingerprint is fixed when the attempt leaves queued, immutable and not shown", async () => {
+  const f = setup();
+  let s = apply(f.state, value(await queued(f.state, f.io)));
+  const initial = prechecks(s.events)[0]!;
+  for (const invalid of ["E".repeat(64), "1".repeat(63), 42])
+    expect(
+      recordPrecheck(
+        s,
+        system,
+        {
+          ...running(initial),
+          executor_fingerprint: invalid as unknown as string,
+        },
+        f.io,
+      ),
+    ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
+  const start = { ...running(initial), executor_fingerprint: "a".repeat(64) };
+  s = apply(s, value(recordPrecheck(s, system, start, f.io)));
+  const done: Precheck = {
+    ...start,
+    status: "passed",
+    checks: [{ name: "test", status: "passed", exit_code: 0 }],
+    log_ref: `${start.attempt_id}.log`,
+  };
+  const { executor_fingerprint: _dropped, ...unstamped } = done;
+  for (const result of [
+    unstamped,
+    { ...done, executor_fingerprint: "b".repeat(64) },
+  ])
+    expect(recordPrecheck(s, system, result, f.io)).toMatchObject({
+      ok: false,
+      error: { code: "stale_target" },
+    });
+  s = apply(s, value(recordPrecheck(s, system, done, f.io)));
+  expect(prechecks(s.events)[0]?.executor_fingerprint).toBe("a".repeat(64));
+  expect(precheckView(done)).not.toHaveProperty("executor_fingerprint");
+  // A running attempt without one cannot gain it later.
+  const g = setup();
+  let t = apply(g.state, value(await queued(g.state, g.io)));
+  const bare = running(prechecks(t.events)[0]!);
+  t = apply(t, value(recordPrecheck(t, system, bare, g.io)));
+  expect(
+    recordPrecheck(
+      t,
+      system,
+      {
+        ...bare,
+        status: "passed",
+        checks: [{ name: "test", status: "passed", exit_code: 0 }],
+        log_ref: `${bare.attempt_id}.log`,
+        executor_fingerprint: "a".repeat(64),
+      },
+      g.io,
+    ),
+  ).toMatchObject({ ok: false, error: { code: "illegal_transition" } });
+});
 async function queuedAt(s: CommandState, at: string, io = ports()) {
   const receipt = await prepareCheck(s, actor(), params, {
     head: async () => at,

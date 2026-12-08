@@ -210,6 +210,7 @@ export function precheckView({
   branch: _branch,
   machine_id: _machine,
   check_fingerprints: _fingerprints,
+  executor_fingerprint: _executor,
   ...view
 }: Precheck): PrecheckView {
   return view;

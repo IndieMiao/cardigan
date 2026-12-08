@@ -9292,8 +9292,22 @@ async function singleCardBatch(options: {
   reuse: boolean;
   tree?: string;
   checks?: Extract<ProjectMergeGate, { status: "enabled" }>["checks"];
+  /** C-915: seed a passed precheck the card check reuses (C-781). */
+  precheck?: Record<string, unknown>;
+  /** C-915: `reuse_precheck_in_batch: false`. */
+  chainOff?: boolean;
 }) {
-  const { f, scenario, check } = await fixture();
+  const { f, scenario, check, completion } = await fixture();
+  if (options.precheck)
+    seedPassedPrecheck(
+      f,
+      scenario.card,
+      completion,
+      (options.checks ?? [{ name: "test" }]).map((c) => c.name),
+      "pre-915",
+      "a".repeat(40),
+      options.precheck,
+    );
   const c = controller(f);
   c.setConfig({
     status: "enabled",
@@ -9306,6 +9320,7 @@ async function singleCardBatch(options: {
       windowTimeoutMs: 86_400_000,
       windowHoldLimitMs: 7_200_000,
       ...(options.reuse ? { reuseCardCheck: true as const } : {}),
+      ...(options.chainOff ? { reusePrecheckInBatch: false as const } : {}),
     },
   });
   const publish = vi.fn(async () => ({ status: "published" as const }));
@@ -9331,7 +9346,7 @@ async function singleCardBatch(options: {
   await c.gate.idle();
   const card = required(check());
   expect(card).toMatchObject({ level: "card", status: "passed" });
-  expect(c.run).toHaveBeenCalledTimes(1);
+  expect(c.run).toHaveBeenCalledTimes(options.precheck ? 0 : 1);
   f.decide(required(mergeConfirmation(f, scenario.card.id)), "merge");
   await vi.waitFor(async () => {
     await c.gate.tick([f.project_id]);
@@ -9384,6 +9399,118 @@ test("C-893: with the switch on, a single-card batch on the card check's tree an
     "utf8",
   );
   expect(log).toContain(`attempt_id=${card.attempt_id}`);
+  expect(c.errors).not.toHaveBeenCalled();
+});
+
+/** C-915: a seeded precheck on the batch tree and baseline, run locally. */
+const SEEN = { base_sha: "a".repeat(40), tree_sha: "c".repeat(40) };
+const CHAINED = {
+  precheck: { ...SEEN, executor_fingerprint: executorFingerprint() },
+};
+
+test("C-915: a single-card batch follows a reused card check back to the author precheck and runs nothing", async () => {
+  const { f, c, card, batch, publish, scenario } = await singleCardBatch({
+    reuse: true,
+    ...CHAINED,
+  });
+  expect(card.reused_precheck).toMatchObject({ attempt_id: "pre-915" });
+  expect(c.run).not.toHaveBeenCalled();
+  expect(batch.check).toMatchObject({
+    level: "batch",
+    status: "passed",
+    reused_card_check: {
+      attempt_id: card.attempt_id,
+      tree_sha: "c".repeat(40),
+      base_sha: "a".repeat(40),
+      executor_fingerprint: executorFingerprint(),
+      precheck: { attempt_id: "pre-915", head_sha: "a".repeat(40) },
+    },
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(f.card().status).toBe("done");
+  const reused = f
+    .state()
+    .events.find(
+      (e) =>
+        e.type === "batch_check_reused_card_check" &&
+        e.card_id === scenario.card.id,
+    );
+  expect(reused?.payload).toMatchObject({
+    source_attempt_id: card.attempt_id,
+    source_precheck_attempt_id: "pre-915",
+    checked: ["tree", "base", "workflow", "executor", "scope", "steps"],
+  });
+  const log = await readFile(
+    `${f.dataDir}/merge-gate/logs/${f.project_id}/${required(batch.check).attempt_id}.log`,
+    "utf8",
+  );
+  expect(log).toContain("沿用作者预检 pre-915");
+  expect(log).toContain("attempt_id=pre-915");
+  expect(c.errors).not.toHaveBeenCalled();
+});
+
+test.each([
+  [
+    "the baseline moved",
+    {
+      precheck: {
+        ...CHAINED.precheck,
+        base_sha: "f".repeat(40),
+      },
+    },
+    "base",
+  ],
+  [
+    "the executor changed",
+    { precheck: { ...SEEN, executor_fingerprint: "e".repeat(64) } },
+    "executor",
+  ],
+  [
+    "the precheck predates executor fingerprints",
+    { precheck: SEEN },
+    "no_fingerprints",
+  ],
+])(
+  "C-915: %s, so the batch runs in full and records why",
+  async (_name, override, reason) => {
+    const { f, c, batch, publish, scenario } = await singleCardBatch({
+      reuse: true,
+      ...CHAINED,
+      ...override,
+    });
+    expect(c.run).toHaveBeenCalledTimes(1);
+    expect(batch.check).toMatchObject({ level: "batch", status: "passed" });
+    expect(batch.check?.reused_card_check).toBeUndefined();
+    expect(publish).toHaveBeenCalledTimes(1);
+    const declined = f
+      .state()
+      .events.filter(
+        (e) =>
+          e.type === "batch_check_reuse_declined" &&
+          e.card_id === scenario.card.id,
+      );
+    expect(declined).toHaveLength(1);
+    expect(declined[0]?.payload).toMatchObject({
+      batch_id: batch.id,
+      reason,
+      source_precheck_attempt_id: "pre-915",
+    });
+    expect(c.errors).not.toHaveBeenCalled();
+  },
+);
+
+test("C-915: with reuse_precheck_in_batch off the batch runs in full exactly as before", async () => {
+  const { f, c, batch, publish } = await singleCardBatch({
+    reuse: true,
+    chainOff: true,
+    ...CHAINED,
+  });
+  expect(c.run).toHaveBeenCalledTimes(1);
+  expect(batch.check?.reused_card_check).toBeUndefined();
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(
+    f.state().events.some((e) => e.type === "batch_check_reuse_declined"),
+  ).toBe(false);
   expect(c.errors).not.toHaveBeenCalled();
 });
 

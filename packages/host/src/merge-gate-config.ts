@@ -126,6 +126,12 @@ export type ProjectMergeGate =
          * every batch check runs.
          */
         readonly reuseCardCheck?: true;
+        /**
+         * C-915: with `reuseCardCheck`, a card check that itself reused an
+         * author precheck leads back to that precheck. Absent (default) means
+         * on; false keeps exactly the C-893 behavior.
+         */
+        readonly reusePrecheckInBatch?: false;
       };
     };
 export interface MergeGateConfiguration {
@@ -217,6 +223,7 @@ async function projectConfig(
         windowHoldLimitMs: number;
         reusePrecheck?: false;
         reuseCardCheck?: true;
+        reusePrecheckInBatch?: false;
       }
     | undefined;
   if (raw.queue !== undefined) {
@@ -229,6 +236,7 @@ async function projectConfig(
       "window_hold_minutes",
       "reuse_precheck",
       "reuse_card_check",
+      "reuse_precheck_in_batch",
     ]);
     if (typeof raw.queue.enabled !== "boolean")
       invalid("queue.enabled 必须是布尔值");
@@ -255,6 +263,9 @@ async function projectConfig(
     const reuseCard = raw.queue.reuse_card_check ?? false;
     if (typeof reuseCard !== "boolean")
       invalid("queue.reuse_card_check 必须是布尔值");
+    const reuseChain = raw.queue.reuse_precheck_in_batch ?? true;
+    if (typeof reuseChain !== "boolean")
+      invalid("queue.reuse_precheck_in_batch 必须是布尔值");
     if (raw.queue.enabled)
       queue = {
         maxBatchSize: size,
@@ -263,6 +274,7 @@ async function projectConfig(
         windowHoldLimitMs: holdLimit,
         ...(reuse ? {} : { reusePrecheck: false as const }),
         ...(reuseCard ? { reuseCardCheck: true as const } : {}),
+        ...(reuseChain ? {} : { reusePrecheckInBatch: false as const }),
       };
   }
   const executor = resolveProjectExecutor(raw.executor, executors);

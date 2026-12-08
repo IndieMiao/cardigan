@@ -17,9 +17,11 @@ import type {
 } from "@cardigan/domain";
 import {
   batchQueueWait,
+  cardCheckReuseDecision,
   cardTemplate,
   classifyCheckFailure,
   currentMergeExecutionFailure,
+  declineCardCheckReuse,
   flowAtLeast,
   hasPassedMergeCheck,
   latestMergeCheck,
@@ -40,7 +42,6 @@ import {
   recordMergeExecutor,
   recordMergePreparation,
   recordMergeResult,
-  reusableCardCheck,
   reusablePrecheck,
   reuseCardCheckForBatch,
   reusePrecheckForCardCheck,
@@ -1198,7 +1199,10 @@ export class MergeChecks {
    * and step fingerprints instead of dispatching the same work again. Domain
    * re-derives every condition (single member, no skipped step, full scope,
    * fingerprints) in the recording transaction; publication still re-reads
-   * the baseline and every member's authorization.
+   * the baseline and every member's authorization. C-915: unless
+   * `reuse_precheck_in_batch` is false, a card check that itself reused an
+   * author precheck is followed back to that precheck, and a fresh
+   * single-card batch that cannot reuse records why on the card.
    */
   private async reuseCardCheck(task: Task): Promise<boolean> {
     const batch = task.batch;
@@ -1223,11 +1227,34 @@ export class MergeChecks {
           }
         : {}),
       executor_fingerprint: executorFingerprint(task.settings.executor),
+      // C-915: follow a card check back to the precheck it reused.
+      follow_precheck: task.settings.queue.reusePrecheckInBatch !== false,
     };
-    const reuse = reusableCardCheck(this.state(project), batch.id, input);
-    if (!reuse) return false;
+    const decision = cardCheckReuseDecision(
+      this.state(project),
+      batch.id,
+      input,
+    );
+    if (!decision.ok) {
+      // C-915: name once why this fresh single-card batch runs for real.
+      if (input.follow_precheck && decision.eligible)
+        try {
+          this.command(project, (s, a, p) =>
+            declineCardCheckReuse(s, a, input, p),
+          );
+        } catch (error) {
+          if (
+            !String((error as Error)?.message).startsWith("illegal_transition")
+          )
+            this.options.onError(new Error("未沿用原因无法记录"));
+        }
+      return false;
+    }
+    const reuse = decision;
     const attempt = randomUUID();
-    const source = reuse.check.attempt_id;
+    // C-915: a chained reuse points at the precheck that actually ran.
+    const source = reuse.precheck?.attempt_id ?? reuse.check.attempt_id;
+    const sourceLabel = reuse.precheck ? "作者预检" : "卡级合并检查";
     const card = batch.members[0]?.card_id ?? task.plan.card_id;
     try {
       const log = await createMergeCheckLog({
@@ -1237,7 +1264,7 @@ export class MergeChecks {
         env: task.settings.env,
       });
       await log.waiting(
-        `批次 ${batch.id} 沿用卡级合并检查 ${source}（树 ${batch.final_tree_sha}、基线 ${batch.base_sha}）的通过结果，本次未执行检查。\n卡级检查日志：get_check_log(card_id=${card}, attempt_id=${source})`,
+        `批次 ${batch.id} 沿用${sourceLabel} ${source}（树 ${batch.final_tree_sha}、基线 ${batch.base_sha}）的通过结果，本次未执行检查。\n${sourceLabel}日志：get_check_log(card_id=${card}, attempt_id=${source})`,
       );
     } catch {
       // The pointer log is a convenience; the reuse fact is the domain record.
