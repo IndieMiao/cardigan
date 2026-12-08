@@ -6,10 +6,16 @@ import {
   refreshRunTargetWait,
   runById,
 } from "@cardigan/domain";
-import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
+import {
+  effectWrites,
+  loadCommandState,
+  persistEffect,
+  unwrap,
+} from "@cardigan/mcp-server";
 import {
   type BellAttempt,
   listBellAttempts,
+  type OptimisticContext,
   type Store,
   type StoreTransactionContext,
   unfinishedBellAttempts,
@@ -30,7 +36,7 @@ export function refreshTargetWait(
   clock: Clock,
   attempt?: BellAttempt,
 ): boolean {
-  return store.uow.run((tx) => {
+  const evaluate = (tx: OptimisticContext) => {
     const state = loadCommandState(tx, project);
     const run = runById(state.runs, run_id);
     // Neither absence of send history nor a timeout proves non-delivery.
@@ -43,7 +49,7 @@ export function refreshTargetWait(
       !listBellAttempts(store.database, project, run_id).length &&
       !unfinishedBellAttempts(store.database, project, run.assignment_id)
         .length;
-    const effect = unwrap(
+    return unwrap(
       refreshRunTargetWait(
         state,
         { kind: "system", project_id: project },
@@ -51,6 +57,18 @@ export function refreshTargetWait(
         { clock, ids: tx.ids },
       ),
     );
+  };
+  // C-907: without an attempt to withdraw, decide in a read snapshot and take
+  // the writer lock only when the wait changes.
+  if (!attempt) {
+    const planned = store.uow.optimistic(project, (tx) => {
+      const effect = evaluate(tx);
+      return { value: { writes: effectWrites(effect), data: effect.data } };
+    });
+    if (!planned.writes) return planned.data;
+  }
+  return store.uow.run((tx) => {
+    const effect = evaluate(tx);
     persistEffect(tx, project, effect);
     if (effect.data && attempt)
       deferTargetInTransaction(
