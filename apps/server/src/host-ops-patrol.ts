@@ -1,5 +1,6 @@
 import {
   type Clock,
+  type CommandState,
   eventsOfType,
   hostOpsPending,
   type ProjectId,
@@ -19,8 +20,7 @@ export function patrolHostOps(
 ) {
   if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0)
     throw new Error("Invalid host ops patrol interval");
-  store.uow.run((tx) => {
-    const state = loadState(tx, project);
+  const due = (state: CommandState) => {
     const a = state.assignments.find(
       (a) =>
         a.scope === "standing" &&
@@ -50,6 +50,13 @@ export function patrolHostOps(
       }).length
     )
       return;
+    return a;
+  };
+  // C-907: decide in a read snapshot; the writer lock only when the patrol is due.
+  if (!store.uow.read((tx) => due(loadState(tx, project)))) return;
+  store.uow.run((tx) => {
+    const a = due(loadState(tx, project));
+    if (!a) return;
     const event = {
       id: tx.ids.nextEventId(),
       seq: tx.ids.nextEventSequence(project),

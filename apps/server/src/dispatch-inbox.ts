@@ -35,7 +35,9 @@ import {
   advanceRouterCursor,
   moveNotification,
   PROJECT_EVENT_STREAM,
+  type ReadRepositories,
   recordNotification,
+  retirableReconcileNotifications,
   retireReconcileNotifications,
   type Store,
   type StoreTransactionContext,
@@ -490,35 +492,42 @@ export function resolveUnreadableNotifications(
   clock: Clock = dispatcherClock,
   loadState: StateLoader = loadCommandState,
 ): number {
+  const unreadable = (state: CommandState) =>
+    // C-244: acked and resolved rows were skipped; do not decode them.
+    // C-788: nor rows for another recipient kind (owner notices, PM roles)
+    // or for standing Assignments, which can read every card.
+    store
+      .listNotifications({
+        project_id: project,
+        statuses: UNSETTLED_NOTIFICATION_STATUSES,
+        recipient_kind: "assignment",
+        exclude_assignment_ids: state.assignments
+          .filter((a) => a.scope === "standing")
+          .map((a) => a.id),
+      })
+      .flatMap((note) => {
+        if (
+          !note.card_id ||
+          note.recipient.kind !== "assignment" ||
+          note.status === "acked" ||
+          note.status === "resolved"
+        )
+          return [];
+        const ownerId = note.recipient.assignment_id;
+        const owner = state.assignments.find((a) => a.id === ownerId);
+        return !owner ||
+          assignmentCanReadCard(owner, note.card_id, state.work_items)
+          ? []
+          : [{ note, card_id: note.card_id, owner }];
+      });
+  // C-907: the writer lock only when a read snapshot finds such a row.
+  if (!store.uow.read((tx) => unreadable(loadState(tx, project)).length))
+    return 0;
   return store.uow.run((tx) => {
     const state = loadState(tx, project),
       at = clock.now();
     let count = 0;
-    // C-244: acked and resolved rows were skipped; do not decode them.
-    // C-788: nor rows for another recipient kind (owner notices, PM roles)
-    // or for standing Assignments, which can read every card.
-    for (const note of store.listNotifications({
-      project_id: project,
-      statuses: UNSETTLED_NOTIFICATION_STATUSES,
-      recipient_kind: "assignment",
-      exclude_assignment_ids: state.assignments
-        .filter((a) => a.scope === "standing")
-        .map((a) => a.id),
-    })) {
-      if (
-        !note.card_id ||
-        note.recipient.kind !== "assignment" ||
-        note.status === "acked" ||
-        note.status === "resolved"
-      )
-        continue;
-      const ownerId = note.recipient.assignment_id;
-      const owner = state.assignments.find((a) => a.id === ownerId);
-      if (
-        !owner ||
-        assignmentCanReadCard(owner, note.card_id, state.work_items)
-      )
-        continue;
+    for (const { note, card_id, owner } of unreadable(state)) {
       moveNotification(store.database, {
         project_id: project,
         id: note.id,
@@ -528,7 +537,7 @@ export function resolveUnreadableNotifications(
       recordInboxNotice(
         tx,
         project,
-        note.card_id,
+        card_id,
         at,
         "notification_resolved",
         {
@@ -590,48 +599,59 @@ export function acknowledgeInbox(
   clock: Clock = dispatcherClock,
   loadState: StateLoader = loadCommandState,
 ): number {
-  return store.uow.run((tx) => {
-    retireReconcileNotifications(store.database, project, clock.now());
-    const state = loadState(tx, project);
+  const ackable = (tx: ReadRepositories, state: CommandState) => {
     const attempts = unfinishedBellAttempts(store.database, project);
     // C-244: this loop only moves notification rows; tokens and Assignments
     // stay as read, so one standing PM resolution per kind serves every row.
     const standingOnce = memoStanding(standing);
-    let count = 0;
     // C-244: decode only the statuses this loop handles. C-788: and only rows
     // whose owner's cursor may cover them; the unread backlog (owner
     // notices, external Office bells nobody ACKs) stays pending, unread.
     const pmOps = standingOwner("pm_ops", state, standingOnce),
       pmOffice = standingOwner("pm_office", state, standingOnce);
-    for (const note of store.listAckCandidates({
-      project_id: project,
-      statuses: ACKABLE,
-      held: attempts.flatMap((a) => a.notification_ids),
-      role_owners: {
-        ...(pmOps ? { pm_ops: pmOps } : {}),
-        ...(pmOffice ? { pm_office: pmOffice } : {}),
-      },
-    })) {
-      if (!ACKABLE.includes(note.status)) continue;
-      const owner =
-        attempts.find((a) => a.notification_ids.includes(note.id))
-          ?.assignment_id ?? notificationOwner(note, state, standingOnce);
-      if (!owner) continue;
-      const cursor = tx.cursors.get(project, {
-        assignment_id: owner,
-        card_id: (note.card_id ?? PROJECT_EVENT_STREAM) as CardId,
-      });
-      if (cursor && cursor.acked_seq >= note.seq) {
-        moveNotification(store.database, {
-          project_id: project,
-          id: note.id,
-          event: "ack",
-          at: clock.now(),
+    return store
+      .listAckCandidates({
+        project_id: project,
+        statuses: ACKABLE,
+        held: attempts.flatMap((a) => a.notification_ids),
+        role_owners: {
+          ...(pmOps ? { pm_ops: pmOps } : {}),
+          ...(pmOffice ? { pm_office: pmOffice } : {}),
+        },
+      })
+      .filter((note) => {
+        if (!ACKABLE.includes(note.status)) return false;
+        const owner =
+          attempts.find((a) => a.notification_ids.includes(note.id))
+            ?.assignment_id ?? notificationOwner(note, state, standingOnce);
+        if (!owner) return false;
+        const cursor = tx.cursors.get(project, {
+          assignment_id: owner,
+          card_id: (note.card_id ?? PROJECT_EVENT_STREAM) as CardId,
         });
-        count++;
-      }
-    }
-    return count;
+        return !!cursor && cursor.acked_seq >= note.seq;
+      });
+  };
+  // C-907: the writer lock only when a read snapshot finds a row to retire or ACK.
+  if (
+    !store.uow.read(
+      (tx) =>
+        retirableReconcileNotifications(store.database, project).length > 0 ||
+        ackable(tx, loadState(tx, project)).length > 0,
+    )
+  )
+    return 0;
+  return store.uow.run((tx) => {
+    retireReconcileNotifications(store.database, project, clock.now());
+    const notes = ackable(tx, loadState(tx, project));
+    for (const note of notes)
+      moveNotification(store.database, {
+        project_id: project,
+        id: note.id,
+        event: "ack",
+        at: clock.now(),
+      });
+    return notes.length;
   });
 }
 
@@ -643,8 +663,7 @@ export function resolveObsoletePmNotifications(
   loadState: StateLoader,
   standing?: StandingResolver,
 ) {
-  store.uow.run((tx) => {
-    const state = loadState(tx, project);
+  const obsolete = (state: CommandState) => {
     const held = new Set(
       unfinishedBellAttempts(store.database, project).flatMap(
         (a) => a.notification_ids,
@@ -661,7 +680,7 @@ export function resolveObsoletePmNotifications(
           a.standing_mode === "ops",
       )
       .map((a) => a.id);
-    if (!ops.length) return;
+    if (!ops.length) return [];
     const kinds = (["pm_ops", "pm_office"] as const).filter((kind) => {
       const owner = standingOwner(kind, state, standing);
       return !!owner && ops.includes(owner);
@@ -683,8 +702,8 @@ export function resolveObsoletePmNotifications(
         }),
       ),
     ].sort((a, b) => a.seq - b.seq || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    for (const note of notes) {
-      if (held.has(note.id) || !newPmNotification(state, note)) continue;
+    return notes.flatMap((note) => {
+      if (held.has(note.id) || !newPmNotification(state, note)) return [];
       const owner = notificationOwner(note, state, standing);
       if (
         !state.assignments.some(
@@ -695,9 +714,16 @@ export function resolveObsoletePmNotifications(
             a.standing_mode === "ops",
         )
       )
-        continue;
-      if (pmNotificationState(state, note) !== "obsolete" || !note.card_id)
-        continue;
+        return [];
+      return pmNotificationState(state, note) !== "obsolete" || !note.card_id
+        ? []
+        : [{ note, card_id: note.card_id }];
+    });
+  };
+  // C-907: the writer lock only when a read snapshot finds an obsolete request.
+  if (!store.uow.read((tx) => obsolete(loadState(tx, project)).length)) return;
+  store.uow.run((tx) => {
+    for (const { note, card_id } of obsolete(loadState(tx, project))) {
       moveNotification(store.database, {
         project_id: project,
         id: note.id,
@@ -707,7 +733,7 @@ export function resolveObsoletePmNotifications(
       recordInboxNotice(
         tx,
         project,
-        note.card_id,
+        card_id,
         clock.now(),
         "notification_resolved",
         {

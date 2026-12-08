@@ -53,7 +53,12 @@ import {
   tryHostOpsLock,
   wakeIsCurrent,
 } from "@cardigan/host";
-import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
+import {
+  effectWrites,
+  loadCommandState,
+  persistEffect,
+  unwrap,
+} from "@cardigan/mcp-server";
 import { payloadString } from "@cardigan/router";
 import {
   type BellAttempt,
@@ -61,6 +66,7 @@ import {
   confirmReviewNotSent,
   listBellAttempts,
   moveNotification,
+  type OptimisticContext,
   recordNotification,
   type Store,
   type StoreTransactionContext,
@@ -451,6 +457,32 @@ export async function retryDispatchedRuns(
         failures.has(run.id)),
   );
   const owners = new Map(candidates.assignments.map((a) => [a.id, a]));
+  const dependencyReady = (tx: OptimisticContext, run_id: Run["id"]) => {
+    const sent = listBellAttempts(store.database, project, run_id)
+      .filter((attempt) => attempt.outcome === "sent")
+      .at(-1)?.finished_at;
+    return unwrap(
+      startDependencyReadyRun(
+        loadState(tx, project),
+        actor,
+        { run_id, ...(sent ? { bell_sent_at: sent } : {}) },
+        { clock, ids: tx.ids },
+      ),
+    );
+  };
+  // C-907: evaluated in a read snapshot first; the writer lock only to start.
+  const startDependencyReady = (run_id: Run["id"]) => {
+    const planned = store.uow.optimistic(project, (tx) => {
+      const effect = dependencyReady(tx, run_id);
+      return { value: { writes: effectWrites(effect), data: !!effect.data } };
+    });
+    if (!planned.writes) return planned.data;
+    return store.uow.run((tx) => {
+      const effect = dependencyReady(tx, run_id);
+      persistEffect(tx, project, effect);
+      return !!effect.data;
+    });
+  };
   for (const candidate of runs) {
     if (
       candidate.launch_publication &&
@@ -466,21 +498,7 @@ export async function retryDispatchedRuns(
     if (
       candidate.status === "dispatched" &&
       !candidate.started_at &&
-      store.uow.run((tx) => {
-        const sent = listBellAttempts(store.database, project, candidate.id)
-          .filter((attempt) => attempt.outcome === "sent")
-          .at(-1)?.finished_at;
-        const effect = unwrap(
-          startDependencyReadyRun(
-            loadState(tx, project),
-            actor,
-            { run_id: candidate.id, ...(sent ? { bell_sent_at: sent } : {}) },
-            { clock, ids: tx.ids },
-          ),
-        );
-        persistEffect(tx, project, effect);
-        return !!effect.data;
-      })
+      startDependencyReady(candidate.id)
     )
       continue;
     if (candidate.dispatch_stop) {

@@ -3598,55 +3598,97 @@ export class Dispatcher {
     const step = <T>(name: string, run: () => T) =>
       profileSpanSync(`route.maintenance.${name}`, run);
     const at = this.clock.now();
-    store.uow.run((tx) => {
+    // C-907: each pass below takes the writer lock only when a read snapshot
+    // finds something to write; the write transaction re-evaluates as before.
+    const attention = (state: CommandState) =>
+      listAttentionCandidates(store, project).some(
+        (n) =>
+          obsoleteDispatchAttention(state, n) ||
+          settledHumanActionNeedsYou(state, n),
+      );
+    const settles = store.uow.optimistic(project, (tx) => {
       const prior = this.loadState(tx, project);
-      const expired = unwrap(
-        expireMergeSnoozes(
-          prior,
-          { kind: "system", project_id: project },
-          { clock: { now: () => at }, ids: tx.ids },
-        ),
-      );
-      persistEffect(tx, project, expired);
-      const state = expired.changes.length
-        ? this.loadState(tx, project)
-        : prior;
-      persistEffect(
-        tx,
-        project,
-        unwrap(
-          resolveDispatchAttention(
-            state,
-            { kind: "system", project_id: project },
-            { clock: this.clock, ids: tx.ids },
-          ),
-        ),
-      );
-      step("obsolete", () => {
-        // C-244: acked/resolved rows are never obsolete attention. C-788:
-        // nor are rows either predicate rules out by status, Run pin and
-        // source event, so the unread backlog is not decoded every pass.
-        for (const n of listAttentionCandidates(store, project)) {
-          // C-750: owner notices of completed or cancelled human actions.
-          if (
-            obsoleteDispatchAttention(state, n) ||
-            settledHumanActionNeedsYou(state, n)
-          )
-            moveNotification(store.database, {
-              project_id: project,
-              id: n.id,
-              event: "resolve",
-              at,
-            });
-        }
-      });
+      const ports = { clock: { now: () => at }, ids: tx.ids };
+      const actor = { kind: "system" as const, project_id: project };
+      return {
+        value:
+          effectWrites(unwrap(expireMergeSnoozes(prior, actor, ports))) ||
+          effectWrites(
+            unwrap(
+              resolveDispatchAttention(prior, actor, {
+                clock: this.clock,
+                ids: tx.ids,
+              }),
+            ),
+          ) ||
+          attention(prior),
+      };
     });
+    if (settles)
+      store.uow.run((tx) => {
+        const prior = this.loadState(tx, project);
+        const expired = unwrap(
+          expireMergeSnoozes(
+            prior,
+            { kind: "system", project_id: project },
+            { clock: { now: () => at }, ids: tx.ids },
+          ),
+        );
+        persistEffect(tx, project, expired);
+        const state = expired.changes.length
+          ? this.loadState(tx, project)
+          : prior;
+        persistEffect(
+          tx,
+          project,
+          unwrap(
+            resolveDispatchAttention(
+              state,
+              { kind: "system", project_id: project },
+              { clock: this.clock, ids: tx.ids },
+            ),
+          ),
+        );
+        step("obsolete", () => {
+          // C-244: acked/resolved rows are never obsolete attention. C-788:
+          // nor are rows either predicate rules out by status, Run pin and
+          // source event, so the unread backlog is not decoded every pass.
+          for (const n of listAttentionCandidates(store, project)) {
+            // C-750: owner notices of completed or cancelled human actions.
+            if (
+              obsoleteDispatchAttention(state, n) ||
+              settledHumanActionNeedsYou(state, n)
+            )
+              moveNotification(store.database, {
+                project_id: project,
+                id: n.id,
+                event: "resolve",
+                at,
+              });
+          }
+        });
+      });
     step("review_limit", () =>
       escalateReviewLimitWaits(store, project, at, this.loadState),
     );
     step("merge_stalls", () =>
       escalatePmMergeStalls(store, project, at, {}, this.loadState),
     );
+    // Queued-run patrol and inactivity alerts only act on unfinished Runs;
+    // bell retries only on rows whose retry time has come.
+    const patrols = store.uow.read(
+      (tx) =>
+        this.loadState(tx, project).runs.some(
+          (r) => !["completed", "failed", "cancelled"].includes(r.status),
+        ) ||
+        store
+          .listNotifications({
+            project_id: project,
+            statuses: ["belled", "delivery_failed"],
+          })
+          .some((n) => !!n.next_attempt_at && n.next_attempt_at <= at),
+    );
+    if (!patrols) return;
     store.uow.run((tx) => {
       const state = this.loadState(tx, project);
       const attempts = unfinishedBellAttempts(store.database, project);

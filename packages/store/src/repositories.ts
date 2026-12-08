@@ -131,18 +131,25 @@ export function jsonRepository<Entity, Key>(
     db,
     `SELECT doc FROM ${spec.table} WHERE project_id = ?`,
   );
-  const updates = spec.columns
+  const stored = spec.columns
     .filter((column) => !spec.key.includes(column))
+    .concat("doc");
+  const updates = stored
     .map((column) => `${column} = excluded.${column}`)
-    .concat("doc = excluded.doc")
     .join(", ");
+  // C-907: an identical row is left alone, so the snapshot triggers do not
+  // advance `command_versions` (or the change feed) for a write that changes
+  // nothing.
+  const changed = stored
+    .map((column) => `${spec.table}.${column} IS NOT excluded.${column}`)
+    .join(" OR ");
   const upsert =
     mode === "write"
       ? prepare(
           db,
           `INSERT INTO ${spec.table} (project_id, ${spec.columns.join(", ")}, doc) ` +
             `VALUES (?, ${placeholders(spec.columns.length)}, ?) ` +
-            `ON CONFLICT (project_id, ${spec.key.join(", ")}) DO UPDATE SET ${updates}`,
+            `ON CONFLICT (project_id, ${spec.key.join(", ")}) DO UPDATE SET ${updates} WHERE ${changed}`,
         )
       : undefined;
 
