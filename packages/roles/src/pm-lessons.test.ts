@@ -15,6 +15,7 @@ import {
   PM_OFFICE_REPORTING_RULES,
   PM_OPS_EVENT_RULES,
   PM_PLANNING_RULES,
+  PM_SAME_CARD_DECISION_RULES,
   PM_TEMPLATE_RULES,
   PM_VERIFICATION_RULES,
   parseLaunchConfig,
@@ -229,7 +230,8 @@ test("V12b template rules follow planning in the PM prompt only", () => {
 });
 
 test("PL.1 places the three source blocks in their prescribed sections", () => {
-  // C-86 appends P2a rules to section ends; strip them so the PL.1 blocks stay contiguous.
+  // C-86 appends P2a rules to section ends and C-918 opens the decision
+  // section with its own rules; strip them so the PL.1 blocks stay contiguous.
   const p2a = new Set(
     [
       PM_VERIFICATION_RULES[0],
@@ -238,6 +240,7 @@ test("PL.1 places the three source blocks in their prescribed sections", () => {
       ...P2A_PM_PLANNING_RULES,
       ...P2A_PM_DECISION_RULES,
       ...P2A_PM_OPS_RULES,
+      ...PM_SAME_CARD_DECISION_RULES,
     ].map((line) => `- ${line}`),
   );
   // V12b inserts its own section after planning; strip it the same way.
