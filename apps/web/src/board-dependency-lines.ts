@@ -28,7 +28,8 @@ export interface LineEnd {
 
 /**
  * One line at the hovered card: to `other` when `outgoing`, else from it.
- * C-909: a `plain` line (story to child) has no arrow and runs edge to edge.
+ * C-909: a `plain` line (story to child) has no arrow; between lanes it
+ * bows below the cards (see `parentPath`).
  */
 export interface HubLink {
   readonly other: LineEnd;
@@ -55,13 +56,23 @@ const HANDLE = {
   loop: { min: 24, perHeight: 0.35, max: 180 },
 } as const;
 /**
- * C-909: a plain (story to child) line joins both cards this far below their
- * top edge, in the card's top padding: lanes usually hold a story and its
- * children at one height, so the line passes the cards between them above
- * their text instead of through their titles, and apart from the dependency
- * lines at the cards' middles.
+ * C-909 (design review V-3705): a plain line between lanes is routed through
+ * the empty gaps, never along or through the cards it connects past: it
+ * leaves its card's side facing the other card `PARENT_INSET` above the
+ * bottom, drops down the column gap beside that card to below both cards,
+ * runs across, rises in the column gap beside the other card and enters its
+ * facing side `PARENT_INSET` above its bottom (the middle of a shorter box,
+ * such as a folded lane's count), well clear of the dependency lines at the
+ * cards' middles. Corners are rounded by `PARENT_RADIUS`.
  */
-export const PLAIN_RAIL = 6;
+export const PARENT_INSET = 16;
+/** The bottom run lies this far below the lower card, clear of lane footers. */
+export const PARENT_DEPTH = 40;
+/** Spacing between plain lines sharing a gap, a side or a bottom run. */
+export const PARENT_STEP = 6;
+export const PARENT_RADIUS = 6;
+/** The clear gap between two lanes' cards (16px gap and 4px padding each). */
+const LANE_GAP = 24;
 /** A sliver smaller than this is treated as scrolled out of view. */
 const MIN_VISIBLE = 8;
 
@@ -79,7 +90,7 @@ export function intersectBoxes(a: LineBox, b: LineBox): LineBox | null {
 }
 
 const middle = (box: LineBox) => (box.top + box.bottom) / 2;
-const rail = (box: LineBox) => Math.min(box.top + PLAIN_RAIL, middle(box));
+const centre = (box: LineBox) => (box.left + box.right) / 2;
 const round = (value: number) => Math.round(value * 10) / 10;
 const outward = (side: Side) => (side === "right" ? 1 : -1);
 const opposite = (side: Side): Side => (side === "right" ? "left" : "right");
@@ -174,21 +185,167 @@ export function curvePath(
 }
 
 /**
+ * An orthogonal path through `points` (each step horizontal or vertical) with
+ * its corners rounded by up to `radius`, never more than half of either step.
+ */
+export function roundedPath(points: readonly Point[], radius: number): string {
+  const p = (x: number, y: number) => `${round(x)} ${round(y)}`;
+  const [first, ...rest] = points as [Point, ...Point[]];
+  let d = `M${p(...first)}`;
+  rest.forEach((corner, n) => {
+    const before = points[n] as Point,
+      after = points[n + 2];
+    if (!after) {
+      d += `L${p(...corner)}`;
+      return;
+    }
+    const lengthIn = Math.hypot(corner[0] - before[0], corner[1] - before[1]),
+      lengthOut = Math.hypot(after[0] - corner[0], after[1] - corner[1]);
+    const r = Math.min(radius, lengthIn / 2, lengthOut / 2);
+    const towards = (from: Point, to: Point, length: number): Point =>
+      length === 0
+        ? from
+        : [
+            from[0] + ((to[0] - from[0]) / length) * r,
+            from[1] + ((to[1] - from[1]) / length) * r,
+          ];
+    const enter = towards(corner, before, lengthIn),
+      leave = towards(corner, after, lengthOut);
+    d += `L${p(...enter)}Q${p(...corner)} ${p(...leave)}`;
+  });
+  return d;
+}
+
+/**
+ * `count` positions across a lane gap, `PARENT_STEP` apart (closer when they
+ * do not fit) and centred in it, from the card at `edge` facing `outwards`;
+ * position 0 is nearest the card.
+ */
+function channels(edge: number, outwards: number, count: number): number[] {
+  const span = Math.min(LANE_GAP / 2, PARENT_STEP * (count - 1));
+  const step = count > 1 ? span / (count - 1) : 0;
+  return Array.from(
+    { length: count },
+    (_, n) => edge + outwards * (LANE_GAP / 2 - span / 2 + n * step),
+  );
+}
+
+type Route =
+  | { readonly points: readonly Point[] }
+  | { readonly direct: readonly [Point, Point] };
+
+/**
+ * C-909: the route of every plain link of `hub` to another lane (`below`),
+ * from the hub to the other end; see `hubPaths`.
+ */
+function parentRoutes(
+  hub: LineEnd,
+  links: readonly HubLink[],
+  below: readonly boolean[],
+  sides: readonly { readonly hub: Side; readonly other: Side }[],
+  viewport: LineBox,
+): (Route | undefined)[] {
+  const routes = new Array<Route | undefined>(links.length);
+  const from = centre(hub.box);
+  for (const side of ["left", "right"] as const) {
+    const out = outward(side);
+    // Nearest first; one lane's cards top to bottom.
+    const at = links
+      .map((link, i) => ({ i, box: link.other.box }))
+      .filter(({ i }) => below[i] && sides[i]?.hub === side)
+      .sort(
+        (a, b) =>
+          Math.abs(centre(a.box) - from) - Math.abs(centre(b.box) - from) ||
+          a.box.bottom - b.box.bottom,
+      );
+    const count = at.length;
+    if (!count) continue;
+    // Each runs deeper than the one before it.
+    const floors: number[] = [];
+    at.forEach(({ box }, n) => {
+      const wanted = Math.max(hub.box.bottom, box.bottom) + PARENT_DEPTH;
+      const previous = floors[n - 1];
+      floors[n] = Math.min(
+        previous === undefined
+          ? wanted
+          : Math.max(wanted, previous + PARENT_STEP),
+        viewport.bottom - 1,
+      );
+    });
+    // At the hub the deepest leaves lowest and drops nearest the card.
+    const lowest = Math.max(middle(hub.box), hub.box.bottom - PARENT_INSET);
+    const room = lowest - Math.min(lowest, middle(hub.box) + PARENT_STEP);
+    const rise = count > 1 ? Math.min(PARENT_STEP, room / (count - 1)) : 0;
+    const drops = channels(edge(hub.box, side), out, count);
+    // Beside the other end, the deepest of those sharing a gap rises nearest
+    // its card.
+    const rises: number[] = [];
+    const gaps = new Map<number, number[]>();
+    at.forEach(({ box }, n) => {
+      const key = Math.round(edge(box, opposite(side)));
+      gaps.set(key, [...(gaps.get(key) ?? []), n]);
+    });
+    for (const [x, shared] of gaps) {
+      const xs = channels(x, -out, shared.length);
+      [...shared].reverse().forEach((n, m) => {
+        rises[n] = xs[m] as number;
+      });
+    }
+    at.forEach(({ i, box }, n) => {
+      const k = count - 1 - n;
+      const y0 = lowest - k * rise,
+        y1 = Math.max(middle(box), box.bottom - PARENT_INSET);
+      const x0 = edge(hub.box, side),
+        x1 = edge(box, opposite(side));
+      const drop = drops[k] as number,
+        up = rises[n] as number,
+        floor = floors[n] as number;
+      routes[i] =
+        (up - drop) * out < 2 * PARENT_RADIUS
+          ? {
+              direct: [
+                [x0, y0],
+                [x1, y1],
+              ],
+            }
+          : {
+              points: [
+                [x0, y0],
+                [drop, y0],
+                [drop, floor],
+                [up, floor],
+                [up, y1],
+                [x1, y1],
+              ],
+            };
+    });
+  }
+  return routes;
+}
+
+/**
  * The path of every link of the hovered card `hub`, in the given order.
  * Same-lane links bow out on the side fewer other-lane links use (the right
  * on a tie), so they cross as few other lines as possible. Links
  * meeting the hub on one side are spread along it, ordered by the other
  * end's height so that neighbouring lines do not cross at the hub; the
- * other end always takes the middle of its card's side. Plain links join
- * both cards on their top rail (`PLAIN_RAIL`) instead, and are not spread.
+ * other end always takes the middle of its card's side. Plain links to
+ * another lane are routed through the gaps instead (see `PARENT_INSET`);
+ * those on one side of the hub nest: the farther the other end, the lower
+ * it leaves the hub, the nearer the hub it drops and the deeper it runs, so
+ * no two of them cross or overlap. Into neighbouring lanes, with no lane
+ * between to pass, a plain line crosses the gap directly.
  */
 export function hubPaths(
   hub: LineEnd,
   links: readonly HubLink[],
   viewport: LineBox,
 ): string[] {
+  const below = links.map(
+    (link) => Boolean(link.plain) && !sameLane(hub, link.other),
+  );
   const across = links
-    .filter((link) => !sameLane(hub, link.other))
+    .filter((link, i) => !below[i] && !sameLane(hub, link.other))
     .map((link) => linkSides(hub, link.other, viewport).hub);
   const count = (side: Side) => across.filter((s) => s === side).length;
   const prefer = count("left") < count("right") ? "left" : "right";
@@ -199,23 +356,31 @@ export function hubPaths(
   for (const side of ["left", "right"] as const) {
     const at = links
       .map((link, i) => ({ i, y: middle(link.other.box) }))
-      .filter(({ i }) => sides[i]?.hub === side && !links[i]?.plain)
+      .filter(({ i }) => sides[i]?.hub === side && !below[i])
       .sort((a, b) => a.y - b.y);
     const ys = spreadAnchors(hub.box, at.length);
     at.forEach(({ i }, n) => {
       anchors[i] = ys[n] as number;
     });
   }
+  const routes = parentRoutes(hub, links, below, sides, viewport);
   return links.map((link, i) => {
     const side = sides[i] as { hub: Side; other: Side };
-    const atHub: Point = [
-        edge(hub.box, side.hub),
-        link.plain ? rail(hub.box) : (anchors[i] as number),
-      ],
-      atOther: Point = [
-        edge(link.other.box, side.other),
-        link.plain ? rail(link.other.box) : middle(link.other.box),
-      ];
+    const other = link.other.box;
+    const route = routes[i];
+    if (route && "points" in route)
+      return roundedPath(
+        link.outgoing ? route.points : [...route.points].reverse(),
+        PARENT_RADIUS,
+      );
+    if (route) {
+      const [atHub, atOther] = route.direct;
+      return link.outgoing
+        ? curvePath(atHub, side.hub, atOther, side.other, viewport, 0)
+        : curvePath(atOther, side.other, atHub, side.hub, viewport, 0);
+    }
+    const atHub: Point = [edge(hub.box, side.hub), anchors[i] as number],
+      atOther: Point = [edge(other, side.other), middle(other)];
     const arrow = link.plain ? 0 : LINE_ARROW;
     return link.outgoing
       ? curvePath(atHub, side.hub, atOther, side.other, viewport, arrow)

@@ -10,10 +10,13 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CardListItem, CardStatus, DependencyCard } from "../api.js";
 import {
+  curvePath,
   hubPaths,
   LINE_ARROW,
   LINE_SPREAD,
   type LineEnd,
+  PARENT_RADIUS,
+  roundedPath,
 } from "../board-dependency-lines.js";
 import { DEFAULT_CARD_DISPLAY } from "../card-display.js";
 import { card } from "../testing/fixtures.js";
@@ -384,11 +387,38 @@ test("a story filter keeps the story's lines to its children and between them, w
       BOARD,
     )[0],
   );
-  // A parent line runs right up to the child's edge, on both cards' top
-  // rail (6px below the top edge): no arrow, no dots.
-  expect(pathOf(container, "C-1~C-2")).toMatch(/^M326 106C.* 350 106$/);
-  expect(pathOf(container, "C-1~C-6")).toMatch(
-    new RegExp(` ${STRIP.left} 46$`),
+  // Parent lines leave the story's facing side near its bottom and run
+  // through the gaps and below the cards into each child's facing side
+  // (a folded lane's count at its middle); the neighbouring lane's C-2 is
+  // joined straight across the gap. No arrow, no dots.
+  expect(pathOf(container, "C-1~C-2")).toBe(
+    curvePath([326, 172], "right", [350, 184], "left", BOARD, 0),
+  );
+  expect(pathOf(container, "C-1~C-3")).toBe(
+    roundedPath(
+      [
+        [326, 178],
+        [338, 178],
+        [338, 440],
+        [688, 440],
+        [688, 384],
+        [700, 384],
+      ],
+      PARENT_RADIUS,
+    ),
+  );
+  expect(pathOf(container, "C-1~C-6")).toBe(
+    roundedPath(
+      [
+        [326, 184],
+        [332, 184],
+        [332, 446],
+        [1288, 446],
+        [1288, 50],
+        [1300, 50],
+      ],
+      PARENT_RADIUS,
+    ),
   );
   const line = (key: string) =>
     container.querySelector(`[data-edge="${key}"]`) as SVGPathElement;
@@ -456,11 +486,12 @@ test("a story in a folded lane joins its visible children from the strip", async
     "C-2>C-3",
   ]);
   expect(pathOf(container, "C-1~C-2")).toMatch(
-    // The strip stands for the todo lane, left of C-2: its facing (right)
-    // edge to C-2's left edge, ending right on it.
-    new RegExp(`^M${STRIP.right} 46C.* 350 106$`),
+    // The strip stands for the todo lane, left of C-2 (the synthetic strip
+    // box sits at the far right): from its count into C-2's left side near
+    // its bottom.
+    /^M1340 50C.* 350 184$/,
   );
-  expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 306$/);
+  expect(pathOf(container, "C-1~C-3")).toMatch(/^M1340 50C.* 700 384$/);
 });
 
 test("story lines follow scrolling and folding without hovering", async () => {
@@ -469,7 +500,7 @@ test("story lines follow scrolling and folding without hovering", async () => {
   rects["C-3"] = { left: 700, top: 500, right: 1026, bottom: 600 };
   fireEvent.scroll(container.querySelector(".board-lane-cards") as Element);
   await waitFor(() =>
-    expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 506$/),
+    expect(pathOf(container, "C-1~C-3")).toMatch(/L700 584$/),
   );
   expect(pathOf(container, "C-2>C-3")).toMatch(
     new RegExp(` ${700 - LINE_ARROW} 550$`),
@@ -477,9 +508,7 @@ test("story lines follow scrolling and folding without hovering", async () => {
   // Folding the children's lane moves both lines to its strip.
   rerender({ done: true, review: true });
   await waitFor(() =>
-    expect(pathOf(container, "C-1~C-3")).toMatch(
-      new RegExp(` ${STRIP.left} 46$`),
-    ),
+    expect(pathOf(container, "C-1~C-3")).toMatch(/L1300 50$/),
   );
   expect(pathOf(container, "C-2>C-3")).toMatch(
     new RegExp(` ${STRIP.left - LINE_ARROW} 50$`),
@@ -487,7 +516,7 @@ test("story lines follow scrolling and folding without hovering", async () => {
   // Unfolding brings them back to the card.
   rerender({ done: true });
   await waitFor(() =>
-    expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 506$/),
+    expect(pathOf(container, "C-1~C-3")).toMatch(/L700 584$/),
   );
 });
 

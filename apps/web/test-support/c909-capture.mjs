@@ -24,7 +24,11 @@
 // pixels unchanged; before draws no story lines; after, every line end
 // touches a visible card or folded strip (no dangling line), parent lines
 // are dashed with no arrow or glow and touch the edges, dependency lines
-// stay solid with an arrow 6px short of the edge.
+// stay solid with an arrow 6px short of the edge. Design review V-3705:
+// no story line runs within 2px of another for more than 10% of its length,
+// none ends with another (except at one folded strip), none crosses a folded
+// lane's icons or name, and on the narrowed board none crosses another card
+// (`crosses`, `crossesLabels`, `overlaps` in the measurements).
 //
 // CHROMIUM_PATH=<chrome> FONTCONFIG_FILE=apps/web/test-support/page-skeleton-fonts.conf \
 //   TZ=UTC LANG=C.UTF-8 node apps/web/test-support/c909-capture.mjs <new dir>
@@ -256,6 +260,8 @@ for (const stage of ["before", "after"]) {
             right: t.right,
             top: c.top,
             bottom: c.bottom,
+            // Icons and the vertical lane name above the count.
+            label: { left: t.left, right: t.right, top: t.top, bottom: c.top },
           });
         }
         const touching = (p, gap) =>
@@ -281,8 +287,32 @@ for (const stage of ["before", "after"]) {
                 y: round(m.b * p.x + m.d * p.y + m.f),
               };
             };
+            const length = path.getTotalLength();
             const start = at(0),
-              end = at(path.getTotalLength());
+              end = at(length);
+            const samples = Array.from({ length: 241 }, (_, n) =>
+              at((length * n) / 240),
+            );
+            const [from, to] = key.split(parent ? "~" : ">");
+            // Cards (other than its own two) and folded-lane labels the line
+            // passes through, 2px inside their edges.
+            const inside = (p, b) =>
+              p.x > b.left + 2 &&
+              p.x < b.right - 2 &&
+              p.y > b.top + 2 &&
+              p.y < b.bottom - 2;
+            const crosses = targets
+              .filter(
+                (t) =>
+                  !t.id.startsWith("strip:") &&
+                  t.id !== from &&
+                  t.id !== to &&
+                  samples.some((p) => inside(p, t)),
+              )
+              .map((t) => t.id);
+            const crossesLabels = targets
+              .filter((t) => t.label && samples.some((p) => inside(p, t.label)))
+              .map((t) => t.id);
             const s = getComputedStyle(path);
             return {
               key,
@@ -291,6 +321,9 @@ for (const stage of ["before", "after"]) {
               end,
               startOn: touching(start, 0),
               endOn: touching(end, parent ? 0 : arrow),
+              crosses,
+              crossesLabels,
+              samples,
               stroke: s.stroke,
               strokeWidth: s.strokeWidth,
               dasharray: s.strokeDasharray,
@@ -300,6 +333,36 @@ for (const stage of ["before", "after"]) {
             };
           },
         );
+        // How much of each story line runs within 2px of another one.
+        const near = (p, a, b) => {
+          const dx = b.x - a.x,
+            dy = b.y - a.y;
+          const t = Math.max(
+            0,
+            Math.min(
+              1,
+              ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1),
+            ),
+          );
+          return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+        };
+        const parents = lines.filter((l) => l.kind === "parent");
+        const overlaps = [];
+        for (const a of parents)
+          for (const b of parents) {
+            if (a === b) continue;
+            const shared = a.samples.filter((p) =>
+              b.samples.some(
+                (q, n) => n > 0 && near(p, b.samples[n - 1], q) <= 2,
+              ),
+            ).length;
+            overlaps.push({
+              line: a.key,
+              other: b.key,
+              share: round(shared / a.samples.length),
+            });
+          }
+        for (const line of lines) delete line.samples;
         const story = document.querySelector('.board-card[data-card-id="C-8"]');
         return {
           pageOverflow: document.documentElement.scrollWidth > innerWidth,
@@ -316,6 +379,7 @@ for (const stage of ["before", "after"]) {
             ...document.querySelectorAll("[data-dependency-related]"),
           ].map((e) => e.getAttribute("data-card-id")),
           lines,
+          overlaps,
           overlay: svg
             ? {
                 pointerEvents: getComputedStyle(svg).pointerEvents,
@@ -352,6 +416,15 @@ for (const stage of ["before", "after"]) {
           `${name}: ${line.key} does not join its cards ${JSON.stringify(line)}`,
         );
         if (line.kind === "parent") {
+          // Design review V-3705: story lines run clear of other cards and
+          // of the folded lanes' names.
+          assert.deepEqual(
+            line.crossesLabels,
+            [],
+            `${name}: ${line.key} label`,
+          );
+          if (name.startsWith("board-filtered"))
+            assert.deepEqual(line.crosses, [], `${name}: ${line.key} crosses`);
           assert.notEqual(line.dasharray, "none", `${name}: ${line.key} solid`);
           assert.equal(line.marker, null, `${name}: ${line.key} arrow`);
           assert(!line.glow && !line.dots, `${name}: ${line.key} glow/dots`);
@@ -359,6 +432,19 @@ for (const stage of ["before", "after"]) {
           assert.equal(line.dasharray, "none", `${name}: ${line.key} dashed`);
           assert.match(line.marker ?? "", /^url\(#/, `${name}: ${line.key}`);
         }
+      }
+      if (stage === "after") {
+        // Every story line keeps its own path and its own end.
+        for (const o of metrics.overlaps)
+          assert(o.share <= 0.1, `${name}: ${o.line} runs on ${o.other}`);
+        const parents = metrics.lines.filter((l) => l.kind === "parent");
+        for (const a of parents)
+          for (const b of parents)
+            if (a !== b && !a.endOn.some((t) => t.startsWith("strip:")))
+              assert(
+                Math.hypot(a.end.x - b.end.x, a.end.y - b.end.y) > 4,
+                `${name}: ${a.key} and ${b.key} end together`,
+              );
       }
     };
     const record = { stage, scenes: {} };
