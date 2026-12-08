@@ -1,6 +1,6 @@
 import { DECISION_OTHER_OPTION } from "@cardigan/domain";
 import type { ReactNode } from "react";
-import type { DecisionView } from "../api.js";
+import type { DecisionView, SameCardDecisionView } from "../api.js";
 import {
   decisionOption,
   decisionOptionNote,
@@ -10,16 +10,22 @@ import { PLAIN_SUMMARY_COPY } from "../plain-summary-copy.js";
 import { routeHash } from "../route.js";
 import { DecisionAttachments } from "./DecisionAttachments.js";
 import { DecisionRouting } from "./DecisionRouting.js";
+import { EmployeeIdentity } from "./EmployeeIdentity.js";
+import { StatusTag } from "./Foundation.js";
+import { IdBadge } from "./IdTag.js";
 import { DetailChoice, DetailChoices } from "./layout/CardDetailLayout.js";
 import {
   DecisionBriefCriteria,
   DecisionBriefDetails,
+  DecisionBriefFlags,
   DecisionBriefLayout,
   DecisionBriefMore,
   DecisionBriefOption,
   DecisionBriefOptions,
   DecisionBriefPart,
   DecisionBriefQuestion,
+  DecisionBriefSibling,
+  DecisionBriefSiblings,
 } from "./layout/DecisionBriefLayout.js";
 import { Markdown } from "./Operations.js";
 import { PlainSummary } from "./PlainSummary.js";
@@ -38,6 +44,7 @@ export function DecisionBrief({
   decision,
   projectId,
   question = false,
+  siblings = [],
   details,
   children,
 }: {
@@ -45,6 +52,8 @@ export function DecisionBrief({
   readonly projectId: string;
   /** Show the question; off where the surrounding row already titles it. */
   readonly question?: boolean;
+  /** C-917: the card's other questions waiting on you. */
+  readonly siblings?: readonly SameCardDecisionView[] | undefined;
   readonly details?: ReactNode;
   readonly children?: ReactNode;
 }) {
@@ -60,6 +69,13 @@ export function DecisionBrief({
       {question && (
         <DecisionBriefQuestion>{decisionTitle(decision)}</DecisionBriefQuestion>
       )}
+      {decision.possibly_stale && (
+        <DecisionBriefFlags>
+          <DecisionStaleTag />
+          <IdBadge id={decision.possibly_stale.decision_id} />
+        </DecisionBriefFlags>
+      )}
+      <SameCardDecisions items={siblings} />
       <DecisionAttachments
         attachments={decision.attachments}
         flow={false}
@@ -101,6 +117,48 @@ export function DecisionBrief({
         </DecisionBriefDetails>
       )}
     </DecisionBriefLayout>
+  );
+}
+
+/** C-917: the owner answered another question of this card since. */
+export function DecisionStaleTag() {
+  return <StatusTag status="superseded" label={DECISION_STALE_LABEL} />;
+}
+export const DECISION_STALE_LABEL = "同卡有新答复，内容可能过时";
+/** C-917: “本卡还有 N 条待你拍板”. */
+export const sameCardPendingLabel = (count: number) =>
+  `本卡还有 ${count} 条待你拍板`;
+
+/** C-917: the card's other questions waiting on you, each with its raiser. */
+function SameCardDecisions({
+  items,
+}: {
+  readonly items: readonly SameCardDecisionView[];
+}) {
+  if (!items.length) return null;
+  return (
+    <DecisionBriefPart title={sameCardPendingLabel(items.length)}>
+      <DecisionBriefSiblings aria-label="本卡其它待拍板">
+        {items.map((item) => (
+          <DecisionBriefSibling
+            key={item.id}
+            tags={item.possibly_stale ? <DecisionStaleTag /> : undefined}
+            label={
+              <>
+                <IdBadge id={item.id} />
+                {item.question}
+              </>
+            }
+            detail={
+              <>
+                发起方{" "}
+                <EmployeeIdentity {...item} showTitle={false} avatarSize={24} />
+              </>
+            }
+          />
+        ))}
+      </DecisionBriefSiblings>
+    </DecisionBriefPart>
   );
 }
 

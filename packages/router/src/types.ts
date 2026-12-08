@@ -103,6 +103,7 @@ export type RuleId =
   | "6.4/review reuse invalidated"
   | "6.4/decision requested"
   | "6.4/decision resolved"
+  | "C-917/same-card answer"
   | "6.4/decision implementation recorded"
   | "6.4/suggestion progress"
   | "6.4/dependency completed"

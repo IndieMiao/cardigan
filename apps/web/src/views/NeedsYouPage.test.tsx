@@ -322,7 +322,14 @@ test.each(
     }
     const alert = await screen.findByRole("alert");
     expect(alert.textContent?.includes("可能已经成功")).toBe(uncertain);
-    expect(alert.textContent).toContain(reason);
+    // C-917: a decision answered meanwhile asks for a refresh by name.
+    expect(alert.textContent).toContain(
+      operation !== "action" &&
+        error instanceof ApiError &&
+        error.code === "illegal_transition"
+        ? "这条拍板已经处理过了，请刷新后查看。"
+        : reason,
+    );
   },
 );
 
@@ -3814,4 +3821,99 @@ test("C-750: finished cards wait in 待你标记完成 with PM's note and a link
   });
   expect(within(auto).getByText("2 个必需工作项已全部通过")).toBeTruthy();
   expect(screen.queryByText("没有需要你处理的事")).toBeNull();
+});
+
+/** C-917, synthetic SEN-C-515: two questions of one card for the owner. */
+const raisedBy = (id: string, name: string) => ({
+  author: `assignment:A-${id}`,
+  employee: { id: `E-${id}`, name, title: "项目经理", avatar: null },
+});
+const q834 = q({
+  id: "Q-834",
+  trigger: null,
+  blocking: false,
+  question: "请你确认：设计验收是否通过",
+  same_card_pending: [
+    {
+      id: "Q-835",
+      question: "请你确认：锁定界面和玩家规则",
+      ...raisedBy("7", "林黛玉"),
+    },
+  ],
+  ...raisedBy("6", "王熙凤"),
+});
+const q835 = q({
+  id: "Q-835",
+  trigger: null,
+  blocking: false,
+  question: "请你确认：锁定界面和玩家规则",
+  same_card_pending: [
+    {
+      id: "Q-834",
+      question: "请你确认：设计验收是否通过",
+      ...raisedBy("6", "王熙凤"),
+    },
+  ],
+  ...raisedBy("7", "林黛玉"),
+});
+
+test("C-917: each question of a card with two for you counts the other and names its title and raiser", async () => {
+  render(
+    <NeedsYouPage
+      client={fakeClient({ needsYou: async () => page([q834, q835]) })}
+      projectId="p-1"
+    />,
+  );
+  for (const [id, other, name] of [
+    ["Q-834", "请你确认：锁定界面和玩家规则", "林黛玉"],
+    ["Q-835", "请你确认：设计验收是否通过", "王熙凤"],
+  ] as const) {
+    const row = await screen.findByRole("article", { name: `拍板 ${id}` });
+    // Seen on the folded row (its status), and as the list's heading.
+    expect(
+      within(row)
+        .getAllByText("本卡还有 1 条待你拍板")
+        .map((e) => e.closest("[data-ui=badge]") !== null),
+    ).toEqual([true, false]);
+    const list = within(row).getByRole("list", { name: "本卡其它待拍板" });
+    expect(list.textContent).toContain(other);
+    expect(list.textContent).toContain("发起方");
+    expect(list.textContent).toContain(name);
+    expect(row.textContent).not.toContain("同卡有新答复");
+  }
+});
+
+test("C-917: after an answer the other question is marked possibly stale and still answers; a second answer asks to refresh", async () => {
+  const marked = q({
+    ...q835,
+    same_card_pending: [],
+    possibly_stale: { decision_id: "Q-834", at: "2026-01-01T00:00:00.000Z" },
+  });
+  const recordDecision = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new ApiError(409, "illegal_transition", "Cannot apply resolve"),
+    )
+    .mockResolvedValue(undefined);
+  render(
+    <NeedsYouPage
+      client={fakeClient({
+        needsYou: async () => page([marked]),
+        recordDecision,
+      })}
+      projectId="p-1"
+    />,
+  );
+  const row = await screen.findByRole("article", { name: "拍板 Q-835" });
+  expect(
+    within(row).getAllByText("同卡有新答复，内容可能过时").length,
+  ).toBeGreaterThan(0);
+  expect(within(row).queryByText(/本卡还有/u)).toBeNull();
+  fireEvent.click(within(row).getByRole("radio", { name: /合并/u }));
+  const submit = within(row).getByRole("button", { name: "按所选拍板" });
+  expect((submit as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(submit);
+  expect(
+    await within(row).findByText("这条拍板已经处理过了，请刷新后查看。"),
+  ).toBeTruthy();
 });

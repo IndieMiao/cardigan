@@ -10,10 +10,12 @@ import {
   useState,
 } from "react";
 import type {
+  AuthorView,
   CardDetail,
   CardiganClient,
   DecisionView,
   NeedsDecision,
+  SameCardDecisionView,
   WaitingOnItem,
 } from "../api.js";
 import {
@@ -37,6 +39,7 @@ import {
   DetailNextStepLine,
 } from "./layout/CardDetailLayout.js";
 import { mergeStageLabel } from "./MergeBatch.js";
+import { Tooltip } from "./Tooltip.js";
 import { Button } from "./ui/button.js";
 
 /** Where a panel action leads when the action itself still lives elsewhere. */
@@ -112,6 +115,13 @@ export function cardNextSteps(detail: CardDetail): {
   readonly more: number;
   /** Marking done also waits on you, behind a more urgent item. */
   readonly markDoneLater?: boolean;
+  /**
+   * C-917: this card's other questions waiting on you, oldest first, when
+   * the panel shows one of them; answered here one after another.
+   */
+  readonly sameCard?: readonly SameCardDecisionView[];
+  /** C-920: what “还有 N 件” stands for, in order. */
+  readonly later?: readonly NextStepState[];
 } {
   const { card } = detail;
   if (card.status === "done" || card.status === "cancelled")
@@ -123,6 +133,9 @@ export function cardNextSteps(detail: CardDetail): {
   const generalDone =
     detail.template?.completion.mode === "human_mark_done" && !card.story;
   const mine: NextStepState[] = [];
+  // C-920: a question an answer may have outdated does not lead the panel
+  // while a current one of the card waits too; both stay in their order.
+  const asked: Extract<NextStepState, { kind: "decision" }>[] = [];
   for (const q of confirmations) {
     if (q.decider === "human" && (q.status !== "resolved" || failedCheck(q)))
       mine.push({ kind: "merge", q, failed: failedCheck(q) });
@@ -141,7 +154,7 @@ export function cardNextSteps(detail: CardDetail): {
           ? q.decider === "human"
           : humanOwner
     )
-      mine.push({ kind: "decision", ref: item.ref, q });
+      asked.push({ kind: "decision", ref: item.ref, q });
   }
   // C-698: a non-blocking decision is not in waiting_on but still waits on
   // you; it used to be answered in the overview's “待你拍板” section.
@@ -150,10 +163,14 @@ export function cardNextSteps(detail: CardDetail): {
       q.decider === "human" &&
       q.trigger !== "merge_confirmation" &&
       ["open", "provisional", "snoozed"].includes(q.status) &&
-      !mine.some((step) => step.kind === "decision" && step.ref === q.id) &&
+      !asked.some((step) => step.ref === q.id) &&
       !confirmations.some((merge) => merge.id === q.id)
     )
-      mine.push({ kind: "decision", ref: q.id, q });
+      asked.push({ kind: "decision", ref: q.id, q });
+  mine.push(
+    ...asked.filter((step) => !step.q?.possibly_stale),
+    ...asked.filter((step) => step.q?.possibly_stale),
+  );
   // C-822: only the owner's actions wait on you; 张良's, PM triage and host
   // actions are shown below as someone else's step.
   if (!generalDone)
@@ -176,7 +193,18 @@ export function cardNextSteps(detail: CardDetail): {
     return {
       current: first,
       more: rest.length,
+      later: rest,
       markDoneLater: rest.some((step) => step.kind === "mark-done"),
+      ...(first.kind === "decision"
+        ? {
+            sameCard: rest.flatMap((step) =>
+              (step.kind === "decision" || step.kind === "merge") &&
+              step.q?.card_id === card.id
+                ? [step.q]
+                : [],
+            ),
+          }
+        : {}),
     };
   const pm = confirmations.find(
     (q) => q.decider === "role:pm" && q.status !== "resolved",
@@ -280,7 +308,13 @@ export function CardNextStep({
   readonly dock?: HTMLElement | null;
 }) {
   const { card } = detail;
-  const { current, more, markDoneLater } = cardNextSteps(detail);
+  const {
+    current,
+    more,
+    markDoneLater,
+    sameCard = [],
+    later = [],
+  } = cardNextSteps(detail);
   const panel = useRef<HTMLElement>(null);
   const resume = useCardResume({ card, client, projectId, onSaved });
   const humanAction = useCardHumanAction({
@@ -295,6 +329,7 @@ export function CardNextStep({
   });
   const decision = useCardDecision({
     q: current.kind === "decision" ? current.q : undefined,
+    siblings: sameCard,
     client,
     projectId,
     onSaved,
@@ -368,7 +403,28 @@ export function CardNextStep({
       {checks.mergeCheck && <span>{MERGE_CHECK_LABEL}</span>}
     </DetailNextStepLine>
   );
-  const moreLink = more > 0 && <a href={needsYou}>还有 {more} 件</a>;
+  // C-917: the card's other questions are listed in the panel itself.
+  // C-920: “还有 N 件” names each of the rest, with who asked, on hover.
+  const listed = new Set(sameCard.map((q) => q.id));
+  const rest = later.filter(
+    (step) =>
+      !(
+        (step.kind === "decision" || step.kind === "merge") &&
+        step.q &&
+        listed.has(step.q.id)
+      ),
+  );
+  const others = more - (later.length - rest.length);
+  const moreLink = others > 0 && (
+    <Tooltip
+      content={rest.map((step, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a fixed, ordered list of the panel's items.
+        <div key={i}>{laterLine(step, detail)}</div>
+      ))}
+    >
+      <a href={needsYou}>还有 {others} 件</a>
+    </Tooltip>
+  );
   let title: ReactNode;
   let mine = true;
   let lines: ReactNode = null;
@@ -523,7 +579,12 @@ export function CardNextStep({
         // Review limits, reworks and the like keep their controls in Needs
         // You; what to judge and the options still show here (C-810).
         lines = q && (
-          <DecisionBrief decision={q} projectId={projectId} question>
+          <DecisionBrief
+            decision={q}
+            projectId={projectId}
+            question
+            siblings={sameCard}
+          >
             <DecisionOptionList
               q={q}
               tag={(key) =>
@@ -709,6 +770,50 @@ export function CardNextStep({
       {dockFor(title)(panel, primary)}
     </>
   );
+}
+
+/** Who asked: the person, else how the server named the author. */
+function askedBy(view: AuthorView | undefined) {
+  if (!view) return undefined;
+  return (
+    view.member?.name ??
+    view.employee?.name ??
+    view.author_display ??
+    (view.author === "human"
+      ? "所有者"
+      : view.author === "system"
+        ? "系统"
+        : undefined)
+  );
+}
+/** C-920: one item behind “还有 N 件”: its number, title and who asked. */
+function laterLine(step: NextStepState, detail: CardDetail): string {
+  const line = (id: string, title: string | undefined, by?: AuthorView) =>
+    [`${id} ${title ?? ""}`.trim(), askedBy(by) && `发起方 ${askedBy(by)}`]
+      .filter(Boolean)
+      .join(" · ");
+  switch (step.kind) {
+    case "merge":
+      return line(step.q.id, step.q.question, step.q);
+    case "decision":
+      return line(step.ref, step.q?.question, step.q);
+    case "human-action": {
+      const action = detail.human_actions.find((a) => a.id === step.item.ref);
+      return line(
+        step.item.ref,
+        action?.instructions,
+        action as AuthorView | undefined,
+      );
+    }
+    case "questions":
+      return `等你回答 ${step.open} 个问题`;
+    case "proposal":
+      return "等你确认拆解方案";
+    case "mark-done":
+      return "等你标记完成";
+    default:
+      return "";
+  }
 }
 
 /** C-701: the panel's emphasis action, which the dock repeats. */

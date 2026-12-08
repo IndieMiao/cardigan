@@ -64,6 +64,10 @@ import {
   ensure,
 } from "./core.js";
 import { decisionFollowupNeedsHuman } from "./decision-followup.js";
+import {
+  decisionPossiblyStale,
+  sameCardPendingDecisions,
+} from "./decision-siblings.js";
 import { suggestionView } from "./decision-suggestion.js";
 import { hasActivePmOps, isPmOps } from "./delegation.js";
 import { availableWorkItemEmployees } from "./employee-assignment.js";
@@ -760,6 +764,10 @@ export function decisionActionView(
             "拍板已完成，尚无落实结果；当前无 PM Ops 接手，请安排跟进。",
         }
       : {}),
+    // C-917: the other questions of this card waiting on the owner, and
+    // whether an answer to one of them may have outdated this one.
+    same_card_pending: sameCardPendingDecisions(state, q).map((o) => o.id),
+    possibly_stale: decisionPossiblyStale(state, q) ?? null,
     why: why(
       failedConfirmation
         ? "合并检查失败或超时，可退回修改或重新检查"

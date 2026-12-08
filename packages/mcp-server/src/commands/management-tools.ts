@@ -373,6 +373,11 @@ const schemas = {
       .describe(
         "Existing attachments on this card or affected_cards to show with the question, in display order. When the owner must look at a screenshot or video to decide, attach it here (upload_attachment it to the card first if needed); naming an attachment ID or file name only in context is not enough.",
       ),
+    revises: id("decision")
+      .optional()
+      .describe(
+        "Update your own still-open decision in place instead of raising a new one (same ID), e.g. after the owner answered another decision on the same card and this one is marked 可能过时. Send the full new question, context, options, recommended, plain_summary and attachment_ids (and suggestion again if any; the old suggestion is dropped). card_id, kind and category must match the original; decider, blocking, affected_cards, affected_work_items are kept as raised and the values sent are ignored; do not send target, ready_when, owner_required, human_required_reason or merge_related. System and publish decisions cannot be revised.",
+      ),
   },
   withdraw_decision: {
     decision_id: id("decision").describe(

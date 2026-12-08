@@ -600,8 +600,16 @@ export interface SourceMergeSuggestionView {
     readonly event_id: string;
   };
 }
-export interface DecisionView {
+export interface DecisionView extends AuthorView {
   readonly source_unrelated_suggestion?: SourceMergeSuggestionView;
+  /**
+   * C-917: the owner answered another question of this card after this one
+   * was raised or last revised; absent on older servers.
+   */
+  readonly possibly_stale?: {
+    readonly decision_id: string;
+    readonly at: string;
+  } | null;
   readonly human_required_reason?: string;
   readonly delegation_authority?: string;
   readonly card_id?: string | null;
@@ -1047,8 +1055,17 @@ export interface MergeConfirmationView {
     readonly precondition?: string;
   }[];
 }
+/** C-917: another question of the same card waiting on the owner. */
+export interface SameCardDecisionView extends AuthorView {
+  readonly id: string;
+  readonly question: string;
+  /** C-920: that question is marked possibly stale too. */
+  readonly possibly_stale?: DecisionView["possibly_stale"];
+}
 export interface NeedsDecision extends DecisionView, AuthorView {
   readonly card_priority?: number;
+  /** C-917: the card's other questions waiting on you; absent on older servers. */
+  readonly same_card_pending?: readonly SameCardDecisionView[];
   /** C-154: the PM handed this over (paused, released or delegation off). */
   readonly handed_over_from_pm?: {
     readonly at: string;
@@ -5122,6 +5139,16 @@ export function describeWriteError(
       (uncertain ? "服务暂时异常。" : "请求被拒绝，请检查填写内容和当前状态。");
   }
   return uncertain ? `${reason} ${uncertainMessage}` : reason;
+}
+
+/**
+ * C-917: a decision answered meanwhile (here, in Needs You or elsewhere) is
+ * refused as an illegal transition; the page still shows the old question.
+ */
+export function describeDecisionWriteError(error: unknown): string {
+  return error instanceof ApiError && error.code === "illegal_transition"
+    ? "这条拍板已经处理过了，请刷新后查看。"
+    : describeWriteError(error);
 }
 
 export interface AuthorPrecheck {

@@ -9,13 +9,14 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import type {
-  AuthorPrecheck,
-  CardDetail,
-  CardiganClient,
-  NeedsDecision,
-  TemplateView,
-  UploadAttachmentInput,
+import {
+  ApiError,
+  type AuthorPrecheck,
+  type CardDetail,
+  type CardiganClient,
+  type NeedsDecision,
+  type TemplateView,
+  type UploadAttachmentInput,
 } from "../api.js";
 import { chooseFiles } from "../testing/files.js";
 import { card, cardDetail, fakeClient, NOW } from "../testing/fixtures.js";
@@ -1763,4 +1764,199 @@ test.each([
   move("above");
   expect(slot.childElementCount).toBe(0);
   vi.unstubAllGlobals();
+});
+
+/** C-917, synthetic SEN-C-515: two questions of one card for the owner. */
+const q834 = decision({
+  id: "Q-834",
+  question: "请你确认：设计验收是否通过",
+  author: "assignment:A-6",
+  employee: {
+    id: "E-6",
+    name: "王熙凤",
+    title: "项目经理",
+    avatar: null,
+    role_id: "pm",
+  },
+});
+const q835 = decision({
+  id: "Q-835",
+  question: "请你确认：锁定界面和玩家规则",
+  author: "assignment:A-7",
+  employee: {
+    id: "E-7",
+    name: "林黛玉",
+    title: "设计总监",
+    avatar: null,
+    role_id: "design_director",
+  },
+});
+
+test("C-917: the panel answers one question and lists the card's other one with its title and raiser", () => {
+  const { region, title } = panel(
+    cardDetail({ card: quiet, decisions: [q834, q835] }),
+  );
+  // The other question is listed in the panel, not counted as “还有 1 件”.
+  expect(title).toBe("等你拍板Q-834");
+  const others = within(region).getByRole("list", { name: "本卡其它待拍板" });
+  expect(region.textContent).toContain("本卡还有 1 条待你拍板");
+  expect(others.textContent).toContain("Q-835");
+  expect(others.textContent).toContain("请你确认：锁定界面和玩家规则");
+  expect(others.textContent).toContain("发起方");
+  expect(others.textContent).toContain("林黛玉");
+  expect(region.textContent).not.toContain("同卡有新答复");
+});
+
+test("C-917: answered in the panel, the card's next question takes it at once", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const client = fakeClient({ recordDecision });
+  let detail = cardDetail({ card: quiet, decisions: [q834, q835] });
+  const onSaved = vi.fn(() => {
+    // The server answers the reload with Q-834 settled and Q-835 marked.
+    detail = cardDetail({
+      card: quiet,
+      decisions: [
+        { ...q834, status: "resolved" },
+        {
+          ...q835,
+          possibly_stale: { decision_id: "Q-834", at: NOW },
+        },
+      ],
+    });
+  });
+  const props = {
+    client,
+    projectId: "p 1",
+    onReveal: vi.fn(),
+    markDone: () => null,
+    mergePanel: () => null,
+  };
+  const view = render(
+    <CardNextStep {...props} detail={detail} onSaved={onSaved} />,
+  );
+  let region = screen.getByRole("region", { name: "下一步" });
+  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  fireEvent.change(within(region).getByLabelText("Q-834 你的决定"), {
+    target: { value: "按我说的改" },
+  });
+  fireEvent.click(confirm(region));
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  view.rerender(<CardNextStep {...props} detail={detail} onSaved={onSaved} />);
+  region = screen.getByRole("region", { name: "下一步" });
+  expect(within(region).getByRole("heading", { level: 2 }).textContent).toBe(
+    "等你拍板Q-835",
+  );
+  expect(region.textContent).toContain("请你确认：锁定界面和玩家规则");
+  expect(
+    within(region).queryByRole("list", { name: "本卡其它待拍板" }),
+  ).toBeNull();
+  // Marked, but answerable as it stands; the old “已提交” stays with Q-834.
+  expect(region.textContent).toContain("同卡有新答复，内容可能过时");
+  expect(region.textContent).not.toContain("已提交");
+  fireEvent.click(radios(region)[0] as HTMLInputElement);
+  expect(confirm(region).disabled).toBe(false);
+});
+
+test("C-917: a question answered meanwhile is refused; the panel says to refresh", async () => {
+  const recordDecision = vi
+    .fn()
+    .mockRejectedValue(
+      new ApiError(409, "illegal_transition", "Cannot apply resolve"),
+    );
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [q834, q835] }),
+    { client: fakeClient({ recordDecision }) },
+  );
+  fireEvent.click(radios(region)[0] as HTMLInputElement);
+  fireEvent.click(confirm(region));
+  await waitFor(() =>
+    expect(within(region).getByRole("alert").textContent).toContain(
+      "这条拍板已经处理过了，请刷新后查看。",
+    ),
+  );
+});
+
+/**
+ * C-920, synthetic SEN-C-539: Q-852 (older, still open) was outdated by the
+ * owner's answer to the newer Q-854; Q-856 is a current question.
+ */
+const q852 = decision({
+  id: "Q-852",
+  question: "请你确认：旧版关卡规则",
+  possibly_stale: { decision_id: "Q-854", at: NOW },
+  author: "assignment:A-6",
+  employee: { id: "E-6", name: "王熙凤", title: "项目经理", avatar: null },
+});
+const q854 = decision({
+  id: "Q-854",
+  question: "请你确认：新版关卡规则",
+  status: "resolved",
+});
+const q856 = decision({
+  id: "Q-856",
+  question: "请你确认：关卡难度",
+  author: "assignment:A-9",
+  employee: { id: "E-9", name: "林黛玉", title: "设计总监", avatar: null },
+});
+
+test("C-920: an outdated question does not lead while a current one waits; it is listed, marked", () => {
+  const detail = cardDetail({ card: quiet, decisions: [q852, q854, q856] });
+  expect(
+    cardNextSteps(detail).current.kind === "decision" &&
+      cardNextSteps(detail).current,
+  ).toMatchObject({ ref: "Q-856" });
+  const { region, title } = panel(detail);
+  expect(title).toBe("等你拍板Q-856");
+  expect(region.textContent).not.toMatch(/^.*同卡有新答复.*Q-856/u);
+  const others = within(region).getByRole("list", { name: "本卡其它待拍板" });
+  expect(others.textContent).toContain("Q-852");
+  expect(others.textContent).toContain("同卡有新答复，内容可能过时");
+  expect(others.textContent).toContain("王熙凤");
+});
+
+test("C-920: with only the outdated question left it leads, marked, and still answers", () => {
+  const detail = cardDetail({ card: quiet, decisions: [q852, q854] });
+  const { region, title } = panel(detail);
+  expect(title).toBe("等你拍板Q-852");
+  expect(region.textContent).toContain("同卡有新答复，内容可能过时");
+  expect(
+    within(region).queryByRole("list", { name: "本卡其它待拍板" }),
+  ).toBeNull();
+  fireEvent.click(radios(region)[0] as HTMLInputElement);
+  expect(confirm(region).disabled).toBe(false);
+});
+
+test("C-920: “还有 N 件” names each remaining item with its title and who asked", async () => {
+  const detail = cardDetail({
+    card: {
+      ...card,
+      waiting_on: [
+        { kind: "decision", ref: "Q-856", label: "等你拍板" },
+        { kind: "human_action", ref: "H-4", label: "等你执行 H-4" },
+      ],
+    },
+    decisions: [q856],
+    human_actions: [
+      {
+        id: "H-4",
+        card_id: "C-1",
+        instructions: "连接测试设备",
+        why_human: "需要实体设备",
+        expected_return: "已连接",
+        status: "open",
+        author: "assignment:A-6",
+        employee: {
+          id: "E-6",
+          name: "王熙凤",
+          title: "项目经理",
+          avatar: null,
+        },
+      } as CardDetail["human_actions"][number],
+    ],
+  });
+  const { region } = panel(detail);
+  const more = within(region).getByRole("link", { name: "还有 1 件" });
+  fireEvent.focus(more);
+  const tip = await screen.findByRole("tooltip");
+  expect(tip.textContent).toContain("H-4 连接测试设备 · 发起方 王熙凤");
 });

@@ -3,7 +3,8 @@ import { type ReactNode, useRef, useState } from "react";
 import {
   type CardiganClient,
   type DecisionView,
-  describeWriteError,
+  describeDecisionWriteError,
+  type SameCardDecisionView,
 } from "../api.js";
 import { decisionOption } from "../decision-labels.js";
 import { SUGGESTION_COPY } from "../suggestion-copy.js";
@@ -56,12 +57,15 @@ export function decidableInCard(
  */
 export function useCardDecision({
   q,
+  siblings,
   client,
   projectId,
   onSaved,
   busy = false,
 }: {
   readonly q: DecisionView | undefined;
+  /** C-917: the card's other questions waiting on you. */
+  readonly siblings?: readonly SameCardDecisionView[];
   readonly client: CardiganClient;
   readonly projectId: string;
   readonly onSaved: () => void;
@@ -80,6 +84,9 @@ export function useCardDecision({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  // C-917: the next question of the card takes the panel after an answer;
+  // the feedback stays with the question it was about.
+  const [feedbackFor, setFeedbackFor] = useState("");
   const sending = useRef(false);
   const keys = useRef(new Map<string, string>());
   const suggestion = q?.suggestion;
@@ -129,6 +136,7 @@ export function useCardDecision({
     setPending(true);
     setError("");
     setMessage("");
+    setFeedbackFor(q.id);
     try {
       // Files were uploaded to this decision when chosen.
       const attachments = await files.ensure();
@@ -151,7 +159,7 @@ export function useCardDecision({
       setMessage("已提交");
       onSaved();
     } catch (cause) {
-      setError(describeWriteError(cause));
+      setError(describeDecisionWriteError(cause));
     } finally {
       sending.current = false;
       setPending(false);
@@ -240,14 +248,19 @@ export function useCardDecision({
           interactive
           pending={pending}
           pendingMessage="提交中…"
-          error={error}
-          message={message}
+          error={feedbackFor === q.id ? error : ""}
+          message={feedbackFor === q.id ? message : ""}
         />
       </DetailNextStepFeedback>
     </DetailChoiceForm>
   );
   const body = (
-    <DecisionBrief decision={q} projectId={projectId} question>
+    <DecisionBrief
+      decision={q}
+      projectId={projectId}
+      question
+      siblings={siblings}
+    >
       {form}
     </DecisionBrief>
   );

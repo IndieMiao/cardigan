@@ -20,6 +20,7 @@ import {
   canStartWork,
   cardTemplate,
   currentPreMergeVersions,
+  decisionPossiblyStale,
   decisionQuestionPayload,
   EARLY_MERGE_CONFLICT,
   employeeNameKey,
@@ -1431,6 +1432,7 @@ function routeDecisionImplementation(input: RouteInput, draft: Draft): void {
 function routeDecisionResolved(input: RouteInput, draft: Draft): void {
   const decision_id = payloadString(input.event.payload, "decision_id");
   const q = input.snapshot.decisions.find((q) => q.id === decision_id);
+  routeSameCardAnswer(input, draft, q);
   // P2a-1 §2.6: the check failed before the merge was confirmed (human or
   // timeout); the item now belongs to PM Ops, so wake it here as well.
   if (
@@ -1537,6 +1539,47 @@ function routeDecisionResolved(input: RouteInput, draft: Draft): void {
       "decision",
       "6.4/decision resolved",
       `${decision_id ?? "the decision"} was resolved; continue ${id}`,
+    );
+  }
+}
+
+/**
+ * C-917: the owner answered a question of a card that has other questions
+ * waiting on the owner. Their raisers check whether the answer outdated
+ * them and revise (request_decision with `revises`) if so; the owner still
+ * may answer them as they stand.
+ */
+function routeSameCardAnswer(
+  input: RouteInput,
+  draft: Draft,
+  q: Decision | undefined,
+): void {
+  if (
+    input.event.type !== "decision_resolved" ||
+    input.event.actor.kind !== "human" ||
+    !q?.card_id ||
+    input.event.card_id !== q.card_id
+  )
+    return;
+  const stale = input.snapshot.decisions.filter(
+    (other) =>
+      other.id !== q.id &&
+      other.card_id === q.card_id &&
+      !!decisionPossiblyStale(input.snapshot, other),
+  );
+  for (const other of stale) {
+    const to = requesterNotificationRecipient(
+      other.raised_by,
+      input.snapshot.assignments,
+    );
+    if (!to) continue;
+    note(
+      input,
+      draft,
+      to,
+      to.kind === "needs_you" ? "needs_you" : "decision",
+      "C-917/same-card answer",
+      `${q.card_id} 的 ${q.id} 已由所有者答复（${q.resolution?.option ?? ""}），同卡仍待拍板的 ${other.id} 已标“可能过时”。请核对 ${q.id} 的答复；需要时用 request_decision 带 revises=${other.id} 更新选项或附件，标记随之消失。不更新也不挡所有者直接拍板。`,
     );
   }
 }

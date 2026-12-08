@@ -74,6 +74,24 @@ export function DecisionBriefOption({
     </li>
   );
 }
+/**
+ * C-917: the card's other questions waiting on the owner, drawn like the
+ * read-only option rows: title (14/20), who raised it on a 13/20 muted line.
+ */
+export function DecisionBriefSiblings(
+  props: Omit<ComponentProps<"ul">, "className">,
+) {
+  return <ul {...props} className={styles.options} />;
+}
+export const DecisionBriefSibling = DecisionBriefOption;
+/**
+ * C-917: one line of facts about the decision (“可能过时”), tags 8px apart.
+ */
+export function DecisionBriefFlags(
+  props: Omit<ComponentProps<"p">, "className">,
+) {
+  return <p {...props} className={styles.optionName} />;
+}
 /** 详细信息: a 28px muted toggle; its content 8px apart. */
 export function DecisionBriefDetails({
   summary,
