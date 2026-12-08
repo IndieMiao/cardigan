@@ -1239,10 +1239,12 @@ export class MergeChecks {
       // C-915: name once why this fresh single-card batch runs for real.
       if (input.follow_precheck && decision.eligible)
         try {
-          this.command(project, (s, a, p) =>
-            declineCardCheckReuse(s, a, input, p),
-          );
+          this.command(project, (s, a, p) => {
+            if (this.fenced(project)) throw new CheckAdmissionClosed();
+            return declineCardCheckReuse(s, a, input, p);
+          });
         } catch (error) {
+          if (error instanceof CheckAdmissionClosed) throw error;
           if (
             !String((error as Error)?.message).startsWith("illegal_transition")
           )
