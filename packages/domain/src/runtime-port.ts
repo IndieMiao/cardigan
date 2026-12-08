@@ -41,7 +41,8 @@ export interface RuntimeLaunchRecovery {
 }
 /** Only the named, currently live CLI may receive a recovery prompt. */
 export interface PromptObservation extends RetirementIdentity {
-  readonly harness: "codex" | "claude-code";
+  /** C-928: pi only for the model API error observations below. */
+  readonly harness: "codex" | "claude-code" | "pi";
   /** Omitted: either bound empty editor. False: positively require a clear
    * editor (not a failed observation). True: positively require a disconnect. */
   readonly require_disconnect?: boolean;

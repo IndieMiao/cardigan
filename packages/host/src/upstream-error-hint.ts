@@ -92,7 +92,10 @@ async function shownError(
   if (
     !ref ||
     !runtime.observe_prompt ||
-    (run.harness !== "claude-code" && run.harness !== "codex")
+    // C-928: pi as well (its connection error line).
+    (run.harness !== "claude-code" &&
+      run.harness !== "codex" &&
+      run.harness !== "pi")
   )
     return;
   const observe = async (error: UpstreamApiError) => {

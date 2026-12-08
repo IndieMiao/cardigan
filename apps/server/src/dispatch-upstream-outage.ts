@@ -3,6 +3,7 @@ import {
   type Clock,
   type CommandState,
   eventsOfType,
+  lastRunActivity,
   type ProjectId,
   type PromptBinding,
   type Run,
@@ -18,6 +19,7 @@ import {
   type UpstreamOutagePolicy,
   type UpstreamOutageResumeResult,
   unwrap,
+  upstreamOutageJoinAllowed,
   upstreamOutageOfRun,
   upstreamOutages,
 } from "@cardigan/domain";
@@ -51,7 +53,8 @@ interface Options {
 }
 
 const SCREEN_READ_INTERVAL_MS = 60_000;
-const harnesses = new Set(["claude-code", "codex"]);
+/** C-928: pi too; its screen shows only a dropped connection. */
+const harnesses = new Set(["claude-code", "codex", "pi"]);
 type Harness = PromptBinding["harness"];
 
 export function upstreamOutagePolicy(
@@ -156,7 +159,9 @@ export class UpstreamOutageRecovery {
     a: Assignment,
     run: Run,
   ): Promise<UpstreamApiError | undefined> {
-    if (await this.observe(project, a, run, "outage")) return "outage";
+    // C-928: pi's screen shows only a dropped connection.
+    if (run.harness !== "pi" && (await this.observe(project, a, run, "outage")))
+      return "outage";
     if (this.closing()) return;
     if (await this.observe(project, a, run, "disconnect")) return "disconnect";
   }
@@ -233,7 +238,12 @@ export class UpstreamOutageRecovery {
       else await this.resume(s.project_id, outage);
     }
   }
-  /** Runs already alerted as inactive (before C-821, or a missed read). */
+  /**
+   * Runs already alerted as inactive (before C-821, or a missed read). C-928:
+   * and pi Runs quiet for a screen-read interval. pi leaves no transcript
+   * error for client recovery (C-842), so its screen is checked once a
+   * minute instead of waiting for the inactivity alert.
+   */
   private async detect(s: CommandState) {
     const now = Date.parse(this.clock.now());
     const inactive = new Set(
@@ -241,17 +251,23 @@ export class UpstreamOutageRecovery {
         (e) => (e.payload as { run_id?: string }).run_id,
       ),
     );
+    const limit = this.policy().disconnect_resume_limit;
+    const quietPi = (a: Assignment, run: Run) =>
+      run.harness === "pi" &&
+      now - lastRunActivity(run, a) >= SCREEN_READ_INTERVAL_MS &&
+      !this.held(s, run.id, this.clock.now()) &&
+      upstreamOutageJoinAllowed(s, run.id, "disconnect", limit);
     for (const run of s.runs) {
       const key = `${s.project_id}/${run.id}`;
-      if (
-        run.status !== "running" ||
-        !inactive.has(run.id) ||
-        upstreamOutageOfRun(s, run.id) ||
-        (this.nextRead.get(key) ?? 0) > now
-      )
+      if (run.status !== "running" || (this.nextRead.get(key) ?? 0) > now)
         continue;
       const a = s.assignments.find((x) => x.id === run.assignment_id);
       if (a?.status !== "active" || a.external) continue;
+      if (
+        !(inactive.has(run.id) && !upstreamOutageOfRun(s, run.id)) &&
+        !quietPi(a, run)
+      )
+        continue;
       this.nextRead.set(key, now + SCREEN_READ_INTERVAL_MS);
       const error = await this.errorVisible(s.project_id, a, run);
       if (!error || this.closing()) continue;

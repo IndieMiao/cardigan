@@ -541,6 +541,59 @@ describe("modelApiErrorShown (C-926)", () => {
   });
 });
 
+describe("upstreamApiError on the pi screen (C-928)", () => {
+  // SEN A-1214 (pi 1.4, deepseek-flash, 12-08 17:50Z): the lines above pi's
+  // empty editor; the same screen reproduced with pi 1.4.0 against a
+  // refused connection.
+  const a1214 = [
+    "hello",
+    "Error: Connection error.",
+    "Error: Connection error.",
+    "Error: Connection error.",
+    "Error: Retry failed after 3 attempts: Connection error.",
+  ];
+  test("the A-1214 screen is a dropped connection", () => {
+    expect(upstreamApiError(a1214, "pi")).toBe("disconnect");
+    // A single failed attempt without pi's retries, and ANSI styling.
+    expect(upstreamApiError(["Error: Connection error."], "pi")).toBe(
+      "disconnect",
+    );
+    expect(
+      upstreamApiError(["\u001b[31mError: Connection error.\u001b[39m"], "pi"),
+    ).toBe("disconnect");
+  });
+  test("Claude Code and Codex matching does not read pi's line", () => {
+    expect(upstreamApiError(a1214)).toBeUndefined();
+    expect(upstreamApiError(a1214, "claude-code")).toBeUndefined();
+    expect(upstreamApiError(a1214, "codex")).toBeUndefined();
+    expect(modelApiErrorShown(a1214)).toBe(false);
+    expect(upstreamApiErrorShown(a1214)).toBe(false);
+  });
+  test("pi does not read the Claude Code and Codex error blocks", () => {
+    expect(
+      upstreamApiError(
+        ["⏺ API Error: Connection lost mid-response. Resend to retry."],
+        "pi",
+      ),
+    ).toBeUndefined();
+    expect(
+      upstreamApiError(["■ stream disconnected before completion"], "pi"),
+    ).toBeUndefined();
+  });
+  test.each([
+    ["later output", [...a1214, "继续处理。"]],
+    ["prose", ["上次 Error: Connection error. 了，已经恢复。"]],
+    ["another error", ["Error: 401 Invalid bearer token"]],
+    [
+      "a retry that failed on another error",
+      ["Error: Retry failed after 3 attempts: 401 Invalid bearer token"],
+    ],
+    ["nothing", []],
+  ])("ignores %s", (_name, lines) => {
+    expect(upstreamApiError(lines, "pi")).toBeUndefined();
+  });
+});
+
 describe("dropped connections join the outage flow (C-842)", () => {
   const resolveAndResume = (
     s: ReturnType<typeof scenario>,

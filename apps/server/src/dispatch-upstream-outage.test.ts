@@ -1,9 +1,11 @@
-import type {
-  Assignment,
-  HarnessActivity,
-  PromptObservation,
-  Run,
-  Runtime,
+import {
+  type Assignment,
+  createHostOpsAssignment,
+  type HarnessActivity,
+  HOST_OPS_ROLE_TOOLS,
+  type PromptObservation,
+  type Run,
+  type Runtime,
 } from "@cardigan/domain";
 import type {
   HarnessActivityInspection,
@@ -40,6 +42,11 @@ const launch = {
     },
     "claude-official": { harness: "claude-code", provider: "official" },
     "codex-high": { harness: "codex" },
+    "pi-deepseek-flash": {
+      harness: "pi",
+      provider: "deepseek",
+      model: "deepseek-flash",
+    },
   },
 } as unknown as LaunchConfig;
 
@@ -47,25 +54,43 @@ const launch = {
  * C-821 field case: a relay without accounts; every Claude Code session of
  * that relay stops on `API Error: 503 No available accounts`.
  */
-function outage(sessions = 2, error: "outage" | "disconnect" = "outage") {
+function outage(
+  sessions = 2,
+  error: "outage" | "disconnect" = "outage",
+  /** C-928: a pi session, and a standing host-ops session (SEN A-1214). */
+  session: { harness?: "pi"; standing?: true; quietMs?: number } = {},
+) {
   const f = dispatchFixture();
   fixtures.push(f);
   const targets: { a: Assignment; run: Run }[] = [];
+  if (session.standing)
+    f.store.uow.run((tx) =>
+      tx.roles.put(f.project, {
+        role_id: "host_ops",
+        role_version: 1,
+        allowed_tools: HOST_OPS_ROLE_TOOLS,
+        capabilities: [],
+      }),
+    );
   for (let n = 0; n < sessions; n++) {
-    const { assignment } = f.create();
+    const assignment = session.standing
+      ? f.apply((s, actor, p) => createHostOpsAssignment(s, actor, {}, p))
+          .assignment
+      : f.create().assignment;
     const run = f.session(assignment, false);
     f.store.uow.run((tx) =>
       tx.runs.put(f.project, {
         ...tx.runs.get(f.project, run.id)!,
-        harness: "claude-code",
-        launch_profile_ref: "claude-opus-high",
+        ...(session.harness === "pi"
+          ? { harness: "pi", launch_profile_ref: "pi-deepseek-flash" }
+          : { harness: "claude-code", launch_profile_ref: "claude-opus-high" }),
       }),
     );
     const a = f.state().assignments.find((x) => x.id === assignment.id)!;
     targets.push({ a, run });
   }
   const startedAt = f.clock.now();
-  f.advance(16 * 60_000);
+  f.advance(session.quietMs ?? 16 * 60_000);
   const stuck = new Set(targets.map((t) => t.a.runtime_ref!.terminal_ref));
   const sent: string[] = [];
   const observe = vi.fn(
@@ -117,7 +142,7 @@ function outage(sessions = 2, error: "outage" | "disconnect" = "outage") {
               state.assignments.find((x) => x.id === a.id)?.runtime_ref,
             ),
             session_id: "fixture-session",
-            source: "claude-code:session_metadata",
+            source: `${session.harness ?? "claude-code"}:session_metadata`,
             stale_after_ms: 60_000,
             updated_at: startedAt,
           } satisfies HarnessActivity,
@@ -266,7 +291,7 @@ test("C-821: a long outage reminds Needs You once with the affected employees an
   for (const { a } of t.targets)
     expect(actions[0]?.instructions).toContain(a.id);
   expect(actions[0]?.instructions).toContain(
-    "可临时切换的启动配置：claude-official、codex-high。",
+    "可临时切换的启动配置：claude-official、codex-high、pi-deepseek-flash。",
   );
   expect(t.events("upstream_outage_reminded")).toHaveLength(1);
   // Held sessions are neither alerted nor stopped while waiting.
@@ -406,4 +431,117 @@ test("C-842: a disconnect client recovery already took is left to it", async () 
   expect(t.events("upstream_outage_session_added")).toEqual([]);
   expect(t.sent).toEqual([]);
   expect(t.events("run_inactive")).toHaveLength(1);
+});
+
+/**
+ * C-928 field case (SEN A-1214, standing host ops on pi with deepseek-flash):
+ * pi gave up after "Error: Retry failed after 3 attempts: Connection error."
+ * and sat at its empty editor; nothing recognized it, so the session stayed
+ * silent until the 30-minute inactivity stop and a manual restart.
+ */
+test.each([
+  ["a work item session", {}],
+  ["a standing host-ops session", { standing: true }],
+] as const)(
+  "C-928: %s on pi stopped on a connection error is resumed in place once the provider answers",
+  async (_name, kind) => {
+    const t = outage(1, "disconnect", { harness: "pi", ...kind });
+    const [{ a, run }] = t.targets as [{ a: Assignment; run: Run }];
+    expect(a.scope).toBe("standing" in kind ? "standing" : "work_item");
+    if ("standing" in kind) expect(a.role_id).toBe("host_ops");
+    await t.tick();
+    // The screen check asks pi's own binding for a dropped connection.
+    expect(t.runtime.observe_prompt).toHaveBeenCalledWith(
+      a.runtime_ref,
+      expect.objectContaining({
+        harness: "pi",
+        assignment_id: a.id,
+        require_upstream_error: "disconnect",
+      }),
+    );
+    expect(t.events("run_inactive")).toEqual([]);
+    expect(t.events("upstream_outage_started")[0]?.payload).toMatchObject({
+      provider: "deepseek",
+      cause: "disconnect",
+    });
+    expect(t.events("upstream_outage_session_added")[0]?.payload).toMatchObject(
+      {
+        run_id: run.id,
+        profile: "pi-deepseek-flash",
+        error: "disconnect",
+      },
+    );
+    expect(t.sent).toEqual([]);
+    t.recover();
+    t.f.advance(61_000);
+    await t.tick();
+    await t.tick();
+    expect(t.probes).toHaveBeenCalledWith(
+      "pi-deepseek-flash",
+      expect.any(AbortSignal),
+    );
+    expect(t.sent).toEqual([
+      `上一条回复因与模型服务 deepseek 的连接中断没有完成，服务现在可用。请从中断处继续当前 ${run.id} 的工作。`,
+    ]);
+    expect(
+      t.events("upstream_outage_resume").map((e) => e.payload),
+    ).toMatchObject([{ run_id: run.id, result: "sent" }]);
+    // Resumed in place: no inactivity stop, release or restart.
+    expect(t.events("run_inactive")).toEqual([]);
+    expect(t.runtime.release).not.toHaveBeenCalled();
+    expect(t.f.state().runs.find((r) => r.id === run.id)?.status).toBe(
+      "running",
+    );
+  },
+);
+
+test("C-928: pi's screen is checked after one quiet minute, long before the inactivity alert", async () => {
+  const t = outage(1, "disconnect", { harness: "pi", quietMs: 30_000 });
+  const [{ run }] = t.targets as [{ a: Assignment; run: Run }];
+  t.recover();
+  // Still within its first quiet minute: no screen read yet.
+  await t.tick();
+  expect(t.runtime.observe_prompt).not.toHaveBeenCalled();
+  t.f.advance(31_000);
+  await t.tick();
+  // pi is only asked for its dropped connection, never an outage.
+  expect(t.runtime.observe_prompt).toHaveBeenCalledTimes(1);
+  expect(t.runtime.observe_prompt).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      harness: "pi",
+      require_upstream_error: "disconnect",
+    }),
+  );
+  expect(t.events("upstream_outage_session_added")).toHaveLength(1);
+  await t.tick();
+  await t.tick();
+  expect(t.sent).toEqual([
+    `上一条回复因与模型服务 deepseek 的连接中断没有完成，服务现在可用。请从中断处继续当前 ${run.id} 的工作。`,
+  ]);
+  expect(t.events("run_inactive")).toEqual([]);
+});
+
+test("C-928: a quiet pi session that is not stopped on a connection error is left to the inactivity flow", async () => {
+  const t = outage(1, "disconnect", { harness: "pi", quietMs: 61_000 });
+  t.stuck.clear();
+  await t.tick();
+  expect(t.runtime.observe_prompt).toHaveBeenCalledTimes(1);
+  // One read per minute, not per tick.
+  await t.tick();
+  expect(t.runtime.observe_prompt).toHaveBeenCalledTimes(1);
+  t.f.advance(61_000);
+  await t.tick();
+  expect(t.runtime.observe_prompt).toHaveBeenCalledTimes(2);
+  expect(t.events("upstream_outage_session_added")).toEqual([]);
+  expect(t.sent).toEqual([]);
+});
+
+test("C-928: Claude Code sessions are still read only at the inactivity alert", async () => {
+  const t = outage(1, "disconnect", { quietMs: 2 * 60_000 });
+  await t.tick();
+  t.f.advance(61_000);
+  await t.tick();
+  expect(t.runtime.observe_prompt).not.toHaveBeenCalled();
+  expect(t.events("upstream_outage_session_added")).toEqual([]);
 });
