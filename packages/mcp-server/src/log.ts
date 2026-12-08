@@ -5,7 +5,7 @@ export type LogEntry = {
   readonly pid?: number;
   readonly request_id?: string;
   readonly phases_ms?: Readonly<Record<string, number>>;
-  readonly event: "http" | "tool" | "auth" | "tool_bookkeeping";
+  readonly event: "http" | "tool" | "auth" | "tool_bookkeeping" | "probe";
   readonly method?: string | undefined;
   readonly tool?: string | undefined;
   readonly assignment_id?: string | undefined;
@@ -18,6 +18,13 @@ export type LogEntry = {
   /** C-635: write transactions of one deferred flush, and what still waits. */
   readonly writes?: number | undefined;
   readonly pending?: number | undefined;
+  /** C-923: 401 diagnosis; token row id and Assignment, never the token. */
+  readonly reason?: string | undefined;
+  readonly token_id?: string | undefined;
+  readonly project_id?: string | undefined;
+  readonly revoked_at?: string | undefined;
+  readonly assignment_status?: string | undefined;
+  readonly token_hash_prefix?: string | undefined;
 };
 
 export type Logger = (entry: LogEntry) => void;

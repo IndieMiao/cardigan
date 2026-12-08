@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:https";
 import { type AddressInfo, connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startMcpServer } from "@cardigan/mcp-server";
+import { type LogEntry, startMcpServer } from "@cardigan/mcp-server";
 import { MCP_BRIDGE_PROBE_ARGS, MCP_BRIDGE_SOURCE } from "@cardigan/roles";
 import {
   agentProcessCommand,
@@ -32,6 +32,8 @@ let authorization: string | undefined, challenge: string | undefined;
 let proxyEnvironment: string | undefined;
 /** C-600: where the Card address resolves instead of the fixture server. */
 let directPort: number | undefined;
+/** C-923: the probe header of every request, in order. */
+let probeHeaders: (string | string[] | undefined)[] = [];
 let status: number,
   body: unknown,
   requests: number,
@@ -89,6 +91,7 @@ beforeAll(async () => {
     async (req, res) => {
       requests++;
       observedHost = req.headers.host;
+      probeHeaders.push(req.headers["x-cardigan-probe"]);
       expect(req.headers.authorization).toBe(authorization);
       expect(req.url).toBe("/mcp");
       expect(req.method).toBe("POST");
@@ -130,6 +133,7 @@ afterAll(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 beforeEach(() => {
+  probeHeaders = [];
   status = 200;
   body = validReply;
   requests = 0;
@@ -178,6 +182,8 @@ test("machine reachability requires the service's unauthenticated rejection and 
     "mcp_auth_failed",
   );
   expect(requests).toBe(2);
+  // C-923: only the credential-free probe names itself; a launch never does.
+  expect(probeHeaders).toEqual(["reachability", undefined]);
 });
 
 test.each([
@@ -206,12 +212,21 @@ test("machine reachability against the real MCP endpoint works without issuing a
   authorization = undefined;
   const dataDir = mkdtempSync(join(root, "reachability-"));
   const store = Store.open({ dataDir });
-  const mcpServer = await startMcpServer({ store, port: 0, log: () => {} });
+  const logged: LogEntry[] = [];
+  const mcpServer = await startMcpServer({
+    store,
+    port: 0,
+    log: (entry) => logged.push(entry),
+  });
   proxyTarget = mcpServer.url;
   try {
     await expect(
       checkWorkerMcpReachability(execution()),
     ).resolves.toBeUndefined();
+    // C-923: the server logs the probe as a probe, never as a rejected token.
+    expect(logged.map((entry) => [entry.event, entry.code])).toEqual([
+      ["probe", "reachability"],
+    ]);
     trusted = false;
     await expect(checkWorkerMcpReachability(execution())).rejects.toThrow(
       "mcp_tls_failed",

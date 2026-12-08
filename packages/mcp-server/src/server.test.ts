@@ -176,6 +176,159 @@ describe("bearer token authentication", () => {
   });
 });
 
+describe("C-923: 401 log names the token row, never the token", () => {
+  const post = (token: string | undefined) =>
+    fetch(server.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+  const authLog = () => entries.filter((entry) => entry.event === "auth");
+
+  test("revoked, unknown, missing and orphaned tokens are told apart", async () => {
+    const record = fixture.store.verifyToken(fixture.token);
+    if (record === undefined) throw new Error("fixture token");
+    fixture.store.revokeToken(record.id);
+    const revokedAt = fixture.store.findTokenByHash(
+      createHash("sha256").update(fixture.token).digest("hex"),
+    )?.revoked_at;
+    expect(revokedAt).toEqual(expect.any(String));
+    const orphan = fixture.store.issueToken({
+      project_id: "p-fictional" as never,
+      assignment_id: "A-404" as never,
+      role: { role_version: 1, allowed_tools: ["whoami"] },
+      token: "fictional-orphan-token",
+    });
+
+    for (const token of [
+      fixture.token,
+      "fictional-unknown-token",
+      undefined,
+      orphan.token,
+    ])
+      expect((await post(token)).status).toBe(401);
+
+    expect(authLog()).toMatchObject([
+      {
+        code: "unauthorized",
+        status: 401,
+        reason: "revoked_token",
+        token_id: record.id,
+        project_id,
+        assignment_id: record.assignment_id,
+        revoked_at: revokedAt,
+      },
+      { reason: "unknown_token", token_hash_prefix: expect.any(String) },
+      { reason: "missing_token" },
+      {
+        reason: "orphaned_token",
+        token_id: orphan.record.id,
+        assignment_id: "A-404",
+      },
+    ]);
+    const unknown = authLog()[1];
+    expect(unknown?.token_id).toBeUndefined();
+    expect(unknown?.token_hash_prefix).toMatch(/^[0-9a-f]{8}$/u);
+    const text = JSON.stringify(entries);
+    for (const secret of [
+      fixture.token,
+      "fictional-unknown-token",
+      orphan.token,
+    ])
+      expect(text).not.toContain(secret);
+  });
+
+  test("the machine reachability probe gets its challenge without an auth failure", async () => {
+    const probe = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Cardigan-Probe": "reachability",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(probe.status).toBe(401);
+    expect(probe.headers.get("www-authenticate")).toBe("Bearer");
+    expect(await probe.json()).toEqual({
+      error: { code: "unauthorized", message: "unauthorized" },
+    });
+    expect(authLog()).toEqual([]);
+    expect(entries.filter((entry) => entry.event === "probe")).toMatchObject([
+      { code: "reachability", status: 401 },
+    ]);
+    // A presented credential is never reclassified as a probe.
+    const withToken = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Cardigan-Probe": "reachability",
+        Authorization: "Bearer fictional-unknown-token",
+      },
+      body: "{}",
+    });
+    expect(withToken.status).toBe(401);
+    expect(authLog()).toMatchObject([{ reason: "unknown_token" }]);
+  });
+
+  test("a revoked token still used past the grace is reported once", async () => {
+    await server.close();
+    const seen: unknown[] = [];
+    let now = Date.parse("2026-12-08T09:00:00.000Z");
+    const logger = memoryLogger();
+    entries = logger.entries;
+    server = await startMcpServer({
+      store: fixture.store,
+      deliveryVerifier: acceptingVerifierFor,
+      log: logger.log,
+      clock: { now: () => new Date(now).toISOString() },
+      onRevokedTokenUse: (sighting) => seen.push(sighting),
+    });
+    const record = fixture.store.verifyToken(fixture.token);
+    if (record === undefined) throw new Error("fixture token");
+    fixture.store.revokeToken(record.id);
+    const revokedAt = Date.parse(
+      fixture.store.findTokenByHash(
+        createHash("sha256").update(fixture.token).digest("hex"),
+      )?.revoked_at ?? "",
+    );
+    now = revokedAt + 5 * 60_000;
+    for (let i = 0; i < 4; i++)
+      expect((await post(fixture.token)).status).toBe(401);
+    expect(seen).toEqual([
+      expect.objectContaining({
+        token_id: record.id,
+        assignment_id: record.assignment_id,
+        requests: 3,
+      }),
+    ]);
+    expect(
+      entries.filter((entry) => entry.code === "revoked_token_reported"),
+    ).toMatchObject([{ token_id: record.id }]);
+    expect(JSON.stringify([entries, seen])).not.toContain(fixture.token);
+  });
+
+  test("a live token of an inactive Assignment logs its status", async () => {
+    fixture.store.uow.run((tx) => {
+      const assignment = tx.assignments.get(project_id, fixture.assignment.id);
+      if (assignment === undefined) throw new Error("missing assignment");
+      tx.assignments.put(project_id, { ...assignment, status: "suspended" });
+    });
+    expect((await post(fixture.token)).status).toBe(401);
+    expect(authLog()).toMatchObject([
+      {
+        reason: "inactive_assignment",
+        assignment_id: fixture.assignment.id,
+        assignment_status: "suspended",
+      },
+    ]);
+    expect(authLog()[0]?.revoked_at).toBeUndefined();
+    expect(JSON.stringify(entries)).not.toContain(fixture.token);
+  });
+});
+
 describe("tools by allowed_tools", () => {
   test("tools/list only exposes the token's tools", async () => {
     const client = await connect(fixture.token);

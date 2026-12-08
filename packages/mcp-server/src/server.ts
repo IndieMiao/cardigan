@@ -8,6 +8,8 @@ import type { AddressInfo } from "node:net";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import {
+  MCP_PROBE_HEADER,
+  MCP_PROBE_REACHABILITY,
   MCP_SESSION_FAILURE,
   MCP_SESSION_HEADER,
   MCP_SESSION_KEY_PATTERN,
@@ -24,6 +26,7 @@ import {
 import {
   authenticate,
   bearerToken,
+  describeRejectedToken,
   type Identity,
   recordIdentity,
 } from "./auth.js";
@@ -47,6 +50,11 @@ import {
   MEMORY_ASSET_ID,
   serveMemoryAssetDownload,
 } from "./memory-asset-download.js";
+import {
+  type RevokedTokenSighting,
+  RevokedTokenWatch,
+  type RevokedTokenWatchPolicy,
+} from "./revoked-token-watch.js";
 import { freshResourceNonce, runResourceState } from "./run-resource-state.js";
 import { ToolCallBookkeeping } from "./tool-call-bookkeeping.js";
 import {
@@ -131,6 +139,12 @@ export interface McpServerOptions
   /** C-635: minimum spacing of one session's activity writes (default 30 s). */
   readonly activityWriteIntervalMs?: number;
   readonly auditProbeCall?: (actor: Identity["actor"], code: string) => void;
+  /**
+   * C-923: a revoked Token kept being used past the grace (once per Token).
+   * The host records it and ends the old process or restarts the session.
+   */
+  readonly onRevokedTokenUse?: (sighting: RevokedTokenSighting) => void;
+  readonly revokedTokenWatch?: RevokedTokenWatchPolicy;
   /**
    * C-638: called when a request arrives; the request is handled inside
    * `run` and `end` is called once its response closes. Timing only.
@@ -392,6 +406,7 @@ export async function startMcpServer(
   }
 
   const catalogs = new Map<string, ToolCatalogSnapshot>();
+  const revokedTokens = new RevokedTokenWatch(options.revokedTokenWatch);
   const bookkeeping = new ToolCallBookkeeping({
     store: options.store,
     acknowledgeRuns: options.acknowledgeRuns !== false,
@@ -483,13 +498,68 @@ export async function startMcpServer(
       : authenticate(options.store, bearerToken(req.headers.authorization));
     if (!identity.ok) {
       // Unknown, revoked and orphaned tokens all look like this on purpose.
-      log({
-        event: "auth",
-        method: req.method,
-        code: "unauthorized",
-        status: 401,
-        duration_ms: Date.now() - startedAt,
-      });
+      // C-923: only the log says which token row and Assignment it was.
+      // C-923: a machine reachability probe carries no credential on purpose
+      // and expects this challenge; it is not a rejected token.
+      const probe =
+        !resource &&
+        req.headers.authorization === undefined &&
+        req.headers[MCP_PROBE_HEADER.toLowerCase()] === MCP_PROBE_REACHABILITY;
+      const rejected = resource
+        ? {
+            reason: "invalid_resource_proof",
+            ...(typeof id === "string" && /^tok_[0-9a-f]{24}$/u.test(id)
+              ? { token_id: id }
+              : {}),
+          }
+        : describeRejectedToken(
+            options.store,
+            bearerToken(req.headers.authorization),
+          );
+      log(
+        probe
+          ? {
+              event: "probe",
+              method: req.method,
+              code: MCP_PROBE_REACHABILITY,
+              status: 401,
+              duration_ms: Date.now() - startedAt,
+            }
+          : {
+              event: "auth",
+              method: req.method,
+              code: "unauthorized",
+              status: 401,
+              duration_ms: Date.now() - startedAt,
+              ...rejected,
+            },
+      );
+      const sighting =
+        options.onRevokedTokenUse && "assignment_id" in rejected
+          ? revokedTokens.observe(
+              rejected,
+              options.clock ? Date.parse(options.clock.now()) : Date.now(),
+            )
+          : undefined;
+      if (sighting)
+        try {
+          options.onRevokedTokenUse?.(sighting);
+          log({
+            event: "auth",
+            code: "revoked_token_reported",
+            assignment_id: sighting.assignment_id,
+            project_id: sighting.project_id,
+            token_id: sighting.token_id,
+          });
+        } catch {
+          log({
+            event: "auth",
+            code: "revoked_token_report_failed",
+            assignment_id: sighting.assignment_id,
+            project_id: sighting.project_id,
+            token_id: sighting.token_id,
+          });
+        }
       res.writeHead(401, {
         "Content-Type": "application/json",
         "WWW-Authenticate": "Bearer",
