@@ -182,6 +182,18 @@ test.each([false, true])(
   },
 );
 
+test("employee lanes name each person in the mixed standing lane only", async () => {
+  show();
+  await screen.findByRole("table");
+  click("卡片");
+  const standing = screen.getByRole("region", { name: "常驻泳道" });
+  for (const name of ["张良", "王熙凤", "大乔"])
+    expect(within(standing).getByText(name)).toBeTruthy();
+  // An employee's own lane keeps the name in its title only.
+  const lane = screen.getByRole("region", { name: "孙悟空泳道" });
+  expect(within(lane).getAllByText("孙悟空")).toHaveLength(1);
+});
+
 test("without in-service standing rows there is no empty group; released ones keep the old rules", async () => {
   window.location.hash = "#/p/p-1/execution?view=released";
   const view = show();

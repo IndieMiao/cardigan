@@ -291,7 +291,9 @@ export function ExecutionPage({
     run: latestRun(assignment.id),
     projectId,
     roleName: roleNames.get(assignment.role_id),
-    showEmployee: groupBy === "machine",
+    // C-919: the standing lane mixes employees, so its cards name them.
+    showEmployee:
+      groupBy === "machine" || (standing?.rows.includes(assignment) ?? false),
     open: assignment.id === selected,
     onOpen: (trigger) => open(assignment.id, trigger),
   });
