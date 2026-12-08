@@ -112,6 +112,10 @@ import { releaseExitedAgent } from "./idle-session-retirement.js";
 import { stopIdleSession } from "./idle-session-stop.js";
 import { recordRunLaunchEvidence } from "./launch-evidence.js";
 import {
+  listOrphanProcesses,
+  type OrphanProcesses,
+} from "./orphan-processes.js";
+import {
   confirmSessionPrompt,
   observePrompt,
   promptScanTargets,
@@ -224,6 +228,8 @@ interface Options {
    * keeps another Assignment's Run waiting.
    */
   resourceLimits?: ReadResourceLimits;
+  /** C-927: the managed stop of processes Agent sessions left on workers. */
+  orphanProcesses?: Pick<OrphanProcesses, "stopAssignment">;
 }
 /** Requests commit first. The dispatch loop drains intents; a restart resumes unfinished work. */
 export class HostOpsService {
@@ -628,6 +634,11 @@ export class HostOpsService {
           this.options.store.database,
           { project: actor.project_id },
         ),
+        // C-927: long-running processes released Assignments' (or exited
+        // sessions') left on workers, with PID, run time, CPU and basis.
+        orphan_processes: listOrphanProcesses(this.options.store.database, {
+          project: actor.project_id,
+        }),
         ...(this.options.upstream
           ? { launch_warnings: launchWarnings(this.options.upstream) }
           : {}),
@@ -757,6 +768,10 @@ export class HostOpsService {
     if (tool === "host_ops_confirm_prompt") {
       const confirmed = await this.confirmPrompt(context, project, p);
       return unwrap(store.runIdempotent(invocation, () => confirmed)).value;
+    }
+    if (tool === "host_ops_stop_orphan_processes") {
+      const stopped = await this.stopOrphans(context, project, p);
+      return unwrap(store.runIdempotent(invocation, () => stopped)).value;
     }
     // C-759: a queued Run that never started holds no terminal. Cancel it
     // directly, even while a previous turn's session is still live; the
@@ -1076,6 +1091,67 @@ export class HostOpsService {
       }),
     );
     return rows.filter((r) => r !== undefined);
+  }
+  /**
+   * C-927: stop what a released Assignment's sessions (or an exited session
+   * of a live one, Linux) left running on its worker, after a fresh look.
+   */
+  private async stopOrphans(
+    context: ToolContext,
+    project: ProjectId,
+    p: { target_id: string; reason?: string },
+  ) {
+    const { store, orphanProcesses } = this.options;
+    const actor = context.identity.actor;
+    const reason = p.reason?.trim();
+    if (!reason) throw new ToolError("validation_failed", "reason is required");
+    const a = store.uow.read((tx) => {
+      const state = loadCommandState(tx, project);
+      unwrap(
+        checkHostOpsAccess(state, actor, "host_ops_stop_orphan_processes"),
+      );
+      return state.assignments.find((v) => v.id === p.target_id);
+    });
+    if (!a || actor.kind !== "assignment")
+      throw new ToolError("not_found", "Assignment not found");
+    if (a.external)
+      throw new ToolError("illegal_transition", "外部指派的机器不受主机管理", {
+        reason: "external",
+      });
+    if (!orphanProcesses)
+      throw new ToolError(
+        "illegal_transition",
+        "这台主机没有配置遗留进程巡检",
+        { reason: "unconfigured" },
+      );
+    const result = await orphanProcesses.stopAssignment(
+      project,
+      a,
+      () => this.clock.now(),
+      actor.assignment_id,
+    );
+    context.revalidateToken?.();
+    if (!result)
+      throw new ToolError(
+        "illegal_transition",
+        `${a.machine_id} 没有应答，未结束任何进程；稍后重试`,
+        { reason: "machine_unreachable" },
+      );
+    return {
+      assignment_id: a.id,
+      ...result,
+      result: result.left.length
+        ? ("stop_incomplete" as const)
+        : ("orphans_stopped" as const),
+      message:
+        result.found === 0
+          ? a.status === "released"
+            ? "该指派在机器上没有遗留进程。"
+            : "该指派仍在用；只有会话已退出（Linux）留下的进程才会结束，当前没有。"
+          : result.left.length
+            ? "部分进程未能结束，诊断的 orphan_processes 仍会列出；请交 PM 并说明。"
+            : "已结束该指派遗留的进程，事件已记录。",
+    };
   }
   /** C-852: answer a safe confirmation; refusals name why and go to PM. */
   private async confirmPrompt(
@@ -3056,7 +3132,8 @@ type HostOpsToolName =
   | "host_ops_recheck_merge"
   | "host_ops_recheck_precheck"
   | "host_ops_stop_assignment"
-  | "host_ops_confirm_prompt";
+  | "host_ops_confirm_prompt"
+  | "host_ops_stop_orphan_processes";
 
 /**
  * C-838: hc reports no activity (`unknown`) and the bound CLI does not show

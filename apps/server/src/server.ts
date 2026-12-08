@@ -625,6 +625,7 @@ async function assembleServer(
           ? { scarceResources: runCapacity.scarceInactiveCancel.resources }
           : {}),
         resourceLimits: runCapacity.resourcesForMachine,
+        orphanProcesses: leases.orphans,
         onError: (error) =>
           options.dispatcher?.onError?.(
             new Error(

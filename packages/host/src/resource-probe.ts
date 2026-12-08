@@ -4,6 +4,7 @@ import {
   adbTargetProbe,
   runOnTarget,
 } from "./adb-slot-probe.js";
+import { type OrphanProbe, orphanTargetProbe } from "./orphan-process-probe.js";
 import type { ProbeCommand } from "./resource-policy.js";
 
 // The checked binary and its ancestors must not be replaceable by an employee.
@@ -32,7 +33,11 @@ export type ResourceProbe = ((
   argv: ProbeCommand | undefined,
   context: ProbeContext,
   expectedTarget?: string,
-) => Promise<string | undefined>) & { adb?: AdbProbe };
+) => Promise<string | undefined>) & {
+  adb?: AdbProbe;
+  /** C-927: processes Agent sessions left on the worker. */
+  orphans?: OrphanProbe;
+};
 type ResolveTarget = (
   project: string,
   machine: string,
@@ -100,6 +105,14 @@ export function targetProbe(resolve: ResolveTarget): ResourceProbe {
   };
   // C-679: the built-in adb slot cleanup runs on the same pinned target.
   probe.adb = adbTargetProbe(async (context, expectedTarget) => {
+    try {
+      return await resolveTarget(resolve, context, expectedTarget);
+    } catch {
+      return undefined;
+    }
+  });
+  // C-927: so does the inspection of what Agent sessions left running.
+  probe.orphans = orphanTargetProbe(async (context, expectedTarget) => {
     try {
       return await resolveTarget(resolve, context, expectedTarget);
     } catch {

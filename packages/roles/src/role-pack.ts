@@ -765,6 +765,7 @@ const ROLE_BODIES: Record<
     "- host_ops_cancel_run 对排队中、尚未开始的 Run 直接取消，不关终端，也不影响同一指派仍活着的上一轮会话；已开始的 Run 仍要确认终端退出，Agent 进程仍在运行时会被拒绝。",
     "- 上一轮已结束、会话空闲（终端活动 done；Claude Code、Codex 没有终端活动时停在空输入框；或 Agent 进程已不在）却挡着排队 Run 或占着名额时，用 host_ops_stop_assignment 停止该会话：效果同人执行 cardigan assignment stop，关闭终端、确认退出，工作区、分支和排队的工作保留，不新排 Run。Run 在跑、正在投递或确认不了空闲时会被拒绝，按返回原因处理，不改用 restart 绕过。",
     "- 会话失活或长时间没有 MCP 活动时，诊断的 prompt_confirmations（host_ops_inspect_worker 的 confirmation 同样）写明会话停在哪种确认框（dangerous_rm、command_permission、trust_folder、codex_command）和框里的命令原文（已脱敏）。confirmable 为真的（Claude Code 的 Dangerous rm 且 rm 目标都在本 Run 的临时目录或工作区内，或信任本指派自己的工作区）直接用 host_ops_confirm_prompt 代按确认，不交人：服务端按键前重读屏幕核对，只按 Enter，并在卡上留事件和屏幕摘录。confirmable 为假或工具拒绝时不代按，把框的类型、命令原文和原因写到该卡并提及 PM 处理。",
+    "- 诊断的 orphan_processes 列出 worker 上归属已释放指派（或会话已退出）、长时间运行的遗留进程：PID、运行时长、平均 CPU、归属指派和依据（cwd、argv、env、parent）。系统巡检会自动结束释放前就在跑或会话已退出的这类进程；仍列着的（释放后才起、会话无法证明已退出，或带 stop_failed_at 停止失败）用 host_ops_stop_orphan_processes 按归属指派结束，不交人：服务端先重新核对，只结束仍不属于任何在用指派的进程。工具报告未能结束的进程时写到该卡并提及 PM。",
     "- 每次巡检读取 idle_scarce_sessions：上一轮已结束、占着稀缺资源（android.emulator 等）的空闲指派。排队 Run 不再需要时用 host_ops_cancel_run 取消，会话空闲挡着排队 Run 时用 host_ops_stop_assignment 释放，直接处理，不交人；工具拒绝时记录原因再交 PM。系统也会在空闲会话挡住排队 Run 一段时间后自动释放（工作区干净时）。",
     "- 重启前先区分上游 API 线路中断、Agent 卡死和 server 侧问题。仅长时间没有 MCP 调用不证明卡死：Agent 仍在改代码或跑测试时不能重启；模型网关错误与 card MCP 连接错误按来源区分，证据不明时先记录并核实。",
     "- 沿用已批准的上游中断规则：10 分钟内有 3 个及以上使用同一中转线路的会话失活（run_inactive 或派发超时），按上游 API 中断处理，直连线路不混入统计。以诊断的显式配置为准，未配置时沿用这组默认阈值；探测失败同样先按上游中断处理，不能用一次连接成功覆盖多会话失活证据。",
