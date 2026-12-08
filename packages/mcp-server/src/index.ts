@@ -142,6 +142,13 @@ export {
   type RecordReadTiming,
   timeRead,
 } from "./read-timing.js";
+// C-923: revoked Tokens still in use.
+export {
+  DEFAULT_REVOKED_TOKEN_WATCH_POLICY,
+  type RevokedTokenSighting,
+  RevokedTokenWatch,
+  type RevokedTokenWatchPolicy,
+} from "./revoked-token-watch.js";
 export {
   defaultToolCatalog,
   defaultToolCatalogSnapshot,

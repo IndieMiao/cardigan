@@ -50,6 +50,11 @@ import {
   MEMORY_ASSET_ID,
   serveMemoryAssetDownload,
 } from "./memory-asset-download.js";
+import {
+  type RevokedTokenSighting,
+  RevokedTokenWatch,
+  type RevokedTokenWatchPolicy,
+} from "./revoked-token-watch.js";
 import { freshResourceNonce, runResourceState } from "./run-resource-state.js";
 import { ToolCallBookkeeping } from "./tool-call-bookkeeping.js";
 import {
@@ -134,6 +139,12 @@ export interface McpServerOptions
   /** C-635: minimum spacing of one session's activity writes (default 30 s). */
   readonly activityWriteIntervalMs?: number;
   readonly auditProbeCall?: (actor: Identity["actor"], code: string) => void;
+  /**
+   * C-923: a revoked Token kept being used past the grace (once per Token).
+   * The host records it and ends the old process or restarts the session.
+   */
+  readonly onRevokedTokenUse?: (sighting: RevokedTokenSighting) => void;
+  readonly revokedTokenWatch?: RevokedTokenWatchPolicy;
   /**
    * C-638: called when a request arrives; the request is handled inside
    * `run` and `end` is called once its response closes. Timing only.
@@ -395,6 +406,7 @@ export async function startMcpServer(
   }
 
   const catalogs = new Map<string, ToolCatalogSnapshot>();
+  const revokedTokens = new RevokedTokenWatch(options.revokedTokenWatch);
   const bookkeeping = new ToolCallBookkeeping({
     store: options.store,
     acknowledgeRuns: options.acknowledgeRuns !== false,
@@ -522,6 +534,32 @@ export async function startMcpServer(
               ...rejected,
             },
       );
+      const sighting =
+        options.onRevokedTokenUse && "assignment_id" in rejected
+          ? revokedTokens.observe(
+              rejected,
+              options.clock ? Date.parse(options.clock.now()) : Date.now(),
+            )
+          : undefined;
+      if (sighting)
+        try {
+          options.onRevokedTokenUse?.(sighting);
+          log({
+            event: "auth",
+            code: "revoked_token_reported",
+            assignment_id: sighting.assignment_id,
+            project_id: sighting.project_id,
+            token_id: sighting.token_id,
+          });
+        } catch {
+          log({
+            event: "auth",
+            code: "revoked_token_report_failed",
+            assignment_id: sighting.assignment_id,
+            project_id: sighting.project_id,
+            token_id: sighting.token_id,
+          });
+        }
       res.writeHead(401, {
         "Content-Type": "application/json",
         "WWW-Authenticate": "Bearer",

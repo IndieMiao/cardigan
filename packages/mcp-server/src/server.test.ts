@@ -273,6 +273,43 @@ describe("C-923: 401 log names the token row, never the token", () => {
     expect(authLog()).toMatchObject([{ reason: "unknown_token" }]);
   });
 
+  test("a revoked token still used past the grace is reported once", async () => {
+    await server.close();
+    const seen: unknown[] = [];
+    let now = Date.parse("2026-12-08T09:00:00.000Z");
+    const logger = memoryLogger();
+    entries = logger.entries;
+    server = await startMcpServer({
+      store: fixture.store,
+      deliveryVerifier: acceptingVerifierFor,
+      log: logger.log,
+      clock: { now: () => new Date(now).toISOString() },
+      onRevokedTokenUse: (sighting) => seen.push(sighting),
+    });
+    const record = fixture.store.verifyToken(fixture.token);
+    if (record === undefined) throw new Error("fixture token");
+    fixture.store.revokeToken(record.id);
+    const revokedAt = Date.parse(
+      fixture.store.findTokenByHash(
+        createHash("sha256").update(fixture.token).digest("hex"),
+      )?.revoked_at ?? "",
+    );
+    now = revokedAt + 5 * 60_000;
+    for (let i = 0; i < 4; i++)
+      expect((await post(fixture.token)).status).toBe(401);
+    expect(seen).toEqual([
+      expect.objectContaining({
+        token_id: record.id,
+        assignment_id: record.assignment_id,
+        requests: 3,
+      }),
+    ]);
+    expect(
+      entries.filter((entry) => entry.code === "revoked_token_reported"),
+    ).toMatchObject([{ token_id: record.id }]);
+    expect(JSON.stringify([entries, seen])).not.toContain(fixture.token);
+  });
+
   test("a live token of an inactive Assignment logs its status", async () => {
     fixture.store.uow.run((tx) => {
       const assignment = tx.assignments.get(project_id, fixture.assignment.id);

@@ -106,6 +106,7 @@ export * from "./commands/request-recheck.js";
 export * from "./commands/resolution-attachments.js";
 export * from "./commands/resume-attention.js";
 export * from "./commands/review-withdrawal.js";
+export * from "./commands/revoked-token-use.js";
 export * from "./commands/role.js";
 export * from "./commands/role-rule-implementation.js";
 export * from "./commands/run-limit.js";

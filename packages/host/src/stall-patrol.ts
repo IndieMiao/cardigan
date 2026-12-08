@@ -52,6 +52,7 @@ import {
   sessionScarceResources,
 } from "./idle-scarce-sessions.js";
 import { releaseExitedAgent } from "./idle-session-retirement.js";
+import { RevokedTokenRecovery } from "./revoked-token-recovery.js";
 import type { ReadResourceLimits } from "./run-capacity.js";
 import {
   observeTurnOwner,
@@ -427,6 +428,8 @@ export function exitedAgentRow(
 /** Called by the existing host service's tick. Reads never publish or start a recovery. */
 export class StallPatrol {
   private readonly standingPm: StandingPmRecovery;
+  /** C-923: revoked Tokens of standing sessions still in use. */
+  private readonly revokedTokens: RevokedTokenRecovery;
   /** First consecutive bound-idle-prompt observation per incident (in memory:
    * a restarted host simply observes the full window again). */
   private readonly idlePromptSince = new Map<string, number>();
@@ -470,6 +473,13 @@ export class StallPatrol {
       runtime,
       signal,
       undefined,
+      owns,
+    );
+    this.revokedTokens = new RevokedTokenRecovery(
+      store,
+      clock,
+      runtime,
+      signal,
       owns,
     );
   }
@@ -1354,6 +1364,7 @@ export class StallPatrol {
       await this.recoverTurn(state, stall, snapshot);
     }
     if (!this.signal.aborted) await this.standingPm.tick(project, snapshot);
+    if (!this.signal.aborted) await this.revokedTokens.tick(project, snapshot);
     if (!patrol || hostOpsPending(state.events, patrol.id)) return;
     // An attempt by anyone else (Ops, a human) is never repeated here. C-669:
     // a system attempt withdrawn before any signal is retried, bounded, once

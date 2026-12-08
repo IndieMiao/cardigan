@@ -112,6 +112,7 @@ export * from "./resource-leases.js";
 export * from "./resource-probe.js";
 export * from "./retained-writer.js";
 export * from "./review-wake.js";
+export * from "./revoked-token-recovery.js";
 export * from "./role-document.js";
 export * from "./role-overlay.js";
 export * from "./role-provenance.js";

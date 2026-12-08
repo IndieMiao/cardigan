@@ -25,6 +25,7 @@ import {
   MachineLeases,
   machineRunCapacity,
   RuntimeTargets,
+  recordRevokedTokenSighting,
   redactFailureLine,
   runtimeWorkerMcpHosts,
   runtimeWorkersPath,
@@ -753,6 +754,16 @@ async function assembleServer(
                       ),
                   }
                 : {}),
+              // C-923: a standing session's revoked Token still in use is
+              // recorded; the stall patrol ends the old process or restarts.
+              onRevokedTokenUse: ({ project_id, ...use }) => {
+                recordRevokedTokenSighting(
+                  store,
+                  options.dispatcher?.clock ?? wallClock,
+                  project_id,
+                  use,
+                );
+              },
               enqueueOwnerMessage: (actor, input, revalidate) =>
                 enqueueOwnerMessage(store, actor, input, revalidate),
               reserveResource: (actor, input, revalidate) =>
