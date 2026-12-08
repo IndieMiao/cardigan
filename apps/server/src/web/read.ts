@@ -2388,6 +2388,8 @@ export const EVENT_CATEGORIES: Readonly<Record<string, readonly string[]>> = {
     "decision_requested",
     "decision_resolved",
     "decision_provisionally_resolved",
+    "decision_withdrawn",
+    "decision_superseded",
   ],
   comment: [
     "comment_posted",

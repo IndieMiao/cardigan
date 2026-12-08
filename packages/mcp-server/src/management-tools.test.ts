@@ -3585,3 +3585,104 @@ test("C-728: PM registers a no-merge card's repository and start points over MCP
     }),
   ).not.toHaveProperty("start_point");
 });
+
+test("C-921 standing PM withdraws or supersedes a decision over MCP; work-item PM cannot", async () => {
+  const tools = (await office.listTools()).tools.map((t) => t.name);
+  expect(tools).toContain("withdraw_decision");
+  const ask = () =>
+    ok<Decision>(office, "request_decision", {
+      card_id: card.id,
+      category: "spending",
+      kind: "choose",
+      question: "请你确认：买更大的测试机",
+      context: "现有机器不够用",
+      options: [
+        { key: "buy", description: "购买", impact: "每月多花钱" },
+        { key: "wait", description: "再等等", impact: "检查继续排队" },
+      ],
+      recommended: "wait",
+      affected_cards: [],
+      affected_work_items: [],
+      blocking: false,
+      decider: "human",
+      plain_summary: TEST_PLAIN_SUMMARY,
+    });
+  const old = await ask();
+  const replacement = await ask();
+  const needs = async () =>
+    (
+      await ok<{
+        decisions: { id: string; grouped_decisions?: { id: string }[] }[];
+      }>(office, "list_needs_you", {})
+    ).decisions.flatMap((q) => q.grouped_decisions?.map((g) => g.id) ?? q.id);
+  expect(await needs()).toEqual([old.id, replacement.id]);
+  const missing = await raw(office, "withdraw_decision", {
+    decision_id: old.id,
+  });
+  expect(missing.isError).toBe(true);
+  const superseded = await ok<Decision>(office, "withdraw_decision", {
+    decision_id: old.id,
+    reason: "新拍板合并了两个问题",
+    superseded_by: replacement.id,
+  });
+  expect(superseded).toMatchObject({
+    status: "superseded",
+    superseded_by: replacement.id,
+  });
+  expect(await needs()).toEqual([replacement.id]);
+  const again = await raw(office, "withdraw_decision", {
+    decision_id: old.id,
+    reason: "重复",
+  });
+  expect(again.structuredContent).toMatchObject({
+    error: { code: "illegal_transition" },
+  });
+  const entry = store.uow
+    .read((tx) => tx.timeline.list(project, card.id))
+    .findLast((t: TimelineEntry) => t.decision_id === old.id);
+  expect(entry?.body).toContain("新拍板合并了两个问题");
+  expect(entry?.body).toContain(replacement.id);
+  const pmItem = store.uow.run((tx) => {
+    const item: WorkItem = {
+      id: tx.ids.next(project, "work_item"),
+      card_id: card.id,
+      title: "PM acceptance",
+      kind: "verify",
+      role_id: "pm",
+      status: "ready",
+      required: true,
+      depends_on: [],
+      completion_criteria: ["Pass"],
+      max_review_rounds: 3,
+    };
+    tx.work_items.put(project, item);
+    return item;
+  });
+  const workItemPm = await connect(
+    store.uow.run((tx): Assignment => {
+      const assignment: Assignment = {
+        id: tx.ids.next(project, "assignment"),
+        scope: "work_item",
+        work_item_id: pmItem.id,
+        role_id: "pm",
+        role_version: 1,
+        status: "active",
+        runtime_state: "idle",
+        runtime_ref: null,
+        machine_id: "local",
+        mcp_token_id: "withdraw-work-item-pm",
+        created_at: "2026-01-01T00:00:00Z",
+      };
+      tx.assignments.put(project, assignment);
+      return assignment;
+    }),
+  );
+  const visible = (await workItemPm.listTools()).tools.map((t) => t.name);
+  expect(visible).not.toContain("withdraw_decision");
+  const refused = await raw(workItemPm, "withdraw_decision", {
+    decision_id: replacement.id,
+    reason: "不需要",
+  });
+  expect(refused.isError).toBe(true);
+  expect(await needs()).toEqual([replacement.id]);
+});

@@ -260,6 +260,8 @@ describe("tool and worktree boundaries", () => {
           "list_release_notes",
           // C-880: memory proposals are handled by PM Office.
           "review_memory_proposal",
+          // C-921: withdrawing a decision belongs to the standing PM.
+          "withdraw_decision",
         ].includes(tool);
         const expected = tool.startsWith("host_ops_")
           ? false

@@ -529,6 +529,39 @@ const verifiable: {
       };
     },
   },
+  // C-921: a withdrawn or superseded decision will never be answered.
+  {
+    name: "decision_resolved (withdrawn)",
+    condition: () => {
+      state = { ...state, decisions: [decision()] };
+      return { kind: "decision_resolved", target_id: id("decision", 1) };
+    },
+    settle: () => {
+      state = {
+        ...state,
+        decisions: state.decisions.map((q) => ({
+          ...q,
+          status: "withdrawn" as const,
+        })),
+      };
+    },
+  },
+  {
+    name: "decision_resolved (superseded)",
+    condition: () => {
+      state = { ...state, decisions: [decision()] };
+      return { kind: "decision_resolved", target_id: id("decision", 1) };
+    },
+    settle: () => {
+      state = {
+        ...state,
+        decisions: state.decisions.map((q) => ({
+          ...q,
+          status: "superseded" as const,
+        })),
+      };
+    },
+  },
   {
     name: "merge_check_finished",
     condition: () => {

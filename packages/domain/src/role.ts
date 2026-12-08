@@ -117,6 +117,7 @@ export const STANDING_ROLE_TOOLS = [
   "list_roles",
   "record_decision",
   "resolve_delegated_decision",
+  "withdraw_decision",
   "triage_human_action",
   "complete_host_action",
   "publish_artifact",
@@ -139,6 +140,8 @@ export const STANDING_ONLY_TOOLS = [
   "list_release_notes",
   // C-880: PM Office handles memory proposals; work-item roles never hold it.
   "review_memory_proposal",
+  // C-921: only the standing PM withdraws or supersedes a decision.
+  "withdraw_decision",
 ] as const satisfies readonly ToolName[];
 /**
  * Who may hold a standing-only tool: the project's standing PM (Office or
