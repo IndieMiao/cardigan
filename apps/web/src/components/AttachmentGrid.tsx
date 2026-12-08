@@ -174,7 +174,7 @@ export function AttachmentList({
   flow?: boolean;
   /** The attachments tab: each tile is the `attachment-<id>` anchor. */
   anchor?: boolean;
-  /** Show the attachments in the given order. */
+  /** Show the attachments in the given order, media and files mixed. */
   ordered?: boolean;
   /** A last entry after the tiles, e.g. a decision's “还有 N 个”. */
   more?: ReactNode;
@@ -187,7 +187,7 @@ export function AttachmentList({
       ];
   const images = sorted.filter(isBitmap);
   return (
-    <AttachmentTileGrid label={label} flow={flow} more={more}>
+    <AttachmentTileGrid label={label} flow={flow} mixed={ordered} more={more}>
       {sorted.map((a) => (
         <AttachmentCard
           key={a.id}

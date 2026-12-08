@@ -29,8 +29,9 @@
   .flow {
     margin-block: var(--ui-space-2) var(--ui-space-3);
   }
-  /* Files follow the media on a row of their own, so rows never mix heights. */
-  .tile[data-kind="media"] + .tile[data-kind="file"] {
+  /* Files follow the media on a row of their own, so rows never mix heights;
+     a `mixed` grid keeps its given order in one flow. */
+  .grid:not(.mixed) > .tile[data-kind="media"] + .tile[data-kind="file"] {
     grid-column-start: 1;
   }
   .more {

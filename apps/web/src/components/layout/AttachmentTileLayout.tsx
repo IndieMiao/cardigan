@@ -10,23 +10,30 @@ import styles from "./AttachmentTileLayout.module.css";
  * C-820: attachments as a grid of equal tiles. Columns follow the container
  * (each at least `--ui-attachment-tile` wide, one or two on a phone). Put
  * media tiles first: the first file tile starts a new row, so every row holds
- * tiles of one height.
+ * tiles of one height. `mixed` (C-904) keeps media and files in one flow for
+ * a list in its own order; a row then takes its tallest tile's height.
  */
 export function AttachmentTileGrid({
   label,
   flow = false,
+  mixed = false,
   more,
   children,
 }: {
   label?: string | undefined;
   /** Inside flowing content (a timeline entry, a decision): space around. */
   flow?: boolean;
+  /** Media and file tiles share rows; no new row where the files begin. */
+  mixed?: boolean;
   /** A last entry on a row of its own, e.g. “还有 N 个”. */
   more?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <ul className={cn(styles.grid, flow && styles.flow)} aria-label={label}>
+    <ul
+      className={cn(styles.grid, flow && styles.flow, mixed && styles.mixed)}
+      aria-label={label}
+    >
       {children}
       {more && <li className={styles.more}>{more}</li>}
     </ul>
