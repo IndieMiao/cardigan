@@ -1,3 +1,4 @@
+import { apkNativeAbis } from "../android-package.js";
 import {
   approvedReleaseChain,
   releaseChainOf,
@@ -58,6 +59,8 @@ export interface StoredAttachment {
   readonly sha256: string;
   readonly size: number;
   readonly storage_path: string;
+  /** C-925: the file is an APK with these native ABIs. */
+  readonly android_abis?: readonly string[];
 }
 // The adapter computes sha256 before calling this port-only preflight; no filesystem/hash IO here.
 export async function prepareAttachment(
@@ -72,6 +75,7 @@ export async function prepareAttachment(
     };
   try {
     const value = await store.put(sha256, content);
+    const android_abis = apkNativeAbis(content);
     return {
       ok: true,
       value: {
@@ -79,6 +83,7 @@ export async function prepareAttachment(
         sha256,
         size: content.byteLength,
         storage_path: value.storage_path,
+        ...(android_abis ? { android_abis } : {}),
       },
     };
   } catch {
@@ -381,9 +386,11 @@ export async function prepareStreamedArtifact(
     size: number;
     /** C-809: the file's first bytes as received, for the image check. */
     header?: Uint8Array;
+    /** C-925: the stored file is an APK with these native ABIs. */
+    android_abis?: readonly string[];
   }>,
 ) {
-  const { id: blob_id, sha256, size, header } = await put();
+  const { id: blob_id, sha256, size, header, android_abis } = await put();
   return {
     [stored]: true as const,
     sha256,
@@ -391,6 +398,7 @@ export async function prepareStreamedArtifact(
     storage_path: `artifacts/${blob_id}`,
     stream: { blob_id, run_id },
     ...(header ? { header: header.slice(0, IMAGE_SIGNATURE_BYTES) } : {}),
+    ...(android_abis ? { android_abis: [...android_abis] } : {}),
   };
 }
 /**
@@ -488,6 +496,9 @@ export function uploadAttachment(
       ...(p.supersedes ? { supersedes: p.supersedes } : {}),
       ...(p.ref_slot === undefined ? {} : { ref_slot: p.ref_slot }),
       ...(video ? { video } : {}),
+      ...(receipt.android_abis
+        ? { android_abis: [...receipt.android_abis] }
+        : {}),
     };
     const attachment: Attachment =
       p.kind === "artifact"

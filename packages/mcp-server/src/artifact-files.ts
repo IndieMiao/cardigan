@@ -5,7 +5,11 @@ import type { ServerResponse } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { type Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { type Attachment, IMAGE_SIGNATURE_BYTES } from "@cardigan/domain";
+import {
+  type Attachment,
+  IMAGE_SIGNATURE_BYTES,
+  readApkNativeAbis,
+} from "@cardigan/domain";
 import { ToolError } from "./errors.js";
 import { MAX_ARTIFACT_BYTES } from "./limits.js";
 import { offsiteFor } from "./offsite/offsite.js";
@@ -62,12 +66,44 @@ export async function receiveArtifact(
     const sha256 = hash.digest("hex");
     if (bytes !== size || sha256 !== digest)
       throw ToolError.validation("Artifact size or sha256 mismatch");
-    return { id, size: bytes, sha256, header: new Uint8Array(header) };
+    const android_abis = await storedApkAbis(path, header, bytes);
+    return {
+      id,
+      size: bytes,
+      sha256,
+      header: new Uint8Array(header),
+      ...(android_abis ? { android_abis } : {}),
+    };
   } catch (err) {
     await rm(path, { force: true });
     throw err;
   } finally {
     await file.close();
+  }
+}
+
+/**
+ * C-925: the native ABIs of a received APK, read from its ZIP central
+ * directory; `undefined` for any other file or when it cannot be read. Never
+ * fails the upload.
+ */
+async function storedApkAbis(path: string, header: Buffer, size: number) {
+  // Every ZIP starts with a local file header "PK\x03\x04".
+  if (header.length < 4 || header.readUInt32LE(0) !== 0x04034b50)
+    return undefined;
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      return await readApkNativeAbis(size, async (position, length) => {
+        const buffer = Buffer.alloc(length);
+        const { bytesRead } = await file.read(buffer, 0, length, position);
+        return new Uint8Array(buffer.subarray(0, bytesRead));
+      });
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return undefined;
   }
 }
 

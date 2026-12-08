@@ -1737,6 +1737,12 @@ interface AttachmentFields {
   readonly streamed_artifact?: StreamedArtifact;
   /** C-683: video attachments only. */
   readonly video?: VideoInfo;
+  /**
+   * C-925: an Android package (APK) only: the native ABIs of its
+   * `lib/<abi>/` entries, read by the host at upload; empty when it has no
+   * native library. Absent for other files and for uploads before C-925.
+   */
+  readonly android_abis?: readonly string[];
   readonly id: AttachmentId;
   /** Display metadata only; storage is addressed by sha256. */
   readonly original_filename?: string;
