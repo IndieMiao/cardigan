@@ -14,6 +14,7 @@ import {
   hostOpsPending,
   nudgeStalledPatrol,
   observedLocalExitCause,
+  openRevokedTokenUses,
   type ProjectId,
   patrolNudges,
   type Runtime,
@@ -1364,7 +1365,9 @@ export class StallPatrol {
       await this.recoverTurn(state, stall, snapshot);
     }
     if (!this.signal.aborted) await this.standingPm.tick(project, snapshot);
-    if (!this.signal.aborted) await this.revokedTokens.tick(project, snapshot);
+    // C-923: no extra await on a pass with nothing to settle.
+    if (!this.signal.aborted && openRevokedTokenUses(state).length)
+      await this.revokedTokens.tick(project, snapshot);
     if (!patrol || hostOpsPending(state.events, patrol.id)) return;
     // An attempt by anyone else (Ops, a human) is never repeated here. C-669:
     // a system attempt withdrawn before any signal is retried, bounded, once
