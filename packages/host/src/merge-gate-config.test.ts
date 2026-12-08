@@ -458,6 +458,42 @@ test("C-893: batch reuse of a card check is per project, defaults off, and rejec
     ).toBe(false);
   }
 });
+test("C-915: following a reused card check back to its precheck defaults on, can be switched off, and rejects non-booleans", async () => {
+  const f = await fixture({
+    projects: {
+      p: {
+        ...valid,
+        queue: {
+          enabled: true,
+          reuse_card_check: true,
+          reuse_precheck_in_batch: false,
+        },
+      },
+      q: { ...valid, queue: { enabled: true, reuse_card_check: true } },
+    },
+  });
+  const config = await f.load();
+  expect(config.forProject("p")).toMatchObject({
+    queue: { reuseCardCheck: true, reusePrecheckInBatch: false },
+  });
+  const on = config.forProject("q");
+  expect(on).toMatchObject({ queue: { reuseCardCheck: true } });
+  expect(
+    on.status === "enabled" && !!on.queue && "reusePrecheckInBatch" in on.queue,
+  ).toBe(false);
+  await writeFile(
+    f.file,
+    JSON.stringify({
+      projects: {
+        p: { ...valid, queue: { enabled: true, reuse_precheck_in_batch: 1 } },
+      },
+    }),
+  );
+  expect((await f.load()).forProject("p")).toMatchObject({
+    status: "invalid",
+    reason: expect.stringContaining("reuse_precheck_in_batch"),
+  });
+});
 test("C-893: the executor fingerprint covers what runs, not credentials or admission policy", () => {
   const local = executorFingerprint();
   expect(local).toMatch(/^[a-f0-9]{64}$/u);

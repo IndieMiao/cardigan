@@ -16,6 +16,7 @@ import {
   CheckRecovery,
   checkStepFingerprint,
   createMergeCheckLog,
+  executorFingerprint,
   GithubDispatchJournal,
   GithubRetryLater,
   type ProjectMergeGate,
@@ -2418,12 +2419,16 @@ test("C-798: a precheck records the fingerprint of each step it runs, fixed when
       }),
     },
   ];
+  // C-915: the executor it runs on is fixed the same way.
+  const executor = executorFingerprint(x.settings.executor);
   x.options.run = vi.fn(async (input) => {
     expect(x.check().check_fingerprints).toBeUndefined();
+    expect(x.check().executor_fingerprint).toBeUndefined();
     input.onReady?.();
     expect(x.check()).toMatchObject({
       status: "running",
       check_fingerprints: expected,
+      executor_fingerprint: executor,
     });
     // A host configuration change during the run does not rewrite it.
     x.settings.checks = [{ name: "test", run: "another-command" }];
@@ -2437,7 +2442,9 @@ test("C-798: a precheck records the fingerprint of each step it runs, fixed when
   expect(x.check()).toMatchObject({
     status: "passed",
     check_fingerprints: expected,
+    executor_fingerprint: executor,
   });
+  expect(executor).toMatch(/^[a-f0-9]{64}$/u);
   expect(
     checkStepFingerprint({ name: "test", run: "another-command" }),
   ).not.toBe(expected[0]?.fingerprint);

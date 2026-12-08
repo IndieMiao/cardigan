@@ -345,6 +345,12 @@ export interface Precheck {
    * card check reuses the precheck only while the fingerprints still match.
    */
   readonly check_fingerprints?: readonly PrecheckCheckFingerprint[];
+  /**
+   * C-915: host fingerprint (sha256 hex) of the executor the attempt ran on,
+   * fixed with `check_fingerprints` and immutable after. Only evidence for a
+   * single-card batch that reuses this precheck.
+   */
+  readonly executor_fingerprint?: string;
   readonly summary?: string;
   readonly log_ref?: string;
   /** C-783: set only by request_check when a newer HEAD replaced this attempt. */
@@ -357,7 +363,7 @@ export interface PrecheckCheckFingerprint {
 /** C-798: step fingerprints are host-internal reuse evidence, not shown. */
 export type PrecheckView = Omit<
   Precheck,
-  "branch" | "machine_id" | "check_fingerprints"
+  "branch" | "machine_id" | "check_fingerprints" | "executor_fingerprint"
 >;
 
 export interface CardDependencyRef {
@@ -540,6 +546,15 @@ export interface MergeCheckView {
       readonly fingerprint: string;
     }[];
     readonly workflow_sha?: string;
+    /**
+     * C-915: the card check had reused this author precheck; the batch
+     * compared the precheck's own execution evidence instead.
+     */
+    readonly precheck?: {
+      readonly attempt_id: string;
+      readonly work_item_id: WorkItemId;
+      readonly head_sha: string;
+    };
   };
   /**
    * C-116: the check supervisor classified every failure as a timeout (for

@@ -29,6 +29,7 @@ import {
   DeploymentInProgress,
   type ExternalGithubRun,
   executorExecution,
+  executorFingerprint,
   GITHUB_POLL_DEFAULTS,
   type GithubDispatchIntent,
   GithubDispatchJournal,
@@ -1324,6 +1325,9 @@ export class AuthorPrechecks {
                 status: "running",
                 ...(bound ? { external_run: bound } : {}),
                 check_fingerprints: fingerprints,
+                // C-915: where these steps ran; a single-card batch reuses
+                // this precheck only on the same executor configuration.
+                executor_fingerprint: executorFingerprint(target),
               };
               this.update(projectId, check);
             }
