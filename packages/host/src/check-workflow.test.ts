@@ -8,8 +8,11 @@ import { parse } from "yaml";
 import { githubCheckRunName } from "./github-check-executor.js";
 import {
   CASE_SCOPE_STEP,
-  CASE_WORKFLOW_STEPS,
   GITHUB_CHECK_NAMES,
+  SHARDED_WORKFLOW_STEPS,
+  TEST_SHARD_JOBS,
+  TEST_SHARD_MARKER,
+  TEST_SHARD_STEPS,
 } from "./github-check-poller.js";
 
 const root = new URL("../../../", import.meta.url);
@@ -24,6 +27,8 @@ const warmSource = readFileSync(
 const candidate = parse(candidateSource);
 const warm = parse(warmSource);
 const steps = candidate.jobs.check.steps;
+const shardJob = candidate.jobs["test-shard"];
+const shardSteps = shardJob.steps;
 const plan = readFileSync(
   new URL("docs/plans/p2a-1-merge-gate.md", root),
   "utf8",
@@ -52,8 +57,22 @@ describe("trusted GitHub check workflow", () => {
 
   test("D4 explicitly names every trusted step in the polling contract", () => {
     expect(steps.map((step: { name: string }) => step.name)).toEqual(
-      CASE_WORKFLOW_STEPS,
+      SHARDED_WORKFLOW_STEPS,
     );
+    expect(shardSteps.map((step: { name: string }) => step.name)).toEqual(
+      TEST_SHARD_STEPS,
+    );
+    // C-916: the matrix renders exactly the job names the host requires.
+    expect(Object.keys(candidate.jobs)).toEqual(["check", "test-shard"]);
+    expect(shardJob.strategy).toEqual({
+      "fail-fast": false,
+      matrix: { shard: [1, 2] },
+    });
+    expect(
+      shardJob.strategy.matrix.shard.map((shard: number) =>
+        shardJob.name.replace(`\${{ matrix.shard }}`, String(shard)),
+      ),
+    ).toEqual(TEST_SHARD_JOBS);
     expect(
       steps
         .filter((step: { id?: string }) =>
@@ -77,7 +96,61 @@ describe("trusted GitHub check workflow", () => {
       expect(steps.indexOf(step)).toBeGreaterThan(ids.indexOf("isolated"));
       expect(steps.indexOf(step)).toBeLessThan(ids.indexOf("build"));
     }
-    expect(steps[ids.indexOf("test")].env.CARDIGAN_FLAKE_CASES).toBe("");
+    // C-916: the check job's test step no longer runs Vitest; each shard
+    // runs it without retries and leaves out the isolated case files.
+    expect(steps[ids.indexOf("test")].env).toBeUndefined();
+    const shardTest = shardSteps.find(
+      (step: { id?: string }) => step.id === "test",
+    );
+    expect(shardTest.env.CARDIGAN_FLAKE_CASES).toBe("");
+    expect(shardTest.env.CARDIGAN_CHECKED_CASES).toBe(
+      `\${{ steps.identity.outputs.retry_cases }}`,
+    );
+  });
+
+  test("C-916 shards verify the same candidate and scope with the check job's own steps", () => {
+    const shared = [
+      "Validate object inputs",
+      "Checkout candidate",
+      CASE_SCOPE_STEP,
+      "Setup Node",
+      "Enable corepack",
+      "Locate pnpm store",
+      "Restore dependencies",
+      "Install and verify hc",
+    ];
+    for (const name of shared)
+      expect(
+        shardSteps.find((step: { name: string }) => step.name === name),
+      ).toEqual(steps.find((step: { name: string }) => step.name === name));
+    expect(shardJob["runs-on"]).toBe(candidate.jobs.check["runs-on"]);
+    expect(shardJob["timeout-minutes"]).toBe(
+      candidate.jobs.check["timeout-minutes"],
+    );
+    // Shards run in parallel with the check job and always run.
+    for (const job of Object.values(candidate.jobs) as Record<
+      string,
+      unknown
+    >[]) {
+      expect(job).not.toHaveProperty("needs");
+      expect(job).not.toHaveProperty("if");
+      expect(job).not.toHaveProperty("continue-on-error");
+      for (const step of job.steps as Record<string, unknown>[])
+        expect(step).not.toHaveProperty("continue-on-error");
+    }
+    const marker = steps.find(
+      (step: { name: string }) => step.name === TEST_SHARD_MARKER,
+    );
+    expect(marker).toEqual({ name: TEST_SHARD_MARKER, run: "true" });
+    expect(steps.indexOf(marker) + 1).toBe(
+      steps.findIndex((step: { id?: string }) => step.id === "test"),
+    );
+    expect(
+      shardSteps.map((step: { id?: string; if?: string }) => step.if),
+    ).toEqual([
+      ...shardSteps.slice(0, -1).map(() => undefined),
+      "steps.scope.outputs.skip_test != 'true'",
+    ]);
   });
 
   test("restricts triggers, credentials, concurrency and timeout", () => {
@@ -156,7 +229,9 @@ describe("trusted GitHub check workflow", () => {
     );
     expect(warmCache.with).toEqual(caches[0].with);
     expect(
-      steps.every((step: { run?: string }) => !step.run?.includes("${{")),
+      [...steps, ...shardSteps].every(
+        (step: { run?: string }) => !step.run?.includes("${{"),
+      ),
     ).toBe(true);
   });
 
@@ -178,9 +253,8 @@ describe("trusted GitHub check workflow", () => {
     expect(commands).toEqual([
       "pnpm install --frozen-lockfile",
       "pnpm build\nsh apps/web/test-support/ci-page-skeleton.sh\n",
-      expect.stringContaining(
-        'pnpm exec vitest run --maxWorkers="$workers" "${affected[@]}"',
-      ),
+      // C-916: type checks run once; Vitest runs in the shard jobs.
+      "pnpm --filter @cardigan/domain test:types",
       "pnpm lint",
       "pnpm check:deps",
       "pnpm test:e2e",
@@ -443,43 +517,54 @@ test("trusted workflow executes full or affected test arguments without shell ex
       '#!/usr/bin/env python3\nimport json,os,sys\nwith open(os.environ["CALLS"],"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n',
       { mode: 0o755 },
     );
-    const testStep = steps.find(
+    const testStep = shardSteps.find(
       (step: { name: string }) => step.name === "test",
     );
-    for (const scope of ["full", "affected"]) {
+    const run = (scope: string, shard: string) => {
       rmSync(log, { force: true });
-      const result = spawnSync("bash", ["-e", "-c", testStep.run], {
+      return spawnSync("bash", ["-e", "-c", testStep.run], {
         env: {
           ...process.env,
           PATH: `${dir}:${process.env.PATH}`,
           CALLS: log,
           CHECK_SCOPE: scope,
           AFFECTED_PATHS: scope === "affected" ? "apps/web packages/host" : "",
+          TEST_SHARD: shard,
         },
         encoding: "utf8",
       });
-      expect(result.status, result.stderr).toBe(0);
-      const calls = readFileSync(log, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(calls).toEqual(
-        scope === "full"
-          ? [["test", expect.stringMatching(/^--maxWorkers=\d+$/)]]
-          : [
-              ["--filter", "@cardigan/domain", "test:types"],
-              [
-                "exec",
-                "vitest",
-                "run",
-                expect.stringMatching(/^--maxWorkers=\d+$/),
-                "apps/web",
-                "packages/host",
-              ],
-            ],
-      );
+    };
+    for (const scope of ["full", "affected"])
+      for (const shard of ["1/2", "2/2"]) {
+        const result = run(scope, shard);
+        expect(result.status, result.stderr).toBe(0);
+        const calls = readFileSync(log, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(calls).toEqual([
+          [
+            "exec",
+            "vitest",
+            "run",
+            expect.stringMatching(/^--maxWorkers=\d+$/),
+            `--shard=${shard}`,
+            ...(scope === "full"
+              ? []
+              : ["--passWithNoTests", "apps/web", "packages/host"]),
+          ],
+        ]);
+      }
+    // A shard that is not one of the two never runs a partial suite.
+    for (const shard of ["", "3/2", "1/3", "1/2 --help", "$(touch x)"]) {
+      expect(run("full", shard).status).not.toBe(0);
+      expect(() => readFileSync(log)).toThrow();
     }
+    expect(testStep.env.TEST_SHARD).toBe(`\${{ matrix.shard }}/2`);
     expect(testStep.if).toBe("steps.scope.outputs.skip_test != 'true'");
+    expect(
+      steps.find((step: { name: string }) => step.name === "test").if,
+    ).toBe("steps.scope.outputs.skip_test != 'true'");
     expect(steps.find((step: { name: string }) => step.name === "e2e").if).toBe(
       "steps.scope.outputs.skip_e2e != 'true'",
     );

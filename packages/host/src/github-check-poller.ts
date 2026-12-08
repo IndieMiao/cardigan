@@ -95,6 +95,44 @@ const CARDIGAN_CASE_CONTRACT: GithubStepContract = {
   ),
   postSteps: CARDIGAN_POST_STEPS,
 };
+/**
+ * C-916: the check job of a sharded workflow carries this fixed step before
+ * "test". Its "test" step only type-checks; Vitest runs in the shard jobs,
+ * and the host requires every shard job before "test" can pass.
+ */
+export const TEST_SHARD_MARKER = "Expect test shards";
+export const TEST_SHARD_COUNT = 2;
+export const TEST_SHARD_JOBS: readonly string[] = Array.from(
+  { length: TEST_SHARD_COUNT },
+  (_, index) => `test shard ${index + 1}/${TEST_SHARD_COUNT}`,
+);
+export const SHARDED_WORKFLOW_STEPS = CASE_WORKFLOW_STEPS.flatMap(
+  (step): string[] => (step === "test" ? [TEST_SHARD_MARKER, step] : [step]),
+);
+/** C-916: every step of a test shard job, in order. */
+export const TEST_SHARD_STEPS = [
+  "Validate object inputs",
+  "Checkout candidate",
+  CASE_SCOPE_STEP,
+  "Setup Node",
+  "Enable corepack",
+  "Locate pnpm store",
+  "Restore dependencies",
+  "Install dependencies",
+  "Install and verify hc",
+  "Build for tests",
+  "test",
+] as const;
+const CARDIGAN_SHARDED_CONTRACT: GithubStepShape = {
+  steps: SHARDED_WORKFLOW_STEPS.map((name) =>
+    LATER_RECEIPTS.has(name) ? { name, optional: true } : { name },
+  ),
+  postSteps: CARDIGAN_POST_STEPS,
+};
+const TEST_SHARD_CONTRACT: GithubStepShape = {
+  steps: TEST_SHARD_STEPS.map((name) => ({ name })),
+  postSteps: CARDIGAN_POST_STEPS,
+};
 interface Pending {
   identity: GithubRun;
   external: ExternalGithubRun;
@@ -167,10 +205,14 @@ const unsettledState = (status: unknown, conclusion: unknown) =>
     : typeof status === "string" && PENDING_STATUSES.has(status);
 const contractRejection = (result: CheckoutResult) =>
   result.reason?.startsWith(GITHUB_CONTRACT_REJECTED) === true;
+// C-916: every job of the run (one, or the check job and its test shards).
 const completeListed = (jobs: readonly GithubJob[]) =>
-  jobs.length === 1 &&
-  Array.isArray(jobs[0]?.steps) &&
-  jobs[0].steps.at(-1)?.name === GITHUB_COMPLETE_STEP;
+  jobs.length > 0 &&
+  jobs.every(
+    (job) =>
+      Array.isArray(job?.steps) &&
+      job.steps.at(-1)?.name === GITHUB_COMPLETE_STEP,
+  );
 const MAX_SHOWN_NAME = 120;
 /** GitHub step names come from the baseline workflow; bound them for display. */
 const shown = (name: unknown): string =>
@@ -569,13 +611,15 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
     const settled = this.settle(state, run, jobs, mapped);
     if (!settled) return;
     // C-894: timing comes from this same jobs response, never a new request.
-    const result: CheckoutResult =
-      jobs.length === 1 && jobs[0]
-        ? { ...settled, githubTiming: githubStepTiming(run, jobs[0]) }
-        : settled;
+    // C-916: a sharded run lists the check job first, then each shard.
+    const timed = timedJobs(jobs);
+    const result: CheckoutResult = timed
+      ? { ...settled, githubTiming: githubStepTiming(run, ...timed) }
+      : settled;
     state.failedJob = result.logSource?.jobId;
-    if (state.failedJob && result.checks.length && jobs[0])
-      state.logSteps = jobs[0].steps;
+    const failedJob = jobs.find((job) => job?.id === state.failedJob);
+    if (state.failedJob && result.checks.length && failedJob)
+      state.logSteps = failedJob.steps;
     // C-661/C-902: without a failed job to download, the host's own
     // diagnostic (contract rejection, or the step that kept a successful job
     // from passing) is the failure log.
@@ -643,35 +687,37 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
     waited: number,
   ): CheckoutResult {
     const lag = `等待 ${Math.round(waited / 1000)} 秒后步骤状态仍未完成（${pending.unsettled}）`;
-    const job = jobs[0];
+    // C-916: a sharded run has several jobs; each is judged the same way.
     const authoritative =
       this.options.stepContract === undefined ||
       this.options.jobConclusionAuthoritative === true;
     if (
-      job?.status === "completed" &&
-      job.conclusion === "success" &&
+      jobs.length > 0 &&
       run.conclusion === "success" &&
       authoritative &&
-      job.steps.every(
-        (step) =>
-          !unsettledState(step.status, step.conclusion) ||
-          step.status === "in_progress" ||
-          step.status === "completed",
+      jobs.every(
+        (job) =>
+          job?.status === "completed" &&
+          job.conclusion === "success" &&
+          job.steps.every(
+            (step) =>
+              !unsettledState(step.status, step.conclusion) ||
+              step.status === "in_progress" ||
+              step.status === "completed",
+          ),
       )
     ) {
       const inferred = mapGithubCheckResult(
         state.request,
         run,
-        [
-          {
-            ...job,
-            steps: job.steps.map((step) =>
-              unsettledState(step.status, step.conclusion)
-                ? { ...step, status: "completed", conclusion: "success" }
-                : step,
-            ),
-          },
-        ],
+        jobs.map((job) => ({
+          ...job,
+          steps: job.steps.map((step) =>
+            unsettledState(step.status, step.conclusion)
+              ? { ...step, status: "completed", conclusion: "success" }
+              : step,
+          ),
+        })),
         this.options.stepContract,
       );
       if (!("unsettled" in inferred))
@@ -680,14 +726,18 @@ export class GithubCheckPoller implements GithubCheckLifecycle {
           note: `${lag}；作业结论为 success 且检查工作流无 continue-on-error，已开始的未补齐步骤按作业结论判为成功`,
         };
     }
-    if (
-      job?.status === "completed" &&
-      !unsettledState(job.status, job.conclusion) &&
-      job.conclusion !== "success"
-    )
+    const failed = jobs.find(
+      (job) =>
+        job?.status === "completed" &&
+        !unsettledState(job.status, job.conclusion) &&
+        job.conclusion !== "success",
+    );
+    if (failed)
       return {
-        ...rejected(`${lag}，作业结论为 ${shown(job.conclusion)}`),
-        logSource: { url: run.html_url, jobId: job.id },
+        ...rejected(
+          `${lag}，${jobs.length > 1 ? `${shown(failed.name)} ` : ""}作业结论为 ${shown(failed.conclusion)}`,
+        ),
+        logSource: { url: run.html_url, jobId: failed.id },
       };
     return {
       status: "interrupted",
@@ -791,6 +841,34 @@ function sameIdentity(
       actual.triggering_actor.login === expected.actor?.login)
   );
 }
+/**
+ * C-894/C-916: jobs whose step timing goes into the check log: the only job,
+ * or the check job followed by each test shard in order.
+ */
+function timedJobs(
+  jobs: readonly GithubJob[],
+): [GithubJob, ...GithubJob[]] | undefined {
+  if (jobs.length === 1 && jobs[0]) return [jobs[0]];
+  const check = jobs.find((job) => job?.name === "check");
+  const shards = TEST_SHARD_JOBS.map((name) =>
+    jobs.find((job) => job?.name === name),
+  );
+  if (!check || jobs.length !== 1 + shards.length || shards.some((job) => !job))
+    return undefined;
+  return [check, ...(shards as GithubJob[])];
+}
+/** C-916: a job listed for this run that may be read and used for logs. */
+function boundJob(job: GithubJob | undefined, run: GithubRun): boolean {
+  return (
+    !!job &&
+    (job.status === "completed" || unsettledState(job.status, null)) &&
+    job.run_id === run.id &&
+    job.run_attempt === 1 &&
+    job.head_sha === run.head_sha &&
+    Number.isSafeInteger(job.id) &&
+    job.id >= 1
+  );
+}
 function mapGithubCheckResult(
   request: CheckRequest,
   run: GithubRun,
@@ -799,19 +877,20 @@ function mapGithubCheckResult(
 ): CheckoutResult | GithubStepsUnsettled {
   if (run.conclusion === "cancelled")
     return { status: "interrupted", checks: [], cleanup_errors: [] };
+  // C-916: Cardigan's own workflow marks a check job whose Vitest run lives
+  // in the test shard jobs. Only that marker, never the job count, selects
+  // the sharded shape, so a missing shard cannot look like the old workflow.
+  const checkJobs = jobs.filter((job) => job?.name === "check");
+  const sharded =
+    !contract &&
+    checkJobs.length === 1 &&
+    Array.isArray(checkJobs[0]?.steps) &&
+    checkJobs[0].steps.some((step) => step?.name === TEST_SHARD_MARKER);
+  if (sharded) return mapShardedCheckResult(request, run, jobs);
   // Both callers verified this run before requesting jobs. Only the bound
   // completed job can supply a locator or be used to download diagnostics.
   const job = jobs.length === 1 ? jobs[0] : undefined;
-  if (
-    !job ||
-    job.name !== "check" ||
-    (job.status !== "completed" && !unsettledState(job.status, null)) ||
-    job.run_id !== run.id ||
-    job.run_attempt !== 1 ||
-    job.head_sha !== run.head_sha ||
-    !Number.isSafeInteger(job.id) ||
-    job.id < 1
-  )
+  if (job?.name !== "check" || !boundJob(job, run))
     return {
       ...rejected(
         `须为唯一、已结束、属于本次运行且名为 check 的 job（实际 ${jobs.length} 个 job${job ? `，名为 ${shown(job.name)}，状态 ${shown(job.status)}` : ""}）`,
@@ -829,40 +908,155 @@ function mapGithubCheckResult(
         },
       };
 }
+/**
+ * C-916: exactly the check job and each test shard job, once each. "test"
+ * passes only when the check job's type check and every shard succeed.
+ */
+function mapShardedCheckResult(
+  request: CheckRequest,
+  run: GithubRun,
+  jobs: readonly GithubJob[],
+): CheckoutResult | GithubStepsUnsettled {
+  const check = jobs.find((job) => job?.name === "check");
+  const shards = TEST_SHARD_JOBS.map((name) =>
+    jobs.find((job) => job?.name === name),
+  );
+  if (
+    !check ||
+    jobs.length !== 1 + TEST_SHARD_JOBS.length ||
+    !boundJob(check, run) ||
+    shards.some((job) => !boundJob(job, run)) ||
+    new Set(jobs.map((job) => job?.id)).size !== jobs.length
+  )
+    return {
+      ...rejected(
+        `分片检查须恰好有 check、${TEST_SHARD_JOBS.join("、")} 这 ${1 + TEST_SHARD_JOBS.length} 个已结束、属于本次运行的 job（实际 ${jobs.length} 个 job：${jobs.map((job) => `${shown(job?.name)}（${shown(job?.status)}）`).join("、")}）`,
+      ),
+      logSource: { url: run.html_url },
+    };
+  const shardJobs = shards as GithubJob[];
+  const result = mapGithubCheckSteps(request, run, check, undefined, shardJobs);
+  if ("unsettled" in result || result.status === "passed") return result;
+  // Download the job that explains the first failed check: a shard when the
+  // test failure is not the check job's own type check.
+  const first = result.checks.find(
+    (step) => step.status !== "passed" && step.status !== "skipped",
+  );
+  const failedShard = shardJobs.find((job) => job.conclusion !== "success");
+  const typeCheck = check.steps.find((step) => step.name === "test");
+  const logJob =
+    first?.name === "test" &&
+    failedShard &&
+    typeCheck?.conclusion !== "failure" &&
+    typeCheck?.conclusion !== "timed_out"
+      ? failedShard
+      : check.conclusion !== "success"
+        ? check
+        : failedShard;
+  const checkNames: readonly string[] = GITHUB_CHECK_NAMES;
+  const failedGithubStep = logJob?.steps.find(
+    (step) =>
+      step.name !== GITHUB_SETUP_STEP &&
+      step.name !== GITHUB_COMPLETE_STEP &&
+      !checkNames.includes(step.name) &&
+      (step.conclusion === "failure" || step.conclusion === "timed_out"),
+  )?.name;
+  const { failedGithubStep: _checkJobStep, ...rest } = result;
+  return {
+    ...rest,
+    ...(failedGithubStep ? { failedGithubStep } : {}),
+    logSource: {
+      url: run.html_url,
+      ...(logJob ? { jobId: logJob.id } : {}),
+    },
+  };
+}
+/** Steps between "Set up job" and "Complete job", and whether setup was listed. */
+function innerSteps(job: GithubJob) {
+  const steps = [...job.steps];
+  const setup = steps[0]?.name === GITHUB_SETUP_STEP ? 1 : 0;
+  if (setup) steps.shift();
+  if (steps.at(-1)?.name === GITHUB_COMPLETE_STEP) steps.pop();
+  return { steps, setup };
+}
+/**
+ * Index of the first step whose number breaks the sequence or whose status
+ * or conclusion is unknown; -1 when all are well formed.
+ */
+function malformedStep(job: GithubJob, mainStepCount: number): number {
+  return job.steps.findIndex(
+    (step, index) =>
+      !Number.isSafeInteger(step.number) ||
+      // Main steps are contiguous; GitHub allocates post-action numbers
+      // separately, leaving gaps before/between the known cleanup steps.
+      (index < mainStepCount
+        ? step.number !== index + 1
+        : step.number <= (job.steps[index - 1]?.number ?? step.number)) ||
+      // C-873: an unknown status or conclusion is still a contract error;
+      // a pending status or a missing conclusion only means not yet settled.
+      (!unsettledState(step.status, step.conclusion) &&
+        (step.status !== "completed" ||
+          !STEP_CONCLUSIONS.includes(step.conclusion ?? ""))),
+  );
+}
+/** C-916: a test shard job's fixed shape; undefined when it matches. */
+function shardShapeError(job: GithubJob): string | undefined {
+  if (!Array.isArray(job.steps)) return `${shown(job.name)} 没有步骤列表`;
+  const { steps, setup } = innerSteps(job);
+  if (steps.some((step) => !step)) return `${shown(job.name)} 步骤列表含空项`;
+  const comparison = compareGithubStepContract(
+    steps.map((step) => step.name),
+    TEST_SHARD_CONTRACT,
+  );
+  if (!comparison.ok)
+    return [
+      `${shown(job.name)} 的分片步骤合同第 ${comparison.index + 1 + setup} 步期望 ${shown(comparison.expected)}，实际 ${shown(comparison.actual)}`,
+      `期望步骤：${[`${GITHUB_SETUP_STEP}（可缺省）`, ...TEST_SHARD_STEPS].join("、")}`,
+      `实际步骤：${job.steps.map((step) => shown(step.name)).join("、")}`,
+    ].join("\n");
+  const bad = malformedStep(job, comparison.mainSteps + setup);
+  const badStep = job.steps[bad];
+  return badStep
+    ? `${shown(job.name)} 第 ${bad + 1} 步 ${shown(badStep.name)} 的编号不连续，或状态、结论未知`
+    : undefined;
+}
 function mapGithubCheckSteps(
   request: CheckRequest,
   run: GithubRun,
   job: GithubJob,
   configured?: GithubStepContract,
+  shards: readonly GithubJob[] = [],
 ): CheckoutResult | GithubStepsUnsettled {
   if (!Array.isArray(job.steps)) return rejected("job 没有步骤列表");
 
-  const steps = [...job.steps];
-  if (steps[0]?.name === GITHUB_SETUP_STEP) steps.shift();
-  if (steps.at(-1)?.name === GITHUB_COMPLETE_STEP) steps.pop();
+  const { steps, setup } = innerSteps(job);
   // Without a configured contract, accept exactly the complete old Cardigan
-  // contract or the complete case contract. Never treat arbitrary
-  // missing/extra business steps as optional. Receipts and isolated case
-  // retries belong to Cardigan's workflow only.
+  // contract, the complete case contract or (C-916) the sharded contract.
+  // Never treat arbitrary missing/extra business steps as optional. Receipts
+  // and isolated case retries belong to Cardigan's workflow only.
   const receipts = configured
     ? []
     : checkFlakeIds.map((id) => `Recovered ${id}`);
   const caseContract =
     !configured && steps.some((step) => step?.name === CASE_SCOPE_STEP);
+  const sharded = !configured && shards.length > 0;
   // C-661: a configured contract may differ per baseline. The run's
   // head_branch is the baseline the workflow was dispatched on; both callers
   // verified it against the bound identity before reading jobs.
   const contract: GithubStepShape = configured
     ? githubStepShape(configured, run.head_branch)
-    : caseContract
-      ? CARDIGAN_CASE_CONTRACT
-      : CARDIGAN_CONTRACT;
+    : sharded
+      ? CARDIGAN_SHARDED_CONTRACT
+      : caseContract
+        ? CARDIGAN_CASE_CONTRACT
+        : CARDIGAN_CONTRACT;
   const contractName = configured
     ? configured.branches?.has(run.head_branch)
       ? `基线 ${shown(run.head_branch)} 的步骤合同`
       : `执行器默认步骤合同（基线 ${shown(run.head_branch)}）`
-    : "Cardigan 默认步骤合同";
-  const setup = job.steps[0]?.name === GITHUB_SETUP_STEP ? 1 : 0;
+    : sharded
+      ? "Cardigan 分片步骤合同（check）"
+      : "Cardigan 默认步骤合同";
   if (steps.some((step) => !step)) return rejected("job 步骤列表含空项");
   const comparison = compareGithubStepContract(
     steps.map((step) => step.name),
@@ -889,26 +1083,16 @@ function mapGithubCheckSteps(
         `实际步骤：${job.steps.map((step) => shown(step.name)).join("、")}`,
       ].join("\n"),
     );
-  const mainStepCount = comparison.mainSteps + setup;
-  const bad = job.steps.findIndex(
-    (step, index) =>
-      !Number.isSafeInteger(step.number) ||
-      // Main steps are contiguous; GitHub allocates post-action numbers
-      // separately, leaving gaps before/between the known cleanup steps.
-      (index < mainStepCount
-        ? step.number !== index + 1
-        : step.number <= (job.steps[index - 1]?.number ?? step.number)) ||
-      // C-873: an unknown status or conclusion is still a contract error;
-      // a pending status or a missing conclusion only means not yet settled.
-      (!unsettledState(step.status, step.conclusion) &&
-        (step.status !== "completed" ||
-          !STEP_CONCLUSIONS.includes(step.conclusion ?? ""))),
-  );
+  const bad = malformedStep(job, comparison.mainSteps + setup);
   const badStep = job.steps[bad];
   if (badStep)
     return rejected(
       `第 ${bad + 1} 步 ${shown(badStep.name)} 的编号不连续，或状态、结论未知`,
     );
+  for (const shard of shards) {
+    const error = shardShapeError(shard);
+    if (error) return rejected(error);
+  }
   if (
     request.checks.length !== GITHUB_CHECK_NAMES.length ||
     request.checks.some(
@@ -916,18 +1100,22 @@ function mapGithubCheckSteps(
     )
   )
     return rejected(`请求的检查须依次为 ${GITHUB_CHECK_NAMES.join("/")}`);
-  const unsettled = job.steps.findIndex((step) =>
-    unsettledState(step.status, step.conclusion),
-  );
-  const unsettledStep = job.steps[unsettled];
-  if (unsettledStep)
-    return {
-      unsettled: `第 ${unsettled + 1} 步 ${shown(unsettledStep.name)} 状态 ${shown(unsettledStep.status)}、结论 ${shown(unsettledStep.conclusion)}`,
-    };
-  if (unsettledState(job.status, job.conclusion))
-    return {
-      unsettled: `job 状态 ${shown(job.status)}、结论 ${shown(job.conclusion)}`,
-    };
+  for (const [index, current] of [job, ...shards].entries()) {
+    const label = index ? `${shown(current.name)} ` : "";
+    const unsettled = current.steps.findIndex((step) =>
+      unsettledState(step.status, step.conclusion),
+    );
+    const unsettledStep = current.steps[unsettled];
+    if (unsettledStep)
+      return {
+        unsettled: `${label}第 ${unsettled + 1} 步 ${shown(unsettledStep.name)} 状态 ${shown(unsettledStep.status)}、结论 ${shown(unsettledStep.conclusion)}`,
+      };
+  }
+  for (const current of [job, ...shards])
+    if (unsettledState(current.status, current.conclusion))
+      return {
+        unsettled: `${current === job ? "job" : shown(current.name)} 状态 ${shown(current.status)}、结论 ${shown(current.conclusion)}`,
+      };
   const scope = githubCheckScope(request);
   const intentionalSkip = (name: string) =>
     receipts.includes(name) ||
@@ -940,9 +1128,27 @@ function mapGithubCheckSteps(
   const optionalSteps = new Set(comparison.optionalSteps);
   const allowedSkip = (name: string) =>
     intentionalSkip(name) || optionalSteps.has(name);
+  // C-916: in a shard only the Vitest step itself may be skipped, and only
+  // when the whole test check is skipped on purpose.
+  const shardSteps = shards.map((shard) => innerSteps(shard).steps);
+  const conclusionOf = (name: string) => {
+    const own = steps.find((step) => step.name === name)?.conclusion;
+    if (name !== "test" || !sharded) return own;
+    const all = [
+      own,
+      ...shardSteps.map(
+        (list) => list.find((step) => step.name === "test")?.conclusion,
+      ),
+    ];
+    if (all.every((conclusion) => conclusion === "skipped")) return "skipped";
+    if (all.includes("failure")) return "failure";
+    if (all.includes("timed_out")) return "timed_out";
+    if (all.every((conclusion) => conclusion === "success")) return "success";
+    // A mixed skip never passes; anything else (cancelled) is interrupted.
+    return all.includes("skipped") ? "mixed_skip" : "cancelled";
+  };
   const checks: CheckoutResult["checks"] = GITHUB_CHECK_NAMES.map((name) => {
-    const step = steps.find((step) => step.name === name);
-    switch (step?.conclusion) {
+    switch (conclusionOf(name)) {
       case "success":
         return { name, status: "passed", exit_code: 0 };
       case "failure":
@@ -961,6 +1167,8 @@ function mapGithubCheckSteps(
               exit_code: null,
             }
           : { name, status: "not_run", exit_code: null };
+      case "mixed_skip":
+        return { name, status: "not_run", exit_code: null };
       default:
         return { name, status: "interrupted", exit_code: null };
     }
@@ -970,20 +1178,40 @@ function mapGithubCheckSteps(
       step.conclusion !== "success" &&
       !(step.conclusion === "skipped" && allowedSkip(step.name)),
   );
+  const disallowedShard = shards
+    .map((shard) => ({
+      shard,
+      step: shard.steps.find(
+        (step) =>
+          step.conclusion !== "success" &&
+          !(
+            step.conclusion === "skipped" &&
+            step.name === "test" &&
+            intentionalSkip("test")
+          ),
+      ),
+    }))
+    .find(({ step }) => step);
   const passed =
     run.conclusion === "success" &&
     job.conclusion === "success" &&
+    shards.every((shard) => shard.conclusion === "success") &&
     !disallowedStep &&
+    !disallowedShard &&
     checks.every(
       (step) => step.status === "passed" || step.status === "skipped",
     );
   // C-902: a successful job has no failed job log to download. Name the
   // exact reason instead of leaving only "job_unavailable" behind.
   const successfulJobFailure =
-    !passed && job.conclusion === "success"
+    !passed &&
+    job.conclusion === "success" &&
+    shards.every((shard) => shard.conclusion === "success")
       ? disallowedStep
         ? `GitHub 作业结论为 success，但步骤 ${shown(disallowedStep.name)} 结论 ${shown(disallowedStep.conclusion)}，不在允许范围`
-        : `GitHub 作业结论为 success，但运行结论为 ${shown(run.conclusion)}`
+        : disallowedShard?.step
+          ? `GitHub 作业结论为 success，但 ${shown(disallowedShard.shard.name)} 的步骤 ${shown(disallowedShard.step.name)} 结论 ${shown(disallowedShard.step.conclusion)}，不在允许范围`
+          : `GitHub 作业结论为 success，但运行结论为 ${shown(run.conclusion)}`
       : undefined;
   const recovered = checkFlakeIds.filter(
     (id) =>

@@ -3,15 +3,23 @@
  * Never fetched separately; values are provider data and are re-validated
  * when formatted, so a missing or malformed time reads as "未知".
  */
+interface StepTimingRow {
+  readonly name: unknown;
+  readonly conclusion: unknown;
+  readonly started_at?: unknown;
+  readonly completed_at?: unknown;
+}
 export interface GithubStepTiming {
   readonly run_created_at?: unknown;
   readonly job_started_at?: unknown;
   readonly job_completed_at?: unknown;
-  readonly steps: readonly {
+  readonly steps: readonly StepTimingRow[];
+  /** C-916: further jobs of the same run (test shards), each in its own section. */
+  readonly jobs?: readonly {
     readonly name: unknown;
-    readonly conclusion: unknown;
-    readonly started_at?: unknown;
-    readonly completed_at?: unknown;
+    readonly job_started_at?: unknown;
+    readonly job_completed_at?: unknown;
+    readonly steps: readonly StepTimingRow[];
   }[];
 }
 
@@ -25,6 +33,7 @@ interface TimedRun {
   readonly created_at: string;
 }
 interface TimedJob {
+  readonly name?: string;
   readonly started_at?: string | null;
   readonly completed_at?: string | null;
   readonly steps: readonly {
@@ -34,21 +43,36 @@ interface TimedJob {
     readonly completed_at?: string | null;
   }[];
 }
-export function githubStepTiming(
-  run: TimedRun,
-  job: TimedJob,
-): GithubStepTiming {
-  const steps = Array.isArray(job.steps) ? job.steps : [];
-  return {
-    run_created_at: run.created_at,
-    job_started_at: job.started_at,
-    job_completed_at: job.completed_at,
-    steps: steps.slice(0, MAX_STEPS).map((step) => ({
+const MAX_JOBS = 8;
+const rows = (job: TimedJob): StepTimingRow[] =>
+  (Array.isArray(job.steps) ? job.steps : [])
+    .slice(0, MAX_STEPS)
+    .map((step) => ({
       name: step?.name,
       conclusion: step?.conclusion,
       started_at: step?.started_at,
       completed_at: step?.completed_at,
-    })),
+    }));
+export function githubStepTiming(
+  run: TimedRun,
+  job: TimedJob,
+  ...more: readonly TimedJob[]
+): GithubStepTiming {
+  return {
+    run_created_at: run.created_at,
+    job_started_at: job.started_at,
+    job_completed_at: job.completed_at,
+    steps: rows(job),
+    ...(more.length
+      ? {
+          jobs: more.slice(0, MAX_JOBS).map((extra) => ({
+            name: extra.name,
+            job_started_at: extra.started_at,
+            job_completed_at: extra.completed_at,
+            steps: rows(extra),
+          })),
+        }
+      : {}),
   };
 }
 
@@ -100,13 +124,27 @@ export function formatGithubStepTiming(timing: GithubStepTiming): string {
     `排队：${formatGithubDuration(created, started)}（运行创建 ${shownTime(created)}，作业开始 ${shownTime(started)}）`,
     `作业：${formatGithubDuration(started, completed)}（开始 ${shownTime(started)}，结束 ${shownTime(completed)}）`,
   ];
-  if (!timing.steps.length) lines.push("没有步骤记录");
-  timing.steps.forEach((step, index) => {
+  stepLines(lines, timing.steps);
+  for (const job of Array.isArray(timing.jobs) ? timing.jobs : []) {
+    const from = instant(job.job_started_at);
+    const to = instant(job.job_completed_at);
+    lines.push(
+      "",
+      `=== GitHub 步骤耗时：${shownName(job.name)} ===`,
+      `排队：${formatGithubDuration(created, from)}（运行创建 ${shownTime(created)}，作业开始 ${shownTime(from)}）`,
+      `作业：${formatGithubDuration(from, to)}（开始 ${shownTime(from)}，结束 ${shownTime(to)}）`,
+    );
+    stepLines(lines, Array.isArray(job.steps) ? job.steps : []);
+  }
+  return `${lines.join("\n")}\n`;
+}
+function stepLines(lines: string[], steps: readonly StepTimingRow[]) {
+  if (!steps.length) lines.push("没有步骤记录");
+  steps.forEach((step, index) => {
     const from = instant(step.started_at);
     const to = instant(step.completed_at);
     lines.push(
       `${index + 1}. ${shownName(step.name)} · ${shownConclusion(step.conclusion)} · ${shownTime(from)} → ${shownTime(to)} · ${formatGithubDuration(from, to)}`,
     );
   });
-  return `${lines.join("\n")}\n`;
 }

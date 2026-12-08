@@ -725,6 +725,47 @@ describe("check workflow source", () => {
     ).toEqual([]);
   });
 
+  test("C-916: the test shard job is only accepted in Cardigan's exact shape", () => {
+    const options = { branch: "main", scopedChecks: true };
+    expect(ownWorkflow).toContain("  test-shard:\n");
+    // A shard job renamed, or a shard step removed, is not Cardigan's shape.
+    expect(
+      checkWorkflowSource(
+        ownWorkflow.replace("  test-shard:\n", "  shards:\n"),
+        options,
+      ),
+    ).toContain("须只有一个名为 check 的 job");
+    expect(
+      checkWorkflowSource(
+        ownWorkflow.replace(
+          "      - name: Build for tests\n        run: pnpm build\n",
+          "",
+        ),
+        options,
+      ),
+    ).toEqual([
+      expect.stringContaining("步骤须与 Cardigan 自己的工作流完全一致"),
+    ]);
+    // The marker without shards, or shards with a configured contract, fail.
+    expect(
+      checkWorkflowSource(
+        ownWorkflow.slice(
+          0,
+          ownWorkflow.indexOf("  # C-916: the full Vitest run"),
+        ),
+        options,
+      ),
+    ).toEqual([
+      expect.stringContaining("步骤须与 Cardigan 自己的工作流完全一致"),
+    ]);
+    expect(
+      checkWorkflowSource(ownWorkflow, {
+        ...options,
+        contract: { steps: [], postSteps: [] },
+      }),
+    ).toContain("须只有一个名为 check 的 job");
+  });
+
   test("broken workflows name what is wrong", () => {
     expect(
       checkWorkflowSource(

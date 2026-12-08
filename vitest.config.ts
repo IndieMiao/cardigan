@@ -4,6 +4,7 @@ import {
   checkFlakeIds,
 } from "./packages/host/src/check-flake-cases.js";
 import { ciReporters, isolatedReceipts } from "./test-support/ci-reporters.js";
+import DurationShardSequencer from "./test-support/test-shards.js";
 
 const selected = (value: string | undefined) =>
   process.env.GITHUB_ACTIONS === "true"
@@ -38,6 +39,9 @@ export default defineConfig({
     exclude,
     environment: "node",
     setupFiles: ["./test-support/setup.ts"],
+    // C-916: `--shard=i/n` splits by historical file durations; process
+    // contracts stay together in one shard.
+    sequence: { sequencer: DurationShardSequencer },
     projects: [
       {
         extends: true,
