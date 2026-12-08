@@ -600,3 +600,76 @@ test("kept idle uses hc's write-time condition when work starts after the final 
   expect(result.ok).toBe(false);
   expect(typed).toEqual([]);
 });
+
+test("C-924: a model safeguards refusal at the empty editor reports its category only, and is neither an outage nor a disconnect", async () => {
+  const raw = client(),
+    runtime = value(await HerdrRuntime.create({ client: raw }));
+  const binding = {
+    project_id: "fixture",
+    assignment_id: "A-1",
+    harness: "claude-code" as const,
+  };
+  // SEN-C-547 A-1700 (R-13775, steamdeck): the refusal text as shown, wrapped.
+  const refused = [
+    "⏺ 我先读一下卡片和最新的检查日志。",
+    "  ⎿  API Error: Opus 5.5's safeguards flagged this message",
+    "     (https://support.claude.com/). Claude Code can't respond to this",
+    "     message with Opus 5.5. Details: [reasoning_extraction]",
+    "──────────",
+    "❯",
+    "──────────",
+    "  A-1700 · R-13775",
+    "  ? for shortcuts",
+  ].join("\n");
+  let screen = refused;
+  let state = "error";
+  raw.exec = async (args) => {
+    if (args[0] === "get")
+      return JSON.stringify({
+        address: ref.terminal_ref,
+        state: "live",
+        status: { state },
+        labels: { project: "fixture", assignment: "A-1" },
+        foreground: { pid: 10, name: "claude" },
+        created_ms: 1000,
+      });
+    if (args[0] === "read") return screen;
+    return "{}";
+  };
+  expect(value(await runtime.observe_model_refusal(ref, binding))).toBe(
+    "reasoning_extraction",
+  );
+  for (const require_upstream_error of [true, "disconnect"] as const)
+    expect(
+      value(
+        await runtime.observe_prompt(ref, {
+          ...binding,
+          require_upstream_error,
+        }),
+      ),
+    ).toBe(false);
+  // A busy CLI, or a new message after the refusal, is not a stop.
+  state = "working";
+  expect(value(await runtime.observe_model_refusal(ref, binding))).toBeNull();
+  state = "idle";
+  screen = refused.replace("──────────\n❯", "⏺ 继续处理。\n──────────\n❯");
+  expect(value(await runtime.observe_model_refusal(ref, binding))).toBeNull();
+  // A disconnect screen is not a refusal.
+  screen = [
+    "⏺ 我先读一下卡片和最新的检查日志。",
+    "  ⎿  API Error: Connection lost mid-response",
+    "──────────",
+    "❯",
+    "──────────",
+    "  ? for shortcuts",
+  ].join("\n");
+  expect(value(await runtime.observe_model_refusal(ref, binding))).toBeNull();
+  expect(
+    value(
+      await runtime.observe_prompt(ref, {
+        ...binding,
+        require_upstream_error: "disconnect",
+      }),
+    ),
+  ).toBe(true);
+});

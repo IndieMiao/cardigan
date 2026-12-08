@@ -5,6 +5,7 @@ import type {
   Clock,
   CommandState,
   DispatchRunParams,
+  ModelRefusalPolicy,
   Notification,
   ProjectId,
   QueuedRun,
@@ -186,6 +187,7 @@ import {
   type StandingResolver,
 } from "./dispatch-inbox.js";
 import { LaunchLanes } from "./dispatch-lanes.js";
+import { ModelRefusalRecovery } from "./dispatch-model-refusal.js";
 import { dispatchRecovery, retryDispatchedRuns } from "./dispatch-retry.js";
 import { DispatchSkips } from "./dispatch-skips.js";
 import { dispatchStateLoader, type StateLoader } from "./dispatch-state.js";
@@ -260,6 +262,8 @@ export interface DispatcherOptions {
   readonly inactivityInspectionTimeoutMs?: number;
   /** C-821: model service outages seen on the sessions' own screens. */
   readonly upstreamOutage?: UpstreamOutageOptions;
+  /** C-924: overrides of the model refusal detection timing. */
+  readonly modelRefusal?: Partial<ModelRefusalPolicy>;
   /** C-806: see `HostOpsService.recordLaunchEvidence`. */
   readonly recordLaunchEvidence?: (
     project: ProjectId,
@@ -481,6 +485,7 @@ export class Dispatcher {
   private readonly continuingPrompt: ContinuingTurnPrompt;
   private readonly inactivityAlerts: InactivityAlerts;
   private readonly upstreamOutage: UpstreamOutageRecovery | undefined;
+  private readonly modelRefusal: ModelRefusalRecovery | undefined;
   /** C-247: set once shutdown begins; no Run is claimed, woken or launched after it. */
   private closing = false;
   /**
@@ -560,9 +565,22 @@ export class Dispatcher {
             () => this.closing,
           )
         : undefined;
+    this.modelRefusal = options.runtime.observe_model_refusal
+      ? new ModelRefusalRecovery(
+          {
+            store: options.store,
+            runtime: options.runtime,
+            ...(options.modelRefusal ? { policy: options.modelRefusal } : {}),
+            onError: (error) => options.onError?.(error),
+          },
+          this.clock,
+          () => this.closing,
+        )
+      : undefined;
     this.inactivityAlerts = new InactivityAlerts({
       ...options,
       ...(this.upstreamOutage ? { outage: this.upstreamOutage } : {}),
+      ...(this.modelRefusal ? { refusal: this.modelRefusal } : {}),
       clock: this.clock,
       graceMs: this.inactivityGraceMs,
       ...(options.inactivityInspectionTimeoutMs !== undefined
@@ -637,6 +655,7 @@ export class Dispatcher {
       this.inactive.close(),
       this.clientRecovery.drain(),
       this.upstreamOutage?.drain(),
+      this.modelRefusal?.drain(),
       this.roleUpgradesSettled(),
     ]).then(() => {});
   }
@@ -1113,6 +1132,7 @@ export class Dispatcher {
     if (this.options.runtime.observe_prompt)
       this.clientRecovery.schedule(this.state(project));
     this.upstreamOutage?.schedule(this.state(project));
+    this.modelRefusal?.schedule(this.state(project));
     resolveObsoletePmNotifications(
       store,
       project,

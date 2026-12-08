@@ -140,6 +140,7 @@ export async function runStopWorkflow<S extends StopIntent>(
         effect.events.some(
           (e) =>
             e.type === "run_inactivity_stop_finished" ||
+            e.type === "model_refusal_stop_finished" ||
             e.type === "run_dispatch_stop_finished",
         )
       )

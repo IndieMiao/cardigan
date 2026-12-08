@@ -1417,6 +1417,17 @@ export class RuntimeTargets implements Runtime {
         Promise.resolve({ ok: true as const, value: false }),
     );
   }
+  observe_model_refusal(
+    ref: RuntimeRef,
+    binding: NonNullable<RuntimeWakeOptions["prompt_binding"]>,
+  ) {
+    return this.invoke(
+      () => this.targetForRef(ref, binding.project_id),
+      (runtime) =>
+        runtime.observe_model_refusal?.(ref, binding) ??
+        Promise.resolve({ ok: true as const, value: null }),
+    );
+  }
   /** Only the controller's original enrollment can identify a recycled worker PID. */
   private enrolledProcess(ref: RuntimeRef, owner: RetirementIdentity) {
     const launch = ref.launch_generation,

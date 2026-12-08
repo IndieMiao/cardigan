@@ -43,6 +43,8 @@ interface Options {
   runtime: Partial<Pick<HerdrRuntime, "terminalActivity">>;
   /** C-821: a quiet Run whose screen shows a model API error joins its outage. */
   outage?: Pick<UpstreamOutageRecovery, "errorVisible" | "record" | "held">;
+  /** C-924: a Run with a recorded model refusal is rerun or already with PM. */
+  refusal?: { held(state: CommandState, run: Run["id"]): boolean };
   inspectionTimeoutMs?: number;
   onError?: (error: unknown) => void;
 }
@@ -203,6 +205,7 @@ export class InactivityAlerts {
       if (
         recorded(state, run, "run_inactive") ||
         this.options.outage?.held(state, run.id, at) ||
+        this.options.refusal?.held(state, run.id) ||
         Date.parse(at) < (this.nextRead.get(key) ?? 0)
       )
         continue;
@@ -447,7 +450,8 @@ export class InactivityAlerts {
     if (
       !this.due(state, a, run, at) ||
       recorded(state, run, "run_inactive") ||
-      this.options.outage?.held(state, run.id, at)
+      this.options.outage?.held(state, run.id, at) ||
+      this.options.refusal?.held(state, run.id)
     )
       return;
     const now = Date.parse(at);

@@ -94,6 +94,7 @@ test("Role definitions preserve RoleReference compatibility; Runtime exposes its
     | "confirm_local_group_exit"
     | "observe_agent_exit"
     | "observe_prompt"
+    | "observe_model_refusal"
     | "observe_retirement"
     | "retire_idle"
     | "release"

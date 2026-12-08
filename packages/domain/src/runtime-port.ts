@@ -49,6 +49,9 @@ export interface PromptObservation extends RetirementIdentity {
    * empty editor (5xx, 429, "No available accounts", overloaded); C-842:
    * `"disconnect"` requires a dropped connection there instead. */
   readonly require_upstream_error?: true | "disconnect";
+  /** C-924: positively require a model safeguards refusal right above the
+   * empty editor. */
+  readonly require_model_refusal?: true;
 }
 /** A clear-screen observation is read-only, never a send condition. */
 export interface PromptBinding extends PromptObservation {
@@ -111,6 +114,16 @@ export interface Runtime {
     ref: RuntimeRef,
     binding: PromptObservation,
   ): Promise<RuntimeResult<boolean>>;
+  /**
+   * C-924: read-only, same identity and empty-editor checks as
+   * `observe_prompt`. The refusal category (`modelRefusalCategory`) when the
+   * bound CLI's empty editor sits under a model safeguards refusal, else
+   * null. Never returns other terminal text.
+   */
+  observe_model_refusal?(
+    ref: RuntimeRef,
+    binding: PromptObservation,
+  ): Promise<RuntimeResult<string | null>>;
   /** Read-only. Only a finished terminal with this exact identity proves exit. */
   observe_retirement?(
     ref: RuntimeRef,

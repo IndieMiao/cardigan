@@ -172,3 +172,40 @@ test.each(["in_progress", "delivered", "accepted", "changes_requested"])(
       ).toEqual([]);
   },
 );
+
+test("C-924: a model refusal goes to PM only when it is not rerun automatically", () => {
+  const route = (type: string, payload: Record<string, unknown>, by = system) =>
+    routeEvent({
+      event: event(
+        type,
+        {
+          assignment_id: "A-1",
+          run_id: "R-1",
+          category: "reasoning_extraction",
+          body: "再次被模型安全拦截（类别 reasoning_extraction）",
+          ...payload,
+        },
+        by,
+      ),
+      snapshot: owned("in_progress"),
+    });
+  expect(
+    recipients(route("model_refusal_detected", { action: "rerun" })),
+  ).toEqual([]);
+  const handoff = route("model_refusal_detected", { action: "handoff" });
+  expect(recipients(handoff)).toEqual(["pm_ops"]);
+  expect(handoff.notifications[0]?.summary).toContain("reasoning_extraction");
+  expect(
+    recipients(route("model_refusal_rerun_skipped", { reason: "card_held" })),
+  ).toEqual(["pm_ops"]);
+  // Only the system's own records count.
+  expect(
+    recipients(
+      route(
+        "model_refusal_detected",
+        { action: "handoff" },
+        { actor: { kind: "human" as never, project_id } },
+      ),
+    ),
+  ).toEqual([]);
+});

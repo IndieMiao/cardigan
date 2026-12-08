@@ -7,6 +7,7 @@ import {
 } from "../harness-activity.js";
 import { hostOpsPending } from "../host-ops.js";
 import type { RunId } from "../ids.js";
+import { modelRefusalOfRun } from "../model-refusal.js";
 import { lastRunActivity } from "../run-activity.js";
 import { transition } from "../transitions.js";
 import {
@@ -215,6 +216,8 @@ export function claimInactiveRunStop(
     if (hostOpsPending(state.events, a.id)) return;
     if (run.dispatch_stop) return undefined;
     const old = run.inactivity_stop;
+    // C-924: the model refusal recovery owns its own fence.
+    if (old?.cause === "model_refusal") return undefined;
     if (old && old.lease_until > d.now) return undefined;
     if (old && !sameRef(a.runtime_ref, old.runtime_ref))
       return clear(d, run, "runtime_changed");
@@ -387,7 +390,9 @@ export function finishInactiveRunStop(
     );
     // C-789: the host proved this terminal exited. Rerun the in-progress
     // work once per Assignment if its owner has unread work; never otherwise.
-    if (cancelled)
+    // C-924: a Run refused by the model's safeguards was handed to PM; the
+    // stop frees its session but never reruns it.
+    if (cancelled && !modelRefusalOfRun(state, run.id))
       settleSessionRotation(d, d.get("assignments", a.id), "inactive", next, {
         runtime_ref: stop.runtime_ref,
         exited: true,

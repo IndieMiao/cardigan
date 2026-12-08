@@ -911,6 +911,12 @@ export interface Run {
     readonly runtime_ref: RuntimeRef;
     readonly stopping: boolean;
     readonly lease_until: Timestamp;
+    /**
+     * C-924: owned by the model refusal recovery (the session stopped on a
+     * model safeguards refusal), not by the inactivity reaper. Every other
+     * check treats it as the same stop fence.
+     */
+    readonly cause?: "model_refusal";
   };
   /** Host scheduling metadata; only meaningful while status is queued. */
   readonly queue_reason?:

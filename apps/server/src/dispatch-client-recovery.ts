@@ -9,6 +9,7 @@ import {
   type HarnessActivity,
   hasRunTarget,
   lastRunActivity,
+  modelRefusalOfRun,
   type ProjectId,
   type Run,
   type Runtime,
@@ -125,6 +126,8 @@ export class ClientRecovery {
       reviewReceiptTargetCurrent(s, a, run) &&
       // C-842: a Run the upstream outage flow took gets its resume there.
       !upstreamOutageOfRun(s, run.id) &&
+      // C-924: a refused session is rerun fresh, never resumed in place.
+      !modelRefusalOfRun(s, run.id) &&
       (a.scope !== "work_item" ||
         (w?.assignment_id === a.id && w.status === "in_progress")) &&
       !unfinishedBellAttempts(this.options.store.database, s.project_id, a.id)
