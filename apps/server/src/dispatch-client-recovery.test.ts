@@ -1,9 +1,14 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { HarnessActivity, Runtime } from "@cardigan/domain";
+import type {
+  HarnessActivity,
+  PromptObservation,
+  Runtime,
+} from "@cardigan/domain";
 import { readSessionContexts } from "@cardigan/host";
 import { beginBellAttempt } from "@cardigan/store";
 import { expect, test, vi } from "vitest";
+import { boundPrompt } from "../../../packages/runtime-herdr/src/bound-prompt.js";
 import { stalledTranscript } from "../test-support/dispatch.js";
 import { setup } from "../test-support/dispatch-stalls.js";
 import { ClientRecovery } from "./dispatch-client-recovery.js";
@@ -589,5 +594,126 @@ test.each(["clear", "still disconnected", "unreadable", "draft", "rebound"])(
           .listNotifications({ project_id: f.project, assignment_id: f.ops.id })
           .filter((n) => n.event_id === alerts[0]?.id),
       ).toHaveLength(1);
+  },
+);
+
+// C-926: SEN-C-549 A-1707 (R-14312, cardigan-ci) as the terminal showed it.
+// Claude Code puts its resend placeholder into the empty editor.
+const a1707 = [
+  "● 我先读一下卡片。",
+  "● API Error: Connection lost mid-response. The response above may be incomplete.",
+  "─".repeat(20),
+  "❯ Resend your message to try again",
+  "─".repeat(20),
+  "  sen | A-1707 | R-14312",
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+].join("\n");
+
+test.each(
+  ["local", "mac-mini", "cardigan-ci"].flatMap((machine) =>
+    ["transcript", "screen"].map((proof) => ({ machine, proof })),
+  ),
+)(
+  "C-926: $machine worker, $proof proof: the A-1707 screen gets one resume within a minute",
+  async ({ machine, proof }) => {
+    const f = setup(machine),
+      a = f.target.assignment;
+    const r = f.session(a, false);
+    const ref = f.refFor(a);
+    f.store.uow.run((tx) => {
+      tx.runs.put(f.project, {
+        ...tx.runs.get(f.project, r.id)!,
+        harness: "claude-code",
+        ...(proof === "screen"
+          ? {
+              bell_delivery: {
+                run_id: r.id,
+                runtime_ref: ref,
+                session_ref: "fixture-session",
+                sent_at: f.clock.now(),
+                received_at: f.clock.now(),
+              },
+            }
+          : {}),
+      });
+      tx.assignments.put(f.project, {
+        ...tx.assignments.get(f.project, a.id)!,
+        session_ref: "fixture-session",
+      });
+    });
+    f.advance(45_000);
+    // The transcript records the dropped connection as an unclassified API
+    // error; a worker without a transcript leaves only the screen.
+    const sample: HarnessActivity | undefined =
+      proof === "transcript"
+        ? {
+            ...stalledTranscript(f.state(), a.id)!,
+            error: "unclassified",
+            updated_at: f.clock.now(),
+          }
+        : undefined;
+    if (proof === "screen") f.advance(16_000);
+    // The real bound-prompt check over an hc fixture: a macOS worker's
+    // launcher is the foreground (C-849), Linux workers run the packaged CLI.
+    const raw = {
+      exec: async (args: string[]) =>
+        args[0] === "read"
+          ? a1707
+          : JSON.stringify({
+              address: ref.terminal_ref,
+              state: "live",
+              status: { state: "unknown" },
+              labels: { project: f.project, assignment: a.id },
+              created_ms: 10,
+              ...(machine === "mac-mini"
+                ? {
+                    pid: 10,
+                    keep: false,
+                    foreground: { name: "Python", pid: 10 },
+                  }
+                : machine === "local"
+                  ? { foreground: { name: "claude", pid: 10 } }
+                  : {
+                      foreground: {
+                        name: "node",
+                        argv: [
+                          "node",
+                          "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+                        ],
+                        pid: 10,
+                      },
+                    }),
+            }),
+    };
+    const bound = (binding: PromptObservation) =>
+      boundPrompt(raw, ref, binding, machine === "mac-mini");
+    const typed: string[] = [];
+    const runtime = {
+      ...f.runtime,
+      observe_prompt: vi.fn<NonNullable<Runtime["observe_prompt"]>>(
+        async (_ref, binding) => ({
+          ok: true,
+          value: !!(await bound(binding)),
+        }),
+      ),
+      wake: vi.fn<Runtime["wake"]>(async (_ref, message, options) => {
+        if (
+          (options?.prompt_binding && !(await bound(options.prompt_binding))) ||
+          (options?.before_send && !options.before_send())
+        )
+          return { ok: true, value: { sent: false, withdrawn: true } };
+        typed.push(message);
+        return { ok: true, value: { sent: true } };
+      }),
+    };
+    await new ClientRecovery(
+      { ...f.options, runtime, harnessActivity: () => sample },
+      f.clock,
+      () => false,
+    ).tick(f.state());
+    expect(typed).toEqual([`请继续当前 ${r.id} 未完成的工作。`]);
+    expect(
+      f.state().events.filter((e) => e.type === "client_resume_sent"),
+    ).toHaveLength(1);
   },
 );

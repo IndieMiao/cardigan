@@ -1,4 +1,5 @@
 import {
+  modelApiErrorShown,
   modelRefusalCategory,
   type PromptObservation,
   type RuntimeRef,
@@ -19,10 +20,17 @@ interface Terminal {
 
 /** C-746: lines Claude Code's status line may occupy under the editor. */
 const STATUS_LINES = 4;
+/**
+ * C-926: the placeholder Claude Code shows in its empty editor after a model
+ * API error (SEN-C-549 A-1707: "Connection lost mid-response").
+ */
+const RESEND_PLACEHOLDER = /^❯\s+Resend your message to try again$/u;
 
 // The controller snapshot can have no OSC state for these clients. Accept
 // only an empty editor and its own idle footer. Plain text cannot distinguish
-// a stock placeholder from a draft containing those same words.
+// a stock placeholder from a draft containing those same words, so the one
+// placeholder accepted (C-926) counts as empty only directly under the model
+// API error it follows.
 // Never export screen text, arguments, process ids or error messages.
 function editor(screen: string, binding: PromptObservation) {
   const bottom = editorLines(screen, binding);
@@ -63,6 +71,8 @@ function editorLines(
   )
     return;
   const bottom = lines.slice(0, -1);
+  const placeholder = (line?: string) =>
+    !codex && RESEND_PLACEHOLDER.test(line ?? "");
   if (!codex) {
     // C-746: Claude Code draws the session's status line (Cardigan's
     // statusLine setting) between the editor's bottom rule and the footer.
@@ -71,13 +81,15 @@ function editorLines(
     const rule = (line?: string) => /^─+$/u.test(line ?? "");
     for (let n = 1; n <= STATUS_LINES; n++)
       if (bottom.length > n + 2 && rule(bottom.at(-1 - n))) {
-        if (bottom.at(-2 - n) === "❯" && rule(bottom.at(-3 - n)))
+        const input = bottom.at(-2 - n);
+        if ((input === "❯" || placeholder(input)) && rule(bottom.at(-3 - n)))
           bottom.splice(-n);
         break;
       }
     if (rule(bottom.at(-1))) bottom.pop();
   }
-  if (bottom.pop() !== (codex ? "›" : "❯")) return;
+  const prompt = bottom.pop();
+  if (prompt !== (codex ? "›" : "❯") && !placeholder(prompt)) return;
   if (
     /esc to (?:interrupt|cancel)|press enter to confirm/iu.test(
       lines.slice(-8).join("\n"),
@@ -85,6 +97,7 @@ function editorLines(
   )
     return;
   while (/^─+$/u.test(bottom.at(-1) ?? "")) bottom.pop();
+  if (placeholder(prompt) && !modelApiErrorShown(bottom)) return;
   return bottom;
 }
 

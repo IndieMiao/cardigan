@@ -337,6 +337,15 @@ function lastErrorBlock(lines: readonly string[]): string | undefined {
 }
 
 /**
+ * C-926: the lines directly above an empty editor end with a model API error
+ * block of any kind (outage, dropped connection, refusal, authentication).
+ * The text is only matched, never returned.
+ */
+export function modelApiErrorShown(lines: readonly string[]): boolean {
+  return lastErrorBlock(lines) !== undefined;
+}
+
+/**
  * C-924: the category of a model safeguards refusal the lines directly above
  * an empty editor end with ("reasoning_extraction"; several joined by ","),
  * `"unclassified"` when it names none, undefined for no refusal. Only the
