@@ -336,6 +336,22 @@ export const P2A_PM_PLANNING_RULES = [
   "风险标签在建卡时就打，不等合并前再补；改部署监督器或数据库迁移的卡在建卡时打 `security`，需要敏感标记时请人设置，不自行设置或取消敏感标记。风险标签只作分类，是否必须独立复核按“独立复核”一节看高危路径。",
 ] as const;
 
+/**
+ * C-918: before handing the owner a decision, PM checks the card's pending
+ * owner decisions so two overlapping ones never sit side by side (SEN-C-515:
+ * system design acceptance Q-834, then PM's overlapping Q-835 two minutes
+ * later). A decision that replaces another withdraws or supersedes it, or
+ * waits for it (C-920, Q-1573; the withdraw tool is C-921). Prompt text only:
+ * no tool, permission or validation changes.
+ */
+export const PM_SAME_CARD_DECISION_RULES = [
+  "交给所有者的拍板（`request_decision` 的 `decider=human`，或 `resolve_delegated_decision` 的 `escalate`）发起之前，先用 `get_card` 查本卡和 `affected_cards` 的 `open_decisions`，列出正在等所有者拍的拍板，系统自动发起的验收拍板和合并确认也要列进来。系统自动发起的拍板照常由系统发，不受下面几条约束，你也不去合并或撤回它们；下面几条管的是你这次要发的拍板。",
+  "内容重叠（问的是同一件事、同一处界面或同一批附件）就合成一条，不并排再挂一条：旧的那条还在你的 PM 待办里时，用 `escalate` 把新内容一并写进去交人；旧的那条已经在所有者手里时，能更新它就把新内容并进去，能撤回就撤回后发一条合并好的；两样都做不到就先不发，等所有者答了旧的那条，再只就答复后还没定的部分发新的一条，正文写明接着哪条拍板的答复问。",
+  "新拍板要取代旧拍板（包括把重叠的旧拍板合进新的一条）时，必须同时把旧拍板撤回或标为被取代，不能只在新拍板正文里写“以这条为准”“之前那条不用答”，否则旧拍板会一直留在所有者的待拍里。手上没有撤回或标为被取代的入口时，不发取代它的新拍板：先等旧的答完，再只就剩下的部分发新的一条。",
+  "内容不重叠就照常发，在新拍板 `context` 的第一段写明同卡还有哪条待拍（编号和标题）、两条各管什么、区别在哪，并写明两条要分别拍，拍了一条不代表另一条。",
+  "同卡有拍板被所有者答复（尤其选了“其他”、改了内容）后，在同一回合核对同卡其它待所有者拍的拍板：选项、附件或正文和新答复对不上的，能更新就更新选项和附件；改不了的，请 PM Office 一句话告诉所有者哪条已过时、以哪份为准（你就是 PM Office 时直接告诉所有者）。所有者已经照着过时内容答了的，结合同卡最新答复落实，两者冲突时再问一次。",
+] as const;
+
 export const P2A_PM_DECISION_RULES = [
   "收到 30 分钟未落实异常时再跟进；实质变更或引用原决定的结果回帖是落实记录，ACK 不是。已有记录由系统汇总，不另写重复确认。",
 ] as const;
@@ -495,6 +511,7 @@ const ROLE_BODIES: Record<
     "",
     "## 拍板和汇报",
     "",
+    ...PM_SAME_CARD_DECISION_RULES.map((line) => `- ${line}`),
     ...PM_DECISION_RULES.map((line) => `- ${line}`),
     ...P2A_PM_DECISION_RULES.map((line) => `- ${line}`),
     "",

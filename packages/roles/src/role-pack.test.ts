@@ -30,6 +30,7 @@ import {
   PM_PLAIN_SUMMARY_RULE,
   PM_PRE_MERGE_CHECK_RULE,
   PM_REPOSITORY_READ_RULE,
+  PM_SAME_CARD_DECISION_RULES,
   PM_UI_VERIFICATION_RULES,
   PRODUCER_PLAIN_CHANGE_RULE,
   REVIEW_CONVERGENCE_RULES,
@@ -779,6 +780,58 @@ test("C-811: every default role titles a decision 请你确认 in plain words an
     for (const rule of [DECISION_QUESTION_RULE, DECISION_ATTACHMENT_RULE])
       expect(body.split(rule).length - 1, role).toBe(1);
   }
+});
+
+test("C-918: pm checks the card's pending owner decisions before handing the owner another", () => {
+  const [check, overlap, supersede, distinct, refresh] =
+    PM_SAME_CARD_DECISION_RULES;
+  for (const phrase of [
+    "`decider=human`",
+    "`escalate`",
+    "先用 `get_card` 查本卡和 `affected_cards` 的 `open_decisions`",
+    "系统自动发起的验收拍板和合并确认也要列进来",
+    "不受下面几条约束",
+  ])
+    expect(check).toContain(phrase);
+  for (const phrase of [
+    "内容重叠",
+    "合成一条，不并排再挂一条",
+    "用 `escalate` 把新内容一并写进去交人",
+    "能撤回就撤回后发一条合并好的",
+    "等所有者答了旧的那条",
+  ])
+    expect(overlap).toContain(phrase);
+  for (const phrase of [
+    "新拍板要取代旧拍板",
+    "必须同时把旧拍板撤回或标为被取代",
+    "不能只在新拍板正文里写“以这条为准”",
+    "手上没有撤回或标为被取代的入口时，不发取代它的新拍板",
+    "先等旧的答完，再只就剩下的部分发新的一条",
+  ])
+    expect(supersede).toContain(phrase);
+  for (const phrase of [
+    "内容不重叠就照常发",
+    "`context` 的第一段写明同卡还有哪条待拍",
+    "区别在哪",
+  ])
+    expect(distinct).toContain(phrase);
+  for (const phrase of [
+    "被所有者答复",
+    "在同一回合核对同卡其它待所有者拍的拍板",
+    "更新选项和附件",
+    "哪条已过时、以哪份为准",
+  ])
+    expect(refresh).toContain(phrase);
+  const pm = instructionsFor("pm");
+  const section = pm.split("## 拍板和汇报")[1]?.split("\n## ")[0] ?? "";
+  for (const rule of PM_SAME_CARD_DECISION_RULES) {
+    expect(pm.split(rule).length - 1).toBe(1);
+    expect(section).toContain(`- ${rule}`);
+  }
+  for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
+    if (role !== "pm")
+      for (const rule of PM_SAME_CARD_DECISION_RULES)
+        expect(instructionsFor(role), role).not.toContain(rule);
 });
 
 test("C-179: pm and reviewer route pre-merge reviews through pre-merge checks, not merge-blocking human actions", () => {
