@@ -1,5 +1,6 @@
-import type { RunId, RuntimeRef } from "@cardigan/domain";
+import type { PromptObservation, RunId, RuntimeRef } from "@cardigan/domain";
 import { expect, test, vi } from "vitest";
+import { boundModelRefusal, boundPrompt } from "./bound-prompt.js";
 import type { HcClient } from "./client.js";
 import { HC_RELEASE } from "./hc-version.js";
 import { HerdrRuntime } from "./index.js";
@@ -211,4 +212,222 @@ test("C-849: outside a macOS worker the terminal's own program never stands for 
       }),
     ),
   ).toBe(false);
+});
+
+// C-926: SEN-C-549 A-1707 (R-14312, cardigan-ci). Claude Code stopped on a
+// dropped connection with its stock placeholder in the empty editor.
+const rule = "─".repeat(20);
+const a1707 = [
+  "● 我先读一下卡片。",
+  "● API Error: Connection lost mid-response. The response above may be incomplete.",
+  rule,
+  "❯ Resend your message to try again",
+  rule,
+  "  sen | A-1707 | R-14312",
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+].join("\n");
+const launched = { run_id: "R-1" as RunId, generation: "a".repeat(32) };
+const workers = {
+  local: { ref, launcher: false, terminal: { foreground: { name: "claude" } } },
+  // C-849: the macOS launcher, not the CLI, is the terminal's foreground.
+  "mac-mini": {
+    ref: {
+      machine_id: "mac-mini",
+      runtime_machine: "mac-mini",
+      terminal_ref: "mac-mini/t1",
+      agent_name: ref.agent_name,
+      launch_generation: launched,
+    },
+    launcher: true,
+    terminal: { pid: 10, keep: false, foreground: { name: "Python" } },
+  },
+  "cardigan-ci": {
+    ref: {
+      machine_id: "cardigan-ci",
+      runtime_machine: "cardigan-ci",
+      terminal_ref: "cardigan-ci/t1",
+      agent_name: ref.agent_name,
+      launch_generation: launched,
+    },
+    launcher: false,
+    terminal: {
+      foreground: {
+        name: "node",
+        argv: [
+          "node",
+          "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+        ],
+      },
+    },
+  },
+} satisfies Record<
+  string,
+  { ref: RuntimeRef; launcher: boolean; terminal: object }
+>;
+
+function worker(name: keyof typeof workers) {
+  const w = workers[name];
+  const hc = { screen: a1707, state: "unknown" };
+  const raw = {
+    exec: async (args: string[]) =>
+      args[0] === "read"
+        ? hc.screen
+        : JSON.stringify({
+            address: w.ref.terminal_ref,
+            state: "live",
+            status: { state: hc.state },
+            labels: {
+              project: "fixture",
+              assignment: "A-1",
+              ...("launch_generation" in w.ref
+                ? { run: launched.run_id, generation: launched.generation }
+                : {}),
+            },
+            created_ms: 10,
+            ...w.terminal,
+            foreground: { ...w.terminal.foreground, pid: 10 },
+          }),
+  };
+  const observe = (binding: Partial<PromptObservation> = {}) =>
+    boundPrompt(
+      raw,
+      w.ref,
+      {
+        project_id: "fixture",
+        assignment_id: "A-1",
+        harness: "claude-code",
+        ...binding,
+      },
+      w.launcher,
+    );
+  const refusal = () =>
+    boundModelRefusal(
+      raw,
+      w.ref,
+      { project_id: "fixture", assignment_id: "A-1", harness: "claude-code" },
+      w.launcher,
+    );
+  return { hc, observe, refusal };
+}
+
+test.each(Object.keys(workers) as (keyof typeof workers)[])(
+  "C-926: the A-1707 dropped connection under the resend placeholder is a disconnect at the empty editor (%s)",
+  async (name) => {
+    const { hc, observe, refusal } = worker(name);
+    for (const state of ["unknown", "idle", "error"]) {
+      hc.state = state;
+      // C-842 outage flow and C-842 client recovery (screen proof).
+      expect(await observe({ require_upstream_error: "disconnect" })).toBe(
+        state,
+      );
+      expect(await observe({ require_disconnect: true })).toBe(state);
+      // Not an outage, not a clear screen, not a refusal.
+      expect(await observe({ require_upstream_error: true })).toBe(false);
+      expect(await observe({ require_disconnect: false })).toBe(false);
+      expect(await refusal()).toBeUndefined();
+      // Client recovery with transcript proof: a plain empty editor, which
+      // hc's error state never satisfies.
+      expect(await observe()).toBe(state === "error" ? false : state);
+    }
+  },
+);
+
+test.each(Object.keys(workers) as (keyof typeof workers)[])(
+  "C-926: the resend placeholder counts as empty only directly under a model API error (%s)",
+  async (name) => {
+    const { hc, observe, refusal } = worker(name);
+    const disconnect = { require_upstream_error: "disconnect" } as const;
+    const error =
+      "● API Error: Connection lost mid-response. The response above may be incomplete.";
+    // The same words without the error above are a draft.
+    hc.screen = a1707.replace(error, "● 已完成。");
+    expect(await observe()).toBe(false);
+    hc.screen = a1707.replace(error, `${error}\n● 继续处理。`);
+    expect(await observe(disconnect)).toBe(false);
+    expect(await observe()).toBe(false);
+    // Any other text in the editor is a draft.
+    for (const draft of [
+      "❯ Resend your message to try again now",
+      "❯ Resend your message",
+      "❯ 继续",
+    ]) {
+      hc.screen = a1707.replace("❯ Resend your message to try again", draft);
+      expect(await observe(disconnect)).toBe(false);
+      expect(await observe()).toBe(false);
+    }
+    // A running turn is not a stop.
+    hc.screen = `${a1707} · esc to interrupt`;
+    expect(await observe(disconnect)).toBe(false);
+    // C-821: an outage under the same placeholder.
+    hc.screen = a1707.replace(error, "⎿  API Error: 503 No available accounts");
+    expect(await observe({ require_upstream_error: true })).toBe("unknown");
+    expect(await observe(disconnect)).toBe(false);
+    // C-924: a refusal under the same placeholder.
+    hc.screen = a1707.replace(
+      error,
+      "⎿  API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+    );
+    expect(await refusal()).toBe("reasoning_extraction");
+    expect(await observe(disconnect)).toBe(false);
+    expect(await observe({ require_upstream_error: true })).toBe(false);
+    // The plain empty editor under the same error is unchanged.
+    hc.screen = a1707.replace("❯ Resend your message to try again", "❯");
+    expect(await observe(disconnect)).toBe("unknown");
+  },
+);
+
+test("C-926: the resume is typed into the A-1707 editor once its placeholder proves the stop", async () => {
+  const typed: string[] = [];
+  let state = "error";
+  const client: HcClient = {
+    available: async () => true,
+    async *lines() {},
+    exec: async (args) => {
+      if (args[0] === "--version") return `hc ${HC_RELEASE.version}`;
+      if (args[0] === "read") return a1707;
+      if (args[0] === "send") {
+        typed.push(String(args.at(-1)));
+        return "{}";
+      }
+      return JSON.stringify({
+        address: ref.terminal_ref,
+        state: "live",
+        status: { state },
+        labels: { project: "fixture", assignment: "A-1" },
+        created_ms: 10,
+        foreground: { name: "claude", pid: 1 },
+      });
+    },
+  };
+  const runtime = value(
+    await HerdrRuntime.create({
+      client,
+      session: "fixture",
+      execution: { mode: "local", dataDir: "/fixture" },
+    }),
+  );
+  const binding = {
+    project_id: "fixture",
+    assignment_id: "A-1",
+    harness: "claude-code" as const,
+  };
+  for (const prompt_binding of [
+    { ...binding, require_upstream_error: "disconnect" as const },
+    { ...binding, require_disconnect: true as const },
+  ]) {
+    expect(value(await runtime.observe_prompt(ref, prompt_binding))).toBe(true);
+    expect(
+      value(await runtime.wake(ref, "resume", { prompt_binding })),
+    ).toEqual({ sent: true });
+  }
+  expect(typed).toEqual(["resume", "resume"]);
+  state = "working";
+  expect(
+    value(
+      await runtime.wake(ref, "resume", {
+        prompt_binding: { ...binding, require_disconnect: true },
+      }),
+    ).withdrawn,
+  ).toBe(true);
+  expect(typed).toHaveLength(2);
 });

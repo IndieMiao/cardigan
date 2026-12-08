@@ -6,6 +6,7 @@ import {
   type UpstreamTarget,
 } from "../upstream-health.js";
 import {
+  modelApiErrorShown,
   resolveUpstreamOutagePolicy,
   runAwaitingUpstreamResume,
   runHeldByUpstreamOutage,
@@ -504,6 +505,39 @@ describe("upstreamApiError on the macOS Claude Code screen (C-886)", () => {
     ["an authentication error", ["⏺ API Error: 401 Invalid bearer token"]],
   ])("ignores %s", (_name, lines) => {
     expect(upstreamApiError(lines)).toBeUndefined();
+  });
+});
+
+describe("modelApiErrorShown (C-926)", () => {
+  // SEN-C-549 A-1707 (R-14312, cardigan-ci): the line above the editor.
+  const a1707 = [
+    "● API Error: Connection lost mid-response. The response above may be incomplete.",
+  ];
+  test("the A-1707 dropped connection is a model API error and a disconnect", () => {
+    expect(modelApiErrorShown(a1707)).toBe(true);
+    expect(upstreamApiError(a1707)).toBe("disconnect");
+  });
+  test.each([
+    ["an outage", ["⎿  API Error: 503 No available accounts"]],
+    ["an authentication error", ["⏺ API Error: 401 Invalid bearer token"]],
+    [
+      "a refusal",
+      [
+        "⎿  API Error: Opus 5.5's safeguards flagged this message",
+        "Details: [reasoning_extraction]",
+      ],
+    ],
+    ["the turn-closing line", [...a1707, "✻ Baked for 37s · done 6:03 PM"]],
+  ])("matches %s", (_name, lines) => {
+    expect(modelApiErrorShown(lines)).toBe(true);
+  });
+  test.each([
+    ["later output", [...a1707, "● 继续处理。"]],
+    ["prose", ["● 上次 Connection lost mid-response 了，已经恢复。"]],
+    ["too far above", [...a1707, ...Array.from({ length: 12 }, () => "x")]],
+    ["nothing", []],
+  ])("ignores %s", (_name, lines) => {
+    expect(modelApiErrorShown(lines)).toBe(false);
   });
 });
 
