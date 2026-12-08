@@ -24,6 +24,8 @@ import {
   readWorktreePreparation,
   runtimeTargetBinding,
   runtimeWorkersPath,
+  SHARDED_WORKFLOW_STEPS,
+  TEST_SHARD_STEPS,
 } from "@cardigan/host";
 import { DEFAULT_DB_FILE, listRoleVersions, Store } from "@cardigan/store";
 import { parse as parseYaml } from "yaml";
@@ -676,21 +678,34 @@ export function checkWorkflowSource(
   else if (absentInputs.length)
     problems.push(`缺输入 ${absentInputs.join("、")}`);
   const jobs = record(workflow.jobs) ? Object.keys(workflow.jobs) : [];
+  // C-916: Cardigan's own workflow (no step contract) may add its test shard
+  // job; the host then requires exactly that shape.
+  const sharded =
+    !options.contract &&
+    jobs.length === 2 &&
+    jobs[0] === "check" &&
+    jobs[1] === "test-shard";
   const job =
-    jobs.length === 1 && jobs[0] === "check" && record(workflow.jobs)
+    (jobs.length === 1 || sharded) &&
+    jobs[0] === "check" &&
+    record(workflow.jobs)
       ? workflow.jobs.check
       : undefined;
   if (!record(job)) return [...problems, "须只有一个名为 check 的 job"];
-  const steps = Array.isArray(job.steps) ? job.steps.filter(record) : [];
-  const names = steps.map((step) =>
-    typeof step.name === "string"
-      ? step.name
-      : typeof step.uses === "string"
-        ? `Run ${step.uses}`
-        : `Run ${String(step.run ?? "")
-            .split("\n")[0]
-            ?.trim()}`,
-  );
+  const stepNames = (value: unknown) =>
+    (record(value) && Array.isArray(value.steps)
+      ? value.steps.filter(record)
+      : []
+    ).map((step) =>
+      typeof step.name === "string"
+        ? step.name
+        : typeof step.uses === "string"
+          ? `Run ${step.uses}`
+          : `Run ${String(step.run ?? "")
+              .split("\n")[0]
+              ?.trim()}`,
+    );
+  const names = stepNames(job);
   const absentChecks = GITHUB_CHECK_NAMES.filter(
     (name) => names.filter((n) => n === name).length !== 1,
   );
@@ -711,12 +726,20 @@ export function checkWorkflowSource(
         `与执行器步骤合同不符：第 ${result.index + 1} 步应为 ${result.expected}，实际 ${result.actual ?? "没有"}`,
       );
   } else {
-    const own = [
-      [...GITHUB_WORKFLOW_STEPS],
-      CASE_WORKFLOW_STEPS,
-      CASE_WORKFLOW_STEPS.filter((name) => name !== "Recovered agent_git"),
-    ];
-    if (!own.some((shape) => shape.join("\n") === names.join("\n")))
+    const own = sharded
+      ? [SHARDED_WORKFLOW_STEPS]
+      : [
+          [...GITHUB_WORKFLOW_STEPS],
+          CASE_WORKFLOW_STEPS,
+          CASE_WORKFLOW_STEPS.filter((name) => name !== "Recovered agent_git"),
+        ];
+    const shardNames = sharded
+      ? stepNames(record(workflow.jobs) ? workflow.jobs["test-shard"] : {})
+      : [];
+    if (
+      !own.some((shape) => shape.join("\n") === names.join("\n")) ||
+      (sharded && shardNames.join("\n") !== TEST_SHARD_STEPS.join("\n"))
+    )
       problems.push(
         "执行器没配 step_contract 时，步骤须与 Cardigan 自己的工作流完全一致；用模板时把模板附带的 step_contract 写进执行器",
       );
