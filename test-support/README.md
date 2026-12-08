@@ -23,3 +23,4 @@ P2a-1a 的检查进程继承 attempt 专属的短 `TMPDIR` / `XDG_RUNTIME_DIR` �
 - 测并发顺序时，在替身进入、释放或退出时显式通知测试；不要用 sleep 猜任务已经开始。过期、重试、停止调度用固定记录时间或假时钟，测试结束恢复时钟。
 - 必须核实操作系统语义（如文件描述符、PTY、锁、独立 Worker 或 hc 协议）时，使用私有临时夹具，明确验证目标、等待上限和清理方式。新增此类测试登记在根 Vitest 的 `processContracts`，不与单元测试抢运行槽；不要用放宽全局时限或跳过用例代替隔离。
 - GitHub Actions 的单测和 e2e 各自在结束时打印 `Slowest test cases (up to 20)`，按单条用例耗时（毫秒）排序，保留原有失败注解。排查先看文件和用例名，再判断慢在业务逻辑还是外部 IO；耗时榜不是失败门槛。
+- C-916：GitHub 检查把全量 Vitest 分成两片（`vitest run --shard=i/2`），由 `test-shards.ts` 按 `test-durations.json` 的历史耗时均衡分配；`processContracts` 整组放在同一片。分法只取决于文件清单和固定常量，两片并集就是全量。刷新耗时表：`node test-support/test-durations.mjs < 含 Vitest 逐文件结果的检查日志`。

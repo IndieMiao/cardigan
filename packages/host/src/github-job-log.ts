@@ -11,6 +11,8 @@ const commands = new Map([
   ["pnpm install --frozen-lockfile", "install"],
   ["pnpm build", "build"],
   ['workers="$(getconf _NPROCESSORS_ONLN)"', "test"],
+  // C-916: a sharded check job's test step only type-checks.
+  ["pnpm --filter @cardigan/domain test:types", "test"],
   ["pnpm lint", "lint"],
   ["pnpm check:deps", "deps"],
   ["pnpm test:e2e", "e2e"],
