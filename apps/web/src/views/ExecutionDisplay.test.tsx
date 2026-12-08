@@ -118,14 +118,15 @@ test("status order is stable, reversible, exclusive with activity, and includes 
   show();
   await screen.findByRole("table");
   click("运行状态");
+  // C-919: the standing group (PM 前台, PM Ops, 主机运维) never moves.
   expect(ids()).toEqual([
+    "A-8",
+    "A-4",
+    "A-5",
     "A-1",
     "A-2",
     "A-7",
     "A-3",
-    "A-8",
-    "A-5",
-    "A-4",
     "A-6",
   ]);
   expect(
@@ -141,10 +142,10 @@ test("status order is stable, reversible, exclusive with activity, and includes 
   expect(screen.getByText("状态未知")).toBeTruthy();
   click("运行状态");
   expect(ids()).toEqual([
-    "A-6",
     "A-8",
-    "A-5",
     "A-4",
+    "A-5",
+    "A-6",
     "A-7",
     "A-3",
     "A-2",
@@ -153,10 +154,10 @@ test("status order is stable, reversible, exclusive with activity, and includes 
   click("最近活动");
   expect(ids()).toEqual([
     "A-8",
+    "A-4",
+    "A-5",
     "A-7",
     "A-6",
-    "A-5",
-    "A-4",
     "A-3",
     "A-2",
     "A-1",
@@ -177,7 +178,7 @@ test.each([false, true])(
     const view = show();
     await screen.findByRole("button", { name: "查看 A-1 详情" });
     // Working excludes lost/released but retains standing and external identities.
-    expect(ids()).toEqual(["A-8", "A-7", "A-5", "A-4", "A-2", "A-1"]);
+    expect(ids()).toEqual(["A-8", "A-4", "A-5", "A-7", "A-2", "A-1"]);
     click("按员工分组");
     expect(screen.queryByText(/个 Assignment ·/)).toBeNull();
     const toggle = screen.getByRole("button", { name: "折叠赵云分组" });
@@ -188,7 +189,8 @@ test.each([false, true])(
     expect(ids().slice(-2)).toEqual(["A-2", "A-1"]);
     click("卡片");
     expect(screen.queryByRole("table")).toBeNull();
-    expect(screen.getAllByRole("region", { name: /泳道$/ })).toHaveLength(6);
+    // C-919: 常驻, 未分配员工 and 赵云 lanes inside the lane container.
+    expect(screen.getAllByRole("region", { name: /泳道$/ })).toHaveLength(4);
     const lane = screen.getByRole("region", { name: "赵云泳道" });
     expect(within(lane).getAllByRole("listitem")).toHaveLength(2);
     expect(

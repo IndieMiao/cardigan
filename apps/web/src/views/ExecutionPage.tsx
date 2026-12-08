@@ -38,6 +38,8 @@ import {
   type ExecutionGroup,
   groupExecution,
   readExecutionDisplay,
+  STANDING_GROUP_ID,
+  splitStanding,
   writeExecutionDisplay,
 } from "../execution-display.js";
 import { assignmentMachine, machineLabel } from "../execution-machine.js";
@@ -253,7 +255,10 @@ export function ExecutionPage({
     sort,
   );
   const groupBy = display.groupBy ?? "employee";
-  const groups = groupExecution(assignments, groupBy, data?.machines);
+  // C-919: standing rows sit above every sort and grouping.
+  const { standing, rest } = splitStanding(assignments);
+  const groups = groupExecution(rest, groupBy, data?.machines);
+  const lanes = standing ? [standing, ...groups] : groups;
   const groupKey = (a: ExecutionAssignment) =>
     groupBy === "machine"
       ? assignmentMachine(a, data?.machines ?? [])
@@ -286,7 +291,9 @@ export function ExecutionPage({
     run: latestRun(assignment.id),
     projectId,
     roleName: roleNames.get(assignment.role_id),
-    showEmployee: groupBy === "machine",
+    // C-919: the standing lane mixes employees, so its cards name them.
+    showEmployee:
+      groupBy === "machine" || (standing?.rows.includes(assignment) ?? false),
     open: assignment.id === selected,
     onOpen: (trigger) => open(assignment.id, trigger),
   });
@@ -308,6 +315,17 @@ export function ExecutionPage({
       controls={`${groupsId}-${group.id}`}
       onToggle={() => toggleGroup(group.id)}
     />
+  );
+  const groupSection = (group: ExecutionGroup) => (
+    <section
+      key={group.id}
+      aria-label={`${group.label ?? group.employee?.name ?? "未分配员工"}分组`}
+    >
+      {heading(group)}
+      <div id={`${groupsId}-${group.id}`} hidden={collapsed.has(group.id)}>
+        {cardList(group.rows)}
+      </div>
+    </section>
   );
   const detail = data?.assignments.find((a) => a.id === selected);
   const detailLive =
@@ -363,7 +381,7 @@ export function ExecutionPage({
             <EmptyState>没有匹配的执行记录</EmptyState>
           ) : display.mode === "cards" ? (
             <EmployeeLanes narrow={narrow} machine={groupBy === "machine"}>
-              {groups.map((group) => (
+              {lanes.map((group) => (
                 <section
                   key={group.id}
                   className={`execution-lane ${narrow ? "board-list" : "board-column"}`}
@@ -381,20 +399,12 @@ export function ExecutionPage({
           ) : narrow ? (
             display.grouped ? (
               <div className="execution-groups board-list">
-                {groups.map((group) => (
-                  <section
-                    key={group.id}
-                    aria-label={`${group.label ?? group.employee?.name ?? "未分配员工"}分组`}
-                  >
-                    {heading(group)}
-                    <div
-                      id={`${groupsId}-${group.id}`}
-                      hidden={collapsed.has(group.id)}
-                    >
-                      {cardList(group.rows)}
-                    </div>
-                  </section>
-                ))}
+                {lanes.map(groupSection)}
+              </div>
+            ) : standing ? (
+              <div className="execution-groups board-list">
+                {groupSection(standing)}
+                {rest.length > 0 && cardList(rest)}
               </div>
             ) : (
               cardList(assignments)
@@ -441,8 +451,23 @@ export function ExecutionPage({
                   </TableHead>
                 </TableRow>
               </TableHeader>
+              {standing && (
+                <GroupedTableBody
+                  rows={standing.rows}
+                  groupBy={() => STANDING_GROUP_ID}
+                  groupName={() => "常驻"}
+                  columns={7}
+                  headingClassName="execution-group-heading"
+                  collapsed={collapsed}
+                  onToggle={toggleGroup}
+                  renderLabel={() => <GroupLabel group={standing} />}
+                  renderRow={(a) => (
+                    <AssignmentRow key={a.id} {...rowProps(a)} />
+                  )}
+                />
+              )}
               <GroupedTableBody
-                rows={assignments}
+                rows={rest}
                 groupBy={display.grouped ? groupKey : undefined}
                 groupName={(group) => groupName(group.id)}
                 columns={7}
