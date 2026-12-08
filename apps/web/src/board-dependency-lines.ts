@@ -26,10 +26,14 @@ export interface LineEnd {
   readonly column: { readonly left: number; readonly right: number };
 }
 
-/** One line at the hovered card: to `other` when `outgoing`, else from it. */
+/**
+ * One line at the hovered card: to `other` when `outgoing`, else from it.
+ * C-909: a `plain` line (story to child) has no arrow and runs edge to edge.
+ */
 export interface HubLink {
   readonly other: LineEnd;
   readonly outgoing: boolean;
+  readonly plain?: boolean;
 }
 
 export type Side = "left" | "right";
@@ -135,10 +139,10 @@ export function spreadAnchors(box: LineBox, count: number): number[] {
 type Point = readonly [number, number];
 
 /**
- * A cubic from `start` (on a card edge facing `startSide`) to one arrow
- * short of `end` (on an edge facing `endSide`). Both handles are horizontal
- * and point out of their card. Handles are cut back at the edges of
- * `bounds`, so the curve (inside its control points' hull) never leaves it.
+ * A cubic from `start` (on a card edge facing `startSide`) to `arrow` short
+ * of `end` (on an edge facing `endSide`). Both handles are horizontal and
+ * point out of their card. Handles are cut back at the edges of `bounds`, so
+ * the curve (inside its control points' hull) never leaves it.
  */
 export function curvePath(
   start: Point,
@@ -146,9 +150,10 @@ export function curvePath(
   end: Point,
   endSide: Side,
   bounds?: { readonly left: number; readonly right: number },
+  arrow = LINE_ARROW,
 ): string {
   const [x0, y0] = start;
-  const x3 = end[0] + outward(endSide) * LINE_ARROW,
+  const x3 = end[0] + outward(endSide) * arrow,
     y3 = end[1];
   const handle = handleLength(x3 - x0, y3 - y0, startSide === endSide);
   const clamp = (x: number) =>
@@ -198,8 +203,9 @@ export function hubPaths(
         edge(link.other.box, side.other),
         middle(link.other.box),
       ];
+    const arrow = link.plain ? 0 : LINE_ARROW;
     return link.outgoing
-      ? curvePath(atHub, side.hub, atOther, side.other, viewport)
-      : curvePath(atOther, side.other, atHub, side.hub, viewport);
+      ? curvePath(atHub, side.hub, atOther, side.other, viewport, arrow)
+      : curvePath(atOther, side.other, atHub, side.hub, viewport, arrow);
   });
 }

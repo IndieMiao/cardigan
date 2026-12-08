@@ -210,3 +210,37 @@ test("reduced motion shows the still lines and arrows only", () => {
   expect(container.querySelectorAll("[data-flow]")).toHaveLength(0);
   expect(frames.size).toBe(0);
 });
+
+test("C-909: a story's line to its child is dashed, without arrow, glow or dots", () => {
+  const lines = [
+    ...LINES,
+    { key: "C-1~C-4", d: "M0 300C100 300 200 300 300 300", parent: true },
+  ];
+  const { container } = render(<BoardDependencyLines lines={lines} />);
+  const parent = container.querySelector('[data-edge="C-1~C-4"]');
+  expect(parent?.hasAttribute("data-parent")).toBe(true);
+  expect(parent?.hasAttribute("marker-end")).toBe(false);
+  expect(parent?.getAttribute("d")).toBe(lines[2]?.d);
+  expect(container.querySelector('[data-edge-glow="C-1~C-4"]')).toBeNull();
+  expect(container.querySelector('[data-flow="C-1~C-4"]')).toBeNull();
+  expect(container.querySelector('[data-flow-glow="C-1~C-4"]')).toBeNull();
+  // The dependency lines keep their arrow, glow and dots.
+  for (const { key } of LINES) {
+    expect(
+      container
+        .querySelector(`[data-edge="${key}"]`)
+        ?.getAttribute("marker-end"),
+    ).toMatch(/^url\(#/);
+    expect(container.querySelector(`[data-edge-glow="${key}"]`)).not.toBeNull();
+    expect(container.querySelector(`[data-flow="${key}"]`)).not.toBeNull();
+  }
+});
+
+test("C-909: only parent lines run no animation frames", () => {
+  render(
+    <BoardDependencyLines
+      lines={[{ key: "C-1~C-4", d: "M0 0C100 0 200 0 300 0", parent: true }]}
+    />,
+  );
+  expect(frames.size).toBe(0);
+});

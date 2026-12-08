@@ -216,3 +216,30 @@ test("slivers under 8px do not count as visible", () => {
   );
   expect(intersectBoxes(box(0, 0, 10, 10), box(20, 0, 30, 10))).toBeNull();
 });
+
+test("C-909: a plain (story to child) link has no arrow and ends on the edge", () => {
+  // Same handles as a dependency line, but ends right on the target edge.
+  expect(curvePath([330, 350], "right", [704, 550], "left", undefined, 0)).toBe(
+    "M330 350C517 350 517 550 704 550",
+  );
+  const story = card(0, 100),
+    child = card(350, 300);
+  const [plain, arrow] = [true, false].map(
+    (flag) =>
+      hubPaths(
+        story,
+        [{ other: child, outgoing: true, plain: flag }],
+        viewport,
+      )[0] as string,
+  );
+  expect(cubic(plain).x3).toBe(354);
+  expect(cubic(arrow).x3).toBe(354 - LINE_ARROW);
+  // Into the story (an incoming plain link) it also ends on the edge.
+  const incoming = hubPaths(
+    child,
+    [{ other: story, outgoing: false, plain: true }],
+    viewport,
+  )[0] as string;
+  expect(cubic(incoming).x0).toBe(330);
+  expect(cubic(incoming).x3).toBe(354);
+});

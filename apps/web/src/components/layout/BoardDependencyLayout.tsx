@@ -1,4 +1,4 @@
-import { Fragment, useId, useRef } from "react";
+import { Fragment, useId, useMemo, useRef } from "react";
 import { LINE_ARROW } from "../../board-dependency-lines.js";
 import {
   useBoardDependencyFlow,
@@ -10,9 +10,11 @@ import styles from "./BoardDependencyLayout.module.css";
 const HALO_RINGS = ["outer", "middle", "inner"] as const;
 
 export interface BoardDependencyLine {
-  /** `from>to`, matching the dependency order. */
+  /** `from>to`, matching the dependency order; `story~child` for a parent line. */
   readonly key: string;
   readonly d: string;
+  /** C-909: story to child; dashed, without arrow, glow or dots. */
+  readonly parent?: boolean;
 }
 
 /**
@@ -22,6 +24,7 @@ export interface BoardDependencyLine {
  * readable. C-673: dots flow along every line the way its arrow points;
  * with reduced motion only the still lines show. C-689: cyan lines over a
  * soft glow, brighter dots each with three halo rings that move with it.
+ * C-909: a story's line to its child is a plain dashed line.
  */
 export function BoardDependencyLines({
   lines,
@@ -31,7 +34,11 @@ export function BoardDependencyLines({
   const marker = `${useId()}-arrow`;
   const svg = useRef<SVGSVGElement>(null);
   const flowing = !useReducedMotion();
-  useBoardDependencyFlow(svg, lines, flowing);
+  const dependencies = useMemo(
+    () => lines.filter((line) => !line.parent),
+    [lines],
+  );
+  useBoardDependencyFlow(svg, dependencies, flowing && dependencies.length > 0);
   return (
     <svg
       ref={svg}
@@ -57,7 +64,7 @@ export function BoardDependencyLines({
           />
         </marker>
       </defs>
-      {lines.map((line) => (
+      {dependencies.map((line) => (
         <path
           key={line.key}
           data-edge-glow={line.key}
@@ -65,17 +72,27 @@ export function BoardDependencyLines({
           d={line.d}
         />
       ))}
-      {lines.map((line) => (
-        <path
-          key={line.key}
-          data-edge={line.key}
-          className={styles.line}
-          d={line.d}
-          markerEnd={`url(#${marker})`}
-        />
-      ))}
+      {lines.map((line) =>
+        line.parent ? (
+          <path
+            key={line.key}
+            data-edge={line.key}
+            data-parent=""
+            className={styles.parent}
+            d={line.d}
+          />
+        ) : (
+          <path
+            key={line.key}
+            data-edge={line.key}
+            className={styles.line}
+            d={line.d}
+            markerEnd={`url(#${marker})`}
+          />
+        ),
+      )}
       {flowing
-        ? lines.map((line) => (
+        ? dependencies.map((line) => (
             <Fragment key={line.key}>
               {HALO_RINGS.map((ring) => (
                 <path
