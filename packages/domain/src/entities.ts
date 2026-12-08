@@ -121,6 +121,8 @@ export const toolNames = [
   "host_ops_recheck_precheck",
   // C-852: answer a safe Agent CLI confirmation (Enter only) with an audit event.
   "host_ops_confirm_prompt",
+  // C-927: stop what a released Assignment's (or exited session's) processes left on its worker.
+  "host_ops_stop_orphan_processes",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 export type RoleWorktree = "none" | "write" | "readonly";

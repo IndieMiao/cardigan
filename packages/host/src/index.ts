@@ -99,6 +99,8 @@ export * from "./merge-gate-log.js";
 export * from "./merge-push-config.js";
 export * from "./model-catalog.js";
 export * from "./naming.js";
+export * from "./orphan-process-probe.js";
+export * from "./orphan-processes.js";
 export * from "./owner-message.js";
 export * from "./pm-rotation.js";
 export * from "./preparation-queue.js";

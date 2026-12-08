@@ -427,6 +427,28 @@ test("C-852: host_ops_confirm_prompt is a host_ops tool only the host operator h
     expect(checkHostOpsAccess(s, a, "host_ops_confirm_prompt").ok).toBe(false);
 });
 
+test("C-927: host_ops_stop_orphan_processes is a host_ops tool only the host operator holding it may call", () => {
+  const s = base();
+  expect(HOST_OPS_ROLE_TOOLS).toContain("host_ops_stop_orphan_processes");
+  expect(
+    checkHostOpsAccess(s, caller, "host_ops_stop_orphan_processes").ok,
+  ).toBe(true);
+  for (const a of [
+    {
+      ...caller,
+      allowed_tools: HOST_OPS_ROLE_TOOLS.filter(
+        (t) => t !== "host_ops_stop_orphan_processes",
+      ),
+    },
+    actor(4, "pm"),
+    actor(1),
+    { ...caller, project_id: "other" },
+  ])
+    expect(checkHostOpsAccess(s, a, "host_ops_stop_orphan_processes").ok).toBe(
+      false,
+    );
+});
+
 test.each(["host_ops_cancel_run", "host_ops_restart_standing_pm"] as const)(
   "C-111 regression: %s still settles through the vetted host_ops action flow",
   (tool) => {

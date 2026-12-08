@@ -31,6 +31,7 @@ import {
   reservationOf,
   reservationReason,
 } from "./machine-reservations.js";
+import { OrphanProcesses } from "./orphan-processes.js";
 import { BindingClearances } from "./resource-clearance.js";
 import { bindingIdentity, endpoints, fingerprint } from "./resource-policy.js";
 import type { ResourceProbe } from "./resource-probe.js";
@@ -116,6 +117,8 @@ export class MachineLeases {
   private clearances: BindingClearances;
   readonly adb: AdbSlots;
   readonly devices: DeviceLeases;
+  /** C-927: processes Agent sessions left on the project's machines. */
+  readonly orphans: OrphanProcesses;
   /** C-833: sessions launched before the machine's adb environment changed. */
   readonly sessions: AdbSessionEnvironments;
   constructor(
@@ -161,6 +164,7 @@ export class MachineLeases {
             !l.deadline_recorded,
         ),
     );
+    this.orphans = new OrphanProcesses(store, probe.orphans);
     this.sessions = new AdbSessionEnvironments(store, config, (machine) =>
       this.devices.adbTypes(machine),
     );
@@ -851,6 +855,7 @@ export class MachineLeases {
   }
   async reconcile(project: string, clock: () => string) {
     this.adb.kick(project, clock);
+    this.orphans.kick(project, clock);
     this.devices.reconcile(project, clock);
     if (
       !this.store.database

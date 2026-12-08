@@ -20,6 +20,7 @@ import {
 } from "@cardigan/domain";
 import {
   HostOpsService,
+  type OrphanProcesses,
   runCapacitySnapshot,
   scrubRunCredentials,
   UpstreamHealthMonitor,
@@ -205,6 +206,8 @@ test("C-137: diagnostics stay within P2a-10 categories and omit Needs You decisi
       // C-854: failed merge executions and merges that stopped advancing.
       "merge_attention",
       "merge_stalls",
+      // C-927: long-running processes released Assignments left on workers.
+      "orphan_processes",
       "patrol_runs",
       "paused",
       // C-852: quiet sessions stopped at an Agent CLI confirmation.
@@ -2389,4 +2392,95 @@ test("C-213: an outage recovery is withdrawn when the target resumes before exec
     }),
   );
   await service.close();
+});
+
+test("C-927: host_ops_stop_orphan_processes hands the numbered Assignment to the managed stop and says what is left", async () => {
+  const { assignment } = f.create();
+  const stopAssignment = vi.fn(
+    async (): Promise<
+      Awaited<ReturnType<OrphanProcesses["stopAssignment"]>>
+    > => ({
+      machine_id: "local",
+      released: true,
+      found: 2,
+      stopped: [
+        {
+          pid: 739505,
+          name: "godot",
+          assignment_ids: [assignment.id],
+          basis: ["cwd", "argv", "env"],
+          running_seconds: 78_360,
+          cpu_percent: 530,
+        },
+      ],
+      left: [
+        {
+          pid: 739492,
+          name: "xvfb-run",
+          assignment_ids: [assignment.id],
+          basis: ["argv"],
+          running_seconds: 78_360,
+          cpu_percent: 0,
+        },
+      ],
+    }),
+  );
+  // Without the sweep configured the tool refuses instead of guessing.
+  await expect(
+    call("host_ops_stop_orphan_processes", {
+      assignment_id: assignment.id,
+      reason: "godot left by an ended session",
+      idempotency_key: "orphans-0",
+    }),
+  ).rejects.toThrow("没有配置遗留进程巡检");
+  await service.close();
+  service = new HostOpsService({
+    store: f.store,
+    runtime,
+    snapshot,
+    clock: f.clock,
+    orphanProcesses: { stopAssignment },
+  });
+  const input = {
+    assignment_id: assignment.id,
+    reason: "godot left by an ended session",
+    idempotency_key: "orphans-1",
+  };
+  const result = await call("host_ops_stop_orphan_processes", input);
+  expect(result).toMatchObject({
+    assignment_id: assignment.id,
+    machine_id: "local",
+    result: "stop_incomplete",
+    stopped: [{ pid: 739505 }],
+    left: [{ pid: 739492 }],
+  });
+  expect(stopAssignment).toHaveBeenCalledWith(
+    f.project,
+    expect.objectContaining({ id: assignment.id }),
+    expect.any(Function),
+    ops.id,
+  );
+  // The same request is answered from the record, not stopped again.
+  expect(await call("host_ops_stop_orphan_processes", input)).toEqual(result);
+  expect(stopAssignment).toHaveBeenCalledTimes(1);
+  stopAssignment.mockResolvedValueOnce(undefined);
+  await expect(
+    call("host_ops_stop_orphan_processes", {
+      ...input,
+      idempotency_key: "orphans-2",
+    }),
+  ).rejects.toThrow("没有应答");
+  await expect(
+    call(
+      "host_ops_stop_orphan_processes",
+      { ...input, idempotency_key: "orphans-3" },
+      connect(
+        ops,
+        HOST_OPS_ROLE_TOOLS.filter(
+          (t) => t !== "host_ops_stop_orphan_processes",
+        ),
+      ),
+    ),
+  ).rejects.toThrow();
+  expect(stopAssignment).toHaveBeenCalledTimes(2);
 });

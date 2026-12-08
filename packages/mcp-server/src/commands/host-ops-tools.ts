@@ -22,7 +22,8 @@ export interface HostOpsToolOptions {
         | "host_ops_recheck_merge"
         | "host_ops_recheck_precheck"
         | "host_ops_stop_assignment"
-        | "host_ops_confirm_prompt",
+        | "host_ops_confirm_prompt"
+        | "host_ops_stop_orphan_processes",
       params: {
         target_id: string;
         attempt_id?: string;
@@ -129,6 +130,22 @@ export function hostOpsTools(options: HostOpsToolOptions = {}) {
       }),
       handler: (p, c) =>
         host().execute(c, "host_ops_confirm_prompt", {
+          target_id: p.assignment_id,
+          reason: p.reason,
+          idempotency_key: p.idempotency_key,
+        }),
+    }),
+    defineTool({
+      name: "host_ops_stop_orphan_processes",
+      description:
+        "Stop the processes a released Assignment's Agent sessions left on its worker (cwd, arguments or environment in its run directory, worktree or build checkout, or a descendant of such a process), and on Linux those of an exited session of a live Assignment. The host inspects the worker again first and signals only processes it still attributes to no live Assignment, by PID and start stamp (TERM, then KILL). Returns what was stopped and what is left.",
+      input: z.object({
+        assignment_id: id("assignment"),
+        reason,
+        idempotency_key,
+      }),
+      handler: (p, c) =>
+        host().execute(c, "host_ops_stop_orphan_processes", {
           target_id: p.assignment_id,
           reason: p.reason,
           idempotency_key: p.idempotency_key,
