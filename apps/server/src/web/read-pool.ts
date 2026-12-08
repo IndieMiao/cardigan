@@ -166,6 +166,17 @@ export class WorkbenchReadPool {
     };
   }
 
+  /**
+   * C-905: whether a read of this project would wait: its worker is reading
+   * or has reads queued, or is not running yet (its first read starts it and
+   * may build the project's state cold).
+   */
+  busy(project: string): boolean {
+    if (this.#closed) return true;
+    const lane = this.#lanes[this.laneOf(project)];
+    return !lane?.worker || !!lane.running || lane.queue.length > 0;
+  }
+
   /** The worker index the project's reads go to (tests, diagnostics). */
   laneOf(project: string): number {
     return this.#placed.get(project) ?? this.#placement(project);

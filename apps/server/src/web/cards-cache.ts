@@ -11,6 +11,12 @@ export interface CardsCacheOptions {
   readonly ttlMs?: number;
   readonly maxQueries?: number;
   readonly readScope?: string;
+  /**
+   * C-905: a server-wide epoch. With it the version leaves out this
+   * connection's own epoch and rollback count, so the Web thread's fast
+   * version check and the read worker's page agree on the same data.
+   */
+  readonly epoch?: string;
 }
 
 function cardsQuery(project: ProjectId, url: URL, options: CardsCacheOptions) {
@@ -38,13 +44,22 @@ function cardsQuery(project: ProjectId, url: URL, options: CardsCacheOptions) {
 }
 
 /** Called inside the same read transaction as the page (or the version probe). */
-function cardsVersion(store: Store, project: ProjectId, key: string) {
-  let epoch = epochs.get(store);
+function cardsVersion(
+  store: Store,
+  project: ProjectId,
+  key: string,
+  shared: string | undefined,
+) {
+  let epoch = shared ?? epochs.get(store);
   if (!epoch) {
     epoch = randomUUID();
     epochs.set(store, epoch);
   }
-  const revision = store.snapshotVersion(project);
+  // Read-only workers and the writer roll back without changing any row.
+  const revision =
+    shared === undefined
+      ? store.snapshotVersion(project)
+      : store.commandVersion(project);
   return createHash("sha256")
     .update(
       JSON.stringify([
@@ -73,7 +88,7 @@ export function readCardsVersion(
   const { key } = cardsQuery(project, url, options);
   return store.uow.read(() => ({
     project_id: project,
-    snapshot_version: cardsVersion(store, project, key),
+    snapshot_version: cardsVersion(store, project, key, options.epoch),
     read_scope: options.readScope,
   }));
 }
@@ -100,7 +115,7 @@ export function readCachedCardsPage(
   }
   const entries = cache.get(key) ?? [];
   const result = store.uow.read((tx) => {
-    const version = cardsVersion(store, project, key);
+    const version = cardsVersion(store, project, key, options.epoch);
     const current = entries.find(
       (e) => e.version === version && e.expires > Date.now(),
     );

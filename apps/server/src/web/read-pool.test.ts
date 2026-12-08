@@ -550,7 +550,10 @@ test("C-774: on real workers a project's polls keep one version beside another p
     password: PASSWORD,
     diskStore: true,
     clock: { now: () => NOW },
-    workbenchReads: { workers: 2, maxQueue: 16, timeoutMs: 30_000 },
+    // One worker, started for another project first (below): the project
+    // under test joins it later and is never warmed, so its first Needs You
+    // read builds the state itself (C-905).
+    workbenchReads: { workers: 1, maxQueue: 16, timeoutMs: 30_000 },
     log: (event) => logs.push(event),
   });
   cleanups.push(() => f.close());
@@ -566,8 +569,8 @@ test("C-774: on real workers a project's polls keep one version beside another p
     expect(res.status, res.body).toBe(200);
     return (res.json as { snapshot_version: string }).snapshot_version;
   };
-  // Each worker stamps its own epoch into the version: a project whose reads
-  // switched workers would see its version flip without any write.
+  // C-905: the version check reads on the Web thread with the server's epoch;
+  // it must stay put beside another project's reads until the data changes.
   const first = await version(project_id);
   for (let i = 0; i < 4; i++) {
     await Promise.all([version("p-other"), version("p-other")]);
@@ -585,6 +588,12 @@ test("C-774: on real workers a project's polls keep one version beside another p
     expect(await version(project_id)).toBe(changed);
   }
 
+  // Version checks never place a project; this read starts the worker. (A
+  // card list would build every project's state: it reads queue dependencies.)
+  expect(
+    (await call(f.port, "/api/projects/p-other/cards/C-404", { cookie }))
+      .status,
+  ).toBe(404);
   const detail = await call(
     f.port,
     `/api/projects/${encodeURIComponent(project_id)}/cards/C-1`,
