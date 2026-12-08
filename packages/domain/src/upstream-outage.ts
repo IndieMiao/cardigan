@@ -1,6 +1,7 @@
 import type { CommandState } from "./commands/core.js";
 import type { Event } from "./entities.js";
 import { eventsOfType } from "./event-index.js";
+import type { Harness } from "./harness.js";
 import type { AssignmentId, CardId, EventId, RunId } from "./ids.js";
 
 /**
@@ -322,6 +323,15 @@ const REFUSAL =
 const REFUSAL_DETAILS = /Details:\s*\[([^\]]{1,200})\]/iu;
 const REFUSAL_CATEGORY = /^[a-z0-9][a-z0-9_.-]{0,63}$/u;
 const SCAN_LINES = 12;
+/**
+ * C-928: pi prints a failed model request as one plain line directly above
+ * its editor: "Error: Connection error." per attempt and, once its own
+ * retries are used up, "Error: Retry failed after 3 attempts: Connection
+ * error." (SEN A-1214, pi 1.4 with deepseek-flash). Only this whole line
+ * counts; it is a dropped connection, like C-842.
+ */
+const PI_DISCONNECT =
+  /^Error:\s+(?:Retry failed after \d+ attempts?:\s+)?Connection error\.?$/iu;
 
 /** The model API error block the lines directly above an empty editor end with. */
 function lastErrorBlock(lines: readonly string[]): string | undefined {
@@ -368,11 +378,20 @@ export function modelRefusalCategory(
  * with: an outage (5xx, 429, "No available accounts", overloaded) or (C-842)
  * a dropped connection. The text is only matched, never returned. An
  * authentication or request error is neither, and (C-924) neither is a
- * model safeguards refusal.
+ * model safeguards refusal. C-928: with `harness: "pi"` only pi's own
+ * connection error line counts, as a dropped connection.
  */
 export function upstreamApiError(
   lines: readonly string[],
+  /** C-928: pi's own error line; omitted for Claude Code and Codex. */
+  harness?: Harness,
 ): UpstreamApiError | undefined {
+  if (harness === "pi") {
+    const last = lines
+      .map((line) => line.replace(ANSI, "").trim())
+      .findLast(Boolean);
+    return last && PI_DISCONNECT.test(last) ? "disconnect" : undefined;
+  }
   const joined = lastErrorBlock(lines);
   if (!joined || REFUSAL.test(joined)) return;
   if (DISCONNECT.test(joined)) return "disconnect";

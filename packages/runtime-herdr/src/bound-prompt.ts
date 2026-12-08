@@ -35,6 +35,18 @@ const RESEND_PLACEHOLDER = /^❯\s+Resend your message to try again$/u;
 function editor(screen: string, binding: PromptObservation) {
   const bottom = editorLines(screen, binding);
   if (!bottom) return false;
+  if (binding.harness === "pi") {
+    // C-928: pi has no safeguards refusal screen; only its own connection
+    // error line counts, as a dropped connection.
+    if (binding.require_model_refusal) return false;
+    const error = upstreamApiError(bottom, "pi");
+    if (binding.require_upstream_error)
+      return error === binding.require_upstream_error;
+    return (
+      binding.require_disconnect === undefined ||
+      (error === "disconnect") === binding.require_disconnect
+    );
+  }
   if (binding.require_model_refusal)
     return modelRefusalCategory(bottom) !== undefined;
   if (binding.require_upstream_error)
@@ -60,6 +72,7 @@ function editorLines(
     .split(/\r?\n/u)
     .map((s) => s.trim())
     .filter(Boolean);
+  if (binding.harness === "pi") return piEditorLines(lines);
   const codex = binding.harness === "codex";
   const footer = lines.at(-1) ?? "";
   if (
@@ -99,6 +112,31 @@ function editorLines(
   while (/^─+$/u.test(bottom.at(-1) ?? "")) bottom.pop();
   if (placeholder(prompt) && !modelApiErrorShown(bottom)) return;
   return bottom;
+}
+
+/**
+ * C-928: pi's footer under its editor: the working directory line, then the
+ * stats line with the context use ("1.1%/128k (auto)", "?/128k" right after
+ * a compaction), then at most one line of extension statuses.
+ */
+const PI_STATS = /(?:^|\s)(?:\d+(?:\.\d+)?%|\?)\/\d+(?:\.\d+)?[kM]?(?:\s|$)/u;
+const PI_RULE = /^─+$/u;
+
+/**
+ * C-928: the lines above pi's empty editor, or undefined. pi draws the editor
+ * between two bare rules; an empty one leaves nothing between them. A draft,
+ * a status in the top border (working, retrying, compacting) or a missing
+ * footer is not an empty editor.
+ */
+function piEditorLines(lines: readonly string[]): string[] | undefined {
+  const stats = [1, 2]
+    .map((n) => lines.length - n)
+    .find((i) => i >= 3 && PI_STATS.test(lines[i] ?? ""));
+  if (stats === undefined) return;
+  // The stats line, then the working directory line, then the bottom rule.
+  if (!PI_RULE.test(lines[stats - 2] ?? "")) return;
+  if (!PI_RULE.test(lines[stats - 3] ?? "")) return;
+  return lines.slice(0, stats - 3);
 }
 
 /**
@@ -165,14 +203,21 @@ export async function boundPrompt(
       ].includes(t.status?.state ?? "unknown")
     )
       return;
-    const program = binding.harness === "codex" ? "codex" : "claude";
+    const program =
+      binding.harness === "codex"
+        ? "codex"
+        : binding.harness === "pi"
+          ? "pi"
+          : "claude";
     const executable = t.foreground?.name?.split("/").at(-1);
     const nodeEntry = t.foreground?.argv?.[1] ?? "";
     const packagedCli =
       executable === "node" &&
       (program === "claude"
         ? nodeEntry.endsWith("/@anthropic-ai/claude-code/cli.js")
-        : nodeEntry.endsWith("/@openai/codex/bin/codex.js"));
+        : program === "pi"
+          ? /\/pi-coding-agent\/dist\/(?:bundle\/)?cli\.js$/u.test(nodeEntry)
+          : nodeEntry.endsWith("/@openai/codex/bin/codex.js"));
     const launched =
       launcher &&
       t.keep === false &&

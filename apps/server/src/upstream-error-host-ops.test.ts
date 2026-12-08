@@ -8,7 +8,10 @@ import { setup } from "../test-support/dispatch-stalls.js";
 // step, so PM Ops opened a human item for an operator stop that would have
 // lost the session's context. A refusal now says what happens next.
 
-function stopped(screen: "disconnect" | "outage" | "clear" = "disconnect") {
+function stopped(
+  screen: "disconnect" | "outage" | "clear" = "disconnect",
+  harness: "claude-code" | "pi" = "claude-code",
+) {
   const f = setup("local");
   f.ownTerminals();
   const a = f.target.assignment;
@@ -16,7 +19,7 @@ function stopped(screen: "disconnect" | "outage" | "clear" = "disconnect") {
   f.store.uow.run((tx) =>
     tx.runs.put(f.project, {
       ...tx.runs.get(f.project, run.id)!,
-      harness: "claude-code",
+      harness,
     }),
   );
   f.runtime.observe_prompt = vi.fn<NonNullable<Runtime["observe_prompt"]>>(
@@ -63,6 +66,23 @@ test("C-842: stopping a running session at a dropped-connection empty editor is 
     `${f.run.id} 仍在进行，会话停在连接中断后的空输入框上`,
   );
   expect(message).toContain("自动给它发一次接续消息");
+  expect(f.runtime.release).not.toHaveBeenCalled();
+});
+
+test("C-928: a pi session at its empty editor under a connection error gets the same next step", async () => {
+  const f = stopped("disconnect", "pi");
+  const error = await f.stop("stop-pi").catch((e: unknown) => e);
+  expect(error).toMatchObject({
+    code: "illegal_transition",
+    details: { reason: "run_busy", next_step: "upstream_resume_due" },
+  });
+  expect(f.runtime.observe_prompt).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      harness: "pi",
+      require_upstream_error: "disconnect",
+    }),
+  );
   expect(f.runtime.release).not.toHaveBeenCalled();
 });
 
