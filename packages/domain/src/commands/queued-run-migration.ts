@@ -20,7 +20,7 @@ import {
 } from "./core.js";
 import { neverDispatchedQueue } from "./failed-placement.js";
 import { cancelRunDispatch } from "./launch.js";
-import { selectMachine } from "./machines.js";
+import { selectMachine, withPackageArch } from "./machines.js";
 import { stoppedByHuman } from "./stop-state.js";
 
 /** C-826: how long a Run waits for slots before another machine is considered. */
@@ -169,12 +169,18 @@ export function migrateQueuedRun(
     const employee = a.employee_id
       ? d.state.employees?.find((e) => e.id === a.employee_id)
       : undefined;
-    const required = unwrap(
-      mergeMachineRequirements(
-        unwrap(effectiveWorkItemRequirements(item.requirements, role)),
-        requestedRequirements(d, a),
+    // C-925: the packages' architecture is derived from the card as it is now.
+    const packages = withPackageArch(
+      d,
+      item,
+      unwrap(
+        mergeMachineRequirements(
+          unwrap(effectiveWorkItemRequirements(item.requirements, role)),
+          requestedRequirements(d, a),
+        ),
       ),
     );
+    const required = packages.required;
     const admissible = new Set(p.admissible);
     const exclude = new Map<string, string>();
     for (const m of d.list("machines"))
@@ -188,6 +194,7 @@ export function migrateQueuedRun(
       {
         profile: employee?.launch_profile_ref ?? role.launch_profile_ref,
         exclude,
+        ...(packages.archNote ? { archNote: packages.archNote } : {}),
       },
     );
     const chosen = audit?.candidates[0];
@@ -273,6 +280,7 @@ export function migrateQueuedRun(
       assignment_id: id,
       machine_id,
       requested: { ...requestedRequirements(d, a) },
+      ...packages.audit,
       ...audit,
     });
     d.emit(

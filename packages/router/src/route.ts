@@ -3187,6 +3187,22 @@ export function routeEvent(input: RouteInput): RouteResult {
       routeAssignment(input, draft);
       routeWorkItemUpdate(input, draft);
       break;
+    case "package_arch_unspecified": {
+      // C-925: the packages a work item installs are not linked to it.
+      const item = payloadString(input.event.payload, "work_item_id") as
+        | WorkItemId
+        | undefined;
+      note(
+        input,
+        draft,
+        recipient.pm_ops(),
+        "card",
+        "C-925/package arch unspecified",
+        `${item ?? ""} 要装的安卓包只有 ${payloadString(input.event.payload, "arch") ?? ""}，要求没写 arch`,
+        item ? { work_item_id: item } : {},
+      );
+      break;
+    }
     case "remote_worker_released":
       if (input.event.actor.kind === "system")
         note(

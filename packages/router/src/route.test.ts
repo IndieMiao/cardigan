@@ -1877,6 +1877,24 @@ test("C-783: a precheck superseded by the author's newer HEAD rings no result be
   ).toEqual(["assignment:A-1"]);
 });
 
+test("C-925: a package arch hint goes to PM Ops", () => {
+  const result = routeEvent({
+    event: event(
+      "package_arch_unspecified",
+      { work_item_id: "W-1", arch: "arm64", machine_id: "steamdeck" },
+      { actor: { kind: "system", project_id } },
+    ),
+    snapshot: snapshot(),
+  });
+  expect(recipients(result)).toEqual(["pm_ops"]);
+  expect(result.notifications[0]).toMatchObject({
+    kind: "card",
+    rule: "C-925/package arch unspecified",
+    work_item_id: "W-1",
+    summary: "W-1 要装的安卓包只有 arm64，要求没写 arch",
+  });
+});
+
 test("human-confirmed remote worker release asks PM to choose the next machine without creating an Assignment", () => {
   const e = event(
     "remote_worker_released",

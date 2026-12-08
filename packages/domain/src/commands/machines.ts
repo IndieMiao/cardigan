@@ -12,6 +12,12 @@ import {
   parseCapabilityRequirement,
   type WorkItemRequirements,
 } from "../machine-requirements.js";
+import {
+  describePackages,
+  type PackageArch,
+  packageArchHint,
+  packageArchRequirement,
+} from "../package-arch.js";
 import { states } from "../states.js";
 import {
   type CommandDraft,
@@ -134,6 +140,8 @@ export function selectMachine(
     failedMachine?: string | undefined;
     /** C-826: machines ruled out for this selection only, with the reason recorded. */
     exclude?: ReadonlyMap<string, string>;
+    /** C-925: why `required.arch` was added; named with the arch in exclusions. */
+    archNote?: string;
   },
 ) {
   const { explicit } = options;
@@ -151,7 +159,9 @@ export function selectMachine(
     ...(!["online", "degraded"].includes(m.status) ? [m.status] : []),
     ...(required.os && required.os !== m.os ? [`os=${required.os}`] : []),
     ...(required.arch && required.arch !== m.arch
-      ? [`arch=${required.arch}`]
+      ? [
+          `arch=${required.arch}${options.archNote ? `（${options.archNote}）` : ""}`,
+        ]
       : []),
     ...(required.tags ?? [])
       .filter((tag) => !m.tags.includes(tag))
@@ -384,6 +394,87 @@ export function selectMachine(
       ],
     },
   };
+}
+
+/**
+ * C-925: the selection's requirements with the architecture the packages on
+ * the work item's card need, when none is written (the human's wins). The
+ * `machine_selected` audit records it apart from `requested`, so a queue
+ * migration derives it again from the card as it is then.
+ */
+export function withPackageArch(
+  d: CommandDraft,
+  item: WorkItem,
+  required: WorkItemRequirements,
+) {
+  const derived = packageArchRequirement(
+    d.list("attachments"),
+    item.card_id,
+    required,
+  );
+  if (!derived) return { required, archNote: undefined, audit: {} };
+  const note = `本卡安卓包 ${describePackages(derived.source.packages)}只能装在 ${derived.arch} 机器的模拟器上`;
+  return {
+    required: { ...required, arch: derived.arch },
+    archNote: note,
+    audit: { derived_requirements: derivedAudit(derived, note) },
+  };
+}
+
+function derivedAudit(derived: PackageArch, reason: string) {
+  return {
+    arch: derived.arch,
+    source: {
+      ...derived.source,
+      packages: derived.source.packages.map((p) => ({
+        attachment_id: p.attachment_id,
+        abis: [...p.abis],
+      })),
+    },
+    reason,
+  };
+}
+
+/**
+ * C-925: tell PM when the work item may install a package on the machine's
+ * emulator, no architecture is written or derived, and a package it likely
+ * installs (on a linked card, else the project's latest) needs one.
+ */
+export function emitPackageArchHint(
+  d: CommandDraft,
+  item: WorkItem,
+  assignment_id: string,
+  machine_id: string,
+  required: WorkItemRequirements,
+) {
+  const card = d.card(item.card_id);
+  const hint = packageArchHint(d.list("attachments"), card, required);
+  if (!hint) return;
+  const where =
+    hint.basis === "linked_card"
+      ? `关联卡 ${hint.card_id} 的安卓包`
+      : `本项目最近上传的安卓包（${hint.card_id}）`;
+  d.emit(
+    "package_arch_unspecified",
+    card.id,
+    {
+      work_item_id: item.id,
+      assignment_id,
+      machine_id,
+      arch: hint.arch,
+      basis: hint.basis,
+      package_card_id: hint.card_id,
+      packages: hint.packages.map((p) => ({
+        attachment_id: p.attachment_id,
+        abis: [...p.abis],
+      })),
+    },
+    {
+      type: "system",
+      work_item_id: item.id,
+      body: `${item.id} 要用模拟器，要求里没写 arch；${where} ${describePackages(hint.packages)}只有 ${hint.arch}。系统认不出它要装哪个包，没有自动限制架构（本次派到 ${machine_id}）；如要装这个包，请在要求里写 arch=${hint.arch}`,
+    },
+  );
 }
 
 /**

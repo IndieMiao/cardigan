@@ -259,3 +259,40 @@ export function withStandingHostOps(state: CommandState, n = 11): CommandState {
         ],
   };
 }
+
+/** C-925: a ZIP whose central directory names `names`; entry data is not needed. */
+export function zipWith(
+  names: readonly string[],
+  options: { padding?: number; comment?: string } = {},
+): Uint8Array {
+  const encode = (s: string) => new TextEncoder().encode(s);
+  const local = new Uint8Array(30 + (options.padding ?? 0));
+  new DataView(local.buffer).setUint32(0, 0x04034b50, true);
+  const headers = names.map((name) => {
+    const bytes = encode(name);
+    const header = new Uint8Array(46 + bytes.length);
+    const view = new DataView(header.buffer);
+    view.setUint32(0, 0x02014b50, true);
+    view.setUint16(28, bytes.length, true);
+    header.set(bytes, 46);
+    return header;
+  });
+  const cdSize = headers.reduce((n, h) => n + h.length, 0);
+  const comment = encode(options.comment ?? "");
+  const eocd = new Uint8Array(22 + comment.length);
+  const view = new DataView(eocd.buffer);
+  view.setUint32(0, 0x06054b50, true);
+  view.setUint16(8, names.length, true);
+  view.setUint16(10, names.length, true);
+  view.setUint32(12, cdSize, true);
+  view.setUint32(16, local.length, true);
+  view.setUint16(20, comment.length, true);
+  eocd.set(comment, 22);
+  const out = new Uint8Array(local.length + cdSize + eocd.length);
+  let at = 0;
+  for (const part of [local, ...headers, eocd]) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}

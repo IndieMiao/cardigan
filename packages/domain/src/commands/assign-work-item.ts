@@ -30,7 +30,12 @@ import {
   releasedBeforeFirstLaunch,
 } from "./failed-placement.js";
 import { hostOpsExitConfirmation } from "./host-ops-actions.js";
-import { type MachineRequirements, selectMachine } from "./machines.js";
+import {
+  emitPackageArchHint,
+  type MachineRequirements,
+  selectMachine,
+  withPackageArch,
+} from "./machines.js";
 import { canStartWork } from "./workflow.js";
 
 export interface AssignWorkItemParams extends MachineRequirements {
@@ -317,12 +322,18 @@ export function assignWorkItem(
     ...(p.arch === undefined ? {} : { arch: p.arch }),
     ...(p.required_tags === undefined ? {} : { tags: [...p.required_tags] }),
   };
-  const required = unwrap(
+  const written = unwrap(
     mergeMachineRequirements(
       unwrap(effectiveWorkItemRequirements(item.requirements, role)),
       requested,
     ),
   );
+  // C-925: an explicitly chosen machine is taken as chosen.
+  const packages =
+    p.machine_id === undefined
+      ? withPackageArch(d, item, written)
+      : { required: written, archNote: undefined, audit: {} };
+  const required = packages.required;
   const { machine_id, audit } = selectMachine(
     d,
     item,
@@ -332,6 +343,7 @@ export function assignWorkItem(
       failedMachine: retry?.machine_id,
       explicit: p.machine_id,
       profile: employee?.launch_profile_ref ?? role.launch_profile_ref,
+      ...(packages.archNote ? { archNote: packages.archNote } : {}),
     },
   );
   const queued_on = audit?.queued_on;
@@ -420,7 +432,9 @@ export function assignWorkItem(
       // C-826: what the caller asked for beyond the work item and role, so a
       // queue migration can repeat this selection.
       requested,
+      ...packages.audit,
       ...audit,
     });
+  if (audit) emitPackageArchHint(d, item, id, machine_id, required);
   return assignment;
 }

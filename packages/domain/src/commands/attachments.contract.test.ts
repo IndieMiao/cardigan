@@ -9,7 +9,15 @@ import {
   uploadAttachment,
 } from "./attachments.js";
 import { postComment } from "./coordination.js";
-import { actor, apply, fixture, id, ports, value } from "./test-fixtures.js";
+import {
+  actor,
+  apply,
+  fixture,
+  id,
+  ports,
+  value,
+  zipWith,
+} from "./test-fixtures.js";
 
 async function setup() {
   const io = ports();
@@ -309,4 +317,72 @@ test("C-683: a video record keeps the uploader's measurements and the stored pos
   ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
   expect(isVideoMimeType("video/x-m4v")).toBe(true);
   expect(isVideoMimeType("video/x-msvideo")).toBe(false);
+});
+
+test.each([
+  ["arm64-only", ["lib/arm64-v8a/libgodot_android.so"], ["arm64-v8a"]],
+  [
+    "multi-ABI",
+    ["lib/x86_64/libgodot_android.so", "lib/arm64-v8a/libgodot_android.so"],
+    ["arm64-v8a", "x86_64"],
+  ],
+  ["no native library", ["classes.dex"], []],
+])(
+  "C-925: an uploaded %s APK records its native ABIs",
+  async (_name, entries, abis) => {
+    const io = ports(),
+      state = fixture();
+    const posted = value(
+      postComment(state, actor(), { card_id: id("card", 1), body: "包" }, io),
+    );
+    if (!posted.data) throw Error("Missing entry");
+    const current = apply(state, posted),
+      target = {
+        card_id: id("card", 1),
+        mime: "application/vnd.android.package-archive",
+        kind: "evidence" as const,
+        attach_to: { kind: "timeline_entry" as const, id: posted.data.id },
+      };
+    const store = {
+      put: async (sha256: string) => ({
+        storage_path: `attachments/${sha256}`,
+      }),
+      get: async () => undefined,
+    };
+    const inline = value(
+      await prepareAttachment(
+        "b".repeat(64),
+        zipWith(["AndroidManifest.xml", ...entries]),
+        store,
+      ),
+    );
+    expect(
+      value(uploadAttachment(current, actor(), target, inline, io)).data
+        .android_abis,
+    ).toEqual(abis);
+    // A streamed artifact carries what the adapter read from the stored file.
+    const run = value(artifactUploadRun(current, actor(), target)).data;
+    const streamed = await prepareStreamedArtifact(run, async () => ({
+      sha256: "c".repeat(64),
+      size: 2 ** 30,
+      id: "473bd8c2-5552-44a5-ad33-8b5492ee15b3",
+      android_abis: abis,
+    }));
+    expect(
+      value(uploadAttachment(current, actor(), target, streamed, io)).data
+        .android_abis,
+    ).toEqual(abis);
+  },
+);
+
+test("C-925: other files record no ABIs", async () => {
+  const upload = await setup();
+  expect(value(upload()).data).not.toHaveProperty("android_abis");
+  const receipt = value(
+    await prepareAttachment("d".repeat(64), zipWith(["lib/arm64-v8a/a.so"]), {
+      put: async (sha256) => ({ storage_path: `attachments/${sha256}` }),
+      get: async () => undefined,
+    }),
+  );
+  expect(receipt).not.toHaveProperty("android_abis");
 });
