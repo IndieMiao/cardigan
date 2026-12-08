@@ -1059,6 +1059,8 @@ export interface MergeConfirmationView {
 export interface SameCardDecisionView extends AuthorView {
   readonly id: string;
   readonly question: string;
+  /** C-920: that question is marked possibly stale too. */
+  readonly possibly_stale?: DecisionView["possibly_stale"];
 }
 export interface NeedsDecision extends DecisionView, AuthorView {
   readonly card_priority?: number;

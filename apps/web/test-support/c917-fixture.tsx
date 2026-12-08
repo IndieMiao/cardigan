@@ -104,9 +104,22 @@ const q835 = {
 };
 // `?done=Q-834` opens with that question already answered.
 const done = new Set<string>(query.getAll("done"));
-const pending = () => [q834, q835].filter((q) => !done.has(q.id));
+// C-920: `?extra` adds Q-836, raised after the answer (never outdated).
+const q836 = {
+  ...q834,
+  id: "Q-836",
+  question: "请你确认：关卡难度按第 3 版",
+  waited_ms: 2 * 60_000,
+  plain_summary: {
+    changed: "关卡难度按第 3 版设计稿",
+    impact: "难度曲线定稿",
+    risk: "无",
+  },
+};
+const all = query.has("extra") ? [q834, q835, q836] : [q834, q835];
+const pending = () => all.filter((q) => !done.has(q.id));
 const stale = (id: string) =>
-  done.size > 0 && !done.has(id)
+  done.size > 0 && !done.has(id) && id !== "Q-836"
     ? { decision_id: [...done][0] as string, at: now }
     : null;
 const view = (q: typeof q834) => ({
@@ -114,7 +127,12 @@ const view = (q: typeof q834) => ({
   possibly_stale: stale(q.id),
   same_card_pending: pending()
     .filter((o) => o.id !== q.id)
-    .map((o) => ({ id: o.id, question: o.question, ...pick(o) })),
+    .map((o) => ({
+      id: o.id,
+      question: o.question,
+      possibly_stale: stale(o.id),
+      ...pick(o),
+    })),
 });
 const pick = (q: typeof q834) => ({
   author: q.author,
@@ -155,7 +173,7 @@ const detail = (): CardDetail => {
     },
     updated_at: now,
     merge_confirmations: [],
-    decisions: [q834, q835].map(
+    decisions: all.map(
       (q) =>
         ({
           ...q,

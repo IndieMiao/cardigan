@@ -142,6 +142,7 @@ function SameCardDecisions({
         {items.map((item) => (
           <DecisionBriefSibling
             key={item.id}
+            tags={item.possibly_stale ? <DecisionStaleTag /> : undefined}
             label={
               <>
                 <IdBadge id={item.id} />

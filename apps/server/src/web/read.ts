@@ -1583,6 +1583,7 @@ function decisionActionWebView(
             {
               id: other.id,
               question: other.question,
+              possibly_stale: decisionPossiblyStale(state, other) ?? null,
               ...webAuthorView(state, other.raised_by ?? "system"),
             },
           ]

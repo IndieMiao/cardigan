@@ -302,3 +302,54 @@ test("C-917: answers by PM or on another card, and system questions, never mark"
     ),
   ).toBeUndefined();
 });
+
+test("C-920, synthetic SEN-C-539: the owner answers the newer Q-854; the older Q-852 still waits, marked", () => {
+  const numbers = [852, 854];
+  const base = ports();
+  const local = {
+    ...base,
+    ids: {
+      ...base.ids,
+      next: ((project, kind) =>
+        kind === "decision"
+          ? id("decision", numbers.shift() ?? 0)
+          : base.ids.next(project, kind)) as typeof base.ids.next,
+    },
+  };
+  let state = fixture();
+  const older = value(requestDecision(state, pm, lock, local));
+  state = apply(state, older);
+  const newer = value(
+    requestDecision(
+      state,
+      pm,
+      { ...lock, question: "请你确认：新版关卡规则" },
+      local,
+    ),
+  );
+  state = apply(state, newer);
+  expect([older.data.id, newer.data.id]).toEqual(["Q-852", "Q-854"]);
+  state = apply(
+    state,
+    value(
+      recordDecision(
+        state,
+        human,
+        {
+          decision_id: newer.data.id,
+          option: "lock",
+          rationale: "锁定",
+          raw_quote: "锁定",
+        },
+        local,
+      ),
+    ),
+  );
+  expect(ownerPendingDecisions(state, card).map((q) => q.id)).toEqual([
+    "Q-852",
+  ]);
+  expect(decisionPossiblyStale(state, decision(state, older.data))).toEqual({
+    decision_id: "Q-854",
+    at: expect.any(String),
+  });
+});

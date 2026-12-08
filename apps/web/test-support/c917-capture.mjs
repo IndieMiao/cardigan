@@ -10,7 +10,9 @@
 //   card-*            C-515's “下一步” (Q-834).
 // After only: card-answered-* (Q-834 answered with “其他” in the panel: Q-835
 //   takes it, marked), needs-stale-* (Needs You after that, Q-835 unfolded),
-//   card-refused-* (the answer is refused as already answered).
+//   card-refused-* (the answer is refused as already answered),
+//   card-current-first-* (C-920: Q-836 raised after the answer leads, the
+//   outdated Q-835 is listed below it, marked).
 // compare-*: before | after of every page, and the card list | the changed
 //   page at the same width and theme, with the differing pixels.
 // c917-measurements.json: boxes, type, tags, list rows and scroll widths.
@@ -387,6 +389,9 @@ for (const stage of ["before", "after"]) {
         );
         await settle();
         await record(`card-answered-${tag}.png`, panel);
+        // C-920: a current Q-836 leads; the outdated Q-835 is listed, marked.
+        await openCard(theme, "C-515", "?done=Q-834&extra=1");
+        await record(`card-current-first-${tag}.png`, panel);
         // Needs You then: only Q-835, marked; unfolded.
         await openNeeds(theme, "decision", "拍板 Q-835", "?done=Q-834");
         await record(`needs-stale-${tag}.png`, row("拍板 Q-835"));
@@ -419,6 +424,7 @@ try {
         "needs-open-after",
         "card-after",
         "card-answered",
+        "card-current-first",
         "needs-stale",
       ])
         pairs.push([
