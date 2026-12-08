@@ -44,6 +44,7 @@ export {
   reassignNotifications,
   recordNotification,
   resolveRetirementNotifications,
+  retirableReconcileNotifications,
   retireReconcileNotifications,
   routerCursor,
 } from "./inbox.js";

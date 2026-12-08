@@ -360,15 +360,14 @@ export function acknowledgeNotifications(
   return acked;
 }
 
-/** Retire resolved/previous occurrences without advancing any Agent read cursor.
- * Call in the same transaction as routing, reconciliation or inbox handover.
+/**
+ * C-907: the live reconcile notices `retireReconcileNotifications` would
+ * retire, without writing; read-only callers use it to skip the writer lock.
  */
-export function retireReconcileNotifications(
+export function retirableReconcileNotifications(
   db: DatabaseSync,
   project_id: ProjectId,
-  at: string = new Date().toISOString(),
-): number {
-  let retired = 0;
+): Notification[] {
   // C-244: decode only live rows; terminal ones were skipped anyway.
   // C-788: join the source event so rows of any other event type (the whole
   // unread backlog) are neither decoded nor looked up one by one.
@@ -384,10 +383,11 @@ export function retireReconcileNotifications(
     doc: string;
     event: string;
   }>;
-  if (!rows.length) return 0;
+  if (!rows.length) return [];
   const findings = new Map(
     listFindings(db, project_id).map((finding) => [finding.id, finding]),
   );
+  const retirable: Notification[] = [];
   for (const row of rows) {
     const note = decode(row);
     if (isTerminalNotification(note.status)) continue;
@@ -402,10 +402,23 @@ export function retireReconcileNotifications(
           payload.first_seen_at === finding.first_seen_at))
     )
       continue;
-    moveNotification(db, { project_id, id: note.id, event: "ack", at });
-    retired++;
+    retirable.push(note);
   }
-  return retired;
+  return retirable;
+}
+
+/** Retire resolved/previous occurrences without advancing any Agent read cursor.
+ * Call in the same transaction as routing, reconciliation or inbox handover.
+ */
+export function retireReconcileNotifications(
+  db: DatabaseSync,
+  project_id: ProjectId,
+  at: string = new Date().toISOString(),
+): number {
+  const retirable = retirableReconcileNotifications(db, project_id);
+  for (const note of retirable)
+    moveNotification(db, { project_id, id: note.id, event: "ack", at });
+  return retirable.length;
 }
 
 /** A later confirmed retirement/release resolves only the old Assignment alert.
