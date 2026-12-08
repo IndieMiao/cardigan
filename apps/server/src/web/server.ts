@@ -140,6 +140,7 @@ import { serveStatic } from "./static.js";
 import { parseAfter, type StreamCursor, serveStream } from "./stream.js";
 import { serveAttachmentThumbnail } from "./thumbnails.js";
 import { serveUploads } from "./uploads.js";
+import { VersionLane } from "./version-lane.js";
 import { WorkerWizards } from "./worker-wizards.js";
 import { serveWrite, type WriteContext } from "./write.js";
 
@@ -265,6 +266,10 @@ interface RequestContext {
     recordTiming?: (stage: string, ms: number) => void,
   ) => Promise<WorkbenchReadResult>;
   readonly needsReadEpoch: string;
+  /** C-905: version checks, outside the project read queue. */
+  readonly versions: VersionLane;
+  /** C-905: shared by the cards version and the pages of every read worker. */
+  readonly cardsEpoch: string;
   readonly capacity: ExecutionCapacityCache;
   readonly runLimit: WebServerOptions["runLimit"];
   readonly runLimitMaximum: WebServerOptions["runLimitMaximum"];
@@ -313,6 +318,7 @@ export async function startWebServer(
     );
   const clock = options.clock ?? systemClock;
   const needsReadEpoch = randomUUID();
+  const cardsEpoch = randomUUID();
   // C-634: every SSE connection and the GET share one view per project.
   const capacity = new ExecutionCapacityCache({
     now: () => clock.now(),
@@ -409,6 +415,12 @@ export async function startWebServer(
       recordTiming?.(stage, ms);
     return result;
   };
+  const versions = new VersionLane({
+    store,
+    read,
+    busy: pool ? (project) => pool.busy(project) : undefined,
+    hostFacts,
+  });
 
   // C-705: one-time device pairing codes feed the add-worker wizard.
   const pairings = new DevicePairings(clock, !!options.machineHost?.wizard);
@@ -535,6 +547,8 @@ export async function startWebServer(
         cardsCache: options.cardsCache,
         read,
         needsReadEpoch,
+        versions,
+        cardsEpoch,
         capacity,
         req,
         res,
@@ -1116,18 +1130,28 @@ async function serveProjectRoute(
   if (rest === "/cards" || rest === "/cards/version") {
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
+    const cache = {
+      ...context.cardsCache,
+      readScope: createHash("sha256")
+        .update(`needs-you-read-scope:${token}`)
+        .digest("hex"),
+      epoch: context.cardsEpoch,
+    };
+    if (rest === "/cards/version") {
+      sendJsonText(
+        res,
+        200,
+        context.versions.cards(project_id, url, cache, context.recordTiming),
+      );
+      return;
+    }
     const { body } = await context.read(
       {
         kind: "cards",
         project: project_id,
         url: url.href,
-        version: rest === "/cards/version",
-        cache: {
-          ...context.cardsCache,
-          readScope: createHash("sha256")
-            .update(`needs-you-read-scope:${token}`)
-            .digest("hex"),
-        },
+        version: false,
+        cache,
       },
       context.recordTiming,
     );
@@ -1313,9 +1337,8 @@ async function serveProjectRoute(
     requireSession(context);
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
-    const { body } = await context.read(
+    const body = await context.versions.needs(
       {
-        kind: "needs_version",
         project: project_id,
         now,
         readScope: createHash("sha256")
@@ -1332,7 +1355,7 @@ async function serveProjectRoute(
       },
       context.recordTiming,
     );
-    sendJsonText(res, 200, body ?? "null");
+    sendJsonText(res, 200, body);
     return;
   }
   if (rest === "/needs-you" || rest === "/needs-you/counts") {

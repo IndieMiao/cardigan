@@ -31,7 +31,7 @@ import {
 import { HttpRejection } from "./http.js";
 import { memoryConfirmations } from "./memory.js";
 import { readNeedsState } from "./needs-state.js";
-import { readNeedsVersion } from "./needs-version.js";
+import { needsVersionInputs } from "./needs-version.js";
 import {
   type ExecutionContexts,
   InvalidQuery,
@@ -69,11 +69,10 @@ export type WorkbenchReadOp =
       readonly acceptGzip?: boolean | undefined;
     }
   | {
-      readonly kind: "needs_version";
+      /** C-905: the state part of a needs-you revision (`version-lane.ts`). */
+      readonly kind: "needs_version_inputs";
       readonly project: ProjectId;
-      readonly context: string;
       readonly now: string;
-      readonly readScope: string;
       readonly runtimeUnknownGraceMs?: number | undefined;
     }
   | {
@@ -303,25 +302,16 @@ async function readOp(
         timings,
       };
     }
-    case "needs_version": {
-      const state = projectState(store, op.project);
-      const facts = await hostFacts(state, op.project, "needs_version", host);
-      return json({
-        project_id: op.project,
-        at: op.now,
-        read_scope: op.readScope,
-        revision: readNeedsVersion(
+    case "needs_version_inputs":
+      return {
+        value: needsVersionInputs(
           store,
           op.project,
-          op.context,
           op.now,
           op.runtimeUnknownGraceMs,
-          (_project, machine) =>
-            bound(machine) ? (facts[machine.id]?.manual ?? null) : null,
-          (_project, machine) => facts[machine.id]?.tools,
         ),
-      });
-    }
+        timings,
+      };
     case "needs": {
       const source = readNeedsState(store, op.project);
       const state = op.projectSettings

@@ -425,6 +425,15 @@ export class Store {
   }
 
   /**
+   * C-905: the same source version without this connection's rollback count,
+   * so two connections (the Web thread and a read worker) agree on it. Call
+   * inside the consuming transaction.
+   */
+  commandVersion(project: ProjectId): string | undefined {
+    return this.#snapshots?.version(project);
+  }
+
+  /**
    * C-244: changed row ids since `since` (see `changesSince`); call inside the
    * consuming transaction. `undefined` when the database has no change feed.
    */

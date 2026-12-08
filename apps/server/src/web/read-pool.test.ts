@@ -566,8 +566,8 @@ test("C-774: on real workers a project's polls keep one version beside another p
     expect(res.status, res.body).toBe(200);
     return (res.json as { snapshot_version: string }).snapshot_version;
   };
-  // Each worker stamps its own epoch into the version: a project whose reads
-  // switched workers would see its version flip without any write.
+  // C-905: the version check reads on the Web thread with the server's epoch;
+  // it must stay put beside another project's reads until the data changes.
   const first = await version(project_id);
   for (let i = 0; i < 4; i++) {
     await Promise.all([version("p-other"), version("p-other")]);
@@ -623,8 +623,14 @@ test("C-774: on real workers a project's polls keep one version beside another p
     (phases?.read_state ?? 0) + (phases?.read_query ?? 0),
   ).toBeLessThanOrEqual((phases?.read_worker ?? 0) + 0.5);
 
-  // Needs You builds command state: the worker's first read rebuilds it, a
-  // repeat with nothing written finds it cached.
+  // Needs You builds command state: the read after a write rebuilds it, a
+  // repeat with nothing written finds it cached. (C-905: version checks no
+  // longer occupy the worker, so it may have warmed the state already.)
+  f.store.uow.run((tx) => {
+    const c = tx.cards.get(project_id, "C-1" as CardId);
+    if (!c) throw new Error("missing fixture");
+    tx.cards.put(project_id, { ...c, title: "Renamed again" });
+  });
   const needs = async () => {
     const res = await call(
       f.port,
