@@ -490,3 +490,16 @@ test("story lines follow scrolling and folding without hovering", async () => {
     expect(pathOf(container, "C-1~C-3")).toMatch(/ 700 506$/),
   );
 });
+
+test("a hover change measures the board once", () => {
+  const { container, linkOf } = setup();
+  const scan = vi.spyOn(Element.prototype, "querySelectorAll");
+  const draws = () =>
+    scan.mock.calls.filter(([selector]) => selector === "[data-card-id]")
+      .length;
+  hover(linkOf("C-2"));
+  expect(edges(container)).toContain("C-1>C-2");
+  expect(draws()).toBe(1);
+  hover(linkOf("C-1"));
+  expect(draws()).toBe(2);
+});

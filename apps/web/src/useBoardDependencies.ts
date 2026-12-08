@@ -110,6 +110,8 @@ export function useBoardDependencies(
   const marked = useRef<HTMLElement[]>([]);
   const latest = useRef(cards);
   latest.current = cards;
+  /** The last draw ran before the board's frame was attached. */
+  const missed = useRef(false);
   const live = Boolean(active || story);
 
   const draw = useCallback(() => {
@@ -126,6 +128,7 @@ export function useBoardDependencies(
     };
     const root = board.current,
       host = frame.current;
+    missed.current = Boolean((active || story) && root && !host);
     if (!(active || story) || !root || !host) return commit([]);
     const tiles = new Map<string, HTMLElement>();
     for (const tile of root.querySelectorAll<HTMLElement>("[data-card-id]"))
@@ -288,7 +291,7 @@ export function useBoardDependencies(
     };
     // The board's frame wraps these lines, so its ref is only set after the
     // layout effect's first draw: a story's lines start here.
-    draw();
+    if (missed.current) draw();
     root.addEventListener("scroll", schedule, { capture: true, passive: true });
     const resize =
       typeof ResizeObserver === "undefined"
