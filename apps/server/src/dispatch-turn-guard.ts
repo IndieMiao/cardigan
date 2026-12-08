@@ -7,11 +7,19 @@ import {
   type ProjectId,
   type PromptBinding,
   type Run,
+  type Runtime,
+  type RuntimeObservation,
+  type RuntimeRef,
   retirementOwnsSession,
   runsOf,
   systemEndedTurn,
 } from "@cardigan/domain";
-import { recordWakeRefusal, turnSessionKey } from "@cardigan/host";
+import {
+  boundIdlePrompt,
+  recordWakeRefusal,
+  sessionHarness,
+  turnSessionKey,
+} from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
 import { payloadString, payloadStrings } from "@cardigan/router";
 import {
@@ -39,6 +47,84 @@ export function keptPromptBinding(
     (harness === "codex" || harness === "claude-code")
   )
     return { project_id: project, assignment_id: a.id, harness };
+}
+
+/** C-922: default spacing of bound-prompt reads for one continuing turn. */
+export const CONTINUING_PROMPT_INTERVAL_MS = 30_000;
+
+/**
+ * C-922 (C-921 R-14332): an Agent may end its harness turn while its Run is
+ * still running, e.g. to wait for a precheck bell. hc reports `unknown` for
+ * Claude Code and Codex (C-838), so the continuing-turn guard never found an
+ * idle state and deferred the bell until host ops escalation. The bound empty
+ * editor (C-626/C-838/C-849) is the idle evidence then; the adapter repeats it
+ * inside the send slot. Reads are spaced per turn so a working session is not
+ * read on every dispatcher pass.
+ */
+export class ContinuingTurnPrompt {
+  private readonly next = new Map<string, number>();
+  constructor(
+    private readonly runtime: Pick<Runtime, "observe_prompt">,
+    private readonly intervalMs = CONTINUING_PROMPT_INTERVAL_MS,
+  ) {}
+  async observe(
+    state: CommandState,
+    a: Assignment,
+    turn: Run,
+    ref: RuntimeRef,
+    observed: RuntimeObservation,
+    at: string,
+  ): Promise<PromptBinding | undefined> {
+    if (
+      observed.process !== "alive" ||
+      observed.agent !== "unknown" ||
+      observed.kept ||
+      !this.runtime.observe_prompt
+    )
+      return;
+    const harness = sessionHarness(state, a);
+    if (harness !== "claude-code" && harness !== "codex") return;
+    const now = Date.parse(at);
+    for (const [key, due] of this.next) if (due <= now) this.next.delete(key);
+    const key = `${state.project_id}/${a.id}/${turn.id}`;
+    if (this.next.has(key)) return;
+    this.next.set(key, now + this.intervalMs);
+    const binding = {
+      project_id: state.project_id,
+      assignment_id: a.id,
+      harness,
+    } as const;
+    return (await boundIdlePrompt(this.runtime, ref, binding))
+      ? binding
+      : undefined;
+  }
+}
+
+/** C-922: the delivery basis of a bell typed into a continuing turn's empty editor. */
+export function recordContinuingPromptBell(
+  store: Store,
+  owner: Assignment,
+  attempt: BellAttempt,
+  turn: Run,
+  notes: readonly Notification[],
+  at: string,
+) {
+  store.uow.run((tx) => {
+    const state = loadCommandState(tx, attempt.project_id);
+    const card =
+      notes[0]?.card_id ??
+      state.work_items.find((w) => w.id === owner.work_item_id)?.card_id;
+    dispatchAlert(tx, store, state, at, {
+      assignment: owner,
+      card_id: card,
+      run_id: turn.id,
+      type: "continuing_turn_bell_sent",
+      reason: "continuing_turn",
+      activity_source: "bound_idle_prompt",
+      notification_ids: attempt.notification_ids,
+      audience: "activity_log",
+    });
+  });
 }
 
 /** CandidateIndex groups unread retries by their original Run, separately from new work. */
