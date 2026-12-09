@@ -86,6 +86,21 @@ export function ChecklistNote({ children }: { children: ReactNode }) {
   return <span className={styles.note}>{children}</span>;
 }
 
+/** C-938: one item's radio choices in a wrapping row under its context line. */
+export function ChecklistChoices({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div role="radiogroup" aria-label={label} className={styles.choices}>
+      {children}
+    </div>
+  );
+}
+
 /** C-715: one item's full-width input under its context line. */
 export function ChecklistField({ children }: { children: ReactNode }) {
   return <div className={styles.field}>{children}</div>;

@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CardDetail } from "../api.js";
@@ -133,6 +134,13 @@ async function openAtAnchor(client = fakeClient({ card: () => read() })) {
   fireEvent.wheel(window);
   document.documentElement.scrollTop = 320;
   const before = scroll.mock.calls.length;
+  // C-938: an own answer is typed after choosing 自己填写.
+  fireEvent.click(
+    within(screen.getByRole("radiogroup", { name: "第 4 题" })).getByRole(
+      "radio",
+      { name: "自己填写" },
+    ),
+  );
   const input = screen.getByRole("textbox", { name: "第 4 题回答" });
   return { view, props, input, before };
 }
@@ -205,7 +213,9 @@ test("C-581 a refresh without any interaction ends the anchor follow; new entrie
   const view = render(<CardDetailPage {...props} />);
   await screen.findByRole("region", { name: "时间线记录" });
   await waitFor(() => expect(scroll).toHaveBeenCalled());
-  const input = screen.getByRole("textbox", { name: "第 4 题回答" });
+  const input = within(
+    screen.getByRole("radiogroup", { name: "第 4 题" }),
+  ).getByRole("radio", { name: "按推荐" });
   input.focus();
   const before = scroll.mock.calls.length;
   extra = [

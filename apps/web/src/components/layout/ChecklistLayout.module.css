@@ -37,9 +37,18 @@
   .context {
     color: var(--text-muted);
   }
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--ui-space-4);
+    margin: var(--ui-space-1) 0 0;
+  }
   .field {
     display: grid;
     margin: var(--ui-space-2) 0 0;
+  }
+  .choices + .field {
+    margin-block-start: var(--ui-space-1);
   }
   .panel > button {
     margin-block-start: var(--ui-space-3);

@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { fakeClient } from "../testing/fixtures.js";
@@ -36,8 +37,76 @@ const props = (addComment = vi.fn(), reload = vi.fn()) => ({
 });
 const field = (n: number) =>
   screen.getByRole("textbox", { name: `第 ${n} 题回答` }) as HTMLInputElement;
+const choice = (n: number, name: "按推荐" | "自己填写") =>
+  within(screen.getByRole("radiogroup", { name: `第 ${n} 题` })).getByRole(
+    "radio",
+    { name },
+  ) as HTMLInputElement;
+const own = (n: number) => fireEvent.click(choice(n, "自己填写"));
 
-test("C-715: inputs only, one submit for the whole checklist; blanks are counted and left to defaults; a failed submit keeps every draft and its idempotency key", async () => {
+test("C-938: every open question starts on its recommendation with no input; a plain submit sends no answers so each takes its recommended value", async () => {
+  const addComment = vi.fn().mockResolvedValue({ id: "C-1#3" }),
+    reload = vi.fn();
+  render(<StoryDiscussion {...props(addComment, reload)} />);
+  for (const n of [1, 2, 3]) {
+    expect(choice(n, "按推荐").checked).toBe(true);
+    expect(choice(n, "自己填写").checked).toBe(false);
+  }
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText(/推荐：一列/)).toBeDefined();
+  expect(screen.getByText("3 题按推荐")).toBeDefined();
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  expect(addComment).toHaveBeenCalledWith(
+    "p",
+    "C-1",
+    {
+      body: "提交回答",
+      story_discussion: { action: "submit_answers", group_id, answers: [] },
+    },
+    expect.any(String),
+  );
+});
+
+test("C-938: choosing 自己填写 opens and focuses that question's input; switching back hides it and leaves its text out; a blank own answer is refused before sending", async () => {
+  const addComment = vi.fn().mockResolvedValue({ id: "C-1#3" }),
+    reload = vi.fn();
+  render(<StoryDiscussion {...props(addComment, reload)} />);
+  own(2);
+  expect(document.activeElement).toBe(field(2));
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  expect(screen.getByText("2 题按推荐")).toBeDefined();
+  fireEvent.change(field(2), { target: { value: "倒序" } });
+  fireEvent.click(choice(2, "按推荐"));
+  expect(screen.queryByRole("textbox")).toBeNull();
+  // The typed text comes back with the choice.
+  own(2);
+  expect(field(2).value).toBe("倒序");
+  own(3);
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "第 3 题未填写",
+  );
+  expect(document.activeElement).toBe(field(3));
+  expect(addComment).not.toHaveBeenCalled();
+  fireEvent.click(choice(3, "按推荐"));
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  expect(addComment).toHaveBeenCalledWith(
+    "p",
+    "C-1",
+    expect.objectContaining({
+      story_discussion: {
+        action: "submit_answers",
+        group_id,
+        answers: [{ number: 2, answer: "倒序" }],
+      },
+    }),
+    expect.any(String),
+  );
+});
+
+test("C-715: one submit for the whole checklist; a failed submit keeps every choice, draft and its idempotency key", async () => {
   const addComment = vi
       .fn()
       .mockRejectedValueOnce(new TypeError())
@@ -50,20 +119,18 @@ test("C-715: inputs only, one submit for the whole checklist; blanks are counted
     "整组按默认",
   ]);
   expect(screen.getByText("3 题按推荐")).toBeDefined();
+  own(1);
   fireEvent.change(field(1), { target: { value: " 两列 " } });
+  own(3);
   fireEvent.change(field(3), { target: { value: "蓝" } });
-  fireEvent.change(field(2), { target: { value: "  " } });
   expect(screen.getByText("1 题按推荐")).toBeDefined();
   // Typing writes nothing: no entry, no Office wake until "提交".
   fireEvent.keyDown(field(3), { key: "Enter" });
   expect(addComment).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "提交" }));
   await screen.findByRole("alert");
-  expect([field(1).value, field(2).value, field(3).value]).toEqual([
-    " 两列 ",
-    "  ",
-    "蓝",
-  ]);
+  expect([field(1).value, field(3).value]).toEqual([" 两列 ", "蓝"]);
+  expect(choice(2, "按推荐").checked).toBe(true);
   expect(reload).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "提交" }));
   await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
@@ -108,6 +175,7 @@ test("C-715: accept-all targets the displayed group, asks before dropping typed 
   );
   view.unmount();
   render(<StoryDiscussion {...props(addComment, reload)} />);
+  own(2);
   fireEvent.change(field(2), { target: { value: "倒序" } });
   fireEvent.click(screen.getByRole("button", { name: "整组按默认" }));
   await screen.findByRole("dialog", { name: "放弃未提交的回答？" });
@@ -124,6 +192,7 @@ test("C-715: accept-all targets the displayed group, asks before dropping typed 
   );
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
   closed.unmount();
 });
 
@@ -134,6 +203,8 @@ test("C-715: typed answers ask before the tab or the page is left and survive an
     window.dispatchEvent(event);
     return event.defaultPrevented;
   };
+  expect(unload()).toBe(false);
+  own(1);
   expect(unload()).toBe(false);
   fireEvent.change(field(1), { target: { value: "两列" } });
   expect(unload()).toBe(true);
@@ -148,8 +219,9 @@ test("C-715: typed answers ask before the tab or the page is left and survive an
   // Browser back/forward cannot be intercepted; the draft comes back.
   view.unmount();
   render(<StoryDiscussion {...props()} />);
+  expect(choice(1, "自己填写").checked).toBe(true);
   expect(field(1).value).toBe("两列");
-  fireEvent.change(field(1), { target: { value: "" } });
+  fireEvent.click(choice(1, "按推荐"));
   expect(unload()).toBe(false);
 });
 
@@ -185,4 +257,5 @@ test("labels human answers, human-accepted defaults and unanswered proposal defa
     screen.getByRole("heading", { name: "需求澄清 · 1 轮" }),
   ).toBeDefined();
   expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
 });

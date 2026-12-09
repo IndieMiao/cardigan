@@ -9,6 +9,7 @@ import { referenceHref } from "../refs.js";
 import { IdTag } from "./IdTag.js";
 import {
   ChecklistActions,
+  ChecklistChoices,
   ChecklistField,
   ChecklistItem,
   ChecklistNote,
@@ -17,7 +18,7 @@ import {
 } from "./layout/ChecklistLayout.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { Button } from "./ui/button.js";
-import { Input } from "./ui/input.js";
+import { Input, RadioChoice } from "./ui/input.js";
 import { useDraftLeaveGuard } from "./useDraftLeaveGuard.js";
 
 /** How a question was settled (also listed in the story overview). */
@@ -83,8 +84,15 @@ export function StoryDiscussion({
 /**
  * C-715: unsent answers survive the ways out a page cannot intercept (browser
  * back/forward); every other way out asks first. Keyed by card and checklist.
+ * C-938: each question takes its recommendation until "自己填写" is chosen;
+ * text typed there is kept while it is switched back, but only sent for the
+ * questions still on "自己填写".
  */
-const drafts = new Map<string, Record<number, string>>();
+interface Draft {
+  readonly custom: Readonly<Record<number, boolean>>;
+  readonly answers: Readonly<Record<number, string>>;
+}
+const drafts = new Map<string, Draft>();
 
 function QuestionGroup({
   group,
@@ -102,13 +110,19 @@ function QuestionGroup({
   submit: (reply: StoryReply, key: string) => Promise<void>;
 }) {
   const draftId = `${projectId}/${cardId}/${group.id}`;
-  const [answers, setAnswers] = useState(() => drafts.get(draftId) ?? {});
+  const [draft, setDraft] = useState<Draft>(
+    () => drafts.get(draftId) ?? { custom: {}, answers: {} },
+  );
+  const { custom, answers } = draft;
+  const inputs = useRef(new Map<number, HTMLInputElement>());
+  const focusOn = useRef<number>(undefined);
   const [busy, setBusy] = useState(false),
     [sent, setSent] = useState(false),
     [error, setError] = useState("");
   const retryKeys = useRef(new Map<string, string>());
   const open = group.questions.flatMap((q, i) => (q.resolution ? [] : [i + 1]));
-  const filled = open.flatMap((number) => {
+  const own = open.filter((number) => custom[number]);
+  const filled = own.flatMap((number) => {
     const answer = (answers[number] ?? "").trim();
     return answer ? [{ number, answer }] : [];
   });
@@ -122,10 +136,18 @@ function QuestionGroup({
     "放弃未提交的回答？",
   );
   useEffect(() => {
-    if (editable && Object.values(answers).some((a) => a.trim()))
-      drafts.set(draftId, answers);
+    if (
+      editable &&
+      (Object.values(draft.custom).some(Boolean) ||
+        Object.values(draft.answers).some((a) => a.trim()))
+    )
+      drafts.set(draftId, draft);
     else drafts.delete(draftId);
-  }, [draftId, editable, answers]);
+  }, [draftId, editable, draft]);
+  function choose(number: number, typed: boolean) {
+    if (typed) focusOn.current = number;
+    setDraft({ answers, custom: { ...custom, [number]: typed } });
+  }
   async function send(reply: StoryReply) {
     if (busy || sent) return;
     setBusy(true);
@@ -145,7 +167,20 @@ function QuestionGroup({
       setBusy(false);
     }
   }
-  const defaults = open.length - filled.length;
+  const defaults = open.length - own.length;
+  function submitAnswers() {
+    const blank = own.find((number) => !(answers[number] ?? "").trim());
+    if (blank !== undefined) {
+      setError(`第 ${blank} 题未填写`);
+      inputs.current.get(blank)?.focus();
+      return;
+    }
+    void send({
+      action: "submit_answers",
+      group_id: group.id,
+      answers: filled,
+    });
+  }
   return (
     <>
       <ChecklistPanel
@@ -159,16 +194,7 @@ function QuestionGroup({
           !closed &&
           open.length > 0 && (
             <ChecklistActions>
-              <Button
-                variant="primary"
-                onClick={() =>
-                  void send({
-                    action: "submit_answers",
-                    group_id: group.id,
-                    answers: filled,
-                  })
-                }
-              >
+              <Button variant="primary" onClick={submitAnswers}>
                 提交
               </Button>
               {defaults > 0 && (
@@ -211,15 +237,49 @@ function QuestionGroup({
                 </p>
               ) : (
                 !closed && (
-                  <ChecklistField>
-                    <Input
-                      aria-label={`第 ${number} 题回答`}
-                      value={answers[number] ?? ""}
-                      onChange={(e) =>
-                        setAnswers({ ...answers, [number]: e.target.value })
-                      }
-                    />
-                  </ChecklistField>
+                  <>
+                    <ChecklistChoices label={`第 ${number} 题`}>
+                      <RadioChoice
+                        name={`${group.id}-${number}`}
+                        checked={!custom[number]}
+                        onChange={() => choose(number, false)}
+                      >
+                        按推荐
+                      </RadioChoice>
+                      <RadioChoice
+                        name={`${group.id}-${number}`}
+                        checked={!!custom[number]}
+                        onChange={() => choose(number, true)}
+                      >
+                        自己填写
+                      </RadioChoice>
+                    </ChecklistChoices>
+                    {custom[number] && (
+                      <ChecklistField>
+                        <Input
+                          aria-label={`第 ${number} 题回答`}
+                          ref={(input) => {
+                            if (!input) return;
+                            inputs.current.set(number, input);
+                            if (focusOn.current === number) {
+                              focusOn.current = undefined;
+                              input.focus();
+                            }
+                            return () => {
+                              inputs.current.delete(number);
+                            };
+                          }}
+                          value={answers[number] ?? ""}
+                          onChange={(e) =>
+                            setDraft({
+                              custom,
+                              answers: { ...answers, [number]: e.target.value },
+                            })
+                          }
+                        />
+                      </ChecklistField>
+                    )}
+                  </>
                 )
               )}
             </ChecklistItem>
