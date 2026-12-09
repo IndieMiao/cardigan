@@ -510,7 +510,7 @@ export function ExecutionPage({
           }
           description={
             detail
-              ? `${detail.id} 的运行状态、运行环境、会话维护、执行记录和命令行`
+              ? `${detail.id} 的运行状态、运行环境、会话维护、命令行和执行记录`
               : undefined
           }
           initialFocus="close"
