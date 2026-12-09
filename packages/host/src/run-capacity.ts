@@ -327,13 +327,24 @@ export interface AssemblyLeases {
     keys: readonly string[],
     now: string,
   ): "transient" | "persistent" | undefined;
-  /** How many units of `key` a new Run of `project` could take now, if bounded. */
-  available(
+  /** Free adb slots for a Run needing `key`, if adb slots apply. */
+  freeUnits(machine: string, key: string): number | undefined;
+  /** Idle devices of `key`'s type this project's Run with `keys` could take; undefined if no device key. */
+  idleDevices(
     project: string,
     machine: string,
     key: string,
+    keys: readonly string[],
     now: string,
-  ): number | undefined;
+  ): readonly string[] | undefined;
+  /** The device of `key`'s type this project's Run with `keys` would get now. */
+  deviceFor(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ): string | undefined;
 }
 
 type AssemblyState = { since?: number; persistent?: boolean };
@@ -370,19 +381,21 @@ export function noteAdmissionBlock(
 /**
  * C-943: may an earlier waiter that cannot start yet keep the resources a
  * later Run would take? Only while
- * - the later Run would take the last free unit of a scarce resource the
- *   waiter also needs (slot, device or adb slot), so it would have to wait
- *   again; ordinary resources are never kept (MC-4);
+ * - the later Run would take the last unit of a scarce resource that the
+ *   waiter itself could use (`contends`); ordinary resources are never kept
+ *   (MC-4), nor a device only the later Run's project may use;
  * - the waiter is admissible (project quota, run target) and none of its
  *   resources is persistently unavailable (it waits for occupied ones only);
  * - its hold window is open: it holds for `holdMs`, then lets others go for
  *   `holdMs`, and so on, so a long occupied resource never stalls the machine.
+ *   The window restarts once the waiter no longer qualifies.
  */
 export function assemblyHold(input: {
   store: Store;
   tx: ReadRepositories;
   machine: string;
-  /** The later Run's resource keys. */
+  /** The later Run's project and resource keys. */
+  project: string;
   keys: readonly string[];
   resources: MachineResources;
   leases?: AssemblyLeases | undefined;
@@ -411,36 +424,49 @@ export function assemblyHold(input: {
     if (tx.runs.get(project, run as Run["id"])?.status !== "queued")
       states.delete(key);
   }
-  const free = (project: string, key: string) => {
+  /** Free slots and adb slots for `key`, whichever Run takes them. */
+  const units = (key: string) => {
     const slot = resources.get(key);
-    const units = leases?.available(project, machine, key, now);
     return Math.min(
       slot ? slot.limit - slot.occupied : Number.POSITIVE_INFINITY,
-      units ?? Number.POSITIVE_INFINITY,
+      leases?.freeUnits(machine, key) ?? Number.POSITIVE_INFINITY,
     );
+  };
+  /** Taking `key` for the later Run leaves the waiter without one it could use. */
+  const contends = (project: string, own: readonly string[], key: string) => {
+    if (!keys.includes(key) || !scarceKey(key)) return false;
+    const free = units(key);
+    if (free <= 0) return false; // The later Run cannot take it either.
+    const usable = leases?.idleDevices(project, machine, key, own, now);
+    if (usable === undefined) return free === 1;
+    // No idle device the waiter could use: nothing of its own to lose now.
+    if (!usable.length) return false;
+    if (free === 1) return true;
+    const taken = leases?.deviceFor(input.project, machine, key, keys, now);
+    return taken !== undefined && usable.every((id) => id === taken);
   };
   return (entry: QueuedRun, owner: Assignment, own: readonly string[]) => {
     if (!keys.length || holdMs <= 0) return false;
-    if (
-      !own.some(
-        (key) =>
-          keys.includes(key) &&
-          scarceKey(key) &&
-          free(entry.project_id, key) <= 1,
-      )
-    )
-      return false;
-    if (!input.admissible(entry.project_id, owner, own)) return false;
+    const id = `${entry.project_id}\0${entry.run_id}`;
+    const state = states.get(id) ?? {};
     const block = leases?.assemblyBlock(entry.project_id, machine, own, now);
-    if (block === "persistent") return false;
-    const state = states.get(`${entry.project_id}\0${entry.run_id}`) ?? {};
     const occupied =
-      block === "transient" ||
-      own.some((key) => free(entry.project_id, key) <= 0);
-    if (!occupied && state.persistent) return false;
+      block === "transient" || own.some((key) => units(key) <= 0);
+    if (
+      !input.admissible(entry.project_id, owner, own) ||
+      block === "persistent" ||
+      (!occupied && state.persistent)
+    ) {
+      if (state.since !== undefined) {
+        const { since: _since, ...rest } = state;
+        states.set(id, rest);
+      }
+      return false;
+    }
+    if (!own.some((key) => contends(entry.project_id, own, key))) return false;
     const at = Date.parse(now);
     const since = state.since ?? at;
-    states.set(`${entry.project_id}\0${entry.run_id}`, { ...state, since });
+    states.set(id, { ...state, since });
     return (at - since) % (2 * holdMs) < holdMs;
   };
 }

@@ -34,7 +34,9 @@ function setup(
   } as unknown as ReadRepositories;
   const leases: AssemblyLeases = {
     assemblyBlock: () => options.block,
-    available: () => undefined,
+    freeUnits: () => undefined,
+    idleDevices: () => undefined,
+    deviceFor: () => undefined,
   };
   const resources = new Map([
     ["android.emulator", options.emulator ?? { limit: 1, occupied: 0 }],
@@ -45,6 +47,7 @@ function setup(
       store,
       tx,
       machine: "mac",
+      project: "first",
       keys,
       resources,
       leases,
@@ -99,4 +102,53 @@ test("C-943 the queue reason names an earlier Run of the same project only", () 
   expect(assemblyHoldReason("R-15324", false)).toBe(
     "等前面其它项目的 Run 凑齐资源",
   );
+});
+
+test("C-943 the window restarts once the waiter stops qualifying (e.g. a reservation came and went)", () => {
+  const options: { block?: "transient" | "persistent" } = {
+    block: "transient",
+  };
+  const { hold } = setup(options);
+  expect(hold(["android.emulator"], at)).toBe(true);
+  expect(hold(["android.emulator"], minutes(10))).toBe(false);
+  options.block = "persistent";
+  expect(hold(["android.emulator"], minutes(11))).toBe(false);
+  options.block = "transient";
+  expect(hold(["android.emulator"], minutes(12))).toBe(true);
+  expect(hold(["android.emulator"], minutes(21))).toBe(true);
+  expect(hold(["android.emulator"], minutes(22))).toBe(false);
+});
+
+test("C-943 (V-3737) a device the waiter cannot use is never kept; one it can use is kept only when the later Run would take it", () => {
+  const store = {} as Store;
+  const tx = {
+    runs: { get: () => ({ status: "queued" }) },
+  } as unknown as ReadRepositories;
+  const run = (usable: string[], taken: string | undefined, limit = 3) =>
+    assemblyHold({
+      store,
+      tx,
+      machine: "mac",
+      project: "second",
+      keys: ["android.device"],
+      resources: new Map([["android.device", { limit, occupied: 0 }]]),
+      leases: {
+        assemblyBlock: () => "transient",
+        freeUnits: () => undefined,
+        idleDevices: (project) => (project === "first" ? usable : ["Y"]),
+        deviceFor: (project) => (project === "second" ? taken : undefined),
+      },
+      now: at,
+      holdMs: 60_000,
+      scarce: ["android.device"],
+      admissible: () => true,
+    })(entry, owner, ["android.device"]);
+  // Its own device is held elsewhere; the later project's idle one is useless to it.
+  expect(run([], "Y")).toBe(false);
+  expect(run([], "Y", 1)).toBe(false);
+  // It could use X: kept only if the later Run would take X (or the last slot).
+  expect(run(["X"], "X")).toBe(true);
+  expect(run(["X"], "Y")).toBe(false);
+  expect(run(["X"], "Y", 1)).toBe(true);
+  expect(run(["X", "Z"], "X")).toBe(false);
 });

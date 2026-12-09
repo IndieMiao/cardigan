@@ -538,12 +538,37 @@ export class MachineLeases {
       this.assemblyBlock(project, machine, keys, now) === "persistent"
     );
   }
-  /** C-943: units of `key` (devices, adb slots) a new Run could take now, if bounded. */
-  available(project: string, machine: string, key: string, now: string) {
-    const devices = this.devices.available(project, machine, key, now);
-    const adb = this.adb.freeCount(machine, [key]);
-    if (devices === undefined) return adb;
-    return adb === undefined ? devices : Math.min(devices, adb);
+  /** C-943: free adb slots a Run needing `key` could take now, if adb slots apply. */
+  freeUnits(machine: string, key: string) {
+    return this.adb.freeCount(machine, [key]);
+  }
+  /** C-943: see `DeviceLeases.idle`. */
+  idleDevices(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ) {
+    return this.devices.idle(project, machine, key, keys, now);
+  }
+  /** C-943: see `DeviceLeases.pick`. */
+  deviceFor(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ) {
+    return this.devices.pick(project, machine, key, keys, now);
+  }
+  /** C-943: drop a hold reason once its Run starts without an acquire. */
+  clearWait(project: string, run: string) {
+    this.store.database
+      .prepare(
+        "DELETE FROM machine_resource_waits WHERE project=? AND run_id=?",
+      )
+      .run(project, run);
   }
   /** C-943: the recorded queue reason of this Run, if any. */
   waitReason(project: string, run: string): string | undefined {

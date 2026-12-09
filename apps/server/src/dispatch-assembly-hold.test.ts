@@ -124,23 +124,27 @@ const reason = (o: Owner) =>
       .get(f.project, latest(o)?.id ?? "") as { reason?: string } | undefined
   )?.reason;
 
-/** One tablet listed on the machine and enabled for the project (C-817). */
-function observeTablet() {
+const TABLET = "WGC6R21609003324";
+const PHONE = "R58N12345";
+/** Tablets listed on the machine and enabled for the project (C-817). */
+function observeTablets(ids: readonly string[] = [TABLET]) {
   const at = f.clock.now();
-  const tablet = {
+  const tablets = ids.map((id) => ({
     type: "android.device",
-    id: "WGC6R21609003324",
+    id,
     state: "available" as const,
     model: "MRR-W39",
-  };
+  }));
   const registry = new DeviceRegistry(f.store);
-  if (!registry.get("local", tablet.type, tablet.id))
-    registry.discover("local", tablet, at);
-  f.store.database
-    .prepare(
-      "UPDATE machine_devices SET status='enabled', projects=?, initialized_at=? WHERE machine='local' AND type=? AND device=?",
-    )
-    .run(JSON.stringify([f.project]), at, tablet.type, tablet.id);
+  for (const tablet of tablets) {
+    if (!registry.get("local", tablet.type, tablet.id))
+      registry.discover("local", tablet, at);
+    f.store.database
+      .prepare(
+        "UPDATE machine_devices SET status='enabled', projects=?, initialized_at=? WHERE machine='local' AND type=? AND device=?",
+      )
+      .run(JSON.stringify([f.project]), at, tablet.type, tablet.id);
+  }
   const actor = { kind: "system" as const, project_id: f.project };
   const id = `obs-${at}`;
   beginMachineObservation(f.store, actor, f.project, "local", id, at);
@@ -155,13 +159,16 @@ function observeTablet() {
       checked_at: at,
       blockers: [],
       launch_enabled: true,
-      devices: [tablet],
+      devices: tablets,
     },
     [],
   );
 }
 
-async function dispatcher(extra: Record<string, unknown> = {}) {
+async function dispatcher(
+  extra: Record<string, unknown> = {},
+  devices: readonly string[] = [TABLET],
+) {
   await writeFile(
     join(f.dataDir, "run-capacity.yaml"),
     JSON.stringify({
@@ -170,7 +177,7 @@ async function dispatcher(extra: Record<string, unknown> = {}) {
         local: {
           limit: 8,
           resources: {
-            "android.device": 1,
+            "android.device": devices.length,
             "android.emulator": 1,
             godot: 3,
           },
@@ -197,7 +204,7 @@ async function dispatcher(extra: Record<string, unknown> = {}) {
     },
   ) as unknown as ResourceProbe;
   const leases = new MachineLeases(f.store, cfg, probe);
-  observeTablet();
+  observeTablets(devices);
   return {
     leases,
     dispatcher: new Dispatcher({
@@ -321,4 +328,24 @@ test("C-943 an earlier Run keeps a free resource for at most the hold window, th
   expect(status(emulatorOnly)).toBe("dispatched");
   expect(status(earlier)).toBe("queued");
   expect(status(deviceHolder)).toBe("running");
+});
+
+test("C-943 (V-3737) an earlier Run waiting for its one leased device does not keep another device it cannot use", async () => {
+  const { dispatcher: d } = await dispatcher({}, [TABLET, PHONE]);
+  // The holder really leases the tablet (through the dispatcher).
+  const holder = owner([`android.device:${TABLET}`]);
+  instruct(holder);
+  await d.tick();
+  expect(status(holder)).toBe("dispatched");
+  const earlier = owner([`android.device:${TABLET}`]);
+  const anyDevice = owner(["android.device"]);
+  instruct(earlier);
+  instruct(anyDevice);
+  await d.tick();
+  await d.tick();
+  expect(status(earlier)).toBe("queued");
+  expect(reason(earlier)).toContain("没有空闲的可用设备");
+  // The phone is free and only the later Run can use it: it starts as before.
+  expect(status(anyDevice)).toBe("dispatched");
+  expect(reason(anyDevice)).toBeUndefined();
 });

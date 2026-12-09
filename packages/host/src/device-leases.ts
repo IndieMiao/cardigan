@@ -240,14 +240,41 @@ export class DeviceLeases {
     }
     return result;
   }
-  /** C-943: devices of `key` a new Run of this project could take now. */
-  available(project: string, machine: string, key: string, now: string) {
+  /**
+   * C-943: ids of the devices of `key`'s type a new Run of this project with
+   * these keys could take now (usable, enabled, unreserved, unleased,
+   * matching every narrowing key); undefined when `key` names no device.
+   */
+  idle(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ) {
     const provider = this.providers.find((p) => isDeviceKey(p.type, key));
     if (!provider || this.unsupported(machine, provider)) return undefined;
     const taken = heldDevices(this.store, machine, provider.type);
-    return this.candidates(project, machine, provider, now).filter(
-      (d) => usableDevice(d) && !taken.has(d.id) && deviceMatches(d, [key]),
-    ).length;
+    return this.candidates(project, machine, provider, now)
+      .filter(
+        (d) =>
+          usableDevice(d) &&
+          !taken.has(d.id) &&
+          deviceMatches(d, keys.length ? keys : [key]),
+      )
+      .map((d) => d.id);
+  }
+  /** C-943: the device of `key`'s type a Run of this project with these keys would get now. */
+  pick(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ) {
+    const provider = this.providers.find((p) => isDeviceKey(p.type, key));
+    if (!provider || this.unsupported(machine, provider)) return undefined;
+    return this.choose(project, machine, provider, keys, now)?.id;
   }
   /** Inside the claim transaction; a Run that already holds its devices keeps them. */
   acquire(

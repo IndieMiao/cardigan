@@ -583,6 +583,7 @@ async function launchWithClaim(
                   store: host.store,
                   tx,
                   machine: assignment.machine_id,
+                  project: input.project,
                   keys,
                   resources: slots,
                   leases: host.leases,

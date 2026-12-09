@@ -2646,6 +2646,7 @@ export class Dispatcher {
           store: this.options.store,
           tx,
           machine: a.machine_id,
+          project: project,
           keys,
           resources: slots,
           leases: this.options.leases,
@@ -2940,6 +2941,13 @@ export class Dispatcher {
             tx.runs.put(project, { ...run, queue_reason: "concurrency_limit" });
           return skip(blocked ? "machine_admission" : "concurrency_limit");
         }
+        // C-943: a hold reason must not outlive the wait when no acquire clears it.
+        if (
+          leases
+            ?.waitReason(project, run.id)
+            ?.startsWith(ASSEMBLY_HOLD_REASON_PREFIX)
+        )
+          leases.clearWait(project, run.id);
         // A pending launch is reserved by its BellAttempt until dispatchRun
         // commits. It must no longer appear as a capacity wait in read views.
         const cleared = {

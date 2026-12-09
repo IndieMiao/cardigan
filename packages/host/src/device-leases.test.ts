@@ -1,7 +1,12 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { arch, platform, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { DeviceObservation, Machine, Run } from "@cardigan/domain";
+import type {
+  DeviceObservation,
+  Machine,
+  QueuedRun,
+  Run,
+} from "@cardigan/domain";
 import {
   beginMachineObservation,
   completeMachineObservation,
@@ -18,6 +23,7 @@ import { DeviceRegistry } from "./device-registry.js";
 import { launchDevices } from "./launch.js";
 import { MachineLeases } from "./resource-leases.js";
 import type { ResourceProbe } from "./resource-probe.js";
+import { assemblyHold } from "./run-capacity.js";
 import { loadRunCapacityConfig } from "./run-capacity-config.js";
 import { assignmentResourceKeys } from "./run-resources.js";
 
@@ -407,12 +413,12 @@ test("C-943 a device held by another Run is a transient block; an offline or res
   const both = ["android.device", "android.emulator"];
   observe([TABLET]);
   expect(l.assemblyBlock("first", "local", both, at)).toBeUndefined();
-  expect(l.available("first", "local", TYPE, at)).toBe(1);
+  expect(l.idleDevices("first", "local", TYPE, both, at)).toEqual([TABLET.id]);
   // The only tablet is taken by another Run: wait for it, it comes back.
   const holder = await claim(l, 1, ["android.device"]);
   expect(holder.access?.devices).toEqual([TABLET]);
   expect(l.assemblyBlock("first", "local", both, at)).toBe("transient");
-  expect(l.available("first", "local", TYPE, at)).toBe(0);
+  expect(l.idleDevices("first", "local", TYPE, both, at)).toEqual([]);
   expect(l.persistentBlock("first", "local", both, at)).toBe(false);
   // A failed admission inspection is never a transient wait.
   expect(
@@ -444,4 +450,62 @@ test("C-943 a device type reserved by another project is a persistent block", as
     l.assemblyBlock("first", "local", ["android.device", "godot"], at),
   ).toBe("persistent");
   expect(l.assemblyBlock("first", "local", ["godot"], at)).toBeUndefined();
+});
+
+test("C-943 (V-3737) an earlier Run does not keep a device only the later Run's project may use", async () => {
+  const cfg = await config();
+  const l = leases(cfg);
+  const OTHER: DeviceObservation = { ...TABLET, id: "R58N12345" };
+  // TABLET is enabled for both projects, OTHER only for the second one.
+  enable([TABLET], "first");
+  observe([TABLET, OTHER], "second");
+  observe([TABLET, OTHER], "first", at, false);
+  const holder = await claim(l, 1, ["android.device:WGC6R21609003324"]);
+  expect(holder.access?.devices).toEqual([TABLET]);
+  const entry = {
+    project_id: "first",
+    run_id: "R-2",
+    assignment_id: "A-2",
+    machine_id: "local",
+  } as unknown as QueuedRun;
+  const waiter = needs(2, ["android.device"]).owner;
+  const earlier = store.uow.read((tx) =>
+    assignmentResourceKeys(tx, "first", waiter),
+  );
+  const hold = (project: string, keys: readonly string[], occupied = 1) =>
+    store.uow.read((tx) =>
+      assemblyHold({
+        store,
+        tx,
+        machine: "local",
+        project,
+        keys,
+        resources: new Map([["android.device", { limit: 2, occupied }]]),
+        leases: l,
+        now: at,
+        holdMs: 60_000,
+        scarce: ["android.device"],
+        admissible: () => true,
+      })(entry, assignment(2), earlier),
+    );
+  // The first project's only device is held: it waits for it to come back.
+  expect(l.assemblyBlock("first", "local", earlier, at)).toBe("transient");
+  expect(l.idleDevices("first", "local", TYPE, earlier, at)).toEqual([]);
+  // A later Run of the second project takes OTHER, which the earlier Run
+  // could never use: not held back (it was before C-943 too).
+  expect(l.deviceFor("second", "local", TYPE, ["android.device"], at)).toBe(
+    OTHER.id,
+  );
+  expect(hold("second", ["android.device"])).toBe(false);
+  // Once TABLET is free and the earlier Run could use it, a later Run that
+  // would take it (the last device slot) is held back.
+  store.uow.run((tx) =>
+    tx.runs.put("first", { ...holder.run, status: "completed" } as Run),
+  );
+  await l.adb.reconcile("first", () => later(1000));
+  l.devices.reconcile("first", () => later(1000));
+  expect(l.idleDevices("first", "local", TYPE, earlier, at)).toEqual([
+    TABLET.id,
+  ]);
+  expect(hold("second", ["android.device"])).toBe(true);
 });
