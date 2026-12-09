@@ -394,7 +394,11 @@ class Workspace:
             try:
                 # C-950: an unregistered build leaf left holding only a
                 # dangling `.git` pointer is empty for this purpose.
-                if path == self.leaves[1] and dangling_pointer(fd, path, self.repo):
+                try:
+                    dangling = path == self.leaves[1] and dangling_pointer(fd, path, self.repo)
+                except OSError:
+                    dangling = False
+                if dangling:
                     try:
                         os.unlink('.git', dir_fd=fd)
                     except FileNotFoundError:
@@ -405,7 +409,11 @@ class Workspace:
                     # Leftover contents are never recursed into; only a person
                     # can judge them. Other errors may pass on a later round.
                     if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
-                        raise Rejected('not_empty', leftover(fd)) from error
+                        try:
+                            entries = leftover(fd)
+                        except OSError:
+                            entries = None
+                        raise Rejected('not_empty', entries) from error
                     raise Rejected('permission' if error.errno in (errno.EACCES, errno.EPERM)
                                    else 'remove_failed') from error
             finally:

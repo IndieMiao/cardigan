@@ -33,7 +33,8 @@ const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const POINTER_MAX = 4096;
 
 /**
- * A small regular file of this account (never through a symlink) with one
+ * A small regular file (never through a symlink; on a shared host the Agent
+ * account may own it) with one
  * `<prefix><path>` line: its path, `null` when the file is missing, or
  * `undefined` when it is anything else.
  */
@@ -56,8 +57,6 @@ async function pathLine(
   try {
     const info = await handle.stat();
     if (!info.isFile() || info.nlink !== 1 || info.size > POINTER_MAX)
-      return undefined;
-    if (process.getuid !== undefined && info.uid !== process.getuid())
       return undefined;
     text = await handle.readFile({ encoding: "utf8" });
   } finally {
