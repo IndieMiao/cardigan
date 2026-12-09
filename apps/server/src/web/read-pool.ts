@@ -12,10 +12,12 @@ import {
 /**
  * C-644 defaults (configurable, see `workbenchReadOptionsFromEnv`):
  * - 2 workers. A project always reads in the same worker, so its versions stay
- *   stable between polls and its state is cached once, not once per worker.
- *   C-774: a project's worker is fixed the first time the pool sees it, on the
- *   worker with the fewest projects so far (see `#laneOf`), not by a hash of
- *   the project id; with no more projects than workers each has its own.
+ *   stable between polls. C-774: a project's worker is fixed the first time
+ *   the pool sees it, on the worker with the fewest projects so far (see
+ *   `#laneOf`), not by a hash of the project id; with no more projects than
+ *   workers each has its own. C-944: a card list reads the run queue, which
+ *   builds every project's command state, so every worker warms (and keeps)
+ *   every project, its own first.
  * - 64 waiting reads per worker; the 65th answers 503 at once.
  * - 30 s per read, queue wait included. A read that already started is not
  *   killed when it times out: it finishes and warms the worker's cache, and
@@ -41,6 +43,13 @@ export interface WorkbenchReadOptions {
    * start right away and decode the projects' history before reads arrive.
    */
   readonly warmProjects?: readonly string[];
+  /** C-944: a worker finished a warm request (`ms` since it was sent). */
+  readonly onWarmed?: (event: { worker: number; ms: number }) => void;
+  /**
+   * C-944: a worker exited or failed while the pool was open; its next read
+   * starts (and warms) a fresh one. `reading` is whether a read was running.
+   */
+  readonly onWorkerExit?: (event: { worker: number; reading: boolean }) => void;
 }
 
 /**
@@ -49,6 +58,13 @@ export interface WorkbenchReadOptions {
  * later reads are not blocked behind it for good.
  */
 const HARD_LIMIT_FACTOR = 4;
+
+/**
+ * C-944: how soon a worker that exited unexpectedly is started (and warmed)
+ * again; doubled for each exit in a row without an answer, up to the cap.
+ */
+const RESTART_DELAY_MS = 1_000;
+const RESTART_DELAY_MAX_MS = 60_000;
 
 /** How long `close()` lets a worker finish its current read before terminating it. */
 const CLOSE_GRACE_MS = 10_000;
@@ -70,12 +86,22 @@ interface Job {
   waited?: number;
 }
 
+interface Warm {
+  readonly sent: number;
+  readonly done: Promise<void>;
+  readonly resolve: () => void;
+}
+
 interface Lane {
   worker: Worker | undefined;
   readonly queue: Job[];
   running: Job | undefined;
   /** Restarts a worker whose read outlives `HARD_LIMIT_FACTOR` timeouts. */
   deadline: ReturnType<typeof setTimeout> | undefined;
+  /** C-944: warm requests sent to the current worker and not answered yet. */
+  readonly warms: Map<number, Warm>;
+  /** C-944: worker exits since a worker of this lane last answered. */
+  exits: number;
 }
 
 export interface WorkbenchReadStats {
@@ -88,10 +114,15 @@ export interface WorkbenchReadStats {
 
 export class WorkbenchReadPool {
   readonly #options: Required<
-    Omit<WorkbenchReadOptions, "workerUrl" | "warmProjects">
+    Omit<
+      WorkbenchReadOptions,
+      "workerUrl" | "warmProjects" | "onWarmed" | "onWorkerExit"
+    >
   > & {
     workerUrl: URL;
   };
+  readonly #onWarmed: WorkbenchReadOptions["onWarmed"];
+  readonly #onWorkerExit: WorkbenchReadOptions["onWorkerExit"];
   readonly #lanes: Lane[];
   /** C-774: each project's worker, fixed for the pool's lifetime. */
   readonly #placed = new Map<string, number>();
@@ -121,25 +152,33 @@ export class WorkbenchReadPool {
         options.workerUrl ??
         new URL("../../dist/web/read-worker.js", import.meta.url),
     };
+    this.#onWarmed = options.onWarmed;
+    this.#onWorkerExit = options.onWorkerExit;
     this.#lanes = Array.from({ length: workers }, () => ({
       worker: undefined,
       queue: [],
       running: undefined,
       deadline: undefined,
+      warms: new Map(),
+      exits: 0,
     }));
     if (options.warmProjects) this.warm(options.warmProjects);
   }
 
   /**
    * C-774: place these projects (busiest first) and start their workers now,
-   * so each decodes its projects' history before reads arrive. The Web server
+   * so each decodes the projects' history before reads arrive. The Web server
    * calls this once it listens, never for a server that failed to bind.
+   * C-944: every worker warms every placed project, its own first; a worker
+   * already running is sent the list too.
    */
   warm(projects: readonly string[]): void {
     if (this.#closed) return;
     for (const project of projects) this.#laneOf(project);
+    if (!this.#placed.size) return;
     for (const lane of this.#lanes)
-      if (!lane.worker && this.#warmList(lane).length)
+      if (lane.worker) this.#sendWarm(lane, lane.worker);
+      else
         try {
           this.#start(lane);
         } catch {
@@ -147,12 +186,57 @@ export class WorkbenchReadPool {
         }
   }
 
-  /** Projects placed on a lane, the ones its (new) worker should warm. */
-  #warmList(lane: Lane): string[] {
+  /**
+   * C-944: resolves once every warm request sent so far is answered, or its
+   * worker is gone (exited, restarted or closed). A warm that fails part-way
+   * still answers: the first read builds what is left.
+   */
+  warmed(): Promise<void> {
+    return Promise.all(
+      this.#lanes.flatMap((lane) =>
+        [...lane.warms.values()].map((w) => w.done),
+      ),
+    ).then(() => undefined);
+  }
+
+  #warmSerial = 0;
+  /** Every placed project, the lane's own first (busiest first within each). */
+  #sendWarm(lane: Lane, worker: Worker): void {
     const index = this.#lanes.indexOf(lane);
-    return [...this.#placed]
-      .filter(([, at]) => at === index)
-      .map(([project]) => project);
+    const own: string[] = [];
+    const others: string[] = [];
+    for (const [project, at] of this.#placed)
+      (at === index ? own : others).push(project);
+    if (!own.length && !others.length) return;
+    const id = ++this.#warmSerial;
+    const { promise, resolve } = Promise.withResolvers<void>();
+    lane.warms.set(id, { sent: performance.now(), done: promise, resolve });
+    worker.postMessage({
+      kind: "warm",
+      id,
+      projects: [...own, ...others],
+      pages: own,
+    });
+  }
+
+  /** A worker answered warm request `id`. */
+  #answerWarm(lane: Lane, id: unknown): void {
+    if (typeof id !== "number") return;
+    const warm = lane.warms.get(id);
+    if (!warm) return;
+    lane.warms.delete(id);
+    warm.resolve();
+    this.#onWarmed?.({
+      worker: this.#lanes.indexOf(lane),
+      ms: performance.now() - warm.sent,
+    });
+  }
+
+  /** The worker is gone: nobody will answer its warm requests. */
+  #settleWarms(lane: Lane): void {
+    const waiting = [...lane.warms.values()];
+    lane.warms.clear();
+    for (const warm of waiting) warm.resolve();
   }
 
   stats(): WorkbenchReadStats {
@@ -312,6 +396,7 @@ export class WorkbenchReadPool {
         );
       lane.running = undefined;
       clearLaneDeadline(lane);
+      this.#settleWarms(lane);
       if (lane.worker) workers.push(lane.worker);
       lane.worker = undefined;
     }
@@ -394,14 +479,18 @@ export class WorkbenchReadPool {
     });
     lane.worker = worker;
     // C-774: a new or restarted worker warms its projects between reads.
-    const warm = this.#warmList(lane);
-    if (warm.length) worker.postMessage({ kind: "warm", projects: warm });
+    this.#sendWarm(lane, worker);
     const failed = () => {
       if (lane.worker !== worker) return;
       lane.worker = undefined;
       const running = lane.running;
       lane.running = undefined;
       clearLaneDeadline(lane);
+      this.#settleWarms(lane);
+      this.#onWorkerExit?.({
+        worker: this.#lanes.indexOf(lane),
+        reading: running !== undefined,
+      });
       if (running)
         this.#settle(
           running,
@@ -416,6 +505,21 @@ export class WorkbenchReadPool {
       void worker.terminate();
       // The next queued read starts a fresh worker.
       this.#pump(lane);
+      // C-944: otherwise start (and warm) it shortly, so the next read does
+      // not find it cold. A worker that keeps failing backs off.
+      const restart = setTimeout(
+        () => {
+          if (this.#closed || lane.worker) return;
+          try {
+            this.#start(lane);
+          } catch {
+            // The lane's next read tries again.
+          }
+        },
+        Math.min(RESTART_DELAY_MS * 2 ** lane.exits, RESTART_DELAY_MAX_MS),
+      );
+      restart.unref?.();
+      lane.exits = Math.min(lane.exits + 1, 16);
     };
     worker.on("error", failed);
     worker.on("exit", failed);
@@ -433,6 +537,11 @@ export class WorkbenchReadPool {
           if (lane.worker === worker)
             worker.postMessage({ kind: "host", id: message.id, facts });
         });
+        return;
+      }
+      lane.exits = 0;
+      if (message.kind === "warmed") {
+        this.#answerWarm(lane, message.id);
         return;
       }
       if (message.kind !== "done" || !job || job.id !== message.id) return;
@@ -502,6 +611,26 @@ export function workbenchReadOptionsFromEnv(
     1,
   );
   return workers === 0 ? undefined : { workers, maxQueue, timeoutMs };
+}
+
+/**
+ * C-944: how long a starting Web server holds its `ready` line for the read
+ * workers to finish warming. Deployment counts downtime until `ready` and
+ * gives up after its own ready timeout, so the wait is bounded; past it the
+ * server reports ready and the workers keep warming. 0 does not wait.
+ */
+export const DEFAULT_WORKBENCH_WARM_READY_MS = 20_000;
+
+export function workbenchWarmReadyMsFromEnv(env: {
+  readonly CARDIGAN_WORKBENCH_READ_WARM_READY_MS?: string | undefined;
+}): number {
+  const name = "CARDIGAN_WORKBENCH_READ_WARM_READY_MS";
+  const text = env.CARDIGAN_WORKBENCH_READ_WARM_READY_MS?.trim();
+  if (!text) return DEFAULT_WORKBENCH_WARM_READY_MS;
+  const value = Number(text);
+  if (!/^\d+$/u.test(text) || !Number.isSafeInteger(value))
+    throw new Error(`${name} 必须是不小于 0 的整数`);
+  return value;
 }
 
 /** 0 or a negative queue limit is read as 1 (C-657); non-integers are refused. */
