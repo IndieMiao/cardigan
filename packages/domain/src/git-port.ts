@@ -59,6 +59,15 @@ export interface GitWorktreePort {
     options: { readonly force: boolean },
   ): Promise<void>;
   deleteBranch(repository: string, branch: string): Promise<void>;
+  /**
+   * C-946: point `refs/cardigan/experiment-heads/<A>` of the base clone at a
+   * worktree's detached commit, so the host can fetch it like a branch.
+   */
+  setExperimentHead?(
+    repository: string,
+    ref: string,
+    sha: string,
+  ): Promise<void>;
   /** C-664: `git worktree prune`; drops only registrations without a directory. */
   pruneWorktrees?(repository: string): Promise<void>;
   /**
@@ -185,6 +194,26 @@ export interface GitCentralPort {
     branch: string,
     uploadPack?: string,
   ): Promise<string>;
+  /**
+   * C-946: like {@link fetchBranchTip}, for one ref below
+   * `refs/cardigan/experiment-heads/` of an Agent base clone.
+   */
+  fetchExperimentHead?(
+    repository: string,
+    source: GitRepositoryAddress,
+    ref: string,
+    uploadPack?: string,
+  ): Promise<string>;
+  /**
+   * C-946: the `base..head` commit list followed by a binary, full-index
+   * `git diff base head`, as `git apply` accepts it. Undefined when larger
+   * than the transport's output limit.
+   */
+  experimentPatch?(
+    repository: string,
+    base: string,
+    head: string,
+  ): Promise<Uint8Array | undefined>;
   /** Every backup writer, including worktree cleanup, confirms refs and generations together. */
   prepareBranchBackup(
     repository: string,

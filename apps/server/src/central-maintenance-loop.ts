@@ -7,6 +7,9 @@ import type {
 import type { Store } from "@cardigan/store";
 import {
   DEFAULT_CENTRAL_REF_RETENTION_MS,
+  DEFAULT_EXPERIMENT_REF_RETENTION_MS,
+  EXPERIMENT_REF_PREFIX,
+  expiredExperimentRefs,
   expiredRefs,
   RETAINED_REF_PREFIXES,
   type RefOwners,
@@ -22,8 +25,9 @@ import { type LoopStartup, startTimerLoop, type TimerLoop } from "./loop.js";
  * is older than the cruft interval. Neither expires an object, and neither
  * holds the host repository lock, so preparations and merges never wait on
  * maintenance. Before the repack, candidate and precheck refs of cards that
- * ended more than the retention period ago are deleted (Q-1233); their
- * objects stay in the cruft pack because nothing expires.
+ * ended more than the retention period ago are deleted (Q-1233), and C-946
+ * experiment refs 90 days after their card ended; their objects stay in the
+ * cruft pack because nothing expires.
  */
 export const DEFAULT_CENTRAL_MAINTENANCE_WINDOW = "03:00-06:00";
 export const DEFAULT_CENTRAL_MAINTENANCE_INTERVAL_MS = 900_000;
@@ -103,6 +107,8 @@ export interface CentralMaintenanceOptions {
   /** Q-1233: owners of candidate and precheck refs; without it no ref is deleted. */
   readonly refOwners?: (project_id: string, cutoff: string) => RefOwners;
   readonly refRetentionMs?: number;
+  /** C-946: experiment refs; defaults to 90 days after the card ended. */
+  readonly experimentRefRetentionMs?: number;
   readonly clock?: Clock;
   /** One structured line per finished run (timings and object counts). */
   readonly log?: (line: Record<string, unknown>) => void;
@@ -211,16 +217,36 @@ export class CentralMaintenanceExecutor {
   ) {
     const owners = this.options.refOwners;
     if (owners === undefined) return undefined;
-    const cutoff = new Date(
-      at.getTime() -
-        (this.options.refRetentionMs ?? DEFAULT_CENTRAL_REF_RETENTION_MS),
-    ).toISOString();
+    const cutoff = (ms: number) => new Date(at.getTime() - ms).toISOString();
     const refs = (
       await Promise.all(
         RETAINED_REF_PREFIXES.map((prefix) => target.listRefs(prefix)),
       )
     ).flat();
-    const expired = expiredRefs(refs, owners(id, cutoff));
+    const experiments = await target.listRefs(EXPERIMENT_REF_PREFIX);
+    const expired = [
+      ...expiredRefs(
+        refs,
+        owners(
+          id,
+          cutoff(
+            this.options.refRetentionMs ?? DEFAULT_CENTRAL_REF_RETENTION_MS,
+          ),
+        ),
+      ),
+      ...(experiments.length
+        ? expiredExperimentRefs(
+            experiments,
+            owners(
+              id,
+              cutoff(
+                this.options.experimentRefRetentionMs ??
+                  DEFAULT_EXPERIMENT_REF_RETENTION_MS,
+              ),
+            ),
+          )
+        : []),
+    ];
     return expired.length
       ? target.deleteRefs(expired)
       : { deleted: 0, failed: 0 };

@@ -1,5 +1,9 @@
 import type { GitRef } from "@cardigan/domain";
-import { parseId } from "@cardigan/domain";
+import {
+  EXPERIMENT_REF_PREFIX,
+  EXPERIMENT_REF_RETENTION_DAYS,
+  parseId,
+} from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
 
 /**
@@ -15,6 +19,30 @@ export const RETAINED_REF_PREFIXES = [
   "refs/cardigan/candidates/",
   "refs/cardigan/prechecks/",
 ] as const;
+
+/**
+ * C-946: an experiment card's pinned commits stay 90 days after the card
+ * ended (same "ended and quiet" measure). They live outside the prefixes
+ * above, so the 14-day pass never sees them.
+ */
+export const DEFAULT_EXPERIMENT_REF_RETENTION_MS =
+  EXPERIMENT_REF_RETENTION_DAYS * 86_400_000;
+export { EXPERIMENT_REF_PREFIX };
+
+const experiment = /^refs\/cardigan\/experiments\/([^/]+)\/([^/]+)$/u;
+
+/** Experiment refs of cards that ended and stayed quiet past their cutoff. */
+export function expiredExperimentRefs(
+  refs: readonly GitRef[],
+  owners: Pick<RefOwners, "expiredCards">,
+): readonly GitRef[] {
+  return refs.filter(({ ref }) => {
+    const card = experiment.exec(ref)?.[1];
+    if (card === undefined) return false;
+    const parsed = parseId("card", card);
+    return parsed.ok && owners.expiredCards.has(parsed.value.id as string);
+  });
+}
 
 export interface RefOwners {
   /** Cards that ended and have been quiet since before the cutoff. */

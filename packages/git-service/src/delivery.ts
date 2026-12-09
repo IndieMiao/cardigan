@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {
   type Assignment,
@@ -7,6 +8,7 @@ import {
   type DeliveryEvidence,
   type DeliverySubject,
   type DeliveryVerifier,
+  type ExperimentCapture,
   parseId,
   type Result,
   validationFailed,
@@ -195,6 +197,99 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
           ),
         );
         return head;
+      },
+    };
+  }
+  /**
+   * C-946: fetch an experiment worktree's exposed commit into the central
+   * repository, check it descends from the Assignment's start point, and
+   * build the start..head patch. `publish` pins it at
+   * `refs/cardigan/experiments/<card>/<item>` (moving with later reports).
+   */
+  async prepareExperiment(
+    a: Assignment,
+    card_id: string,
+    work_item_id: string,
+    exposed: {
+      readonly ref: string;
+      readonly head: string;
+      readonly dirty: boolean;
+    },
+  ): Promise<StagedDeliverySource<Result<ExperimentCapture>>> {
+    if (
+      !parseId("assignment", a.id).ok ||
+      !parseId("card", card_id).ok ||
+      !parseId("work_item", work_item_id).ok ||
+      a.scope !== "work_item" ||
+      a.branch ||
+      !a.worktree_path ||
+      !isAbsolute(a.worktree_path)
+    )
+      throw new Error("Experiment capture requires a detached worktree");
+    const start = a.base_sha;
+    if (!start || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(start))
+      return {
+        value: validationFailed("实验工作区没有登记起点提交，无法固定实验提交"),
+      };
+    const base = {
+      start_sha: start,
+      ...(exposed.dirty ? { uncommitted_changes: true } : {}),
+    };
+    if (exposed.head === start)
+      return {
+        value: { ok: true, value: { ...base, head_sha: start, commits: 0 } },
+      };
+    const git = this.central.git;
+    if (!git.fetchExperimentHead)
+      throw new Error("Experiment fetch is not supported here");
+    const repository = await this.central.ensureCentral(this.project);
+    const source = await this.central.agentSource(this.project, a.machine_id);
+    const head = await git.fetchExperimentHead(
+      repository,
+      source.address,
+      exposed.ref,
+      source.uploadPack,
+    );
+    this.central.validateSource();
+    if (head !== exposed.head)
+      return {
+        value: validationFailed(
+          "实验工作区的提交在读取期间变化，请稍后重新提交实验报告",
+        ),
+      };
+    if (!(await git.isAncestor(repository, start, head)))
+      return {
+        value: validationFailed(
+          `实验工作区当前提交 ${head} 不在起点 ${start} 之后；请在起点之上提交后再交实验报告`,
+        ),
+      };
+    const commits = await git.countCommits(repository, start, head);
+    const content = git.experimentPatch
+      ? await git.experimentPatch(repository, start, head)
+      : null;
+    const ref = `refs/cardigan/experiments/${card_id}/${work_item_id}`;
+    const capture: ExperimentCapture = {
+      ...base,
+      head_sha: head,
+      commits,
+      ref,
+      ...(content
+        ? {
+            patch: {
+              sha256: createHash("sha256").update(content).digest("hex"),
+              content,
+            },
+          }
+        : content === undefined
+          ? { patch_omitted: "too_large" as const }
+          : {}),
+    };
+    return {
+      publish: async () => {
+        const current = await git.readRef(repository, ref);
+        if (current !== head)
+          await git.compareAndSwapRef(repository, ref, head, current ?? null);
+        return { ok: true, value: capture };
       },
     };
   }

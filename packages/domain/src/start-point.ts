@@ -1,4 +1,5 @@
 import type { Assignment, Card, RoleReference, WorkItem } from "./entities.js";
+import { EXPERIMENT_TEMPLATE_ID } from "./templates.js";
 
 /**
  * C-728: where a no-merge card's producer checks out. A start point is a full
@@ -46,14 +47,21 @@ export function normalizeStartPoint(value: unknown): string | undefined {
 /**
  * The start point that applies to this producer: the work item's own, then the
  * card's. Only a card that never merges (`merge_policy=none`) uses one; merge
- * cards keep starting from their baseline branch.
+ * cards keep starting from their baseline branch. C-946: an experiment card
+ * without either starts at its baseline branch, resolved to that branch's
+ * latest commit when the worktree is first prepared.
  */
 export function effectiveStartPoint(
-  card: Pick<Card, "merge_policy" | "start_point">,
+  card: Pick<Card, "merge_policy" | "start_point"> &
+    Partial<Pick<Card, "template" | "base_branch">>,
   item: Pick<WorkItem, "kind" | "start_point">,
 ): string | undefined {
   if (card.merge_policy !== "none" || item.kind !== "produce") return undefined;
-  return item.start_point ?? card.start_point;
+  return (
+    item.start_point ??
+    card.start_point ??
+    (card.template === EXPERIMENT_TEMPLATE_ID ? card.base_branch : undefined)
+  );
 }
 
 export const UNREGISTERED_WORKTREE_REASON = "本卡未登记仓库/起点";

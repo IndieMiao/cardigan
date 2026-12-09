@@ -6,6 +6,7 @@ import type {
   DeliveryId,
   DeliverySubject,
   DeliveryVerifier,
+  ExperimentCapture,
   GitPublicationGuard,
   GitRef,
   MemorySourceCheck,
@@ -13,6 +14,7 @@ import type {
   MergePlan,
   MergePushCommit,
   ProjectId,
+  Result,
   SystemReviewLimitCandidate,
   SystemReviewLimitFailure,
   SystemReviewLimitOutcome,
@@ -726,8 +728,62 @@ export class ServerGit implements GitBinding {
           return deliverySourceFailure(failure);
         }
       },
+      captureExperiment: (input) => this.captureExperiment(project, input),
     } satisfies DeliveryVerifier;
   };
+
+  /**
+   * C-946: read the experiment producer's detached worktree commit on its
+   * machine, fetch it into the central repository and pin it there. The
+   * worker side only moves a ref of its own base clone; the pin is written
+   * under the same lock as a delivery's candidate ref.
+   */
+  private async captureExperiment(
+    project: CentralProject,
+    input: Parameters<NonNullable<DeliveryVerifier["captureExperiment"]>>[0],
+  ): Promise<Result<ExperimentCapture | undefined>> {
+    const { assignment } = input;
+    // Only a detached start-point worktree holds an experiment commit.
+    if (!assignment.worktree_path || assignment.branch)
+      return { ok: true, value: undefined };
+    try {
+      const services = this.workspaceServices(project, assignment);
+      const exposed = await services.worktrees.exposeExperimentHead({
+        project_id: project.project_id,
+        assignment,
+      });
+      if (!exposed) return { ok: true, value: undefined };
+      const staged = await new GitDeliveryVerifier(
+        services.central,
+        project,
+      ).prepareExperiment(
+        assignment,
+        input.card_id,
+        input.work_item_id,
+        exposed,
+      );
+      if ("value" in staged) return staged.value;
+      return await this.publishSource(
+        project,
+        assignment,
+        "verify",
+        staged.publish,
+      );
+    } catch (error) {
+      const failure = classifyDeliverySourceError(error);
+      try {
+        this.options.onSourceError?.({
+          event: "delivery_source_error",
+          project_id: project.project_id,
+          assignment_id: assignment.id,
+          ...failure,
+        });
+      } catch {
+        // A failing log never changes the answer.
+      }
+      return deliverySourceFailure(failure);
+    }
+  }
 
   /**
    * C-654: the card's own baseline branch (C-589), against which the author's

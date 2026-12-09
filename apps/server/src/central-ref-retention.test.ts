@@ -1,6 +1,8 @@
 import { updateCard } from "@cardigan/domain";
 import { afterEach, expect, test } from "vitest";
 import {
+  DEFAULT_EXPERIMENT_REF_RETENTION_MS,
+  expiredExperimentRefs,
   expiredRefs,
   type RefOwners,
   refCard,
@@ -61,6 +63,21 @@ test("Q-1233: only refs of expired cards in the two namespaces expire", () => {
   expect(expiredRefs(refs, owners).map((r) => r.ref)).toEqual([
     `refs/cardigan/prechecks/A-1/${a}`,
     "refs/cardigan/candidates/D-1",
+  ]);
+});
+
+test("C-946: experiment refs are judged by their card alone and never by the 14-day pass", () => {
+  expect(DEFAULT_EXPERIMENT_REF_RETENTION_MS).toBe(90 * 86_400_000);
+  const refs = [
+    "refs/cardigan/experiments/C-1/W-1",
+    "refs/cardigan/experiments/C-2/W-2",
+    "refs/cardigan/experiments/C-1",
+    "refs/cardigan/experiments/not-a-card/W-1",
+    "refs/cardigan/experiments/C-1/W-1/extra",
+  ].map((ref) => ({ ref, sha: a }));
+  expect(expiredRefs(refs, owners)).toEqual([]);
+  expect(expiredExperimentRefs(refs, owners).map((r) => r.ref)).toEqual([
+    "refs/cardigan/experiments/C-1/W-1",
   ]);
 });
 

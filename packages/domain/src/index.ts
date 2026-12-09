@@ -42,6 +42,7 @@ export * from "./commands/dispatch-stop.js";
 export * from "./commands/early-merge-conflicts.js";
 export * from "./commands/employee.js";
 export * from "./commands/employee-assignment.js";
+export * from "./commands/experiment.js";
 export * from "./commands/flow.js";
 export * from "./commands/framework-dependencies.js";
 export * from "./commands/git-identity-cleanup.js";

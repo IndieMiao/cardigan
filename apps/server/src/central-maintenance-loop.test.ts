@@ -241,6 +241,7 @@ test("Q-1233: expired candidate and precheck refs are deleted before the repack,
   expect(h.order).toEqual([
     "list refs/cardigan/candidates/",
     "list refs/cardigan/prechecks/",
+    "list refs/cardigan/experiments/",
     "delete",
     "repack",
   ]);
@@ -255,6 +256,44 @@ test("Q-1233: expired candidate and precheck refs are deleted before the repack,
       refs_kept_changed: 0,
     }),
   );
+});
+
+test("C-946: experiment refs outlive the 14-day candidates and expire 90 days after the card ended", async () => {
+  const sha = "a".repeat(40);
+  const refs = new Map([
+    [
+      "alpha",
+      [
+        { ref: "refs/cardigan/candidates/start/A-2", sha },
+        { ref: "refs/cardigan/experiments/C-1/W-1", sha },
+        { ref: "refs/cardigan/experiments/C-2/W-3", sha },
+      ],
+    ],
+  ]);
+  const at = local(23, 3);
+  const days = (n: number) =>
+    new Date(at.getTime() - n * 86_400_000).toISOString();
+  const cutoffs: string[] = [];
+  const h = harness(["alpha"], {
+    refs,
+    // C-2 ended 20 days ago; C-1 ended more than 90 days ago.
+    owners: (_project, cutoff) => {
+      cutoffs.push(cutoff);
+      return {
+        expiredCards: new Set(cutoff === days(90) ? ["C-1"] : ["C-1", "C-2"]),
+        assignmentCard: new Map([["A-2", "C-2"]]),
+        deliveryCard: new Map(),
+        precheckCard: new Map(),
+      };
+    },
+  });
+  h.set(at);
+  await h.executor.tick();
+  expect(cutoffs).toEqual([days(14), days(90)]);
+  expect(h.deleted[0]?.refs.map((r) => r.ref)).toEqual([
+    "refs/cardigan/candidates/start/A-2",
+    "refs/cardigan/experiments/C-1/W-1",
+  ]);
 });
 
 test("Q-1233: a failed ref cleanup is reported and the repack still runs", async () => {
