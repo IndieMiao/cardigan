@@ -16,6 +16,7 @@ import {
   DEFAULT_ROLE_LAUNCH,
   type DefaultRoleId,
   defaultRoleDefinition,
+  EXPERIMENT_PRODUCER_PROMPT,
   HOST_OPS_OFFICE_MENTION_RULES,
   HUMAN_ACTION_MERGE_RULE,
   instructionsFor,
@@ -23,6 +24,7 @@ import {
   MENTION_FIELD_RULE,
   NO_DEVICE_EMULATOR_RULE,
   PM_DECISION_SUGGESTION_RULE,
+  PM_EXPERIMENT_TEMPLATE_RULE,
   PM_HOST_MATTERS_RULE,
   PM_OFFICE_MENTION_FIRST_LINE_RULE,
   PM_OFFICE_MENTION_RULES,
@@ -755,6 +757,40 @@ test("C-892: only the pm role reads code from the base clone, read-only, with th
       role === "pm",
     );
   expect(corePromptFor("pm")).toContain(`- ${PM_REPOSITORY_READ_RULE}`);
+});
+
+test("C-948: pm picks the experiment template, adds a tester and restarts adopted work from mainline", () => {
+  for (const phrase of [
+    "实验、技术验证、前瞻测试、原型、可行性、真机性能对比",
+    "结论不打算直接合进主线",
+    "实验模板 `experiment`",
+    "`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项",
+    "“按实验开需求”或直接开需求卡",
+    "从主线重新做",
+    "不直接合并或摘取实验提交进主线",
+  ])
+    expect(PM_EXPERIMENT_TEMPLATE_RULE).toContain(phrase);
+  for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
+    expect(
+      instructionsFor(role).includes(PM_EXPERIMENT_TEMPLATE_RULE),
+      role,
+    ).toBe(role === "pm");
+  expect(corePromptFor("pm")).toContain(`- ${PM_EXPERIMENT_TEMPLATE_RULE}`);
+});
+
+test("C-948: the experiment report guidance names four parts and stays out of every Core Prompt", () => {
+  for (const phrase of [
+    "提交在当前 worktree",
+    "交付时系统固定提交",
+    "结论（可行／不可行／有条件可行）",
+    "关键数据和证据",
+    "代价",
+    "建议下一步",
+  ])
+    expect(EXPERIMENT_PRODUCER_PROMPT).toContain(phrase);
+  // Delivered only on an experiment producer's start or wake (host worktree).
+  for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
+    expect(corePromptFor(role), role).not.toContain("结论（可行");
 });
 
 test("C-811: every default role titles a decision 请你确认 in plain words and attaches what the owner must see", () => {

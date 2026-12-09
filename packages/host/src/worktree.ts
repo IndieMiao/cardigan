@@ -12,6 +12,7 @@ import type {
 import {
   ASSIGNMENT_MISFIT_REASONS,
   GIT_IDENTITY_CLEARED_LIMITS,
+  isExperimentCard,
   pauseDiscussionFor,
   readonlyReviewTarget,
   recordGitIdentityCleanup,
@@ -27,6 +28,7 @@ import {
   CentralGitTransport,
   LocalGitTransport,
 } from "@cardigan/git-transport";
+import { EXPERIMENT_PRODUCER_PROMPT } from "@cardigan/roles";
 import {
   agentCommandError,
   type ExecutionConfig,
@@ -49,6 +51,8 @@ export interface PreparedWorktree {
   readonly baseline?: { readonly ref: string; readonly sha: string };
   /** C-728: a no-merge card's start point, checked out detached. */
   readonly start_point?: { readonly point: string; readonly sha: string };
+  /** C-948: the writable worktree of an experiment card's producer. */
+  readonly experiment?: true;
   /** P2a-3: a readonly verifier's writable build checkout of the same delivery. */
   readonly build?: { readonly path: string; readonly sha: string };
   /** C-630: the artifact delivery under review and the commit checked out for it. */
@@ -77,6 +81,7 @@ export function worktreeBaselinePrompt(
     start
       ? `本卡不合并：worktree 已按起点 ${start.point === start.sha ? start.sha : `${start.point}（${start.sha}）`} detached 检出，不挂分支。`
       : undefined,
+    worktree?.experiment ? EXPERIMENT_PRODUCER_PROMPT : undefined,
     worktree?.review_plan
       ? `本次只确认 ${worktree.review_plan} 的方案方向。只读检出是项目基线，不是待审交付；请在卡上回复方案。`
       : undefined,
@@ -363,6 +368,9 @@ export function worktreeProvider(
           ...(placed.baseline ? { baseline: placed.baseline } : {}),
           ...(placed.branch ? { branch: placed.branch } : {}),
           ...(placed.start_point ? { start_point: placed.start_point } : {}),
+          ...(isExperimentProducer(request)
+            ? { experiment: true as const }
+            : {}),
           ...(build ? { build } : {}),
           ...(placed.identity_cleared
             ? { identity_cleared: placed.identity_cleared }
@@ -370,6 +378,16 @@ export function worktreeProvider(
         };
       },
     );
+}
+
+/** C-948: only the producer of an experiment card gets the report guidance. */
+function isExperimentProducer(request: WorktreeRequest): boolean {
+  return (
+    request.role.worktree === "write" &&
+    request.work_item?.kind === "produce" &&
+    request.card !== undefined &&
+    isExperimentCard(request.card)
+  );
 }
 
 /**

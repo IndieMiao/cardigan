@@ -23,7 +23,11 @@ import {
 } from "@cardigan/domain";
 import { CentralRepositoryService } from "@cardigan/git-service";
 import { CentralGitTransport } from "@cardigan/git-transport";
-import { parseLaunchConfig, START_FILE_NAME } from "@cardigan/roles";
+import {
+  EXPERIMENT_PRODUCER_PROMPT,
+  parseLaunchConfig,
+  START_FILE_NAME,
+} from "@cardigan/roles";
 import { type AgentExecution, executionPaths } from "@cardigan/runtime-herdr";
 import { Store, writeRole } from "@cardigan/store";
 import { afterEach, expect, test, vi } from "vitest";
@@ -276,6 +280,53 @@ test.each(["fix", "followup"] as const)(
     }
   },
 );
+
+test("C-948: only an experiment card's producer gets the report guidance on start and wake", async () => {
+  const s = await fixture();
+  try {
+    vi.spyOn(AgentGitTransport.prototype, "fetch").mockResolvedValue();
+    // A dev card's writer prompt stays as before.
+    const dev = await prepareRoleWorktree(s.host, project, s.assignment.id);
+    expect(dev?.experiment).toBeUndefined();
+    expect(worktreeBaselinePrompt(dev)).not.toContain("实验卡");
+    // The experiment producer's detached start-point worktree (C-946).
+    const { branch: _branch, ...detached } = s.assignment;
+    s.host.store.uow.run((tx) => {
+      const card = tx.cards.get(project, "C-1" as Card["id"]);
+      if (!card) throw new Error("missing card");
+      tx.cards.put(project, {
+        ...card,
+        template: "experiment",
+        merge_policy: "none",
+      });
+      tx.assignments.put(project, detached as Assignment);
+    });
+    vi.mocked(AgentGitTransport.prototype.listWorktrees).mockResolvedValue([
+      { path: s.assignment.worktree_path ?? "", head: original },
+    ]);
+    const worktree = await prepareRoleWorktree(
+      s.host,
+      project,
+      s.assignment.id,
+    );
+    expect(worktree).toMatchObject({
+      experiment: true,
+      start_point: { point: "main", sha: original },
+    });
+    const prompt = worktreeBaselinePrompt(worktree) ?? "";
+    expect(prompt).toContain("本卡不合并");
+    expect(prompt).toContain(EXPERIMENT_PRODUCER_PROMPT);
+    for (const part of [
+      "结论（可行／不可行／有条件可行）",
+      "关键数据和证据",
+      "代价",
+      "建议下一步",
+    ])
+      expect(prompt).toContain(part);
+  } finally {
+    await s.close();
+  }
+});
 
 test("C-888: identity keys removed from the shared clone become a system finding on the card", async () => {
   const s = await fixture();
