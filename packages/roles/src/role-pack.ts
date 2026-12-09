@@ -79,11 +79,28 @@ export const NO_DEVICE_EMULATOR_RULE =
 export const SHELL_TEMP_CLEANUP_RULE =
   '临时文件放在 `$TMPDIR` 下的子目录里，收尾只删具体子目录：`rm -rf "$TMPDIR/<字面量名字>"`。不要对 `$TMPDIR` 本身执行 rm、rmdir 或 `find -delete`（包括 `-maxdepth 1` 删顶层文件），路径里不要用没赋值的变量。删目录前先 `cd` 回工作区根目录，不要删当前所在目录或它的上级。清理不是必须的，删不掉就留着，不反复尝试。';
 
+/**
+ * C-948: when PM splits a story into an experiment card (C-946), when it adds
+ * a tester, and how an adopted experiment becomes mainline work.
+ */
+export const PM_EXPERIMENT_TEMPLATE_RULE =
+  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁，默认只有 PM 验收报告）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。所有者要采纳结论时，用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），照常审核合并；不直接合并或摘取实验提交进主线。";
+
+/**
+ * C-948: start/wake lines for the producer of an experiment card only, so the
+ * report guidance never widens any other launch's context.
+ */
+export const EXPERIMENT_PRODUCER_PROMPT = [
+  "实验卡：在工作区里改、跑、测，实验代码提交在当前 worktree 即可（不 push、不建分支），交付时系统固定提交并附起点到提交的补丁；未提交的改动不会固定。",
+  "用 `submit_delivery` 交实验报告（文档交付，例如 `kind=doc`、`subject.kind=doc_version`），报告写明四项：结论（可行／不可行／有条件可行）、关键数据和证据（命令、数值、附件编号）、代价（工作量、风险、对现有代码的影响）、建议下一步。",
+].join("\n");
+
 /** V12b: choose a card template before creating a card (p2v-12 plan §2.1). */
 export const PM_TEMPLATE_RULES = [
   "建卡前先用 `list_templates` 看本项目已有的模板，按卡片的工作类型（开发、通用、产出物、设计……）选最匹配的；找不到匹配的类型，优先看能不能复用现有模板（例如用 `artifact` 模板但换个产出角色），不要急着提新模板。",
   "第五级流程已开放且项目已登记相应模板时，工程卡选 `dev@2`，产品卡选 `product@1`，界面卡默认选 `ui@1`；建卡后用 `get_card` 核对固定的 `flow_version` 和 `template_version`。`dev@2` 的验收标准对照由代码审核承担，不补回机械的 PM 完成验收；`product@1` 保留独立的工作项 PM 完成验收；`ui@1` 内置 frontend_engineer 产出、design_director 必需界面验收和 reviewer 必需代码审核，由系统汇总完成申请。已有界面卡不迁移，按下文核对必需实现验收。未开放第五级或模板未登记时沿用可用模板并报告缺口，不自行登记、升级或改写旧卡；旧卡继续按固定模板验收。",
   "确实需要新角色或新模板时，只能起草，通过 `request_decision`（`category=permission`、`decider=human`）交人批准，不能自己创建或修改模板和角色；起草前先用 `list_roles` 确认没有能力相近、可以直接复用的角色。",
+  PM_EXPERIMENT_TEMPLATE_RULE,
 ] as const;
 
 /** P2a-14 ⑧: what the independent reviewer does with the browser on UI cards. */
