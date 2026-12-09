@@ -174,6 +174,14 @@ try {
       `(() => { const section = document.querySelector('[aria-label="需求澄清"]'); const tabs = document.querySelector('[id$="timeline-tab"]')?.parentElement; section.scrollIntoView({ block: 'start' }); scrollBy(0, -((tabs?.getBoundingClientRect().bottom ?? 48) + 16)); })()`,
     );
   const blur = () => evaluate("document.activeElement?.blur()");
+  // A draft left by the previous page holds the navigation on the browser's
+  // leave prompt; this capture accepts it.
+  const go = async (url) => {
+    const navigated = send("Page.navigate", { url });
+    await delay(300);
+    await send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+    await navigated;
+  };
   for (const width of [1440, 390]) {
     const height = 1000;
     for (const theme of ["light", "dark"]) {
@@ -190,9 +198,7 @@ try {
       const prefix = `${width}-${theme}`;
       const record = { width, height, theme, steps: [] };
       records.push(record);
-      await send("Page.navigate", {
-        url: `${base}__c938?case=list-${prefix}#/p/p-1/cards?view=list`,
-      });
+      await go(`${base}__c938?case=list-${prefix}#/p/p-1/cards?view=list`);
       await until(
         "document.readyState === 'complete' && !!document.querySelector('table')",
       );
@@ -200,9 +206,7 @@ try {
       await delay(300);
       record.reference = await evaluate(reference);
       await shoot(`reference-cards-${prefix}`);
-      await send("Page.navigate", {
-        url: `${base}__c938?case=${prefix}&fail=1#/p/p-1/cards/C-1`,
-      });
+      await go(`${base}__c938?case=${prefix}&fail=1#/p/p-1/cards/C-1`);
       await until(
         "!!document.querySelector('[aria-label=\"需求澄清\"] fieldset')",
       );
@@ -276,7 +280,7 @@ try {
         deviceScaleFactor: 1,
         mobile: false,
       });
-      await send("Page.navigate", { url: "about:blank" });
+      await go("about:blank");
       await delay(100);
       await evaluate(`(() => {
         document.body.style.cssText = 'margin:0;display:flex;gap:16px;background:#888';
