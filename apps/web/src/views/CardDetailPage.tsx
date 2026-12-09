@@ -815,6 +815,7 @@ function CardContent({
               formContainer={primaryPanels}
               primaryActions={
                 card.status === "done" &&
+                (card.resolution ?? "done") === "done" &&
                 templateIdentity(card, detail.template).experiment && (
                   <AdoptExperimentButton
                     detail={detail}

@@ -228,6 +228,14 @@ test("only a finished builtin experiment offers it; the tag marks every experime
   expect(within(row).getByText("实验")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "按实验开需求" })).toBeNull();
   cleanup();
+  // Closed as not done (不再做、重复、被取代): no adoption.
+  page({
+    ...running,
+    card: { ...running.card, status: "done", resolution: "wontdo" },
+  });
+  await screen.findByRole("region", { name: "卡片状态" });
+  expect(screen.queryByRole("button", { name: "按实验开需求" })).toBeNull();
+  cleanup();
   const done = cardDetail({
     card: { ...card, status: "done", template: "general", template_version: 1 },
     template: view("general", "通用任务"),

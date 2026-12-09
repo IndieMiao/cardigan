@@ -307,6 +307,12 @@ for (const stage of ["before", "after"]) {
         if (stage === "after") {
           assert.equal(running.board["C-61"]?.tag?.text, "实验");
           assert.equal(running.board["C-2"]?.tag, null);
+          // Status and tag sit together at the right end, 8px apart.
+          for (const id of ["C-61"]) {
+            const { status, tag, marker } = running.board[id];
+            assert.equal(Math.round(tag.x - status.right), 8, id);
+            assert.equal(Math.round(marker.x - tag.right), 8, id);
+          }
         } else assert.equal(running.board["C-61"]?.tag, null);
         await open("cards/C-60", detailReady, theme);
         const done = await keep(`detail-${stage}-${t}`);

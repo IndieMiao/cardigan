@@ -24,6 +24,16 @@
   .card[data-dependency-related] {
     border-color: var(--ui-border-hover);
   }
+  /* C-947: a template tag follows the status; the two stay together at the
+     right end, 8px apart, as in the detail's status row. */
+  .card
+    :global(.card-tile-head):has(> [data-template-tag])
+    > :global(.ui-status-tip) {
+    margin-inline-start: auto;
+  }
+  .card :global(.card-tile-head) > [data-template-tag] {
+    margin-inline-start: calc(var(--ui-space-2) - var(--ui-space-3));
+  }
   .card > :global(.template-marker) {
     position: absolute;
     top: calc(var(--ui-space-3) + (var(--ui-leading) - var(--ui-control)) / 2);
