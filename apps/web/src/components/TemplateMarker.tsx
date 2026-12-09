@@ -56,6 +56,11 @@ export const TEMPLATE_GLYPHS = {
     shape: "带向上箭头的包裹",
     path: "M3 7h14v11H3Zm0 0 2-4h10l2 4m-7 9v-6m-2.5 2.5L10 10l2.5 2.5",
   },
+  experiment: {
+    name: "实验",
+    shape: "烧瓶",
+    path: "M7.5 2h5M9 2v5l-5 9.2A1.2 1.2 0 0 0 5 18h10a1.2 1.2 0 0 0 1-1.8L11 7V2M6 13h8",
+  },
   frame: {
     name: "画框",
     shape: "画框",

@@ -29,6 +29,7 @@ export const CARD_TEMPLATE_ICONS = [
   "story",
   "ui",
   "release",
+  "experiment",
   "frame",
   "custom",
 ] as const;
