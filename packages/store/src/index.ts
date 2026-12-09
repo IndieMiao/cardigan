@@ -103,6 +103,7 @@ export {
 } from "./roles.js";
 export * from "./run-capacity.js";
 export * from "./run-mode.js";
+export * from "./run-usage.js";
 export { SharedFileStore } from "./shared-files.js";
 export {
   backfillStandingModesInTransaction,

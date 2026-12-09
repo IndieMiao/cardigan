@@ -122,7 +122,8 @@ export async function readDeploymentDiagnostics(
     .filter(
       (e) =>
         (e.type === "host_retention_round" ||
-          e.type === "host_run_dirs_reclaimed") &&
+          e.type === "host_run_dirs_reclaimed" ||
+          e.type === "host_run_temporaries_reclaimed") &&
         e.actor.kind === "system",
     )
     .slice(-30)
@@ -135,7 +136,9 @@ export async function readDeploymentDiagnostics(
         scope:
           e.type === "host_retention_round"
             ? ("deployment" as const)
-            : ("runs" as const),
+            : e.type === "host_run_temporaries_reclaimed"
+              ? ("run_temporaries" as const)
+              : ("runs" as const),
         ...(typeof p.machine_id === "string"
           ? { machine_id: p.machine_id }
           : {}),

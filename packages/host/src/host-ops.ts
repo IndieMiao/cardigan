@@ -81,6 +81,7 @@ import {
   type HerdrRuntime,
 } from "@cardigan/runtime-herdr";
 import {
+  listRunUsage,
   listWorkerUsage,
   readContextSamples,
   recordNotification,
@@ -662,6 +663,9 @@ export class HostOpsService {
           : {}),
         // C-666: each remote worker's latest usage report for this project.
         worker_usage: listWorkerUsage(this.options.store, actor.project_id),
+        // C-935: each machine's runs/<project> total and its largest
+        // Assignments, in use and released apart, with their temporary.
+        run_usage: listRunUsage(this.options.store, actor.project_id),
         // Full read-only state stays visible; C-56 failures are excluded from patrol work.
         runs,
         patrol_runs: runs.filter(

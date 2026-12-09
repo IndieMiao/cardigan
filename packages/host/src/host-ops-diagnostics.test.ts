@@ -15,7 +15,7 @@ import {
   unwrap,
 } from "@cardigan/mcp-server";
 import { parseLaunchConfig } from "@cardigan/roles";
-import { recordWorkerUsage, Store } from "@cardigan/store";
+import { recordRunUsage, recordWorkerUsage, Store } from "@cardigan/store";
 import { expect, test, vi } from "vitest";
 import { writeDeploymentRecord } from "./deployment-audit.js";
 import { HostOpsService } from "./host-ops.js";
@@ -171,7 +171,41 @@ test("host ops returns deployment and upstream diagnostics together and revalida
     });
     store.createProject({ id: "other" });
     recordWorkerUsage(store, "other", "worker-c", usage);
+    // C-935: each machine's runs total and largest Assignments, this project only.
+    const group = (id: string, gib: number) => ({
+      bytes: gib * 1024 ** 3,
+      temporary_bytes: gib * 1024 ** 3,
+      count: 1,
+      largest: [
+        {
+          assignment_id: id,
+          bytes: gib * 1024 ** 3,
+          temporary_bytes: gib * 1024 ** 3,
+        },
+      ],
+    });
+    const runUsage = {
+      observed_at: "2026-11-13T00:00:00.000Z",
+      status: "measured" as const,
+      measured: {
+        measured_at: "2026-11-13T00:00:00.000Z",
+        total_bytes: 40 * 1024 ** 3,
+        complete: true,
+        in_use: group("A-2", 12),
+        released: {
+          ...group("A-1", 28),
+          temporary_holds: {
+            human_action: { count: 1, temporary_bytes: 28 * 1024 ** 3 },
+          },
+        },
+      },
+    };
+    recordRunUsage(store, project, "local", runUsage);
+    recordRunUsage(store, "other", "worker-c", runUsage);
     const view = await read.handler(read.input.parse({}), context);
+    expect((view as { run_usage: unknown }).run_usage).toEqual([
+      { machine_id: "local", ...runUsage },
+    ]);
     expect((view as { worker_usage: unknown }).worker_usage).toEqual([
       { machine_id: "worker-a", ...usage },
       {

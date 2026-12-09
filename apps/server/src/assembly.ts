@@ -432,7 +432,8 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
           options.cleanupIntervalMs,
         )
       : undefined;
-  // C-743: released Assignments' run directories, on every machine.
+  // C-743: released Assignments' run directories, on every machine; C-935:
+  // their temporary after a short grace period, and the runs usage.
   const runDirs =
     options.git && options.runtime instanceof RuntimeTargets
       ? startRunDirLoop(
