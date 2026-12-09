@@ -91,6 +91,8 @@ const executorTarget = (root: string, target: string) =>
 const within = (root: string, path: string) =>
   path === root || path.startsWith(root + sep);
 const fullSha = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+/** C-946: an experiment patch attachment stays within one command's output. */
+export const EXPERIMENT_PATCH_LIMIT_BYTES = 4 * 1024 * 1024;
 const conflictRecord = /^[0-7]{6} [a-f0-9]+ [1-3]\t/u;
 const treeRecord =
   /^([0-7]{6}) (blob|tree|commit) ([a-f0-9]{40}(?:[a-f0-9]{24})?)\t(.+)$/su;
@@ -135,9 +137,9 @@ export interface CentralRepackResult {
   readonly after: CentralObjectStats;
   readonly duration_ms: number;
 }
-/** Only these namespaces have a retention period (Q-1233). */
+/** Only these namespaces have a retention period (Q-1233, C-946 experiments). */
 const retainedRef =
-  /^refs\/cardigan\/(?:candidates|prechecks)\/[A-Za-z0-9._/-]+$/u;
+  /^refs\/cardigan\/(?:candidates|prechecks|experiments)\/[A-Za-z0-9._/-]+$/u;
 const cruftIndex = /^pack-[a-f0-9]{40}(?:[a-f0-9]{24})?\.mtimes$/u;
 export interface CentralGitOptions extends GitTimeoutOptions {
   dataDir: string;
@@ -746,9 +748,91 @@ export class CentralGitTransport
     branch: string,
     uploadPack?: string,
   ): Promise<string> {
+    return this.fetchTip(
+      repository,
+      source,
+      `refs/heads/${branch}`,
+      uploadPack,
+    );
+  }
+  async fetchExperimentHead(
+    repository: string,
+    source: GitRepositoryAddress,
+    ref: string,
+    uploadPack?: string,
+  ): Promise<string> {
+    if (!/^refs\/cardigan\/experiment-heads\/[^/]+$/u.test(ref))
+      throw new Error("Invalid experiment head ref");
+    return this.fetchTip(repository, source, ref, uploadPack);
+  }
+  /** C-946: the experiment's commit list and binary diff, bounded by maxBuffer. */
+  async experimentPatch(
+    repository: string,
+    base: string,
+    head: string,
+  ): Promise<Uint8Array | undefined> {
     if (dirname(repository) !== this.root)
       throw new Error("Unexpected central repository path");
-    const head = `refs/heads/${branch}`;
+    // Keep the exact bytes: file contents and messages need not be UTF-8.
+    const bytes = (b: Buffer) => b.toString("latin1");
+    if (!fullSha.test(base) || !fullSha.test(head))
+      throw new Error("Experiment patch requires full commit ids");
+    try {
+      const log = await this.checked(
+        repository,
+        [
+          "log",
+          "--no-decorate",
+          "--no-color",
+          "--format=commit %H%nAuthor: %an <%ae>%nDate:   %aI%n%n%w(0,4,4)%B",
+          `${base}..${head}`,
+          "--",
+        ],
+        {},
+        bytes,
+      );
+      const diff = await this.checked(
+        repository,
+        [
+          "-c",
+          "diff.noprefix=false",
+          "diff",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--binary",
+          "--full-index",
+          base,
+          head,
+          "--",
+        ],
+        {},
+        bytes,
+      );
+      const patch = Buffer.from(
+        `${log}${log.endsWith("\n") || !log ? "" : "\n"}${diff}`,
+        "latin1",
+      );
+      return patch.byteLength > EXPERIMENT_PATCH_LIMIT_BYTES
+        ? undefined
+        : patch;
+    } catch (error) {
+      if (
+        (error as { code?: unknown } | undefined)?.code ===
+        "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+      )
+        return undefined;
+      throw error;
+    }
+  }
+  private async fetchTip(
+    repository: string,
+    source: GitRepositoryAddress,
+    head: string,
+    uploadPack?: string,
+  ): Promise<string> {
+    if (dirname(repository) !== this.root)
+      throw new Error("Unexpected central repository path");
     await this.checked(repository, ["check-ref-format", head]);
     const format = await this.objectFormat(repository);
     const stage = await mkdtemp(join(this.root, ".incoming-"));

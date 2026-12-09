@@ -758,6 +758,48 @@ export class GitWorktreeService {
     };
   }
 
+  /**
+   * C-946: expose an experiment producer's detached worktree commit as
+   * `refs/cardigan/experiment-heads/<A>` of its base clone, so the host can
+   * fetch it through the same transport as a delivery branch. Undefined when
+   * the worktree is not registered (nothing to capture).
+   */
+  async exposeExperimentHead(input: {
+    readonly project_id: string;
+    readonly assignment: Assignment;
+  }): Promise<
+    | { readonly ref: string; readonly head: string; readonly dirty: boolean }
+    | undefined
+  > {
+    const worktree = this.worktreeOf(input.project_id, input.assignment);
+    if (worktree.branch !== undefined)
+      throw new Error("An experiment worktree has no branch");
+    const setHead = this.git.setExperimentHead?.bind(this.git);
+    if (!setHead) throw new Error("Experiment heads are not supported here");
+    return this.lock(
+      {
+        machine_id: this.machineId,
+        project_id: input.project_id,
+        repository: worktree.repository,
+        operation: "experiment.head",
+      },
+      async () => {
+        const registered = (
+          await this.git.listWorktrees(worktree.repository)
+        ).find((entry) => resolve(entry.path) === worktree.path);
+        if (!registered) return undefined;
+        const head = registered.head.toLowerCase();
+        if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(head))
+          throw new Error("Experiment worktree has no commit");
+        const dirty =
+          (await this.git.changes(worktree.path)).tracked.length > 0;
+        const ref = `refs/cardigan/experiment-heads/${input.assignment.id}`;
+        await setHead(worktree.repository, ref, head);
+        return { ref, head, dirty };
+      },
+    );
+  }
+
   /** `cardigan worktree diff <A-n>`: the summary plus the tracked diff. */
   async diffWorktree(input: {
     readonly project: CentralProject;

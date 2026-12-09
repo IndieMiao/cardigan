@@ -1,4 +1,5 @@
 import {
+  type AttachmentStore,
   type CheckHeadReader,
   type ClaimedDeliveryRejection,
   type Clock,
@@ -21,6 +22,7 @@ import {
   withdrawReview,
 } from "@cardigan/domain";
 import { z } from "zod";
+import { fileAttachmentStore } from "../attachments.js";
 import { toDomainError } from "../errors.js";
 import type { Logger } from "../log.js";
 import { defineTool, type ToolContext } from "../tools/types.js";
@@ -230,6 +232,9 @@ export interface DeliveryToolOptions {
   readonly checkHead?: (project: ProjectId) => CheckHeadReader;
   /** Omitted only by tests that do not exercise Git pinning. */
   readonly pinDelivery?: (request: PinDeliveryRequest) => Promise<void>;
+  /** C-946: stores an experiment report's patch; defaults to the data dir. */
+  readonly attachmentStore?: AttachmentStore;
+  readonly dataDir?: string;
   readonly clock?: Clock;
   readonly log?: Logger;
   /**
@@ -323,6 +328,7 @@ export function deliveryTools(options: DeliveryToolOptions) {
           actor,
           p,
           options.deliveryVerifier(actor.project_id),
+          options.attachmentStore ?? fileAttachmentStore(options.dataDir),
         ),
       (state, actor, p, receipt, ports) =>
         submitDelivery(configured(state), actor, p, unwrap(receipt), ports),

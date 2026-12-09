@@ -47,12 +47,44 @@ export interface IdAllocator {
   nextEventSequence(project_id: ProjectId, card_id?: CardId): number;
   nextAttachmentId(project_id: ProjectId): AttachmentId;
 }
+/**
+ * C-946: what the host read from an experiment producer's detached worktree
+ * when a report was delivered. `ref` and the patch exist only when the
+ * worktree's commit has new commits on top of the start point.
+ */
+export interface ExperimentCapture {
+  /** The Assignment's start commit (its recorded base). */
+  readonly start_sha: string;
+  /** The worktree's current commit. */
+  readonly head_sha: string;
+  /** Commits in start..head. */
+  readonly commits: number;
+  /** Central ref the head is pinned at, `refs/cardigan/experiments/<card>/<item>`. */
+  readonly ref?: string;
+  /** Tracked files had uncommitted changes, which the capture leaves out. */
+  readonly uncommitted_changes?: boolean;
+  /** The start..head patch; absent without new commits or when too large. */
+  readonly patch?: {
+    readonly sha256: string;
+    readonly content: Uint8Array;
+  };
+  readonly patch_omitted?: "too_large";
+}
 export interface DeliveryVerifier {
   verify(
     subject: DeliverySubject,
     assignment: Assignment,
     previous?: Delivery,
   ): Promise<Result<readonly DeliveryEvidence[]>>;
+  /**
+   * C-946: pin an experiment producer's worktree commit. Undefined (not an
+   * error) when the Assignment has no worktree to read.
+   */
+  captureExperiment?(input: {
+    readonly assignment: Assignment;
+    readonly card_id: CardId;
+    readonly work_item_id: WorkItemId;
+  }): Promise<Result<ExperimentCapture | undefined>>;
 }
 export interface AttachmentStore {
   put(

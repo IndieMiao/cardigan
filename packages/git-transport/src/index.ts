@@ -221,6 +221,20 @@ export class LocalGitTransport implements GitWorktreePort {
       `${ref}^{commit}`,
     ]);
   }
+  /** C-946: no expected old value; the ref only ever mirrors a worktree HEAD. */
+  async setExperimentHead(
+    repository: string,
+    ref: string,
+    sha: string,
+  ): Promise<void> {
+    if (
+      !/^refs\/cardigan\/experiment-heads\/[^/]+$/u.test(ref) ||
+      !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(sha)
+    )
+      throw new Error("Invalid experiment head");
+    await this.git(repository, ["check-ref-format", ref]);
+    await this.git(repository, ["update-ref", "--no-deref", ref, sha]);
+  }
   async listWorktrees(repository: string): Promise<readonly GitWorktree[]> {
     const raw = await this.git(repository, [
       "worktree",

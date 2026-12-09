@@ -342,6 +342,48 @@ export const releaseCardTemplate = {
     acceptance,
   ],
 } as const satisfies CardTemplate;
+/** C-946: a no-merge technical experiment card. */
+export const EXPERIMENT_TEMPLATE_ID = "experiment";
+/**
+ * C-946: forward-looking tests and prototypes that never merge. The producer
+ * gets a writable detached worktree at the start point (by default the card
+ * baseline's latest commit, see `effectiveStartPoint`) and delivers an
+ * experiment report; the host pins the worktree's commit and attaches the
+ * start..commit patch. PM acceptance targets the report; nothing merges.
+ */
+export const experimentCardTemplate = {
+  id: EXPERIMENT_TEMPLATE_ID,
+  title: "实验",
+  description: "技术验证与原型：从起点开工作区，交实验报告，不合并",
+  version: 1,
+  builtin: true,
+  status: "active",
+  requires_repo: true,
+  merge: "none",
+  require_acceptance_criteria: true,
+  primary_work_item_key: "experiment",
+  completion: { mode: "review", reviewer: "system" },
+  work_items: [
+    {
+      key: "experiment",
+      title: "实验",
+      kind: "produce",
+      role_id: "coder",
+      required: true,
+      completion_criteria: [
+        "在起点工作区提交实验代码后交实验报告（文档交付）；系统固定实验提交并附上起点到提交的补丁，本卡不合并",
+      ],
+    },
+    {
+      ...acceptance,
+      target_work_item_key: "experiment",
+    },
+  ],
+} as const satisfies CardTemplate;
+/** C-946: whether a card uses the experiment template. */
+export function isExperimentCard(card: Pick<Card, "template">): boolean {
+  return card.template === EXPERIMENT_TEMPLATE_ID;
+}
 /** Legacy defaults remain available for projects below flow 5. */
 export const builtinCardTemplates: readonly CardTemplate[] = [
   developmentCardTemplate,
@@ -366,6 +408,7 @@ export function builtinCardTemplatesForFlow(
         integrationCardTemplate,
         uiCardTemplate,
         releaseCardTemplate,
+        experimentCardTemplate,
       ]
     : builtinCardTemplates;
 }
@@ -378,6 +421,7 @@ export const builtinCardTemplateVersions: readonly CardTemplate[] = [
   integrationCardTemplate,
   uiCardTemplate,
   releaseCardTemplate,
+  experimentCardTemplate,
 ];
 
 /** Creation-time input for UI implementations and design-first templates (including copies).

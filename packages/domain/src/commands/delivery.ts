@@ -18,7 +18,7 @@ import { REVIEW_IMPACTS } from "../entities.js";
 import type { Result } from "../errors.js";
 import { flowAtLeast } from "../flow.js";
 import type { AttachmentId, WorkItemId } from "../ids.js";
-import type { DeliveryVerifier } from "../ports.js";
+import type { AttachmentStore, DeliveryVerifier } from "../ports.js";
 import { reviewMaxRounds } from "../preferences.js";
 import { hasProbeEvidence } from "../probes.js";
 import {
@@ -48,6 +48,13 @@ import {
 } from "./core.js";
 import { supersedeDelivery } from "./delivery-invalidation.js";
 import { checkEmployeeSeparation } from "./employee-assignment.js";
+import {
+  attachExperimentPatch,
+  emitExperimentPinned,
+  experimentDelivery,
+  type PreparedExperiment,
+  prepareExperiment,
+} from "./experiment.js";
 import { upgradeFastPatch } from "./fast-patch.js";
 import { requestHumanCompletionReview } from "./human-completion.js";
 import { lateEvidence } from "./late-evidence.js";
@@ -348,6 +355,8 @@ export interface VerifiedDelivery {
   readonly binding: string;
   readonly evidence: readonly DeliveryEvidence[];
   readonly test_review?: TestReviewProof;
+  /** C-946: the experiment commit the host pinned for this report. */
+  readonly experiment?: PreparedExperiment;
 }
 function binding(d: CommandDraft, subject: DeliverySubject): string {
   const a = d.assignment;
@@ -371,6 +380,8 @@ export async function prepareDelivery(
   actor: Actor,
   params: SubmitDeliveryParams,
   verifier: DeliveryVerifier,
+  /** C-946: where an experiment report's patch is stored. */
+  attachments?: AttachmentStore,
 ): Promise<Result<VerifiedDelivery>> {
   const checked = attempt(() => {
     const d = new CommandDraft(state, actor, "submit_delivery");
@@ -397,6 +408,21 @@ export async function prepareDelivery(
             )
             .sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))[0],
     );
+    if (!result.ok) return result;
+    const item = d.work(params.work_item_id),
+      card = d.card(item.card_id);
+    let experiment: PreparedExperiment | undefined;
+    if (experimentDelivery(card, item, params.kind === "card_completion")) {
+      const prepared = await prepareExperiment(
+        card,
+        item,
+        a,
+        verifier,
+        attachments,
+      );
+      if (!prepared.ok) return prepared;
+      experiment = prepared.value;
+    }
     let testReview: TestReviewProof | undefined;
     if (
       result.ok &&
@@ -435,6 +461,7 @@ export async function prepareDelivery(
             binding: expected,
             evidence: result.value,
             ...(testReview ? { test_review: testReview } : {}),
+            ...(experiment ? { experiment } : {}),
           },
         }
       : result;
@@ -757,8 +784,17 @@ export function deliverySubmission(
       }
     if (!completion)
       d.put("work_items", d.move(activeWork(d, item), "delivery_submitted"));
+    const deliveryId = d.ids.next(d.state.project_id, "delivery");
+    // C-946: the host-pinned experiment commit and its patch, system-made.
+    const experiment =
+      !system && experimentDelivery(card, item, completion)
+        ? verified.experiment
+        : undefined;
+    const patchId = experiment
+      ? attachExperimentPatch(d, card.id, deliveryId, experiment)
+      : undefined;
     let candidate: Delivery = {
-      id: d.ids.next(d.state.project_id, "delivery"),
+      id: deliveryId,
       work_item_id: item.id,
       run_id: run.id,
       kind: p.kind,
@@ -768,10 +804,11 @@ export function deliverySubmission(
       status: unreviewed ? "accepted" : "submitted",
       requested_verifiers: [...p.requested_verifiers],
       ...(conflictEvent ? { merge_conflict_event_id: conflictEvent } : {}),
-      attachments: [...(p.attachments ?? [])],
+      attachments: [...(p.attachments ?? []), ...(patchId ? [patchId] : [])],
       known_gaps: [...(p.known_gaps ?? [])],
       evidence: [
         ...verified.evidence,
+        ...(experiment ? [experiment.evidence] : []),
         ...(completion
           ? [
               {
@@ -862,6 +899,8 @@ export function deliverySubmission(
       },
     );
     if (!completion) applyDeliveryAutoRiskTags(d, value.id);
+    if (experiment)
+      emitExperimentPinned(d, card.id, value, experiment, patchId);
     for (const review of reused) {
       d.emit(
         "review_reused",
