@@ -795,8 +795,6 @@ export function ExecutionDetail({
         {cursors.list}
       </DetailSection>
 
-      <RunRecords a={a} history={history} />
-
       <DetailDisclosure title="命令行" count={commands.length}>
         {attachable && <TakeoverWarning />}
         <DetailCommandList aria-label={`${a.id} 命令`}>
@@ -815,6 +813,8 @@ export function ExecutionDetail({
           ))}
         </DetailCommandList>
       </DetailDisclosure>
+
+      <RunRecords a={a} history={history} />
       {feedback}
       {managed && (
         <>

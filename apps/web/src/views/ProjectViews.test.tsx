@@ -241,6 +241,13 @@ test("execution shows working assignments in a table and expands the newest Run,
   expect(
     screen.queryByText("cardigan inbox --assignment 'A-1' --project 'p-1'"),
   ).toBeNull();
+  // C-939: the 命令行 fold sits above 执行记录.
+  const fold = within(drawer).getByRole("button", { name: /^命令行/ });
+  expect(fold.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    fold.compareDocumentPosition(await runRecords()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   expect(openCommands(drawer).textContent).toBe("命令行（6）");
   expect(
     screen.queryByRole("button", { name: "复制启动或恢复会话" }),
