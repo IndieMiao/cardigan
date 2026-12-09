@@ -21,6 +21,23 @@ const assignmentName = /^A-[1-9][0-9]*$/u;
 const finished = new Set(["completed", "failed", "cancelled"]);
 
 /**
+ * C-935: why a released Assignment's run directory (or its `temporary`) is
+ * still kept. `released_recently`: inside the retention or grace period;
+ * `terminal_unconfirmed`: its terminal exit is not confirmed
+ * (`runtime_ref`); `run_unfinished`: a Run of it has not finished;
+ * `human_action`: an open human action names it or its work (whole run
+ * directories only); `host_ops`: a host operation on it is pending;
+ * `kept_by_card`: PM named its card for keeping (`keep_run_dirs`).
+ */
+export type RunDirHold =
+  | "released_recently"
+  | "terminal_unconfirmed"
+  | "run_unfinished"
+  | "human_action"
+  | "host_ops"
+  | "kept_by_card";
+
+/**
  * Released Assignments whose run directory may go, grouped by machine. Never
  * an active Assignment, an unconfirmed terminal exit (`runtime_ref`), an
  * unfinished Run, pending host operations, an open human action naming its
@@ -31,25 +48,60 @@ export function reclaimableRunDirectories(
   days: number,
   now: number,
 ): Map<string, string[]> {
-  return releasedBefore(s, now - days * 86_400_000);
+  return byMachine(
+    runDirHolds(s, now - days * 86_400_000, { humanActions: true }),
+  );
 }
 
 /**
  * C-935: released Assignments whose run `temporary` may go, grouped by
- * machine: released at least `graceMs` ago, under the same exclusions as
- * {@link reclaimableRunDirectories}. Whether a process still uses the
- * directory is checked on the machine itself, right before removal.
+ * machine: released at least `graceMs` ago, terminal exit confirmed, no
+ * unfinished Run, no pending host operation and not kept by its card. An
+ * open human action does not hold this scratch directory: the rest of the
+ * run directory stays for it. Whether a process still uses the directory is
+ * checked on the machine itself, right before removal.
  */
 export function reclaimableRunTemporaries(
   s: CommandState,
   graceMs: number,
   now: number,
 ): Map<string, string[]> {
-  return releasedBefore(s, now - graceMs);
+  return byMachine(runTemporaryHolds(s, graceMs, now));
 }
 
-function releasedBefore(s: CommandState, cutoff: number) {
-  const busy = new Set<string>(
+/** C-935: every released Assignment and what still holds its run directory. */
+export function runDirectoryHolds(s: CommandState, days: number, now: number) {
+  return runDirHolds(s, now - days * 86_400_000, { humanActions: true });
+}
+
+/** C-935: every released Assignment and what still holds its `temporary`. */
+export function runTemporaryHolds(
+  s: CommandState,
+  graceMs: number,
+  now: number,
+) {
+  return runDirHolds(s, now - graceMs, { humanActions: false });
+}
+
+function byMachine(
+  holds: ReadonlyMap<string, { machine_id: string; hold?: RunDirHold }>,
+) {
+  const out = new Map<string, string[]>();
+  for (const [id, { machine_id, hold }] of holds) {
+    if (hold) continue;
+    const list = out.get(machine_id) ?? [];
+    list.push(id);
+    out.set(machine_id, list);
+  }
+  return out;
+}
+
+function runDirHolds(
+  s: CommandState,
+  cutoff: number,
+  options: { readonly humanActions: boolean },
+) {
+  const running = new Set<string>(
     s.runs.filter((r) => !finished.has(r.status)).map((r) => r.assignment_id),
   );
   const runOwner = new Map<string, string>(
@@ -59,6 +111,7 @@ function releasedBefore(s: CommandState, cutoff: number) {
     s.human_actions.filter((h) => h.status === "open").map((h) => h.id),
   );
   const namedWork = new Set<string>();
+  const named = new Set<string>();
   for (const h of s.human_actions) {
     if (!open.has(h.id)) continue;
     for (const w of [
@@ -66,7 +119,7 @@ function releasedBefore(s: CommandState, cutoff: number) {
       ...(h.follow_up_work_items ?? []),
     ])
       namedWork.add(w);
-    if (h.host_assignment_id) busy.add(h.host_assignment_id);
+    if (h.host_assignment_id) named.add(h.host_assignment_id);
   }
   for (const e of s.events) {
     if (e.type !== "human_action_requested") continue;
@@ -77,9 +130,9 @@ function releasedBefore(s: CommandState, cutoff: number) {
       preparation_run_id?: string;
     } | null;
     if (!p?.human_action_id || !open.has(p.human_action_id)) continue;
-    if (p.assignment_id) busy.add(p.assignment_id);
+    if (p.assignment_id) named.add(p.assignment_id);
     const owner = runOwner.get(p.run_id ?? p.preparation_run_id ?? "");
-    if (owner) busy.add(owner);
+    if (owner) named.add(owner);
   }
   const kept = new Set(
     s.cards.filter((c) => c.keep_run_dirs).map((c) => String(c.id)),
@@ -87,25 +140,33 @@ function releasedBefore(s: CommandState, cutoff: number) {
   const cardOf = new Map(
     s.work_items.map((w) => [String(w.id), String(w.card_id)]),
   );
-  const out = new Map<string, string[]>();
+  const out = new Map<string, { machine_id: string; hold?: RunDirHold }>();
   for (const a of s.assignments) {
     const released = Date.parse(a.released_at ?? "");
     const work = a.work_item_id ? String(a.work_item_id) : undefined;
     if (
       a.status !== "released" ||
       !assignmentName.test(a.id) ||
-      !Number.isFinite(released) ||
-      released >= cutoff ||
-      a.runtime_ref ||
-      busy.has(a.id) ||
-      hostOpsPending(s.events, a.id as AssignmentId) ||
-      (work !== undefined &&
-        (namedWork.has(work) || kept.has(cardOf.get(work) ?? "")))
+      !Number.isFinite(released)
     )
       continue;
-    const list = out.get(a.machine_id) ?? [];
-    list.push(a.id);
-    out.set(a.machine_id, list);
+    const hold: RunDirHold | undefined =
+      released >= cutoff
+        ? "released_recently"
+        : a.runtime_ref
+          ? "terminal_unconfirmed"
+          : running.has(a.id)
+            ? "run_unfinished"
+            : hostOpsPending(s.events, a.id as AssignmentId)
+              ? "host_ops"
+              : work !== undefined && kept.has(cardOf.get(work) ?? "")
+                ? "kept_by_card"
+                : options.humanActions &&
+                    (named.has(a.id) ||
+                      (work !== undefined && namedWork.has(work)))
+                  ? "human_action"
+                  : undefined;
+    out.set(a.id, { machine_id: a.machine_id, ...(hold ? { hold } : {}) });
   }
   return out;
 }

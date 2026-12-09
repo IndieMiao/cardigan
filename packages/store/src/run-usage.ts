@@ -5,6 +5,13 @@ export interface RunUsageAssignment {
   readonly assignment_id: string;
   readonly bytes: number;
   readonly temporary_bytes: number;
+  /**
+   * Released only: why its `temporary` is still kept (`in_use_by_process`,
+   * or a C-743 hold such as `released_recently`, `terminal_unconfirmed`).
+   */
+  readonly temporary_hold?: string;
+  /** Released only: why the whole run directory is still kept (C-743). */
+  readonly directory_hold?: string;
 }
 /** C-935: one group (in use or released) of a machine's run directories. */
 export interface RunUsageGroup {
@@ -13,6 +20,13 @@ export interface RunUsageGroup {
   readonly count: number;
   /** The largest run directories of the group, largest first. */
   readonly largest: readonly RunUsageAssignment[];
+  /**
+   * Released only: how many run directories still holding a non-empty
+   * `temporary` are kept, and the bytes, per reason.
+   */
+  readonly temporary_holds?: Readonly<
+    Record<string, { readonly count: number; readonly temporary_bytes: number }>
+  >;
 }
 /**
  * C-935: the latest size of a project's `runs/<project>` on one machine.

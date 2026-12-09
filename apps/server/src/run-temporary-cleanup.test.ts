@@ -11,9 +11,11 @@ import type {
   RunDirReply,
   reclaimRunDirectories,
 } from "@cardigan/host";
+import { runDirectoryHolds } from "@cardigan/host";
 import { listRunUsage } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { type M4Fixture, m4Fixture, m4Scenario } from "./m4-fixtures.js";
+import { RunDirRetention } from "./run-dir-cleanup.js";
 import {
   RUN_TEMPORARIES_RECLAIMED,
   RUN_TEMPORARY_OVERSIZE,
@@ -116,11 +118,12 @@ const measure = (async (execution) => {
   return reply ?? { usage: [], total_bytes: 0, complete: true };
 }) as typeof measureRunDirectories;
 
+/** The C-743 loop with its own removal off, running the C-935 step. */
 function sweep(
   mode: "auto" | "preview" | "off" = "auto",
   alertBytes = 10 * GIB,
 ) {
-  return new RunTemporarySweep(
+  return new RunDirRetention(
     f.store,
     {
       resolve: (_project: ProjectId, machine: string) =>
@@ -133,8 +136,20 @@ function sweep(
           import("@cardigan/host").RuntimeTargets["resolve"]
         >,
     },
-    { graceMs: 30 * MIN, alertBytes, mode },
-    { reclaim, measure, now: () => now },
+    { days: 3, mode: "off" },
+    {
+      now: () => now,
+      temporaries: new RunTemporarySweep(
+        f.store,
+        { graceMs: 30 * MIN, alertBytes, mode },
+        {
+          reclaim,
+          measure,
+          now: () => now,
+          directoryHolds: (state, at) => runDirectoryHolds(state, 3, at),
+        },
+      ),
+    },
   );
 }
 const events = (type: string, card?: CardId) =>
@@ -265,9 +280,16 @@ test("C-935: diagnostics usage lists each machine's runs total and largest Assig
       temporary_bytes: 5 * GIB,
       count: 2,
       largest: [
-        { assignment_id: "A-903", bytes: 6 * GIB, temporary_bytes: 5 * GIB },
+        {
+          assignment_id: "A-903",
+          bytes: 6 * GIB,
+          temporary_bytes: 5 * GIB,
+          // Its temporary is removed this round; the rest waits for C-743.
+          directory_hold: "released_recently",
+        },
         { assignment_id: "A-999", bytes: 2 * GIB, temporary_bytes: 0 },
       ],
+      temporary_holds: {},
     },
   });
   // A later failure keeps the last measurement.
@@ -369,4 +391,88 @@ test("C-935: settings default to 30 minutes, 10 GiB, automatic, and reject bad v
     { CARDIGAN_RUN_TEMPORARY_RETENTION: "delete" },
   ])
     expect(() => runTemporarySettings(env)).toThrow();
+});
+
+test("C-935: an open human action holds the run directory but not its temporary; diagnostics say why each large released one is kept", async () => {
+  const { development } = m4Scenario(f);
+  f.store.uow.run((tx) => {
+    for (const [id, extra] of [
+      [
+        "A-903",
+        {
+          scope: "work_item",
+          work_item_id: development.id,
+          // Past C-743's three days: only the human action keeps it.
+          released_at: new Date(now - 5 * 86_400_000).toISOString(),
+        },
+      ],
+      [
+        "A-905",
+        {
+          runtime_ref: {
+            machine_id: "steamdeck",
+            runtime_machine: "steamdeck",
+            terminal_ref: "steamdeck/t1",
+            agent_name: "fixture",
+          },
+        },
+      ],
+    ] as const) {
+      const a = tx.assignments.get(f.project_id, id as AssignmentId);
+      tx.assignments.put(f.project_id, { ...a, ...extra } as Assignment);
+    }
+    tx.human_actions.put(f.project_id, {
+      id: "HA-1",
+      card_id: development.card_id,
+      status: "open",
+      blocked_work_items: [],
+      follow_up_work_items: [development.id],
+    } as unknown as Parameters<typeof tx.human_actions.put>[1]);
+  });
+  replies.set("mac-mini", {
+    results: [{ name: "A-903", state: "in_use", freed_bytes: 0 }],
+    complete: true,
+  });
+  usage.set("mac-mini", {
+    usage: [{ name: "A-903", bytes: 7 * GIB, temporary_bytes: 6 * GIB }],
+    total_bytes: 7 * GIB,
+    complete: true,
+  });
+  usage.set("steamdeck", {
+    usage: [{ name: "A-905", bytes: 4 * GIB, temporary_bytes: 3 * GIB }],
+    total_bytes: 4 * GIB,
+    complete: true,
+  });
+  await sweep().sweep();
+  // The human action does not stop the temporary removal being tried.
+  expect(calls.find((c) => c.machine === "mac-mini")?.names).toEqual(["A-903"]);
+  // An unconfirmed terminal exit does.
+  expect(calls.some((c) => c.machine === "steamdeck")).toBe(false);
+  const released = (machine: string) =>
+    listRunUsage(f.store, f.project_id).find((r) => r.machine_id === machine)
+      ?.measured?.released;
+  expect(released("mac-mini")).toMatchObject({
+    largest: [
+      {
+        assignment_id: "A-903",
+        temporary_hold: "in_use_by_process",
+        directory_hold: "human_action",
+      },
+    ],
+    temporary_holds: {
+      in_use_by_process: { count: 1, temporary_bytes: 6 * GIB },
+    },
+  });
+  expect(released("steamdeck")).toMatchObject({
+    largest: [
+      {
+        assignment_id: "A-905",
+        temporary_hold: "terminal_unconfirmed",
+        directory_hold: "released_recently",
+      },
+    ],
+    temporary_holds: {
+      terminal_unconfirmed: { count: 1, temporary_bytes: 3 * GIB },
+    },
+  });
 });
