@@ -42,6 +42,7 @@ import {
 } from "./reconcile-loop.js";
 import { startRunDirLoop } from "./run-dir-cleanup.js";
 import { startRunResourceLoop } from "./run-resource-cleanup.js";
+import { startRunTemporaryLoop } from "./run-temporary-cleanup.js";
 import type { MachineHost } from "./web/machine-host.js";
 import { WorkerUsageMonitor, workerLowFreeBytes } from "./worker-usage.js";
 
@@ -442,6 +443,16 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
           options.startup,
         )
       : undefined;
+  // C-935: released Assignments' run temporaries and runs usage, every machine.
+  const runTemporaries =
+    options.git && options.runtime instanceof RuntimeTargets
+      ? startRunTemporaryLoop(
+          options.store,
+          options.runtime,
+          (line) => report(new Error(line)),
+          options.startup,
+        )
+      : undefined;
   const reconcile =
     options.git === undefined
       ? undefined
@@ -518,6 +529,7 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
     cleanup?.loop.done,
     resources?.done,
     runDirs?.done,
+    runTemporaries?.done,
     reconcile?.loop.done,
     backup?.loop.done,
     maintenance?.loop.done,
@@ -547,6 +559,7 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
       await cleanup?.loop.stop();
       // A removal round finishes its current directory before the Store closes.
       await runDirs?.stop();
+      await runTemporaries?.stop();
       await reconcile?.loop.stop();
       await backup?.loop.stop();
       await maintenance?.loop.stop();

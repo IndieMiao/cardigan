@@ -31,6 +31,24 @@ export function reclaimableRunDirectories(
   days: number,
   now: number,
 ): Map<string, string[]> {
+  return releasedBefore(s, now - days * 86_400_000);
+}
+
+/**
+ * C-935: released Assignments whose run `temporary` may go, grouped by
+ * machine: released at least `graceMs` ago, under the same exclusions as
+ * {@link reclaimableRunDirectories}. Whether a process still uses the
+ * directory is checked on the machine itself, right before removal.
+ */
+export function reclaimableRunTemporaries(
+  s: CommandState,
+  graceMs: number,
+  now: number,
+): Map<string, string[]> {
+  return releasedBefore(s, now - graceMs);
+}
+
+function releasedBefore(s: CommandState, cutoff: number) {
   const busy = new Set<string>(
     s.runs.filter((r) => !finished.has(r.status)).map((r) => r.assignment_id),
   );
@@ -69,7 +87,6 @@ export function reclaimableRunDirectories(
   const cardOf = new Map(
     s.work_items.map((w) => [String(w.id), String(w.card_id)]),
   );
-  const cutoff = now - days * 86_400_000;
   const out = new Map<string, string[]>();
   for (const a of s.assignments) {
     const released = Date.parse(a.released_at ?? "");
@@ -95,14 +112,33 @@ export function reclaimableRunDirectories(
 
 export interface RunDirResult {
   readonly name: string;
-  readonly state: "removed" | "emptied" | "partial" | "skipped" | "preview";
+  /**
+   * C-935: `in_use` (a process still uses the run directory) and `absent`
+   * (no `temporary` there) only answer a `part: "temporary"` request.
+   */
+  readonly state:
+    | "removed"
+    | "emptied"
+    | "partial"
+    | "skipped"
+    | "preview"
+    | "in_use"
+    | "absent";
   readonly freed_bytes: number;
 }
 export interface RunDirReply {
   readonly results: readonly RunDirResult[];
   readonly complete: boolean;
 }
-const states = new Set(["removed", "emptied", "partial", "skipped", "preview"]);
+const states = new Set([
+  "removed",
+  "emptied",
+  "partial",
+  "skipped",
+  "preview",
+  "in_use",
+  "absent",
+]);
 
 function parse(text: string, asked: ReadonlySet<string>): RunDirReply {
   const reply = JSON.parse(text) as RunDirReply;
@@ -159,11 +195,34 @@ export const executeRunDirCommand: RunDirCommand = (
     child.stdin?.end(input);
   });
 
+/** Run the helper as the account that wrote the run directories. */
+async function helperCommand(
+  execution: ExecutionConfig,
+  source: string,
+  agentCommand: typeof agentProcessCommand = agentProcessCommand,
+) {
+  if (execution.mode !== "agent-ssh")
+    return { file: "/usr/bin/python3", args: ["-I", "-B", "-c", source] };
+  return agentCommand(execution, [
+    execution.fileHelper?.python ?? "/usr/bin/python3",
+    "-I",
+    "-B",
+    "-c",
+    source,
+  ]);
+}
+const runsRoot = (execution: ExecutionConfig, project: string) =>
+  dirname(executionPaths(execution, project, "A-1").runDir);
+
 /**
  * Remove the named run directories on one machine. The removal runs as the
  * account that wrote them (the Agent account through its SSH path); on the
  * control host's own agent machine the host account then removes what it
  * owns, including the protected leaf itself.
+ *
+ * C-935: with `part: "temporary"` only each run directory's `temporary` goes
+ * (session records and logs stay), and with `inUse` a run directory any
+ * process on the machine still uses is answered `in_use` and left alone.
  */
 export async function reclaimRunDirectories(
   execution: ExecutionConfig,
@@ -174,6 +233,10 @@ export async function reclaimRunDirectories(
     readonly preview?: boolean;
     /** The leaf's parent is host-owned: true for the control host's machine. */
     readonly hostOwnsParent?: boolean;
+    /** C-935: remove only this part of each run directory. */
+    readonly part?: "temporary";
+    /** C-935: leave run directories a process still uses. */
+    readonly inUse?: boolean;
     readonly run?: RunDirCommand;
     /** Tests only: how the Agent account's command line is built. */
     readonly agentCommand?: typeof agentProcessCommand;
@@ -181,9 +244,7 @@ export async function reclaimRunDirectories(
 ): Promise<RunDirReply> {
   const valid = names.filter((n) => assignmentName.test(n));
   if (!valid.length) return { results: [], complete: true };
-  const root = dirname(
-    executionPaths(execution, project, valid[0] ?? "").runDir,
-  );
+  const root = runsRoot(execution, project);
   const budget = options.budgetMs ?? 60_000;
   const run = options.run ?? executeRunDirCommand;
   const source = readFileSync(helper, "utf8");
@@ -193,6 +254,8 @@ export async function reclaimRunDirectories(
       names: subset,
       budget_ms: budget,
       preview: options.preview === true,
+      ...(options.part ? { part: options.part } : {}),
+      ...(options.inUse ? { in_use: true } : {}),
     });
   const local = async (subset: readonly string[]) =>
     parse(
@@ -205,16 +268,7 @@ export async function reclaimRunDirectories(
       new Set(subset),
     );
   if (execution.mode !== "agent-ssh") return local(valid);
-  const command = await (options.agentCommand ?? agentProcessCommand)(
-    execution,
-    [
-      execution.fileHelper?.python ?? "/usr/bin/python3",
-      "-I",
-      "-B",
-      "-c",
-      source,
-    ],
-  );
+  const command = await helperCommand(execution, source, options.agentCommand);
   const first = parse(
     await run(command.file, command.args, request(valid), budget + 30_000),
     new Set(valid),
@@ -228,6 +282,8 @@ export async function reclaimRunDirectories(
   const second = new Map(
     (await local(rest)).results.map((r) => [r.name, r] as const),
   );
+  const leaf = (name: string) =>
+    options.part ? `${root}/${name}/${options.part}` : `${root}/${name}`;
   const results = await Promise.all(
     first.results.map(async (r): Promise<RunDirResult> => {
       const again = second.get(r.name);
@@ -235,7 +291,7 @@ export async function reclaimRunDirectories(
       const freed_bytes = r.freed_bytes + again.freed_bytes;
       if (again.state === "emptied")
         try {
-          await rmdir(`${root}/${r.name}`);
+          await rmdir(leaf(r.name));
           return { name: r.name, state: "removed", freed_bytes };
         } catch {
           return { name: r.name, state: "emptied", freed_bytes };
@@ -244,4 +300,88 @@ export async function reclaimRunDirectories(
     }),
   );
   return { results, complete: first.complete };
+}
+
+/** C-935: one Assignment's run directory and the `temporary` inside it. */
+export interface RunDirUsage {
+  readonly name: string;
+  readonly bytes: number;
+  readonly temporary_bytes: number;
+}
+export interface RunDirMeasurement {
+  /** Assignment-named run directories, in Assignment order. */
+  readonly usage: readonly RunDirUsage[];
+  /** Everything under `runs/<project>`, measured entries only. */
+  readonly total_bytes: number;
+  /** False when the budget ran out: the rest was not measured. */
+  readonly complete: boolean;
+}
+
+/**
+ * C-935: allocated bytes of each run directory of the project on one machine
+ * and of its `temporary`, as the account that wrote them sees them. Only
+ * names and counts come back.
+ */
+export async function measureRunDirectories(
+  execution: ExecutionConfig,
+  project: string,
+  options: {
+    readonly budgetMs?: number;
+    readonly run?: RunDirCommand;
+    /** Tests only: how the Agent account's command line is built. */
+    readonly agentCommand?: typeof agentProcessCommand;
+  } = {},
+): Promise<RunDirMeasurement> {
+  const budget = options.budgetMs ?? 60_000;
+  const command = await helperCommand(
+    execution,
+    readFileSync(helper, "utf8"),
+    options.agentCommand,
+  );
+  const text = await (options.run ?? executeRunDirCommand)(
+    command.file,
+    command.args,
+    JSON.stringify({
+      action: "measure",
+      root: runsRoot(execution, project),
+      budget_ms: budget,
+    }),
+    budget + 30_000,
+  );
+  const reply = JSON.parse(text) as {
+    usage?: unknown;
+    total_bytes?: unknown;
+    complete?: unknown;
+  };
+  const bytes = (v: unknown): v is number =>
+    typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+  const usage = Array.isArray(reply?.usage) ? reply.usage : undefined;
+  if (
+    !usage ||
+    !bytes(reply.total_bytes) ||
+    typeof reply.complete !== "boolean" ||
+    !usage.every(
+      (u: unknown) =>
+        Array.isArray(u) &&
+        u.length === 3 &&
+        typeof u[0] === "string" &&
+        assignmentName.test(u[0]) &&
+        bytes(u[1]) &&
+        bytes(u[2]) &&
+        u[2] <= u[1],
+    ) ||
+    new Set(usage.map((u: unknown[]) => u[0])).size !== usage.length
+  )
+    throw new Error("Invalid run directory usage reply");
+  return {
+    usage: (usage as [string, number, number][]).map(
+      ([name, total, temporary]) => ({
+        name,
+        bytes: total,
+        temporary_bytes: temporary,
+      }),
+    ),
+    total_bytes: reply.total_bytes,
+    complete: reply.complete,
+  };
 }
