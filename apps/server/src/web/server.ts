@@ -137,7 +137,13 @@ import { serveRunMode } from "./run-mode.js";
 import { serveSharedFiles } from "./shared-files.js";
 import { emptyState } from "./sql-state.js";
 import { serveStatic } from "./static.js";
-import { parseAfter, type StreamCursor, serveStream } from "./stream.js";
+import {
+  parseAfter,
+  queueRevision,
+  type StreamCursor,
+  StreamHub,
+  serveStream,
+} from "./stream.js";
 import { serveAttachmentThumbnail } from "./thumbnails.js";
 import { serveUploads } from "./uploads.js";
 import { VersionLane } from "./version-lane.js";
@@ -271,6 +277,8 @@ interface RequestContext {
   /** C-905: shared by the cards version and the pages of every read worker. */
   readonly cardsEpoch: string;
   readonly capacity: ExecutionCapacityCache;
+  /** C-945: one revision poll per project, shared by its SSE connections. */
+  readonly streamHub: StreamHub;
   readonly runLimit: WebServerOptions["runLimit"];
   readonly runLimitMaximum: WebServerOptions["runLimitMaximum"];
   readonly machineDisplayName: WebServerOptions["machineDisplayName"];
@@ -341,6 +349,18 @@ export async function startWebServer(
     ((event) => {
       process.stdout.write(`${JSON.stringify(event)}\n`);
     });
+  const contextUsage = options.contextUsage;
+  const streamHub = new StreamHub({
+    pollMs: options.stream?.pollMs,
+    log,
+    revisions: (project_id) => ({
+      queue: queueRevision(store, project_id),
+      context: contextUsage
+        ? contextUsageRevision(contextUsage(project_id))
+        : undefined,
+      capacity: capacity.revision(project_id),
+    }),
+  });
   const dataDir = resolveDataDirectory({
     ...process.env,
     CARDIGAN_DATA_DIR: options.dataDir ?? process.env.CARDIGAN_DATA_DIR,
@@ -550,6 +570,7 @@ export async function startWebServer(
         versions,
         cardsEpoch,
         capacity,
+        streamHub,
         req,
         res,
         url,
@@ -947,21 +968,12 @@ async function serveProjectRoute(
       req,
       res,
       after,
-      capacityRevision: () => context.capacity.revision(project_id),
-      ...(context.stream?.pollMs === undefined
-        ? {}
-        : { pollMs: context.stream.pollMs }),
+      hub: context.streamHub,
       ...(context.stream?.heartbeatMs === undefined
         ? {}
         : { heartbeatMs: context.stream.heartbeatMs }),
       log: context.log,
       signal: context.shutdown,
-      ...(context.contextUsage
-        ? {
-            contextRevision: () =>
-              contextUsageRevision(context.contextUsage?.(project_id)),
-          }
-        : {}),
     });
     return;
   }

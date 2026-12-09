@@ -56,13 +56,131 @@ export function parseAfter(value: string | null): StreamCursor[] {
   return cursors;
 }
 
+/** Revisions of the views that have no seq; `undefined` when not configured. */
+export interface StreamRevisions {
+  readonly queue: string;
+  readonly context?: string | undefined;
+  readonly capacity?: string | undefined;
+}
+
+/** The run queue's opaque revision for one project (C-117). */
+export function queueRevision(store: Store, project_id: ProjectId): string {
+  return createHash("sha256")
+    .update(
+      JSON.stringify(
+        readRunQueue(store).filter((r) => r.project_id === project_id),
+      ),
+    )
+    .digest("hex")
+    .slice(0, 16);
+}
+
+type StreamTick = (revisions: StreamRevisions | undefined) => void;
+
+/**
+ * C-945: one poll per project shared by all of its SSE connections. Each tick
+ * computes the queue, context and capacity revisions once and hands them to
+ * every connection, which then reads only its own event cursors; before, every
+ * connection (hidden tabs included) recomputed the queue and the capacity
+ * fingerprint on its own timer. The timer runs only while a connection is open.
+ */
+export class StreamHub {
+  readonly #projects = new Map<
+    ProjectId,
+    {
+      readonly ticks: Set<StreamTick>;
+      readonly timer: NodeJS.Timeout;
+    }
+  >();
+  readonly pollMs: number;
+
+  constructor(
+    private readonly options: {
+      readonly revisions: (project_id: ProjectId) => StreamRevisions;
+      readonly pollMs?: number | undefined;
+      readonly log?:
+        | ((event: Readonly<Record<string, unknown>>) => void)
+        | undefined;
+    },
+  ) {
+    this.pollMs = options.pollMs ?? SSE_POLL_MS;
+  }
+
+  #compute(project_id: ProjectId): StreamRevisions | undefined {
+    try {
+      return this.options.revisions(project_id);
+    } catch (error) {
+      this.#failed(error);
+      return undefined;
+    }
+  }
+
+  #failed(error: unknown): void {
+    this.options.log?.({
+      event: "web_stream",
+      code: "read_failed",
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  /**
+   * Join the project's poll. The opening revisions are computed for this
+   * connection — once per connect, not per tick — so a reconnecting client
+   * learns the current revisions at once.
+   */
+  subscribe(
+    project_id: ProjectId,
+    tick: StreamTick,
+  ): { readonly revisions: StreamRevisions | undefined; close(): void } {
+    const opening = this.#compute(project_id);
+    let entry = this.#projects.get(project_id);
+    if (entry === undefined) {
+      const ticks = new Set<StreamTick>();
+      const timer = setInterval(() => {
+        const revisions = this.#compute(project_id);
+        // One connection's failure must not starve the others of this tick.
+        for (const each of [...ticks])
+          try {
+            each(revisions);
+          } catch (error) {
+            this.#failed(error);
+          }
+      }, this.pollMs);
+      timer.unref?.();
+      entry = { ticks, timer };
+      this.#projects.set(project_id, entry);
+    }
+    const joined = entry;
+    joined.ticks.add(tick);
+    return {
+      revisions: opening,
+      close: () => {
+        joined.ticks.delete(tick);
+        if (
+          joined.ticks.size === 0 &&
+          this.#projects.get(project_id) === joined
+        ) {
+          clearInterval(joined.timer);
+          this.#projects.delete(project_id);
+        }
+      },
+    };
+  }
+
+  /** Projects with an active poll; for tests and diagnostics. */
+  get activeProjects(): number {
+    return this.#projects.size;
+  }
+}
+
 export interface StreamOptions {
   readonly store: Store;
   readonly project_id: ProjectId;
   readonly req: IncomingMessage;
   readonly res: ServerResponse;
   readonly after: readonly StreamCursor[];
-  readonly pollMs?: number;
+  /** C-945: the shared per-project poll that also carries the revisions. */
+  readonly hub: StreamHub;
   readonly heartbeatMs?: number;
   readonly log?: (event: Readonly<Record<string, unknown>>) => void;
   /**
@@ -71,14 +189,6 @@ export interface StreamOptions {
    * open; the client reconnects to the next server with its cursors.
    */
   readonly signal?: AbortSignal;
-  /**
-   * C-232: revision of the host patrol's in-memory context samples, which have
-   * no seq either. Checked on the same poll as the queue; absent without a
-   * dispatcher, and then no `context` frame is sent.
-   */
-  readonly contextRevision?: () => string;
-  /** Shared Agent/CI counts and limits, including changes in other projects. */
-  readonly capacityRevision?: () => string;
 }
 
 export const SSE_SHUTDOWN_FRAME = "event: shutdown\ndata: {}\n\n";
@@ -89,7 +199,6 @@ export const SSE_SHUTDOWN_FRAME = "event: shutdown\ndata: {}\n\n";
  */
 export async function serveStream(options: StreamOptions): Promise<void> {
   const { store, project_id, req, res } = options;
-  const pollMs = options.pollMs ?? SSE_POLL_MS;
   const heartbeatMs = options.heartbeatMs ?? SSE_HEARTBEAT_MS;
 
   res.writeHead(200, {
@@ -123,37 +232,30 @@ export async function serveStream(options: StreamOptions): Promise<void> {
   // The run queue has no seq, so a reconnecting client cannot ask for what it
   // missed. Instead every connection opens with the queue's revision and every
   // change carries the new one: the client compares it with the revision it
-  // last saw and refreshes only when they differ (C-117).
-  const queueRevisionOf = (): string =>
-    createHash("sha256")
-      .update(
-        JSON.stringify(
-          readRunQueue(store).filter((r) => r.project_id === project_id),
-        ),
-      )
-      .digest("hex")
-      .slice(0, 16);
-  const queueFrame = (revision: string): string =>
-    `event: queue\ndata: ${JSON.stringify({ revision })}\n\n`;
-  let queueRevision = queueRevisionOf();
-  res.write(queueFrame(queueRevision));
-  // C-232: same contract for context samples: a first sample, a new reading,
-  // an unknown sample or expiry changes the revision; only the execution view
-  // re-reads on it.
-  const contextFrame = (revision: string): string =>
-    `event: context\ndata: ${JSON.stringify({ revision })}\n\n`;
-  let contextRevision = options.contextRevision?.();
-  if (contextRevision !== undefined) res.write(contextFrame(contextRevision));
-  const capacityFrame = (revision: string): string =>
-    `event: capacity\ndata: ${JSON.stringify({ revision })}\n\n`;
-  let capacityRevision = options.capacityRevision?.();
-  if (capacityRevision !== undefined)
-    res.write(capacityFrame(capacityRevision));
+  // last saw and refreshes only when they differ (C-117). C-232: same contract
+  // for context samples (only the execution view re-reads on it), and for the
+  // shared Agent/CI capacity, including changes in other projects.
+  const frame = (event: string, revision: string): string =>
+    `event: ${event}\ndata: ${JSON.stringify({ revision })}\n\n`;
+  let sent: StreamRevisions | undefined;
+  const sendRevisions = (next: StreamRevisions | undefined): void => {
+    if (next === undefined) return;
+    if (next.queue !== sent?.queue) res.write(frame("queue", next.queue));
+    if (next.context !== undefined && next.context !== sent?.context)
+      res.write(frame("context", next.context));
+    if (next.capacity !== undefined && next.capacity !== sent?.capacity)
+      res.write(frame("capacity", next.capacity));
+    sent = {
+      queue: next.queue,
+      context: next.context ?? sent?.context,
+      capacity: next.capacity ?? sent?.capacity,
+    };
+  };
   let closed = false;
-  let poll: NodeJS.Timeout | undefined;
+  let poll: { close(): void } | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
   const stopTimers = (): void => {
-    if (poll !== undefined) clearInterval(poll);
+    poll?.close();
     if (heartbeat !== undefined) clearInterval(heartbeat);
     poll = undefined;
     heartbeat = undefined;
@@ -164,26 +266,11 @@ export async function serveStream(options: StreamOptions): Promise<void> {
     if (!res.writableEnded) res.end();
   };
 
-  const flush = (): void => {
+  const flush = (revisions: StreamRevisions | undefined): void => {
     if (closed || res.writableEnded) return;
+    sendRevisions(revisions);
     let batch: Event[];
     try {
-      const nextQueue = queueRevisionOf();
-      if (nextQueue !== queueRevision) {
-        queueRevision = nextQueue;
-        // Cross-project capacity changes have no seq in this project's streams.
-        res.write(queueFrame(queueRevision));
-      }
-      const nextContext = options.contextRevision?.();
-      if (nextContext !== undefined && nextContext !== contextRevision) {
-        contextRevision = nextContext;
-        res.write(contextFrame(contextRevision));
-      }
-      const nextCapacity = options.capacityRevision?.();
-      if (nextCapacity !== undefined && nextCapacity !== capacityRevision) {
-        capacityRevision = nextCapacity;
-        res.write(capacityFrame(capacityRevision));
-      }
       // C-634: only streams whose counter passed this connection's cursor
       // are read; an idle poll is one small query.
       batch = store.uow.read((tx) =>
@@ -238,8 +325,11 @@ export async function serveStream(options: StreamOptions): Promise<void> {
 
   // Catch up first, then poll: a reconnect must not miss events created while
   // the browser was away (§3.3).
-  flush();
-  poll = setInterval(flush, pollMs);
+  // C-945: the revisions come from the project's shared poll, which then
+  // drives this connection's event reads on every tick.
+  const joined = options.hub.subscribe(project_id, flush);
+  poll = joined;
+  flush(joined.revisions);
   heartbeat = setInterval(() => {
     if (!closed && !res.writableEnded) {
       res.write(`: ping ${new Date().toISOString()}\n\n`);
