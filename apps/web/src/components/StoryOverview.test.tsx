@@ -716,6 +716,44 @@ test("a change request replies to the proposal; leaving a written draft asks fir
   );
 });
 
+test("C-936: Ctrl+Enter in the change request sends it; an empty one is not sent", async () => {
+  const addComment = vi.fn(async () => ({
+    id: "C-1#20",
+    body: "",
+    created_at: "2026-01-01",
+  }));
+  render(
+    <CardDetailPage
+      client={fakeClient({
+        card: async () => proposalDetail([proposal(3)]),
+        addComment,
+      })}
+      projectId="p-1"
+      cardId="C-1"
+    />,
+  );
+  const plan = await screen.findByRole("region", { name: "拆解方案" });
+  fireEvent.click(within(plan).getByRole("button", { name: "提修改意见" }));
+  const form = await screen.findByRole("form", { name: /提修改意见/ });
+  const field = within(form).getByRole("textbox", { name: "修改意见" });
+  fireEvent.keyDown(field, { key: "Enter", ctrlKey: true });
+  fireEvent.change(field, { target: { value: "导出按钮先不做" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+  expect(addComment).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter", metaKey: true });
+  await waitFor(() => expect(addComment).toHaveBeenCalledTimes(1));
+  expect(addComment).toHaveBeenCalledWith(
+    "p-1",
+    "C-1",
+    {
+      body: "对拆解方案第 3 版的修改意见：\n\n导出按钮先不做",
+      reply_to: "C-1#13",
+    },
+    expect.any(String),
+  );
+});
+
 test("after every child ended and the summary arrived, the person confirms the story done", async () => {
   const markCardDone = vi.fn(async () => {});
   const ended = children.map((c) => ({ ...c, status: "done" as const }));

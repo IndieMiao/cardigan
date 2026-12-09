@@ -164,6 +164,7 @@ export function useCardHumanAction({
           aria-label={`${id} 执行结果`}
           value={text}
           disabled={pending}
+          submitShortcut
           onChange={(event) => setWords({ id, text: event.target.value })}
         />
       </DetailChoiceField>

@@ -1960,3 +1960,110 @@ test("C-920: “还有 N 件” names each remaining item with its title and who
   const tip = await screen.findByRole("tooltip");
   expect(tip.textContent).toContain("H-4 连接测试设备 · 发起方 王熙凤");
 });
+
+const ctrlEnter = (
+  field: HTMLElement,
+  mod: "ctrlKey" | "metaKey" = "ctrlKey",
+) => fireEvent.keyDown(field, { key: "Enter", [mod]: true });
+
+test("C-936: Ctrl/Cmd+Enter in a decision's words submits “确认选择”, only while it can", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [decision()] }),
+    {
+      client: fakeClient({ recordDecision }),
+    },
+  );
+  // Nothing picked: the button is off, so the shortcut does nothing.
+  ctrlEnter(within(region).getByLabelText("Q-3 补充说明"));
+  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  const field = within(region).getByLabelText("Q-3 你的决定");
+  // “其他” without words: the required field stops the submit, as a click.
+  ctrlEnter(field);
+  fireEvent.change(field, { target: { value: "放到页脚" } });
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(field, { key: "Enter", shiftKey: true });
+  expect(recordDecision).not.toHaveBeenCalled();
+  ctrlEnter(field, "metaKey");
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "_other",
+      "放到页脚",
+      expect.any(String),
+    ),
+  );
+  expect(recordDecision).toHaveBeenCalledTimes(1);
+});
+
+test("C-936: Ctrl+Enter in a suggested return's reason submits the return", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({
+      card: quiet,
+      decisions: [
+        decision({
+          options: [
+            { key: "a", description: "侧栏底部", impact: "与现有习惯一致" },
+            { key: "request_changes", description: "退回修改", impact: "返工" },
+          ],
+          suggestion: {
+            ...advice,
+            option: "request_changes",
+            return_reason: "补暗色截图",
+          },
+        }),
+      ],
+    }),
+    { client: fakeClient({ recordDecision }) },
+  );
+  ctrlEnter(within(region).getByLabelText("Q-3 建议的退回原因"));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "request_changes",
+      "补暗色截图",
+      expect.any(String),
+    ),
+  );
+});
+
+test("C-936: Ctrl+Enter in a host action's result presses “确认已完成”, not when empty", async () => {
+  const completeAction = vi.fn().mockResolvedValue(undefined);
+  const onSaved = vi.fn();
+  const { region } = panel(
+    cardDetail({
+      card: {
+        ...card,
+        waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+      },
+      human_actions: [
+        {
+          id: "H-4",
+          card_id: "C-1",
+          instructions: "轮换凭据",
+          why_human: "",
+          expected_return: "",
+          status: "open",
+        },
+      ],
+    }),
+    { client: fakeClient({ completeAction }), onSaved },
+  );
+  const field = within(region).getByLabelText("H-4 执行结果");
+  ctrlEnter(field);
+  fireEvent.change(field, { target: { value: "  " } });
+  ctrlEnter(field);
+  expect(completeAction).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: "已轮换" } });
+  ctrlEnter(field);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  expect(completeAction).toHaveBeenCalledWith(
+    "p 1",
+    "H-4",
+    "已轮换",
+    expect.any(String),
+  );
+});

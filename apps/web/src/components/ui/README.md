@@ -6,6 +6,8 @@
 
 默认高度 `--ui-control`（28px），只有 `size="regular"` / `icon-regular` 使用 32px。控件与面板圆角分别为 `--ui-radius`（4px）和 `--ui-panel-radius`（6px）；编号胶囊和圆形头像溢出使用 `--ui-pill-radius`。所有尺寸与色值在 `theme.css`，CSS `@apply` 与 Tailwind theme 使用同一变量。禁止页面用 className 或 style 增加尺寸/颜色变体；先增加组件的语义属性。
 
+多行输入用 `Textarea`；需要 Ctrl/Cmd+回车提交时加 `submitShortcut`：在表单里写 `submitShortcut`（按下表单可用的提交按钮，含用 `form` 属性关联的按钮；按钮不可用时不提交），不在表单里传提交函数，动作不可用（内容为空、提交中、候选列表展开）时传 `undefined`。回车、Shift+回车照旧换行，输入法组字时不触发。页面不要自己写这个快捷键。
+
 SelectControl 使用 `value` + `onValueChange(string)`；已有 `<option>` 仅作数据声明，不渲染可见原生下拉。空字符串、中文显示、禁用项原样保留；命名表单字段通过隐藏原生 select 提交原始业务值，组件内部编码不会泄漏到 FormData。不要构造假的 ChangeEvent。
 
 表头排序使用 `TableHead sort="ascending|descending|none" onSort={...}`，整个文字和箭头可键盘激活；不要传排序按钮 CSS。静态表头直接放文字。

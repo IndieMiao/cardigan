@@ -222,6 +222,7 @@ export function useCardDecision({
             aria-label={other ? `${q.id} 你的决定` : `${q.id} 补充说明`}
             value={typed}
             disabled={pending}
+            submitShortcut
             onChange={(event) =>
               setWords({ id: q.id, text: event.target.value })
             }
@@ -238,6 +239,7 @@ export function useCardDecision({
             aria-label={`${q.id} 建议的退回原因`}
             value={reason}
             disabled={pending}
+            submitShortcut
             onChange={(event) => setReason(event.target.value)}
           />
         </DetailChoiceField>
