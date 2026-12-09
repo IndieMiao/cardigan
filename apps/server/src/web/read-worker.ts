@@ -1,6 +1,7 @@
 import { parentPort, workerData } from "node:worker_threads";
 import type { ProjectId } from "@cardigan/domain";
 import { Store } from "@cardigan/store";
+import { readCardsPage } from "./cards-page.js";
 import { readNeedsState } from "./needs-state.js";
 import {
   type HostFacts,
@@ -65,9 +66,20 @@ async function read(id: number, op: WorkbenchReadOp) {
  * events, then builds their command state once, so the first reads after a
  * restart do not each wait for a cold build. A read that arrives meanwhile
  * runs between slices (it reads the database itself, never a partial view).
+ *
+ * C-944: the pool sends every project, its own first: a card list reads the
+ * run queue, which loads every project's command state, so warming only a
+ * worker's own projects left the other projects to the first card list
+ * (6 s in production, at any time after start). Projects this worker serves
+ * (`pages`) also read one card page, so the queue and page indexes are warm
+ * too. A marker after each request answers `warmed` once all before it are
+ * done.
  */
 const WARM_SLICE_ROWS = 5_000;
-const warming: string[] = [];
+type WarmStep =
+  | { readonly project: ProjectId; readonly page: boolean }
+  | { readonly marker: number; readonly started: number };
+const warming: WarmStep[] = [];
 let warmScheduled = false;
 
 function scheduleWarm() {
@@ -80,11 +92,22 @@ function warmStep() {
   warmScheduled = false;
   // Reads go first; the finished read schedules the next slice.
   if (closing || current) return;
-  const project = warming[0];
-  if (project === undefined) return;
+  const step = warming[0];
+  if (step === undefined) return;
+  if ("marker" in step) {
+    warming.shift();
+    port?.postMessage({
+      kind: "warmed",
+      id: step.marker,
+      ms: performance.now() - step.started,
+    });
+    scheduleWarm();
+    return;
+  }
   try {
-    if (store.warmCommandEvents(project as ProjectId, WARM_SLICE_ROWS)) {
-      readNeedsState(store, project as ProjectId);
+    if (store.warmCommandEvents(step.project, WARM_SLICE_ROWS)) {
+      readNeedsState(store, step.project);
+      if (step.page) readCardsPage(store, step.project, WARM_PAGE);
       warming.shift();
     }
   } catch {
@@ -94,10 +117,21 @@ function warmStep() {
   scheduleWarm();
 }
 
+/** Any card page reads the run queue and every list it derives from. */
+const WARM_PAGE = new URL("http://workbench.invalid/?view=summary&mode=board");
+
 port.on("message", (message) => {
   if (message.kind === "warm") {
+    const pages = new Set<string>(message.pages ?? []);
     for (const project of message.projects as string[])
-      if (!warming.includes(project)) warming.push(project);
+      if (
+        !warming.some((step) => "project" in step && step.project === project)
+      )
+        warming.push({
+          project: project as ProjectId,
+          page: pages.has(project),
+        });
+    warming.push({ marker: message.id, started: performance.now() });
     scheduleWarm();
     return;
   }

@@ -14,6 +14,7 @@ import {
   project_id,
   seedWebProject,
 } from "../../test-support/web-data.js";
+import { readsWarmed } from "../index.js";
 import { HttpRejection } from "./http.js";
 import {
   hostFactMachines,
@@ -25,6 +26,7 @@ import {
   WORKBENCH_READ_DEFAULTS,
   WorkbenchReadPool,
   workbenchReadOptionsFromEnv,
+  workbenchWarmReadyMsFromEnv,
 } from "./read-pool.js";
 
 const PASSWORD = "correct horse battery";
@@ -40,13 +42,23 @@ function stubWorker(): URL {
   const file = join(dir, "stub.mjs");
   writeFileSync(
     file,
-    `import { parentPort, threadId } from "node:worker_threads";
+    `import { parentPort, threadId, workerData } from "node:worker_threads";
 let seen = 0;
 const asks = new Map();
 const warm = [];
+const pages = [];
+// A db path containing "hold-warm" answers warm requests only on a "release" read.
+const held = [];
+const holdWarm = String(workerData?.dbPath ?? "").includes("hold-warm");
 parentPort.on("message", (m) => {
   if (m.kind === "close") { parentPort.close(); return; }
-  if (m.kind === "warm") { warm.push(...m.projects); return; }
+  if (m.kind === "warm") {
+    warm.push(...m.projects);
+    pages.push(...(m.pages ?? []));
+    if (holdWarm) held.push(m.id);
+    else parentPort.postMessage({ kind: "warmed", id: m.id });
+    return;
+  }
   if (m.kind === "host") { asks.get(m.id)?.(m.facts); asks.delete(m.id); return; }
   if (m.kind !== "read") return;
   seen++;
@@ -54,6 +66,7 @@ parentPort.on("message", (m) => {
   const done = (body) => parentPort.postMessage({ kind: "done", id: m.id, result: { body: JSON.stringify(body), timings: { stub: 1 } } });
   if (op.kind === "hang") return;
   if (op.kind === "crash") process.exit(1);
+  if (op.kind === "release") for (const id of held.splice(0)) parentPort.postMessage({ kind: "warmed", id });
   if (op.kind === "reject") { parentPort.postMessage({ kind: "done", id: m.id, error: { status: 404, code: "not_found", message: "missing" } }); return; }
   if (op.kind === "throw") { parentPort.postMessage({ kind: "done", id: m.id, error: null }); return; }
   if (op.kind === "host") {
@@ -61,7 +74,7 @@ parentPort.on("message", (m) => {
     parentPort.postMessage({ kind: "host", id: m.id, request: { project: op.project, machines: ["m1"], purpose: "needs" } });
     return;
   }
-  setTimeout(() => done({ seen, threadId, project: op.project, warm }), op.delay ?? 0);
+  setTimeout(() => done({ seen, threadId, project: op.project, warm, pages }), op.delay ?? 0);
 });
 `,
   );
@@ -73,6 +86,9 @@ function pool(options: {
   maxQueue?: number;
   timeoutMs?: number;
   warmProjects?: readonly string[];
+  dbPath?: string;
+  onWarmed?: (event: { worker: number; ms: number }) => void;
+  onWorkerExit?: (event: { worker: number; reading: boolean }) => void;
 }) {
   const p = new WorkbenchReadPool({
     dbPath: "/nonexistent/stub.db",
@@ -320,8 +336,12 @@ test("C-774: warm projects are spread over workers that start at once and are to
   expect(p.laneOf("cardigan")).not.toBe(p.laneOf("sensen-godot"));
   const a = body(await p.read(op("ok", { project: "cardigan" })));
   const b = body(await p.read(op("ok", { project: "sensen-godot" })));
-  expect(a.warm).toEqual(["cardigan"]);
-  expect(b.warm).toEqual(["sensen-godot"]);
+  // C-944: every worker warms every project, its own first; it reads a card
+  // page only for its own.
+  expect(a.warm).toEqual(["cardigan", "sensen-godot"]);
+  expect(a.pages).toEqual(["cardigan"]);
+  expect(b.warm).toEqual(["sensen-godot", "cardigan"]);
+  expect(b.pages).toEqual(["sensen-godot"]);
   // A worker started later by a read warms the project that read it.
   const lazy = pool({ workers: 1 });
   expect(lazy.stats().workers).toBe(0);
@@ -551,8 +571,9 @@ test("C-774: on real workers a project's polls keep one version beside another p
     diskStore: true,
     clock: { now: () => NOW },
     // One worker, started for another project first (below): the project
-    // under test joins it later and is never warmed, so its first Needs You
-    // read builds the state itself (C-905).
+    // under test joins it later and is not on its warm list (C-905). C-944:
+    // the warm-up's card page still builds every project's state, since a
+    // card list reads the run queue.
     workbenchReads: { workers: 1, maxQueue: 16, timeoutMs: 30_000 },
     log: (event) => logs.push(event),
   });
@@ -632,8 +653,9 @@ test("C-774: on real workers a project's polls keep one version beside another p
     (phases?.read_state ?? 0) + (phases?.read_query ?? 0),
   ).toBeLessThanOrEqual((phases?.read_worker ?? 0) + 0.5);
 
-  // Needs You builds command state: the worker's first read rebuilds it, a
-  // repeat with nothing written finds it cached.
+  // Needs You builds command state: the worker's first read rebuilds it
+  // unless the warm-up already did (C-944), a repeat with nothing written
+  // finds it cached.
   const needs = async () => {
     const res = await call(
       f.port,
@@ -652,7 +674,7 @@ test("C-774: on real workers a project's polls keep one version beside another p
   };
   const cold = await needs();
   expect(cold?.read_state).toBeGreaterThan(0);
-  expect(cold?.read_state_rebuild).toBeGreaterThan(0);
+  expect(cold?.read_state_rebuild).toBeGreaterThanOrEqual(0);
   const warm = await needs();
   expect(warm?.read_state).toBeGreaterThan(0);
   expect(warm?.read_state_rebuild).toBe(0);
@@ -719,4 +741,139 @@ test("C-774: reads that reach a warming worker at start answer fresh data, the s
   });
   const after = await p.read(reads[0] as WorkbenchReadOp);
   expect(after.body).toContain("Written after start");
+});
+
+test("C-944: warmed() waits for every worker's answer; a worker that exits settles it, is logged and restarts warm", async () => {
+  const warmed: { worker: number; ms: number }[] = [];
+  const exits: { worker: number; reading: boolean }[] = [];
+  const p = pool({
+    workers: 2,
+    dbPath: "/nonexistent/hold-warm.db",
+    onWarmed: (event) => warmed.push(event),
+    onWorkerExit: (event) => exits.push(event),
+  });
+  // Nothing sent yet: nothing to wait for.
+  await p.warmed();
+  p.warm(["cardigan", "sensen-godot"]);
+  let done = false;
+  const all = p.warmed().then(() => {
+    done = true;
+  });
+  // A read is served while its worker is still warming (reads never wait for it).
+  const cardigan = body(await p.read(op("release", { project: "cardigan" })));
+  await vi.waitFor(() => expect(warmed).toHaveLength(1));
+  expect(warmed[0]?.worker).toBe(p.laneOf("cardigan"));
+  expect(warmed[0]?.ms).toBeGreaterThanOrEqual(0);
+  expect(done).toBe(false);
+  // The other worker never answers: it crashes instead. Its warm settles, the
+  // exit is reported and a fresh worker starts (and warms) without a read.
+  expect(
+    await rejection(p.read(op("crash", { project: "sensen-godot" }))),
+  ).toMatchObject({ code: "read_unavailable" });
+  await all;
+  expect(exits).toEqual([{ worker: p.laneOf("sensen-godot"), reading: true }]);
+  await vi.waitFor(() => expect(p.stats().workers).toBe(2), { timeout: 5_000 });
+  const restarted = p.warmed();
+  const sensen = body(await p.read(op("release", { project: "sensen-godot" })));
+  await restarted;
+  expect(sensen.threadId).not.toBe(cardigan.threadId);
+  expect(sensen.seen).toBe(1);
+  expect(sensen.warm).toEqual(["sensen-godot", "cardigan"]);
+  expect(warmed.map((w) => w.worker).sort()).toEqual([0, 1]);
+  // close() settles warms still waiting.
+  const late = pool({ workers: 1, dbPath: "/nonexistent/hold-warm.db" });
+  late.warm(["cardigan"]);
+  const waiting = late.warmed();
+  await late.close();
+  await waiting;
+});
+
+test("C-944: a starting server holds ready for the read warm, but never past its limit or a shutdown", async () => {
+  const never = { readsWarmed: () => new Promise<void>(() => undefined) };
+  let resolveWarm = () => {};
+  const warming = {
+    readsWarmed: () =>
+      new Promise<void>((resolve) => {
+        resolveWarm = resolve;
+      }),
+  };
+  // No Web server or a zero limit: no wait at all.
+  await readsWarmed(undefined, 30_000);
+  await readsWarmed(never, 0);
+  // Warm finishing first.
+  let done = false;
+  const held = readsWarmed(warming, 60_000).then(() => {
+    done = true;
+  });
+  await Promise.resolve();
+  expect(done).toBe(false);
+  resolveWarm();
+  await held;
+  // The limit.
+  const started = performance.now();
+  await readsWarmed(never, 50);
+  expect(performance.now() - started).toBeGreaterThanOrEqual(45);
+  // A shutdown that starts meanwhile.
+  await readsWarmed(never, 60_000, Promise.resolve(0));
+  expect(workbenchWarmReadyMsFromEnv({})).toBe(20_000);
+  expect(
+    workbenchWarmReadyMsFromEnv({ CARDIGAN_WORKBENCH_READ_WARM_READY_MS: "0" }),
+  ).toBe(0);
+  expect(() =>
+    workbenchWarmReadyMsFromEnv({
+      CARDIGAN_WORKBENCH_READ_WARM_READY_MS: "-1",
+    }),
+  ).toThrow(/CARDIGAN_WORKBENCH_READ_WARM_READY_MS/u);
+});
+
+test("C-944: once the workers are warm, the first card list of every project builds no read state", async () => {
+  const f = await webHarness({
+    password: PASSWORD,
+    diskStore: true,
+    clock: { now: () => NOW },
+  });
+  cleanups.push(() => f.close());
+  seedWebProject(f.store, f.dataDir);
+  const other = "p-other" as ProjectId;
+  f.store.createProject({ id: other, name: "Other project" });
+  f.store.uow.run((tx) => {
+    const c = tx.cards.get(project_id, "C-1" as CardId);
+    if (!c) throw new Error("missing fixture");
+    tx.cards.put(other, { ...c, project_id: other, title: "Other card" });
+  });
+  const warmed: number[] = [];
+  const p = new WorkbenchReadPool({
+    dbPath: join(f.dataDir, "cardigan.db"),
+    workers: 2,
+    onWarmed: ({ worker }) => warmed.push(worker),
+  });
+  cleanups.push(() => p.close());
+  p.warm([project_id, other]);
+  await p.warmed();
+  expect(warmed.sort()).toEqual([0, 1]);
+  // One project per worker, as in production (cardigan, sensen-godot).
+  expect(p.laneOf(project_id)).not.toBe(p.laneOf(other));
+  const cards = (project: ProjectId): WorkbenchReadOp => ({
+    kind: "cards",
+    project,
+    url: `http://workbench.invalid/api/projects/${project}/cards?view=summary&sort=id&limit=50&mode=board`,
+    version: false,
+    cache: { readScope: "test" },
+  });
+  // A card list reads the run queue, which loads every project's command
+  // state. Before C-944 each worker had warmed only its own project, so this
+  // first list rebuilt the other project's state cold (6 s in production).
+  for (const project of [project_id as ProjectId, other]) {
+    const first = await p.read(cards(project), async () => ({}));
+    expect(first.timings.read_state_rebuild, project).toBe(0);
+    expect(JSON.parse(first.body ?? "{}").project_id).toBe(project);
+  }
+  // Still fresh: a later write shows on the next list.
+  f.store.uow.run((tx) => {
+    const c = tx.cards.get(other, "C-1" as CardId);
+    if (!c) throw new Error("missing fixture");
+    tx.cards.put(other, { ...c, title: "Written after warm" });
+  });
+  const after = await p.read(cards(other), async () => ({}));
+  expect(after.body).toContain("Written after warm");
 });

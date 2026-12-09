@@ -16,6 +16,7 @@ import {
 import { listenerMcpUrl } from "./mcp-url.js";
 import { type CardiganServer, startCardiganServer } from "./server.js";
 import { resolveWebConfig } from "./web/config.js";
+import { workbenchWarmReadyMsFromEnv } from "./web/read-pool.js";
 
 export interface RunServerOptions {
   readonly role?: "web" | "background";
@@ -111,6 +112,7 @@ export async function runServer(
   // Resolved before the store is opened: a non-loopback Workbench address is a
   // startup error, not a listener that comes up in the wrong place (§3.1).
   const webConfig = resolveWebConfig(env);
+  const warmReadyMs = workbenchWarmReadyMsFromEnv(env);
   // Each role owns a connection to the same WAL database.
   const store = Store.open({ dataDir: config.dataDir });
   const ready = Promise.withResolvers<void>();
@@ -201,6 +203,11 @@ export async function runServer(
     write,
     graceMs: config.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS,
   });
+  // C-944: report ready only once the read workers hold every project's read
+  // state, so the first card list after a deployment is not a cold build. The
+  // listeners already serve meanwhile (a read waits, it does not fail), and
+  // the wait is bounded so a slow warm never fails the deployment.
+  await readsWarmed(server.web, warmReadyMs, shutdown);
   write(
     JSON.stringify({
       ready: true,
@@ -213,6 +220,27 @@ export async function runServer(
 
   ready.resolve();
   return shutdown;
+}
+
+/** Resolves on the first of: warm finished, `limitMs` passed, shutdown. */
+export async function readsWarmed(
+  web: Pick<NonNullable<CardiganServer["web"]>, "readsWarmed"> | undefined,
+  limitMs: number,
+  shutdown?: Promise<unknown>,
+): Promise<void> {
+  if (!web || limitMs <= 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      web.readsWarmed(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, limitMs);
+      }),
+      ...(shutdown ? [shutdown] : []),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export {

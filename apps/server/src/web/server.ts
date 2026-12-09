@@ -246,6 +246,11 @@ export interface RunningWebServer {
   readonly host: string;
   readonly port: number;
   readonly url: string;
+  /**
+   * C-944: resolves once the read workers have built every project's read
+   * state (or gave up, or closed); at once without read workers.
+   */
+  readsWarmed(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -420,7 +425,28 @@ export async function startWebServer(
     return facts;
   };
   const pool = options.workbenchReads
-    ? new WorkbenchReadPool(options.workbenchReads)
+    ? new WorkbenchReadPool({
+        // C-944: how long warming took, and any worker that had to restart.
+        onWarmed: ({ worker, ms }) =>
+          log({
+            event: "web_read_warmed",
+            timestamp: new Date().toISOString(),
+            role: "web",
+            pid: process.pid,
+            worker,
+            duration_ms: ms,
+          }),
+        onWorkerExit: ({ worker, reading }) =>
+          log({
+            event: "web_read_worker_exit",
+            timestamp: new Date().toISOString(),
+            role: "web",
+            pid: process.pid,
+            worker,
+            reading,
+          }),
+        ...options.workbenchReads,
+      })
     : undefined;
   const read: RequestContext["read"] = async (op, recordTiming) => {
     if (pool) return pool.read(op, hostFacts, recordTiming);
@@ -641,6 +667,7 @@ export async function startWebServer(
     host,
     port: address.port,
     url: `http://${bracket(host)}:${address.port}`,
+    readsWarmed: () => pool?.warmed() ?? Promise.resolve(),
     close: () =>
       (closing ??= new Promise<void>((resolve, reject) => {
         launchSettings?.checks.beginShutdown();

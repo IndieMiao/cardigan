@@ -124,6 +124,8 @@ export interface ServerEnv extends ExecutionEnv {
   /** C-835: hourly heap history points kept per process; default 48. */
   readonly CARDIGAN_PROCESS_HEALTH_HISTORY_POINTS?: string | undefined;
   readonly CARDIGAN_CHECK_LOG_READ_BYTES?: string | undefined;
+  /** C-944: ms a starting Web server waits for read workers before ready; default 20000. */
+  readonly CARDIGAN_WORKBENCH_READ_WARM_READY_MS?: string | undefined;
   readonly CARDIGAN_CHECK_LOG_ATTEMPT_BYTES?: string | undefined;
   readonly CARDIGAN_MCP_HOST?: string | undefined;
   readonly CARDIGAN_MCP_PORT?: string | undefined;
