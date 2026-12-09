@@ -140,12 +140,41 @@ const unique = <T extends { readonly id: string }>(
   values: readonly T[],
 ): T[] => [...new Map(values.map((v) => [v.id, v])).values()];
 
+/**
+ * The card events a scoped state keeps (`events.type` is never NULL). SQL
+ * LIKE ignores case and `_` matches any one character, so `run_%` is "starts
+ * with run, at least four characters" (it also drops e.g. `runtime_*`).
+ */
+const SCOPED_EVENT_TYPES = `type NOT IN ('comment_posted', 'comment_added') AND type NOT LIKE 'run_%' AND type NOT LIKE 'bell_%'`;
+const likePrefix = (type: string, prefix: string) =>
+  type.length > prefix.length &&
+  type.slice(0, prefix.length).toLowerCase() === prefix;
+/** `SCOPED_EVENT_TYPES` in JS, for events taken from the decoded log. */
+export const scopedEventType = (type: string) =>
+  type !== "comment_posted" &&
+  type !== "comment_added" &&
+  !likePrefix(type, "run") &&
+  !likePrefix(type, "bell");
+
+export interface ScopedCardStateOptions {
+  /**
+   * C-949: take the selected cards' own events from the transaction's decoded
+   * event log (`listStreams`) instead of reading and parsing their rows
+   * again. A read worker keeps every project's log decoded, so a card page
+   * no longer parses tens of thousands of event documents per read. The log
+   * leaves out only `NON_RESIDENT_EVENT_TYPES` (read-audit rows no card view
+   * reads). Without `listStreams` the rows are read from SQL as before.
+   */
+  readonly cardEventsFromLog?: boolean;
+}
+
 /** Domain presentation still receives all dependencies of the selected cards. */
 export function scopedCardState(
   store: Store,
   tx: ReadRepositories,
   project: ProjectId,
   ids: readonly string[],
+  options: ScopedCardStateOptions = {},
 ): CommandState {
   const query = <K extends Collection>(
     table: K,
@@ -222,9 +251,13 @@ export function scopedCardState(
   if (missing.length) {
     const existing = query("cards", inIds("id"), [JSON.stringify(missing)]);
     if (existing.length)
-      return scopedCardState(store, tx, project, [
-        ...new Set([...cards.map((c) => c.id), ...existing.map((c) => c.id)]),
-      ]);
+      return scopedCardState(
+        store,
+        tx,
+        project,
+        [...new Set([...cards.map((c) => c.id), ...existing.map((c) => c.id)])],
+        options,
+      );
   }
   const deliveries = query("deliveries", inIds("work_item_id"), [itemIds]);
   // Seek each alternative independently. Factoring project_id around OR makes
@@ -327,10 +360,18 @@ export function scopedCardState(
   );
   // Separate object selectors let SQLite seek each index by project AND object.
   // A single OR across these keys otherwise scans all events in the project.
+  const streams = options.cardEventsFromLog
+    ? tx.events.listStreams?.(project)
+    : undefined;
+  const cardEvents = streams
+    ? cards.flatMap((card) =>
+        streams.after(card.id, 0).filter((e) => scopedEventType(e.type)),
+      )
+    : [];
   const events = unique(
     (
       [
-        ["card_id", cardIds],
+        ...(streams ? [] : ([["card_id", cardIds]] as const)),
         [
           "json_extract(doc, '$.payload.decision_id')",
           JSON.stringify(decisions.map((q) => q.id)),
@@ -340,13 +381,11 @@ export function scopedCardState(
           JSON.stringify(attachments.map((a) => a.id)),
         ],
       ] as const
-    ).flatMap(([column, ids]) =>
-      query(
-        "events",
-        `${inIds(column)} AND type NOT IN ('comment_posted', 'comment_added') AND type NOT LIKE 'run_%' AND type NOT LIKE 'bell_%'`,
-        [ids],
-      ),
-    ),
+    )
+      .flatMap(([column, ids]) =>
+        query("events", `${inIds(column)} AND ${SCOPED_EVENT_TYPES}`, [ids]),
+      )
+      .concat(cardEvents),
   );
   const activeRunIds = runs
     .filter((r) => ["acked", "running", "unknown"].includes(r.status))

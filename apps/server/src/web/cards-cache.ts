@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ProjectId } from "@cardigan/domain";
+import { type RecordReadTiming, timeRead } from "@cardigan/mcp-server";
 import type { Store } from "@cardigan/store";
 import { readCardsPage } from "./cards-page.js";
 
@@ -102,6 +103,8 @@ export function readCachedCardsPage(
   project: ProjectId,
   url: URL,
   options: CardsCacheOptions = {},
+  /** C-949: `read_query_version`, `read_query_delta` and the page's segments. */
+  recordTiming?: RecordReadTiming,
 ) {
   const { query, since, key, ttlMs, maxQueries } = cardsQuery(
     project,
@@ -115,7 +118,9 @@ export function readCachedCardsPage(
   }
   const entries = cache.get(key) ?? [];
   const result = store.uow.read((tx) => {
-    const version = cardsVersion(store, project, key, options.epoch);
+    const version = timeRead(recordTiming, "read_query_version", () =>
+      cardsVersion(store, project, key, options.epoch),
+    );
     const current = entries.find(
       (e) => e.version === version && e.expires > Date.now(),
     );
@@ -123,7 +128,7 @@ export function readCachedCardsPage(
     return {
       version,
       expires: Date.now() + ttlMs,
-      page: readCardsPage(store, project, query, tx),
+      page: readCardsPage(store, project, query, tx, recordTiming),
     };
   });
   // Publish only after the read commits. Retain one prior version for small deltas.
@@ -144,15 +149,19 @@ export function readCachedCardsPage(
       snapshot_version: result.version,
       read_scope: options.readScope,
     };
-  const old = new Map(
-    previous.page.cards.map((c) => [c.id, JSON.stringify(c)]),
-  );
-  return {
-    ...result.page,
-    snapshot_version: result.version,
-    read_scope: options.readScope,
-    delta: true,
-    card_ids: result.page.cards.map((c) => c.id),
-    cards: result.page.cards.filter((c) => old.get(c.id) !== JSON.stringify(c)),
-  };
+  return timeRead(recordTiming, "read_query_delta", () => {
+    const old = new Map(
+      previous.page.cards.map((c) => [c.id, JSON.stringify(c)]),
+    );
+    return {
+      ...result.page,
+      snapshot_version: result.version,
+      read_scope: options.readScope,
+      delta: true,
+      card_ids: result.page.cards.map((c) => c.id),
+      cards: result.page.cards.filter(
+        (c) => old.get(c.id) !== JSON.stringify(c),
+      ),
+    };
+  });
 }
