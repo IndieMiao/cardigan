@@ -305,11 +305,223 @@ function ownerFenced(
   return hostOpsPending(events, owner.id) || stoppedByHuman(events, owner.id);
 }
 
+/** C-943: the queue reason of a Run held back for an earlier assembling Run. */
+export const ASSEMBLY_HOLD_REASON_PREFIX = "等前面";
+/** Another project's Run is never named (C-714), only that it is earlier. */
+export function assemblyHoldReason(run: string, sameProject = true) {
+  return sameProject
+    ? `${ASSEMBLY_HOLD_REASON_PREFIX}的 ${run} 凑齐资源`
+    : `${ASSEMBLY_HOLD_REASON_PREFIX}其它项目的 Run 凑齐资源`;
+}
+
+/**
+ * C-943: what the machine leases (devices, adb slots, reservations) say about
+ * an earlier waiter's own resources. `transient`: some are held by other Runs
+ * right now; `persistent`: some cannot be had for a while (reserved by another
+ * project, offline or unlisted device, not allocated, unsupported).
+ */
+export interface AssemblyLeases {
+  assemblyBlock(
+    project: string,
+    machine: string,
+    keys: readonly string[],
+    now: string,
+  ): "transient" | "persistent" | undefined;
+  /** How many units of `key` a new Run of `project` could take now, if bounded. */
+  available(
+    project: string,
+    machine: string,
+    key: string,
+    now: string,
+  ): number | undefined;
+}
+
+type AssemblyState = { since?: number; persistent?: boolean };
+// Per Store (one database): when each waiter started holding, and whether its
+// own last admission saw a persistent block. Memory only: a restart opens a
+// new hold window, which is still bounded.
+const assemblyStates = new WeakMap<Store, Map<string, AssemblyState>>();
+function assemblyState(store: Store) {
+  let states = assemblyStates.get(store);
+  if (!states) {
+    states = new Map();
+    assemblyStates.set(store, states);
+  }
+  return states;
+}
+
+/**
+ * C-943: the dispatcher records, at each failed admission of a queued Run,
+ * whether its block was persistent (inspection failed, reservation, offline
+ * device...). A waiter whose resources all look free again but whose last
+ * admission failed persistently does not hold others back.
+ */
+export function noteAdmissionBlock(
+  store: Store,
+  project: string,
+  run: string,
+  persistent: boolean,
+) {
+  const states = assemblyState(store);
+  const key = `${project}\0${run}`;
+  states.set(key, { ...states.get(key), persistent });
+}
+
+/**
+ * C-943: may an earlier waiter that cannot start yet keep the resources a
+ * later Run would take? Only while
+ * - the later Run would take the last free unit of a scarce resource the
+ *   waiter also needs (slot, device or adb slot), so it would have to wait
+ *   again; ordinary resources are never kept (MC-4);
+ * - the waiter is admissible (project quota, run target) and none of its
+ *   resources is persistently unavailable (it waits for occupied ones only);
+ * - its hold window is open: it holds for `holdMs`, then lets others go for
+ *   `holdMs`, and so on, so a long occupied resource never stalls the machine.
+ */
+export function assemblyHold(input: {
+  store: Store;
+  tx: ReadRepositories;
+  machine: string;
+  /** The later Run's resource keys. */
+  keys: readonly string[];
+  resources: MachineResources;
+  leases?: AssemblyLeases | undefined;
+  now: string;
+  holdMs: number;
+  /** Scarce resource names; a device key matches its type. */
+  scarce: readonly string[];
+  admissible: (
+    project: string,
+    owner: Assignment,
+    keys: readonly string[],
+  ) => boolean;
+}) {
+  const { store, tx, machine, keys, resources, leases, now, holdMs, scarce } =
+    input;
+  const scarceKey = (key: string) =>
+    scarce.some(
+      (name) =>
+        key === name ||
+        key.startsWith(`${name}:`) ||
+        key.startsWith(`${name}.model.`),
+    );
+  const states = assemblyState(store);
+  for (const [key] of states) {
+    const [project = "", run = ""] = key.split("\0");
+    if (tx.runs.get(project, run as Run["id"])?.status !== "queued")
+      states.delete(key);
+  }
+  const free = (project: string, key: string) => {
+    const slot = resources.get(key);
+    const units = leases?.available(project, machine, key, now);
+    return Math.min(
+      slot ? slot.limit - slot.occupied : Number.POSITIVE_INFINITY,
+      units ?? Number.POSITIVE_INFINITY,
+    );
+  };
+  return (entry: QueuedRun, owner: Assignment, own: readonly string[]) => {
+    if (!keys.length || holdMs <= 0) return false;
+    if (
+      !own.some(
+        (key) =>
+          keys.includes(key) &&
+          scarceKey(key) &&
+          free(entry.project_id, key) <= 1,
+      )
+    )
+      return false;
+    if (!input.admissible(entry.project_id, owner, own)) return false;
+    const block = leases?.assemblyBlock(entry.project_id, machine, own, now);
+    if (block === "persistent") return false;
+    const state = states.get(`${entry.project_id}\0${entry.run_id}`) ?? {};
+    const occupied =
+      block === "transient" ||
+      own.some((key) => free(entry.project_id, key) <= 0);
+    if (!occupied && state.persistent) return false;
+    const at = Date.parse(now);
+    const since = state.since ?? at;
+    states.set(`${entry.project_id}\0${entry.run_id}`, { ...state, since });
+    return (at - since) % (2 * holdMs) < holdMs;
+  };
+}
+
+export type EarlierCapacityWaiter = {
+  readonly entry: QueuedRun;
+  /** C-943: held back for an earlier waiter still assembling its resources. */
+  readonly hold: boolean;
+};
+
 /**
  * Keep the existing order among runnable waiters, without blocking other resources.
  * C-721: `keysFor` names the resources a waiter's Run would claim; by default
  * its work item's, so a waiter that may need fewer is judged conservatively.
+ * C-943: `holds` additionally lets an earlier waiter that cannot start yet keep
+ * what it needs (see `assemblyHold`).
  */
+export function earlierCapacityWaiter(
+  tx: ReadRepositories,
+  queue: readonly QueuedRun[],
+  order: DispatchOrder,
+  machine: string,
+  resources: MachineResources,
+  now: string,
+  options: {
+    eligible?:
+      | ((
+          project: string,
+          owner: Assignment,
+          keys: readonly string[],
+        ) => boolean)
+      | undefined;
+    preferredProject?: string | undefined;
+    keysFor?:
+      | ((entry: QueuedRun, owner: Assignment) => readonly string[])
+      | undefined;
+    holds?:
+      | ((
+          entry: QueuedRun,
+          owner: Assignment,
+          keys: readonly string[],
+        ) => boolean)
+      | undefined;
+  } = {},
+): EarlierCapacityWaiter | undefined {
+  const {
+    eligible,
+    preferredProject,
+    keysFor = (entry, owner) =>
+      assignmentResourceKeys(tx, entry.project_id, owner),
+    holds,
+  } = options;
+  for (const entry of queue) {
+    const priority =
+      Number(order.project_id === preferredProject) -
+      Number(entry.project_id === preferredProject);
+    if (
+      entry.machine_id !== machine ||
+      (priority || compareDispatchOrder(entry, order)) >= 0
+    )
+      continue;
+    const owner = tx.assignments
+      .list(entry.project_id)
+      .find((a) => a.id === entry.assignment_id);
+    if (
+      !owner ||
+      (owner.snapshot_retry && owner.snapshot_retry.ready_at > now) ||
+      ownerFenced(tx, entry.project_id, owner, entry.run_id)
+    )
+      continue;
+    const keys = keysFor(entry, owner);
+    if (
+      (!eligible || eligible(entry.project_id, owner, keys)) &&
+      (!resources.size || remainingResourceRatio(keys, resources) > 0)
+    )
+      return { entry, hold: false };
+    if (holds?.(entry, owner, keys)) return { entry, hold: true };
+  }
+  return undefined;
+}
+
 export function hasEarlierCapacityWait(
   tx: ReadRepositories,
   queue: readonly QueuedRun[],
@@ -323,34 +535,12 @@ export function hasEarlierCapacityWait(
     keys: readonly string[],
   ) => boolean,
   preferredProject?: string,
-  keysFor: (entry: QueuedRun, owner: Assignment) => readonly string[] = (
-    entry,
-    owner,
-  ) => assignmentResourceKeys(tx, entry.project_id, owner),
+  keysFor?: (entry: QueuedRun, owner: Assignment) => readonly string[],
 ): boolean {
-  return queue.some((entry) => {
-    const priority =
-      Number(order.project_id === preferredProject) -
-      Number(entry.project_id === preferredProject);
-    if (
-      entry.machine_id !== machine ||
-      (priority || compareDispatchOrder(entry, order)) >= 0
-    )
-      return false;
-    const owner = tx.assignments
-      .list(entry.project_id)
-      .find((a) => a.id === entry.assignment_id);
-    if (
-      !owner ||
-      (owner.snapshot_retry && owner.snapshot_retry.ready_at > now) ||
-      ownerFenced(tx, entry.project_id, owner, entry.run_id)
-    )
-      return false;
-    const keys = keysFor(entry, owner);
-    return (
-      (!eligible || eligible(entry.project_id, owner, keys)) &&
-      (!resources.size || remainingResourceRatio(keys, resources) > 0)
-    );
+  return !!earlierCapacityWaiter(tx, queue, order, machine, resources, now, {
+    eligible,
+    preferredProject,
+    keysFor,
   });
 }
 

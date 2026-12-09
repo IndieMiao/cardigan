@@ -451,6 +451,30 @@ export class MachineLeases {
     )
       return inspection.failure ?? "资源需求已变化";
     if (!keys.length) return;
+    const policy = this.policyBlock(
+      project,
+      machine,
+      keys,
+      now,
+      inspection,
+      own,
+    );
+    if (policy) return policy;
+    if (!own?.devices) {
+      const device = this.devices.blocked(project, machine, keys, now);
+      if (device) return device;
+    }
+    if (!own?.adb) return this.adb.blocked(machine, keys);
+  }
+  /** Allocation, clearance, reservation and release-verification reasons. */
+  private policyBlock(
+    project: string,
+    machine: string,
+    keys: readonly string[],
+    now: string,
+    inspection?: ResourceAdmission,
+    own?: ResourceAccess,
+  ) {
     const leases = this.active(machine, now);
     for (const key of keys) {
       const policy = this.config.policies(machine)?.get(key),
@@ -476,11 +500,59 @@ export class MachineLeases {
         } else if (l.binding && !l.verified_at) return `${key}：等待释放核验`;
       }
     }
-    if (!own?.devices) {
-      const device = this.devices.blocked(project, machine, keys, now);
-      if (device) return device;
-    }
-    if (!own?.adb) return this.adb.blocked(machine, keys);
+    return undefined;
+  }
+  /**
+   * C-943: whether a waiter's resources are only held by other Runs now
+   * (`transient`: devices or adb slots in use) or some cannot be had for a
+   * while (`persistent`: allocation, reservation, release verification,
+   * offline or unsupported device, no adb release executor).
+   */
+  assemblyBlock(
+    project: string,
+    machine: string,
+    keys: readonly string[],
+    now: string,
+  ): "transient" | "persistent" | undefined {
+    if (!keys.length) return undefined;
+    if (this.policyBlock(project, machine, keys, now)) return "persistent";
+    const device = this.devices.assemblyBlock(project, machine, keys, now);
+    if (device === "persistent") return device;
+    if (this.adb.blocked(machine, keys))
+      return this.adb.freeCount(machine, keys) === 0
+        ? "transient"
+        : "persistent";
+    return device;
+  }
+  /** C-943: as `assemblyBlock`, counting a failed admission inspection as persistent. */
+  persistentBlock(
+    project: string,
+    machine: string,
+    keys: readonly string[],
+    now: string,
+    inspection?: ResourceAdmission,
+  ) {
+    return (
+      !!inspection?.failure ||
+      (!!inspection && inspection.signature !== fingerprint(keys)) ||
+      this.assemblyBlock(project, machine, keys, now) === "persistent"
+    );
+  }
+  /** C-943: units of `key` (devices, adb slots) a new Run could take now, if bounded. */
+  available(project: string, machine: string, key: string, now: string) {
+    const devices = this.devices.available(project, machine, key, now);
+    const adb = this.adb.freeCount(machine, [key]);
+    if (devices === undefined) return adb;
+    return adb === undefined ? devices : Math.min(devices, adb);
+  }
+  /** C-943: the recorded queue reason of this Run, if any. */
+  waitReason(project: string, run: string): string | undefined {
+    const row = this.store.database
+      .prepare(
+        "SELECT reason FROM machine_resource_waits WHERE project=? AND run_id=?",
+      )
+      .get(project, run);
+    return row ? String(row.reason) : undefined;
   }
   private policySignature(
     machine: string,

@@ -289,3 +289,27 @@ test("C-826: queue migration waits five minutes, cools down thirty, and both acc
   expect(invalid.errors).toHaveLength(1);
   expect(invalid.queuedMigrationCooldownMs).toBe(1_800_000);
 });
+
+test("C-943: an assembling queued Run keeps scarce resources for thirty minutes by default; the hold and the scarce list are configurable", async () => {
+  expect(await loadRunCapacityConfig({ configDir })).toMatchObject({
+    queuedAssemblyHoldMs: 1_800_000,
+    scarceResources: [
+      "android.emulator",
+      "android.device",
+      "ios.simulator",
+      "godot",
+    ],
+  });
+  await write(
+    "machines: {}\nqueued_assembly_hold_minutes: 45\nscarce_resources: [android.device]\n",
+  );
+  expect(await loadRunCapacityConfig({ configDir })).toMatchObject({
+    errors: [],
+    queuedAssemblyHoldMs: 2_700_000,
+    scarceResources: ["android.device"],
+  });
+  await write("machines: {}\nqueued_assembly_hold_minutes: 0\n");
+  const invalid = await loadRunCapacityConfig({ configDir });
+  expect(invalid.errors).toHaveLength(1);
+  expect(invalid.queuedAssemblyHoldMs).toBe(1_800_000);
+});

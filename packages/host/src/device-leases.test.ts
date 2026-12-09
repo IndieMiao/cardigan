@@ -401,3 +401,47 @@ test("C-817: only devices a person enabled for the project are handed out; disab
       .get(),
   ).toEqual({ n: 1 });
 });
+
+test("C-943 a device held by another Run is a transient block; an offline or reserved one is persistent", async () => {
+  const l = leases(await config());
+  const both = ["android.device", "android.emulator"];
+  observe([TABLET]);
+  expect(l.assemblyBlock("first", "local", both, at)).toBeUndefined();
+  expect(l.available("first", "local", TYPE, at)).toBe(1);
+  // The only tablet is taken by another Run: wait for it, it comes back.
+  const holder = await claim(l, 1, ["android.device"]);
+  expect(holder.access?.devices).toEqual([TABLET]);
+  expect(l.assemblyBlock("first", "local", both, at)).toBe("transient");
+  expect(l.available("first", "local", TYPE, at)).toBe(0);
+  expect(l.persistentBlock("first", "local", both, at)).toBe(false);
+  // A failed admission inspection is never a transient wait.
+  expect(
+    l.persistentBlock("first", "local", both, at, {
+      signature: "other",
+    }),
+  ).toBe(true);
+  // The tablet dropped off (only an unauthorized one is listed): persistent.
+  observe([{ ...TABLET, state: "unauthorized" }], "first", later(1000));
+  expect(l.assemblyBlock("first", "local", both, later(1000))).toBe(
+    "persistent",
+  );
+  expect(l.persistentBlock("first", "local", both, later(1000))).toBe(true);
+});
+
+test("C-943 a device type reserved by another project is a persistent block", async () => {
+  const cfg = await config();
+  const l = leases(cfg);
+  observe([TABLET]);
+  await l.reserve(
+    { kind: "human", project_id: "second" },
+    "local",
+    "android.device",
+    at,
+    later(3_600_000),
+    () => at,
+  );
+  expect(
+    l.assemblyBlock("first", "local", ["android.device", "godot"], at),
+  ).toBe("persistent");
+  expect(l.assemblyBlock("first", "local", ["godot"], at)).toBeUndefined();
+});
