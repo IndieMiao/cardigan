@@ -72,7 +72,10 @@ import {
   untouchedStallSuccessor,
 } from "@cardigan/domain";
 import {
+  ASSEMBLY_HOLD_REASON_PREFIX,
   armBellReceipt,
+  assemblyHold,
+  assemblyHoldReason,
   assignmentResourceKeys,
   bindRepairAttempt,
   boundedRetirementError,
@@ -80,17 +83,20 @@ import {
   capacityWaiterRunnable,
   chooseResourceAlternatives,
   crossRepairSendBoundary,
+  DEFAULT_QUEUED_ASSEMBLY_HOLD_MS,
+  DEFAULT_SCARCE_RESOURCES,
   deferIfTargetWait,
   deferTargetAttempt,
   deferTargetInTransaction,
+  earlierCapacityWaiter,
   effectiveRunLimit,
   failAutomaticContextRun,
   type HarnessActivityInspection,
   HostLaunchError,
-  hasEarlierCapacityWait,
   IDLE_ROLE_UPGRADE_INTERVAL_MS,
   type MachineLeases,
   maintenanceActive,
+  noteAdmissionBlock,
   observeRetirementForDispatch,
   preparationPolicy,
   type ReadProjectQuota,
@@ -1298,15 +1304,33 @@ export class Dispatcher {
     if (
       !this.options.leases?.configured(project, a.machine_id) &&
       queued?.queue_reason === "concurrency_limit" &&
-      !this.options.store.uow.read((tx) =>
-        this.availableResources(
-          tx,
-          state,
-          a,
-          queued,
-          this.runKeys(tx, state, a, queued, this.readyNotes(state, a, notes)),
-        ),
-      )
+      this.options.store.uow.read((tx) => {
+        const why: { reason?: string } = {};
+        if (
+          this.availableResources(
+            tx,
+            state,
+            a,
+            queued,
+            this.runKeys(
+              tx,
+              state,
+              a,
+              queued,
+              this.readyNotes(state, a, notes),
+            ),
+            why,
+          )
+        )
+          return false;
+        // C-943: let the claim record a new or ended hold reason once.
+        const recorded = this.options.leases?.waitReason(project, queued.id);
+        return (
+          !this.options.leases ||
+          recorded === why.reason ||
+          (!why.reason && !recorded?.startsWith(ASSEMBLY_HOLD_REASON_PREFIX))
+        );
+      })
     )
       return skip("concurrency_limit");
     let live = false;
@@ -2572,6 +2596,7 @@ export class Dispatcher {
     a: Assignment,
     run: Run,
     keys: readonly string[],
+    why?: { reason?: string },
   ) {
     const project = state.project_id;
     const capacity = runCapacitySnapshot(
@@ -2598,23 +2623,56 @@ export class Dispatcher {
       this.clock.now(),
       tx,
     );
-    const earlier = hasEarlierCapacityWait(
+    const targeted = (p: string, owner: Assignment) =>
+      hasRunTarget(owner, {
+        work_items: tx.work_items.list(p),
+        deliveries: tx.deliveries.list(p),
+      });
+    const earlier = earlierCapacityWaiter(
       tx,
       capacity.queue,
       order,
       a.machine_id,
       slots,
       this.clock.now(),
-      (p, owner, ownerKeys) =>
-        // C-825: the same judgement as the host launch.
-        runnable(p, owner, ownerKeys) &&
-        hasRunTarget(owner, {
-          work_items: tx.work_items.list(p),
-          deliveries: tx.deliveries.list(p),
+      {
+        eligible: (p, owner, ownerKeys) =>
+          // C-825: the same judgement as the host launch.
+          runnable(p, owner, ownerKeys) && targeted(p, owner),
+        preferredProject: this.options.leases?.config.preferred(a.machine_id),
+        keysFor: this.waiterKeys(tx),
+        // C-943: an earlier Run still assembling several resources keeps them.
+        holds: assemblyHold({
+          store: this.options.store,
+          tx,
+          machine: a.machine_id,
+          project: project,
+          keys,
+          resources: slots,
+          leases: this.options.leases,
+          now: this.clock.now(),
+          holdMs:
+            this.options.leases?.config.queuedAssemblyHoldMs ??
+            DEFAULT_QUEUED_ASSEMBLY_HOLD_MS,
+          scarce:
+            this.options.leases?.config.scarceResources ??
+            DEFAULT_SCARCE_RESOURCES,
+          admissible: (p, owner, ownerKeys) =>
+            capacity.withinProjectQuota(p, owner, ownerKeys) &&
+            targeted(p, owner),
         }),
-      this.options.leases?.config.preferred(a.machine_id),
-      this.waiterKeys(tx),
+      },
     );
+    if (
+      why &&
+      earlier?.hold &&
+      !isRunCapacityExempt(a) &&
+      remainingResourceRatio(keys, slots) > 0
+    )
+      why.reason = assemblyHoldReason(
+        earlier.entry.run_id,
+        earlier.entry.project_id === project,
+      );
     if (
       remainingResourceRatio(keys, slots) <= 0 ||
       (!isRunCapacityExempt(a) && earlier) ||
@@ -2842,17 +2900,40 @@ export class Dispatcher {
           at,
           inspection,
         );
+        const why: { reason?: string } = {};
         const keys = blocked
           ? undefined
-          : this.availableResources(tx, state, a, run, keysNeeded);
+          : this.availableResources(tx, state, a, run, keysNeeded, why);
         if (!keys) {
-          if (leases && (blocked || leases.configured(project, a.machine_id)))
+          // C-943: whether this Run may keep resources for itself meanwhile.
+          noteAdmissionBlock(
+            store,
+            project,
+            run.id,
+            !!blocked &&
+              !!leases?.persistentBlock(
+                project,
+                a.machine_id,
+                keysNeeded,
+                at,
+                inspection,
+              ),
+          );
+          if (
+            leases &&
+            (blocked ||
+              why.reason ||
+              leases.configured(project, a.machine_id) ||
+              leases
+                .waitReason(project, run.id)
+                ?.startsWith(ASSEMBLY_HOLD_REASON_PREFIX))
+          )
             leases.wait(
               tx,
               project,
               a,
               run,
-              blocked ?? CAPACITY_WAIT_REASON,
+              blocked ?? why.reason ?? CAPACITY_WAIT_REASON,
               at,
               !!blocked,
             );
@@ -2860,6 +2941,13 @@ export class Dispatcher {
             tx.runs.put(project, { ...run, queue_reason: "concurrency_limit" });
           return skip(blocked ? "machine_admission" : "concurrency_limit");
         }
+        // C-943: a hold reason must not outlive the wait when no acquire clears it.
+        if (
+          leases
+            ?.waitReason(project, run.id)
+            ?.startsWith(ASSEMBLY_HOLD_REASON_PREFIX)
+        )
+          leases.clearWait(project, run.id);
         // A pending launch is reserved by its BellAttempt until dispatchRun
         // commits. It must no longer appear as a capacity wait in read views.
         const cleared = {

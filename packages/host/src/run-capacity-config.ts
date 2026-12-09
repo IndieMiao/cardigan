@@ -23,6 +23,9 @@ import {
   type MachinePolicy,
   parseResourcePolicies,
 } from "./resource-policy.js";
+/** C-943: default for `queued_assembly_hold_minutes`. */
+export const DEFAULT_QUEUED_ASSEMBLY_HOLD_MS = 30 * 60_000;
+
 export interface RunCapacityConfiguration {
   readonly errors: readonly string[];
   forMachine(machine: string): number;
@@ -39,6 +42,10 @@ export interface RunCapacityConfiguration {
   readonly queuedMigrateAfterMs: number;
   /** C-826: no second migration of the same work item within this interval. */
   readonly queuedMigrationCooldownMs: number;
+  /** C-943: how long an earlier queued Run may keep free resources while it assembles the rest. */
+  readonly queuedAssemblyHoldMs: number;
+  /** C-943: resources an earlier queued Run may keep (`scarce_resources`, default list). */
+  readonly scarceResources: readonly string[];
   readonly inboxStallAfterMs: number;
   readonly inactiveCancelAfterMs: number | null;
   /** C-752: shorter grace for Runs holding scarce resources; null (off) unless configured. */
@@ -86,6 +93,7 @@ export async function loadRunCapacityConfig(
   let queuedRecheckAfterMs = DEFAULT_QUEUED_RECHECK_AFTER_MS;
   let queuedMigrateAfterMs = DEFAULT_QUEUED_MIGRATE_AFTER_MS;
   let queuedMigrationCooldownMs = DEFAULT_QUEUED_MIGRATION_COOLDOWN_MS;
+  let queuedAssemblyHoldMs = DEFAULT_QUEUED_ASSEMBLY_HOLD_MS;
   let inboxStallAfterMs = DEFAULT_INBOX_STALL_AFTER_MS;
   let scarceAfterMs: number | undefined;
   let scarceResources: readonly string[] = DEFAULT_SCARCE_RESOURCES;
@@ -104,6 +112,10 @@ export async function loadRunCapacityConfig(
     queuedMigrationCooldownMs: errors.length
       ? DEFAULT_QUEUED_MIGRATION_COOLDOWN_MS
       : queuedMigrationCooldownMs,
+    queuedAssemblyHoldMs: errors.length
+      ? DEFAULT_QUEUED_ASSEMBLY_HOLD_MS
+      : queuedAssemblyHoldMs,
+    scarceResources: errors.length ? DEFAULT_SCARCE_RESOURCES : scarceResources,
     inboxStallAfterMs: errors.length
       ? DEFAULT_INBOX_STALL_AFTER_MS
       : inboxStallAfterMs,
@@ -178,6 +190,7 @@ export async function loadRunCapacityConfig(
             "queued_recheck_after_minutes",
             "queued_migrate_after_minutes",
             "queued_migration_cooldown_minutes",
+            "queued_assembly_hold_minutes",
             "scarce_inactive_cancel_after_minutes",
             "scarce_resources",
           ].includes(key),
@@ -191,6 +204,7 @@ export async function loadRunCapacityConfig(
       "queued_recheck_after_minutes",
       "queued_migrate_after_minutes",
       "queued_migration_cooldown_minutes",
+      "queued_assembly_hold_minutes",
       "scarce_inactive_cancel_after_minutes",
     ]) {
       const minutes = raw[key];
@@ -210,6 +224,8 @@ export async function loadRunCapacityConfig(
         queuedMigrateAfterMs = minutes * 60_000;
       else if (key === "queued_migration_cooldown_minutes")
         queuedMigrationCooldownMs = minutes * 60_000;
+      else if (key === "queued_assembly_hold_minutes")
+        queuedAssemblyHoldMs = minutes * 60_000;
       else if (key === "scarce_inactive_cancel_after_minutes")
         scarceAfterMs = minutes * 60_000;
       else inactiveCancelAfterMs = minutes * 60_000;
@@ -335,7 +351,7 @@ export async function loadRunCapacityConfig(
   } catch {
     // Never include YAML contents (which could contain credentials) in diagnostics.
     errors.push(
-      "run-capacity.yaml 必须包含 machines 映射；limit 不得超过 max_limit（默认 16），两者及可选 inactive_cancel_after_minutes、inbox_stall_after_minutes、queued_recheck_after_minutes、queued_migrate_after_minutes、queued_migration_cooldown_minutes、scarce_inactive_cancel_after_minutes 须为允许范围的正整数（最后一项须短于 inactive_cancel_after_minutes），scarce_resources 须为非空能力名列表，display_name 须为有效文字，resources 须按能力名设置正整数上限，adb_slots 的资源须已在 resources 中、端口范围有效且不与其它端口重叠。配置无效，暂停普通 Run 自动派发及失活回收",
+      "run-capacity.yaml 必须包含 machines 映射；limit 不得超过 max_limit（默认 16），两者及可选 inactive_cancel_after_minutes、inbox_stall_after_minutes、queued_recheck_after_minutes、queued_migrate_after_minutes、queued_migration_cooldown_minutes、queued_assembly_hold_minutes、scarce_inactive_cancel_after_minutes 须为允许范围的正整数（最后一项须短于 inactive_cancel_after_minutes），scarce_resources 须为非空能力名列表，display_name 须为有效文字，resources 须按能力名设置正整数上限，adb_slots 的资源须已在 resources 中、端口范围有效且不与其它端口重叠。配置无效，暂停普通 Run 自动派发及失活回收",
     );
   }
   return result();
