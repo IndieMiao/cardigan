@@ -23,6 +23,7 @@ import {
   contextUsageThresholds,
   dispatchRun,
   EXTERNAL_ASSIGNMENT_START_ERROR,
+  hasRunTarget,
   idleWakeGuard,
   isRunCapacityExempt,
   preparationRetryWaiting,
@@ -112,12 +113,17 @@ import {
 } from "./retained-writer.js";
 import { bindRepairAttempt, crossRepairSendBoundary } from "./review-wake.js";
 import {
+  assemblyHold,
   capacityWaiterRunnable,
+  earlierCapacityWaiter,
   effectiveRunLimit,
-  hasEarlierCapacityWait,
   type ReadResourceLimits,
   runCapacitySnapshot,
 } from "./run-capacity.js";
+import {
+  DEFAULT_QUEUED_ASSEMBLY_HOLD_MS,
+  DEFAULT_SCARCE_RESOURCES,
+} from "./run-capacity-config.js";
 import {
   resourceEntry,
   sessionFilesRevision,
@@ -552,18 +558,50 @@ async function launchWithClaim(
         (!canDispatchRun(limit, occupied, isRunCapacityExempt(assignment)) ||
           (!isRunCapacityExempt(assignment) &&
             position &&
-            hasEarlierCapacityWait(
+            earlierCapacityWaiter(
               tx,
               capacity.queue,
               position,
               assignment.machine_id,
               slots,
               clock.now(),
-              // C-825: judged by the resolved keys, as the dispatcher does.
-              capacityWaiterRunnable(capacity, host.leases, clock.now(), tx),
-              host.leases?.config.preferred(assignment.machine_id),
-              // C-815: an `android.any` waiter is judged by its free option.
-              (entry, o) => resolvedKeys(tx, o, entry.project_id),
+              {
+                // C-825: judged by the resolved keys, as the dispatcher does.
+                eligible: capacityWaiterRunnable(
+                  capacity,
+                  host.leases,
+                  clock.now(),
+                  tx,
+                ),
+                preferredProject: host.leases?.config.preferred(
+                  assignment.machine_id,
+                ),
+                // C-815: an `android.any` waiter is judged by its free option.
+                keysFor: (entry, o) => resolvedKeys(tx, o, entry.project_id),
+                // C-943: as the dispatcher, an earlier assembling Run keeps them.
+                holds: assemblyHold({
+                  store: host.store,
+                  tx,
+                  machine: assignment.machine_id,
+                  project: input.project,
+                  keys,
+                  resources: slots,
+                  leases: host.leases,
+                  now: clock.now(),
+                  holdMs:
+                    host.leases?.config.queuedAssemblyHoldMs ??
+                    DEFAULT_QUEUED_ASSEMBLY_HOLD_MS,
+                  scarce:
+                    host.leases?.config.scarceResources ??
+                    DEFAULT_SCARCE_RESOURCES,
+                  admissible: (p, o, k) =>
+                    capacity.withinProjectQuota(p, o, k) &&
+                    hasRunTarget(o, {
+                      work_items: tx.work_items.list(p),
+                      deliveries: tx.deliveries.list(p),
+                    }),
+                }),
+              },
             ))))
     ) {
       return undefined;

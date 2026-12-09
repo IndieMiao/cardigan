@@ -4,6 +4,7 @@ import {
   chooseDevice,
   type DeviceObservation,
   deviceEnabledFor,
+  deviceMatches,
   deviceResourceName,
   isDeviceKey,
   type Run,
@@ -152,8 +153,22 @@ export class DeviceLeases {
     now: string,
   ): DeviceObservation | undefined {
     const taken = heldDevices(this.store, machine, provider.type);
+    return chooseDevice(
+      provider.type,
+      this.candidates(project, machine, provider, now),
+      keys,
+      taken,
+    );
+  }
+  /** Observed devices of this type enabled for the project and not reserved by another. */
+  private candidates(
+    project: string,
+    machine: string,
+    provider: HostDeviceProvider,
+    now: string,
+  ) {
     const registry = new DeviceRegistry(this.store);
-    const devices = this.observed(project, machine, now).filter(
+    return this.observed(project, machine, now).filter(
       (d) =>
         d.type === provider.type &&
         // C-817: only devices a person enabled for this project.
@@ -165,7 +180,6 @@ export class DeviceLeases {
           now,
         ),
     );
-    return chooseDevice(provider.type, devices, keys, taken);
   }
   /** adb device types this machine's adb slots hand out. */
   adbTypes(machine: string) {
@@ -197,6 +211,70 @@ export class DeviceLeases {
       if (!this.choose(project, machine, provider, keys, now))
         return `${provider.label}：没有空闲的可用设备，等待释放或重新检查机器`;
     }
+  }
+  /**
+   * C-943: `transient` when some required device type has a usable device
+   * for this project that only a live lease holds; `persistent` when one has
+   * none at all (offline, unlisted, not enabled, reserved, unsupported).
+   */
+  assemblyBlock(
+    project: string,
+    machine: string,
+    keys: readonly string[],
+    now: string,
+  ): "transient" | "persistent" | undefined {
+    let result: "transient" | undefined;
+    for (const provider of this.required(keys)) {
+      if (this.unsupported(machine, provider)) return "persistent";
+      if (this.choose(project, machine, provider, keys, now)) continue;
+      if (
+        !chooseDevice(
+          provider.type,
+          this.candidates(project, machine, provider, now),
+          keys,
+          new Set(),
+        )
+      )
+        return "persistent";
+      result = "transient";
+    }
+    return result;
+  }
+  /**
+   * C-943: ids of the devices of `key`'s type a new Run of this project with
+   * these keys could take now (usable, enabled, unreserved, unleased,
+   * matching every narrowing key); undefined when `key` names no device.
+   */
+  idle(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ) {
+    const provider = this.providers.find((p) => isDeviceKey(p.type, key));
+    if (!provider || this.unsupported(machine, provider)) return undefined;
+    const taken = heldDevices(this.store, machine, provider.type);
+    return this.candidates(project, machine, provider, now)
+      .filter(
+        (d) =>
+          usableDevice(d) &&
+          !taken.has(d.id) &&
+          deviceMatches(d, keys.length ? keys : [key]),
+      )
+      .map((d) => d.id);
+  }
+  /** C-943: the device of `key`'s type a Run of this project with these keys would get now. */
+  pick(
+    project: string,
+    machine: string,
+    key: string,
+    keys: readonly string[],
+    now: string,
+  ) {
+    const provider = this.providers.find((p) => isDeviceKey(p.type, key));
+    if (!provider || this.unsupported(machine, provider)) return undefined;
+    return this.choose(project, machine, provider, keys, now)?.id;
   }
   /** Inside the claim transaction; a Run that already holds its devices keeps them. */
   acquire(

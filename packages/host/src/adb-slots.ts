@@ -301,6 +301,11 @@ export class AdbSlots {
     if (!this.freeSlots(machine, p).length)
       return "adb：端口槽位已满，等待释放";
   }
+  /** C-943: free adb slots for Runs needing these keys, if adb slots apply. */
+  freeCount(machine: string, keys: readonly string[]) {
+    const p = this.applies(machine, keys);
+    return p ? this.freeSlots(machine, p).length : undefined;
+  }
   /** Inside the claim transaction; reuses a slot the Run already holds. */
   acquire(
     tx: StoreTransactionContext,
