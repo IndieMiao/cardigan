@@ -1432,10 +1432,10 @@ const storyDetail = (answered: boolean) =>
   });
 
 test.each([
-  [false, "第 1 题回答"],
-  [true, "第 2 题回答"],
+  [false, "第 1 题"],
+  [true, "第 2 题"],
 ])(
-  "C-695 V-3335: 回答问题 focuses the first open answer, not the comment box (first answered: %s)",
+  "C-695 V-3335: 回答问题 focuses the first open question's choice, not the comment box (first answered: %s)",
   async (answered, label) => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -1455,7 +1455,12 @@ test.each([
     const next = await screen.findByRole("region", { name: "下一步" });
     fireEvent.click(within(next).getByRole("button", { name: "回答问题" }));
     await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe(label),
+      expect(document.activeElement).toBe(
+        within(screen.getByRole("radiogroup", { name: label })).getByRole(
+          "radio",
+          { name: "按推荐" },
+        ),
+      ),
     );
     expect(
       screen.getByRole("tab", { name: /时间线/ }).getAttribute("aria-selected"),

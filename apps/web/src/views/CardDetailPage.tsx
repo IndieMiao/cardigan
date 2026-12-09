@@ -687,7 +687,8 @@ function CardContent({
     setRevealing(undefined);
     // Ordered [region, control] candidates: the first region present wins;
     // inside it the first enabled control, else the region itself.
-    const answer = "[aria-label$='题回答']:is(input, textarea):not(:disabled)";
+    // C-938: an open question's checked choice (按推荐 until changed).
+    const answer = "[role='radiogroup'] input:checked:not(:disabled)";
     const button = "button:not(:disabled)";
     const candidates: Record<NextStepTarget, [string, string[]][]> = {
       proposal: [["section[aria-label='拆解方案']", [button]]],
