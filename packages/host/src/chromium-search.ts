@@ -3,7 +3,8 @@ export interface ChromiumSearch {
   readonly kind: "chromium";
   readonly patterns: readonly string[];
   readonly scopes: readonly {
-    kind: "registry" | "path" | "file" | "cache";
+    /** `app`: a macOS bundle whose version is read from its Info.plist, never started. */
+    kind: "registry" | "path" | "app" | "cache";
     value: string;
     label: string;
   }[];
@@ -11,11 +12,40 @@ export interface ChromiumSearch {
 export type CapabilityCommand = readonly string[] | ChromiumSearch;
 export const VERSION_PATTERN = String.raw`(?:^|[^a-zA-Z0-9_.])v?([0-9]{1,6}(?:\.[0-9]{1,6}){1,3})(?![0-9])`;
 
+/** The system Google Chrome on macOS, the last place the browser search looks. */
+export const MACOS_SYSTEM_CHROME = "/Applications/Google Chrome.app";
+
+/**
+ * Where `browser.chromium` looks, in order. Linux keeps the C-519 order:
+ * launch.yaml's `browser.browsers_path`, PATH, the account's Playwright cache.
+ *
+ * C-933: on macOS the system Google Chrome copies its whole app (about
+ * 1.5 GB) into the account's temporary folders on every start and leaves the
+ * copy when it is killed. Playwright's own browsers (Chromium, Chrome for
+ * Testing, chrome-headless-shell) therefore come first there: the configured
+ * registry, then the account's cache, then PATH, and the system Chrome only
+ * last. Its version is read from its Info.plist; the probe never starts it.
+ */
 export function chromiumSearch(os: string, root?: string): ChromiumSearch {
   const mac = os === "darwin";
   const cache = mac ? "Library/Caches/ms-playwright" : ".cache/ms-playwright";
-  const chromeApp =
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const registry = root
+    ? [
+        {
+          kind: "registry" as const,
+          value: root,
+          label: "launch.yaml:browser.browsers_path",
+        },
+      ]
+    : [];
+  const path = ["chromium", "chromium-browser", "google-chrome"].map(
+    (value) => ({ kind: "path" as const, value, label: `PATH:${value}` }),
+  );
+  const cached = {
+    kind: "cache" as const,
+    value: cache,
+    label: `$HOME/${cache}`,
+  };
   return {
     kind: "chromium",
     patterns: mac
@@ -30,39 +60,44 @@ export function chromiumSearch(os: string, root?: string): ChromiumSearch {
           "chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell",
           "chromium_headless_shell-*/chrome-linux*/headless_shell",
         ],
-    scopes: [
-      ...(root
-        ? [
-            {
-              kind: "registry" as const,
-              value: root,
-              label: "launch.yaml:browser.browsers_path",
-            },
-          ]
-        : []),
-      ...["chromium", "chromium-browser", "google-chrome"].map((value) => ({
-        kind: "path" as const,
-        value,
-        label: `PATH:${value}`,
-      })),
-      ...(mac
-        ? [{ kind: "file" as const, value: chromeApp, label: chromeApp }]
-        : []),
-      { kind: "cache", value: cache, label: `$HOME/${cache}` },
-    ],
+    scopes: mac
+      ? [
+          ...registry,
+          cached,
+          ...path,
+          {
+            kind: "app",
+            value: MACOS_SYSTEM_CHROME,
+            // Same label as before C-933: it names the system Chrome.
+            label: `${MACOS_SYSTEM_CHROME}/Contents/MacOS/Google Chrome`,
+          },
+        ]
+      : [...registry, ...path, cached],
   };
 }
 
 // Runs inside the existing account-scoped Python helper alongside run_command().
 export const CHROMIUM_SEARCH_SCRIPT = `
-import glob, re, shutil
+import glob, plistlib, re, shutil
+
+def app_version(bundle):
+    # C-933: never start the app; its Info.plist names the executable and version.
+    try:
+        with open(os.path.join(bundle, 'Contents', 'Info.plist'), 'rb') as f:
+            info = plistlib.loads(f.read(1048576))
+    except Exception:
+        return None
+    if not isinstance(info, dict): return None
+    exe, version = info.get('CFBundleExecutable'), info.get('CFBundleShortVersionString')
+    if not isinstance(exe, str) or not exe or '/' in exe or exe in ('.', '..') or not isinstance(version, str):
+        return None
+    file = os.path.join(bundle, 'Contents', 'MacOS', exe)
+    return version if os.path.isfile(file) and os.access(file, os.X_OK) else None
 
 def candidates(scope, patterns, env):
     kind, value = scope['kind'], scope['value']
     if kind == 'path':
         yield shutil.which(value, path=env['PATH'])
-    elif kind == 'file':
-        yield value
     else:
         root = os.path.join(env['HOME'], value) if kind == 'cache' else value
         for pattern in patterns:
@@ -78,6 +113,10 @@ def search_browser(plan, env, deadline):
         # Slow candidates in a registry cannot consume the time reserved for PATH/cache.
         scope_end = now + (deadline - now) / (len(scopes) - attempted)
         attempted += 1
+        if scope['kind'] == 'app':
+            match = re.search(r'${VERSION_PATTERN}', app_version(scope['value']) or '')
+            if match: return dict(ok=True, output=match[1])
+            continue
         for file in candidates(scope, plan['patterns'], env):
             now = time.monotonic()
             if now >= scope_end:

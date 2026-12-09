@@ -24,6 +24,7 @@ import {
   ANDROID_DEVICE_PROBE_COMMAND,
   androidDeviceProvider,
 } from "./android-device-provider.js";
+import { chromiumSearch } from "./chromium-search.js";
 import { DeviceRegistry } from "./device-registry.js";
 import { refreshMachineObservations } from "./machine-capabilities.js";
 import {
@@ -200,6 +201,147 @@ test.each([
     }
   },
 );
+
+test("C-933: Linux keeps the C-519 browser search order and layouts", () => {
+  expect(chromiumSearch("linux", "/srv/browsers")).toEqual({
+    kind: "chromium",
+    patterns: [
+      "chromium-*/chrome-linux*/chrome",
+      "chromium_headless_shell-*/chrome-headless-shell-linux*/chrome-headless-shell",
+      "chromium_headless_shell-*/chrome-linux*/headless_shell",
+    ],
+    scopes: [
+      {
+        kind: "registry",
+        value: "/srv/browsers",
+        label: "launch.yaml:browser.browsers_path",
+      },
+      { kind: "path", value: "chromium", label: "PATH:chromium" },
+      {
+        kind: "path",
+        value: "chromium-browser",
+        label: "PATH:chromium-browser",
+      },
+      { kind: "path", value: "google-chrome", label: "PATH:google-chrome" },
+      {
+        kind: "cache",
+        value: ".cache/ms-playwright",
+        label: "$HOME/.cache/ms-playwright",
+      },
+    ],
+  });
+  expect(chromiumSearch("linux").scopes.map((s) => s.label)).toEqual([
+    "PATH:chromium",
+    "PATH:chromium-browser",
+    "PATH:google-chrome",
+    "$HOME/.cache/ms-playwright",
+  ]);
+});
+
+test("C-933: macOS looks for Playwright's browsers before PATH and reads the system Chrome's version from its Info.plist without starting it", () => {
+  expect(
+    chromiumSearch("darwin", "/srv/browsers").scopes.map((s) => s.label),
+  ).toEqual([
+    "launch.yaml:browser.browsers_path",
+    "$HOME/Library/Caches/ms-playwright",
+    "PATH:chromium",
+    "PATH:chromium-browser",
+    "PATH:google-chrome",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  ]);
+  const home = temp(),
+    path = join(home, "bin"),
+    started = join(home, "started");
+  const install = (file: string, version: string) => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(
+      file,
+      `#!/bin/sh\necho run >> '${started}'\necho 'Chromium ${version}'\n`,
+      { mode: 0o700 },
+    );
+  };
+  // The system Chrome stand-in records any start.
+  const app = join(home, "Applications", "Google Chrome.app");
+  const plist = (exe: string, version: string) =>
+    writeFileSync(
+      join(app, "Contents", "Info.plist"),
+      `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>${exe}</string><key>CFBundleShortVersionString</key><string>${version}</string></dict></plist>\n`,
+    );
+  install(join(app, "Contents", "MacOS", "Google Chrome"), "1.0");
+  plist("Google Chrome", "143.0.7499.40");
+  install(join(path, "google-chrome"), "2.0");
+  const shell = join(
+    home,
+    "Library/Caches/ms-playwright",
+    "chromium_headless_shell-1200/chrome-headless-shell-mac-arm64/chrome-headless-shell",
+  );
+  install(shell, "152.0.1.2");
+  const entry = parseMachineCapabilityCatalog(
+    undefined,
+    undefined,
+    "darwin",
+  ).find((c) => c.key === "browser.chromium");
+  if (!entry || !("scopes" in entry.check))
+    throw new Error("Missing browser probe");
+  const plan = entry.check;
+  const python = execFileSync(
+    "python3",
+    ["-c", "import sys; print(sys.executable)"],
+    { encoding: "utf8" },
+  ).trim();
+  const run = () => {
+    const result = JSON.parse(
+      execFileSync(
+        python,
+        [
+          "-I",
+          "-B",
+          "-c",
+          CAPABILITY_PROBE_SCRIPT,
+          JSON.stringify({
+            os: process.platform,
+            argv: {
+              ...plan,
+              scopes: plan.scopes.map((s) =>
+                s.kind === "cache"
+                  ? { ...s, kind: "registry", value: join(home, s.value) }
+                  : s.kind === "app"
+                    ? { ...s, value: app }
+                    : s,
+              ),
+            },
+            timeout_ms: 1000,
+          }),
+        ],
+        { env: { PATH: path }, encoding: "utf8" },
+      ),
+    );
+    return result.ok ? entry.parseVersion(result.output) : null;
+  };
+  const starts = () =>
+    existsSync(started)
+      ? readFileSync(started, "utf8").split("\n").length - 1
+      : 0;
+  // Playwright's browser wins over PATH and the system Chrome.
+  expect(run()).toBe("152.0.1.2");
+  rmSync(shell);
+  expect(run()).toBe("2.0");
+  expect(starts()).toBe(2);
+  // Only the system Chrome is left: its Info.plist answers, it never starts.
+  rmSync(join(path, "google-chrome"));
+  expect(run()).toBe("143.0.7499.40");
+  expect(starts()).toBe(2);
+  // A bundle whose named executable is missing or not executable, or whose
+  // Info.plist is malformed or names a path, does not count.
+  chmodSync(join(app, "Contents", "MacOS", "Google Chrome"), 0o600);
+  expect(run()).toBeNull();
+  chmodSync(join(app, "Contents", "MacOS", "Google Chrome"), 0o700);
+  plist("../../MacOS/Google Chrome", "143.0.7499.40");
+  expect(run()).toBeNull();
+  writeFileSync(join(app, "Contents", "Info.plist"), "<plist><dict>");
+  expect(run()).toBeNull();
+  expect(starts()).toBe(2);
+});
 
 test.each(["linux", "darwin"])(
   "refresh probes %s as the configured project worker, persists only safe proof, and revokes failures",

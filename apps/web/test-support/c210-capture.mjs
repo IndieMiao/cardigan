@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
+import { captureBrowser } from "./chromium.mjs";
 
 // Uses a separately installed Playwright; adds no product dependency.
 const { chromium, firefox } = await import(
@@ -69,7 +70,7 @@ try {
         : {}),
       ...(engine === "chromium"
         ? {
-            executablePath: process.env.CHROMIUM_PATH,
+            executablePath: captureBrowser(process.env.CHROMIUM_PATH),
             ignoreDefaultArgs: ["--hide-scrollbars"],
           }
         : {}),
