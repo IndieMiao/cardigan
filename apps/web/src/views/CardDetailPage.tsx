@@ -17,6 +17,7 @@ import {
   describeError,
   type PostedComment,
 } from "../api.js";
+import { AdoptExperimentButton } from "../components/AdoptExperiment.js";
 import { AttachmentGrid } from "../components/AttachmentGrid.js";
 import { AuthorPrechecks } from "../components/AuthorPrechecks.js";
 import { CardActions } from "../components/CardActions.js";
@@ -59,7 +60,11 @@ import { Markdown, MarkdownBody } from "../components/Operations.js";
 import { RequestFeedback } from "../components/RequestFeedback.js";
 import { StoryDiscussion } from "../components/StoryDiscussion.js";
 import { StoryOverview } from "../components/StoryOverview.js";
-import { TemplateMarker } from "../components/TemplateMarker.js";
+import {
+  TemplateMarker,
+  TemplateTagFor,
+  templateIdentity,
+} from "../components/TemplateMarker.js";
 import { Timeline } from "../components/Timeline.js";
 import {
   TimelineControls,
@@ -808,10 +813,30 @@ function CardContent({
               projectId={projectId}
               onSaved={reload}
               formContainer={primaryPanels}
+              primaryActions={
+                card.status === "done" &&
+                templateIdentity(card, detail.template).experiment && (
+                  <AdoptExperimentButton
+                    detail={detail}
+                    client={client}
+                    projectId={projectId}
+                    disabled={!!activeAction}
+                    onCreated={(created) => {
+                      reload();
+                      window.location.hash = routeHash({
+                        kind: "card",
+                        projectId,
+                        cardId: created,
+                      });
+                    }}
+                  />
+                )
+              }
             />
           }
         >
           <StatusTag status={card.status} />
+          <TemplateTagFor card={card} info={detail.template} />
           <span>
             更新于 <Time value={detail.updated_at ?? card.created_at} />
           </span>

@@ -155,6 +155,17 @@ test("every rendered card signal and metadata badge is explained across normal, 
     { ...base, template: "story", open_questions: 2 },
     {
       ...base,
+      status: "done" as const,
+      template: "experiment",
+      template_info: {
+        id: "experiment",
+        title: "实验",
+        version: 1,
+        builtin: true,
+      },
+    },
+    {
+      ...base,
       status: "cancelled" as const,
       resolution: "superseded" as const,
       superseded_by: "C-2",
@@ -171,7 +182,7 @@ test("every rendered card signal and metadata badge is explained across normal, 
     )),
   );
   const signals = container.querySelectorAll(
-    ".card-id, .status, .card-title, [data-card-status-tip], .card-hold-tag, .priority-glyph, .board-card-badge, .employee-owners, .template-marker, [data-card-signal]",
+    ".card-id, .status, .card-title, [data-card-status-tip], .card-hold-tag, .priority-glyph, .board-card-badge, .employee-owners, .template-marker, [data-template-tag], [data-card-signal]",
   );
   expect(signals.length).toBeGreaterThan(40);
   for (const signal of signals)

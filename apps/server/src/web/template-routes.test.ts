@@ -796,3 +796,40 @@ test("C-868: the web entry stores a template icon and rejects shapes the Workben
     template: { id: "custom", icon: "frame" },
   });
 });
+
+test("C-947: a card opened from the Web with related cards is linked from both ends", async () => {
+  h.store.uow.run((tx) => {
+    const pm = tx.roles.get(project, { role_id: "pm", role_version: 1 });
+    if (!pm) throw new Error("Missing fixture PM");
+    tx.roles.put(project, {
+      ...pm,
+      role_version: 2,
+      allowed_tools: ["post_comment"],
+      capabilities: ["verify"],
+    });
+  });
+  const experiment = makeCard();
+  const created = await write("/cards", {
+    title: `采纳实验 ${experiment.id}：Template test`,
+    goal: "实验结论",
+    template_id: "story",
+    related_cards: [experiment.id],
+  });
+  expect(created.status).toBe(201);
+  const related = async (cardId: string) =>
+    (await read(`/cards/${cardId}?section=overview`)).json.relations.cards.map(
+      (c: { id: string }) => c.id,
+    );
+  expect(await related(created.json.id)).toEqual([experiment.id]);
+  expect(await related(experiment.id)).toEqual([created.json.id]);
+  expect(
+    (
+      await write("/cards", {
+        title: "Unknown",
+        goal: "Unknown",
+        template_id: "story",
+        related_cards: ["not-a-card"],
+      })
+    ).status,
+  ).toBe(400);
+});

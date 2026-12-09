@@ -23,7 +23,7 @@ import { highlightBatch } from "./MergeBatch.js";
 import { PriorityBadge } from "./Priority.js";
 import { StatusIcon } from "./StatusIcon.js";
 import { StoryFilterButton } from "./StoryFilterButton.js";
-import { TemplateMarker } from "./TemplateMarker.js";
+import { TemplateMarker, TemplateTagFor } from "./TemplateMarker.js";
 import { Tooltip } from "./Tooltip.js";
 
 const paths = {
@@ -198,6 +198,7 @@ export function BoardCard({
           </span>
         )}
         <CardStatusTip card={card} />
+        <TemplateTagFor card={card} info={card.template_info} />
       </span>
       <Tooltip content={card.title}>
         <a className="card-tile-link" href={href} onClick={openCard}>

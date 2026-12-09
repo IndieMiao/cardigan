@@ -2,6 +2,7 @@ import { type CardTemplateIcon, isCardTemplateIcon } from "@cardigan/domain";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CardTemplateInfo, CardView } from "../api.js";
+import { TemplateTag } from "./layout/TemplateTagLayout.js";
 import { IconButton } from "./ui/button.js";
 
 /** C-411 B: neutral shapes express template identity, never priority or gates. */
@@ -123,7 +124,22 @@ export function templateIdentity(
     name,
     label: `模板：${name} · ${version === undefined ? "版本未记录" : `v${version}`}`,
     omitted: builtin && card.template === "dev" && version === 2,
+    /** C-947: the builtin experiment never merges; boards and details say so. */
+    experiment: builtin && card.template === "experiment",
   };
+}
+
+/** C-947: “实验” beside the status of a builtin experiment card. */
+export function TemplateTagFor({
+  card,
+  info,
+}: {
+  card: Pick<CardView, "template" | "template_version">;
+  info?: CardTemplateInfo | null | undefined;
+}) {
+  return templateIdentity(card, info).experiment ? (
+    <TemplateTag>{TEMPLATE_GLYPHS.experiment.name}</TemplateTag>
+  ) : null;
 }
 
 /** C-816: custom, copied and unresolved templates share one filter value

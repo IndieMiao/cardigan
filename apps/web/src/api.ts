@@ -160,6 +160,8 @@ export interface CreateCardInput {
   template_id: string;
   acceptance_criteria?: string[];
   parent_card_id?: string;
+  /** C-947: linked from both ends (adopting an experiment). */
+  related_cards?: string[];
   state_and_save?: import("@cardigan/domain").UiStateAndSave;
 }
 export interface CardView {

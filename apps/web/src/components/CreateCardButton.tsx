@@ -45,6 +45,14 @@ interface CreateCardProps {
   onCreated: (id: string) => void;
 }
 
+/** C-947: what a dialog opened from another card starts with; all editable. */
+export interface CreateCardDraft {
+  readonly title: string;
+  readonly goal: string;
+  /** Linked from both ends once the card is created. */
+  readonly related_cards: readonly string[];
+}
+
 const isStory = (t: TemplateView) => t.builtin && (t.story || t.id === "story");
 /** C-684: what a person may open when the server does not say (older servers). */
 const DEFAULT_HUMAN_TEMPLATES: readonly string[] = ["story"];
@@ -80,12 +88,14 @@ export function CreateCardDialog({
   setOpen,
   showTrigger = false,
   parentId,
+  draft,
   restoreFocus,
 }: CreateCardProps & {
   open: boolean;
   setOpen: (open: boolean) => void;
   showTrigger?: boolean;
   parentId?: string | undefined;
+  draft?: CreateCardDraft | undefined;
   restoreFocus?: () => void;
 }) {
   const [choice, setTemplate] = useState<string>(),
@@ -293,6 +303,9 @@ export function CreateCardDialog({
               goal: field("goal"),
               template_id: selected.id,
               ...(parent ? { parent_card_id: parent } : {}),
+              ...(draft?.related_cards.length
+                ? { related_cards: [...draft.related_cards] }
+                : {}),
               acceptance_criteria: field("criteria")
                 .split("\n")
                 .map((s) => s.trim())
@@ -361,13 +374,19 @@ export function CreateCardDialog({
             )}
             <label>
               标题
-              <Input name="title" required readOnly={!!created} />
+              <Input
+                name="title"
+                required
+                defaultValue={draft?.title}
+                readOnly={!!created}
+              />
             </label>
             <label>
               {story ? "描述" : "目标"}
               <Textarea
                 name="goal"
                 required
+                defaultValue={draft?.goal}
                 readOnly={!!created}
                 placeholder={fileDropPlaceholder(attachmentLimit)}
                 onFiles={addFiles}

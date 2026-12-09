@@ -15,6 +15,7 @@ import {
   type BoardCardSignalKind,
 } from "./layout/BoardCardLayout.js";
 import { CardLegendPreview } from "./layout/CardLegendLayout.js";
+import { TemplateTag } from "./layout/TemplateTagLayout.js";
 import { PRIORITY_LEVELS, PriorityGlyph } from "./Priority.js";
 import { StatusIcon } from "./StatusIcon.js";
 import { TEMPLATE_GLYPHS, TemplateGlyph } from "./TemplateMarker.js";
@@ -184,6 +185,13 @@ export const CARD_LEGEND_GROUPS: readonly {
           "悬停、键盘聚焦或点按可读卡片绑定的模板名与版本。标记不表示优先级、进度或权限。",
         when: "有模板标记时；窄屏列表放在编号行右侧。",
         selectors: [".template-marker"],
+      },
+      {
+        id: "template-tag-experiment",
+        element: <TemplateTag>{TEMPLATE_GLYPHS.experiment.name}</TemplateTag>,
+        meaning: "中性浅底文字标签，跟在状态后面。实验卡只做验证，不合并。",
+        when: "内置实验卡在看板和详情页始终显示；完成后详情页可“按实验开需求”。",
+        selectors: ["[data-template-tag]"],
       },
     ],
   },

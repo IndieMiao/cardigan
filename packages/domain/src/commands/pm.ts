@@ -422,7 +422,7 @@ export function createCardInDraft(
       flow_version,
       merge_policy: template.merge,
       out_of_scope: p.out_of_scope ?? [],
-      related_cards: p.related_cards ?? [],
+      related_cards: [...new Set(p.related_cards ?? [])],
       created_by: d.author,
       created_at: d.now,
       ...(p.deadline ? { deadline: p.deadline } : {}),
@@ -442,6 +442,15 @@ export function createCardInDraft(
     if (!card.early_start && (card.wait_for_dependencies || !dependenciesMet))
       card = { ...card, status: "backlog" };
     d.put("cards", card);
+    // C-947: a related card links back, so either detail jumps to the other.
+    for (const relatedId of card.related_cards) {
+      const related = d.card(relatedId);
+      if (!related.related_cards.includes(id))
+        d.put("cards", {
+          ...related,
+          related_cards: [...related.related_cards, id],
+        });
+    }
     const ids = new Map(
       template.work_items.map((w) => [
         w.key,
