@@ -16,10 +16,7 @@ import {
   requestWorktreeCleanup,
   routeWorktreeCleanupDecisions,
 } from "@cardigan/domain";
-import {
-  workerGitRejection,
-  workerGitRejectionNeedsHuman,
-} from "@cardigan/runtime-herdr";
+import { workerGitRejectionNeedsHuman } from "@cardigan/runtime-herdr";
 import type { Store } from "@cardigan/store";
 import {
   retireReconcileNotifications,
@@ -32,6 +29,7 @@ import {
   BUILD_FINDING_AFTER,
   BuildCleanupRetries,
   type BuildRetryPolicy,
+  buildCleanupCause,
   buildCleanupDetail,
 } from "./build-cleanup-retry.js";
 import type { MachineDirectories, ReconcileGit } from "./git.js";
@@ -482,7 +480,8 @@ export class CleanupExecutor {
     machine_id: string,
     error: unknown,
   ) {
-    const reason = workerGitRejection(error);
+    const cause = buildCleanupCause(error);
+    const { reason } = cause;
     const human = reason !== undefined && workerGitRejectionNeedsHuman(reason);
     const now = this.clock.now();
     const retry = this.buildRetries.failed(
@@ -500,8 +499,8 @@ export class CleanupExecutor {
         kind: BUILD_CLEANUP_FINDING,
         assignment_id,
         detail: buildCleanupDetail({
+          ...cause,
           machine_id,
-          reason,
           human,
           failures: retry.failures,
         }),

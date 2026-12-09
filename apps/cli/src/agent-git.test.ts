@@ -1257,6 +1257,189 @@ print(json.dumps({'seen':seen,'stderr':lines}))
     );
   });
 
+  test("C-950 the helper drops a lone dangling .git pointer of a build leaf and names what a refused leaf holds", async () => {
+    const { stdout } = await exec("python3", [
+      "-I",
+      "-B",
+      "-c",
+      `
+import contextlib,importlib.util,io,json,os,pathlib,sys
+spec=importlib.util.spec_from_file_location('worker','deploy/worker-git.py')
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+root=pathlib.Path(sys.argv[1]);repo=root/'repos'/'p'
+build=root/'builds'/'p'/'A-1';work=root/'worktrees'/'p'/'A-1'
+admin=repo/'.git'/'worktrees'
+w=object.__new__(m.Workspace)
+w.project='p';w.repo=str(repo);w.leaves=[str(work),str(build)]
+w.directory=lambda path,create=False:os.open(path,m.DIRECTORY)
+def leaf(path,pointer,*extra):
+    path.mkdir(parents=True,exist_ok=True)
+    if pointer is not None: (path/'.git').write_text(pointer)
+    for name in extra: (path/name).write_text('x')
+def remove(path):
+    w.request={'operation':'remove-empty','repository':str(path)}
+    try:
+        w.operate();return ['removed',path.exists()]
+    except Exception as error:
+        return [m.rejection(error),getattr(error,'entries',None),sorted(os.listdir(path))]
+seen={}
+# SEN-H-261: the registration and its directory are long gone.
+leaf(build,'gitdir: '+str(admin/'A-1')+'\\n');seen['missing']=remove(build)
+# A relative pointer (worktree.useRelativePaths) resolves from the leaf.
+leaf(build,'gitdir: ../../../repos/p/.git/worktrees/A-1\\n');seen['relative']=remove(build)
+# Pointing at something that is no registration of this repository.
+(root/'elsewhere').mkdir();leaf(build,'gitdir: '+str(root/'elsewhere')+'\\n');seen['outside']=remove(build)
+# An administrative directory without its back-pointer, or owned by
+# another worktree (Git names it after the basename), is no registration.
+(admin/'A-1').mkdir(parents=True);leaf(build,'gitdir: '+str(admin/'A-1')+'\\n')
+seen['unowned']=remove(build)
+(admin/'A-1'/'gitdir').write_text(str(work/'.git')+'\\n')
+leaf(build,'gitdir: '+str(admin/'A-1')+'\\n');seen['other']=remove(build)
+# This leaf's own registration is kept.
+(admin/'A-1'/'gitdir').write_text(str(build/'.git')+'\\n')
+leaf(build,'gitdir: '+str(admin/'A-1')+'\\n')
+seen['registered']=remove(build);os.unlink(build/'.git')
+# Anything besides the pointer is never touched.
+leaf(build,'gitdir: '+str(root/'gone')+'\\n','out.log','a b','b','c','d')
+seen['extra']=remove(build)
+for name in os.listdir(build): os.unlink(build/name)
+# Only a small regular pointer file in a build leaf qualifies.
+leaf(build,'not a pointer\\n');seen['garbage']=remove(build);os.unlink(build/'.git')
+os.symlink(str(root/'gone'),build/'.git');seen['symlink']=remove(build);os.unlink(build/'.git')
+leaf(work,'gitdir: '+str(admin/'A-9')+'\\n');seen['worktree']=remove(work)
+lines=[]
+for error in (m.Rejected('not_empty','2:.git/out.log'),m.Rejected('busy')):
+    err=io.StringIO()
+    with contextlib.redirect_stderr(err):
+        try: m.refuse(error)
+        except SystemExit as exit: lines.append([exit.code,err.getvalue()])
+print(json.dumps({'seen':seen,'stderr':lines}))
+`,
+      root,
+    ]);
+    const { seen, stderr } = JSON.parse(stdout) as {
+      seen: Record<string, unknown>;
+      stderr: [number, string][];
+    };
+    expect(seen).toEqual({
+      missing: ["removed", false],
+      relative: ["removed", false],
+      outside: ["removed", false],
+      unowned: ["removed", false],
+      other: ["removed", false],
+      registered: ["not_empty", "1:.git", [".git"]],
+      extra: [
+        "not_empty",
+        "6:.git/?/b/c/d",
+        [".git", "a b", "b", "c", "d", "out.log"],
+      ],
+      garbage: ["not_empty", "1:.git", [".git"]],
+      symlink: ["not_empty", "1:.git", [".git"]],
+      worktree: ["not_empty", "1:.git", [".git"]],
+    });
+    expect(stderr).toEqual([
+      [
+        75,
+        "worker_git_rejected\nworker_git_reason=not_empty\nworker_git_entries=2:.git/out.log\n",
+      ],
+      [75, "worker_git_rejected\nworker_git_reason=busy\n"],
+    ]);
+    // The controller keeps the same message (so the C-791 reason parse is
+    // unchanged) and carries the entries alongside.
+    const current = workerGitFailure("remove-empty", {
+      code: 75,
+      stderr: stderr[0]?.[1],
+    });
+    expect(current.message).toBe(
+      "Worker Git operation failed (remove-empty: helper rejected request: not_empty; exit 75)",
+    );
+    expect(workerGitRejection(current)).toBe("not_empty");
+    expect(current).toMatchObject({
+      leftover: { count: 2, names: [".git", "out.log"] },
+    });
+    // Seven names past the cap and an unsafe one shown as `?`.
+    expect(
+      workerGitFailure("remove-empty", {
+        code: 75,
+        stderr:
+          "worker_git_rejected\nworker_git_reason=not_empty\nworker_git_entries=7:?/a/b/c/d\n",
+      }),
+    ).toMatchObject({
+      leftover: { count: 7, names: ["?", "a", "b", "c", "d"] },
+    });
+    // The C-791 release sends no entries line; malformed lines are ignored.
+    for (const line of [
+      "",
+      "worker_git_entries=1:/home/x\n",
+      "worker_git_entries=1:a/b\n",
+      "worker_git_entries=2:a?b\n",
+    ])
+      expect(
+        workerGitFailure("remove-empty", {
+          code: 75,
+          stderr: `worker_git_rejected\nworker_git_reason=not_empty\n${line}`,
+        }),
+      ).not.toHaveProperty("leftover");
+  });
+
+  test("C-950 a remote build leaf left with only a dangling .git pointer is removed in one round", async () => {
+    await writeFile(
+      join(root, "default-bin", "ssh"),
+      `#!/bin/sh
+for command; do :; done
+exec sh -c "$command"
+`,
+      { mode: 0o700 },
+    );
+    const a = await workerGitFixture(root, config, "worker-a");
+    const worker = new WorkerGitTransport(a.config, "project", "A-1");
+    const service = new GitWorktreeService(
+      worker,
+      new CentralRepositoryService(
+        new CentralGitTransport({ dataDir: config.dataDir }),
+        { dataDir: config.dataDir },
+      ),
+      {
+        dataDir: config.dataDir,
+        machineId: "worker-a",
+        files: worker.files,
+        repositoriesRoot: "/worker-fixture/repos",
+        worktreesRoot: "/worker-fixture/worktrees",
+        buildsRoot: "/worker-fixture/builds",
+      },
+    );
+    const build = join(a.disk, "builds/project/A-1");
+    await mkdir(build, { mode: 0o700 });
+    await writeFile(
+      join(build, ".git"),
+      `gitdir: ${join(a.disk, "repos/project/.git/worktrees/A-1")}\n`,
+    );
+    const remove = () =>
+      service.removeBuildCheckout({
+        project: {
+          project_id: "project",
+          source_repo: source,
+          base_branch: "main",
+        },
+        assignment_id: "A-1",
+        idle: () => true,
+      });
+    await expect(remove()).resolves.toEqual({ status: "removed" });
+    await expect(lstat(build)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(remove()).resolves.toEqual({ status: "already_removed" });
+    // A write worktree leaf is never emptied this way.
+    const work = join(a.disk, "worktrees/project/A-1");
+    await mkdir(work, { mode: 0o700 });
+    await writeFile(
+      join(work, ".git"),
+      `gitdir: ${join(a.disk, "repos/project/.git/worktrees/A-1")}\n`,
+    );
+    await expect(
+      worker.files.removeEmpty("/worker-fixture/worktrees/project/A-1"),
+    ).rejects.toThrow();
+    expect(await readdir(work)).toEqual([".git"]);
+  });
+
   test("readiness and Git preparation both reject changed namespaces and preserve unrelated files", async () => {
     await writeFile(
       join(root, "default-bin", "ssh"),
