@@ -11,6 +11,7 @@ import {
   attachmentRefKind,
   checkUpload,
   type FileProblem,
+  fileDropPlaceholder,
   fileLabel,
   formatBytes,
   isVideoType,
@@ -368,12 +369,8 @@ export function CreateCardDialog({
                 name="goal"
                 required
                 readOnly={!!created}
-                onPaste={(event) => {
-                  const pasted = Array.from(event.clipboardData.files).filter(
-                    (file) => file.type.startsWith("image/"),
-                  );
-                  if (pasted.length && !created) addFiles(pasted);
-                }}
+                placeholder={fileDropPlaceholder(attachmentLimit)}
+                onFiles={addFiles}
               />
             </label>
             {!story && (

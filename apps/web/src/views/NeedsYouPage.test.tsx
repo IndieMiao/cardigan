@@ -21,7 +21,7 @@ import {
   type UploadAttachmentInput,
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
-import { chooseFiles } from "../testing/files.js";
+import { chooseFiles, dropFiles, pasteFiles } from "../testing/files.js";
 import { attachment, fakeClient } from "../testing/fixtures.js";
 import { writeFailures } from "../testing/write-errors.js";
 import { NeedsYouPanel as NeedsYouPage } from "./NeedsYouPage.js";
@@ -1853,6 +1853,123 @@ test("C-900: a decision answer takes the supplement and files uploaded to it", a
   ]);
 });
 
+test("C-941: a screenshot pasted or a file dropped into the supplement joins the decision's files", async () => {
+  const decision = q({ trigger: null, recommended: "hold" });
+  const uploads: UploadAttachmentInput[] = [];
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const MiB = 1048576;
+  render(
+    <NeedsYouPage
+      projectId="p-1"
+      client={fakeClient({
+        needsYou: async () => page([decision]),
+        recordDecision,
+        attachmentMaxBytes: () => 20 * MiB,
+        uploadAttachment: async (_p, _c, input) => {
+          uploads.push(input);
+          return { id: `F-${uploads.length}` };
+        },
+      })}
+    />,
+  );
+  const row = await screen.findByRole("article", { name: "拍板 Q-1" });
+  const article = within(row);
+  fireEvent.click(article.getByRole("radio", { name: /暂缓/u }));
+  const words = article.getByLabelText(
+    "Q-1 原话或补充说明",
+  ) as HTMLTextAreaElement;
+  expect(words.placeholder).toBe(
+    "可以粘贴图片或拖入文件；单个文件不超过 20 MiB",
+  );
+  fireEvent.change(words, { target: { value: "看截图" } });
+  // Pasted text is the box's: no file.
+  pasteFiles(words);
+  pasteFiles(words, new File(["a"], "shot.png", { type: "image/png" }));
+  expect(
+    (await article.findByRole("list", { name: "Q-1 的附件" })).textContent,
+  ).toContain("shot.png");
+  // Over a limit: the same refusals as the upload button, nothing dropped
+  // silently.
+  const many = Array.from(
+    { length: 10 },
+    (_, n) => new File(["x"], `n${n}.txt`, { type: "text/plain" }),
+  );
+  dropFiles(
+    words,
+    new File([new Uint8Array(20 * MiB + 1)], "big.png", { type: "image/png" }),
+    ...many,
+  );
+  expect(await article.findByText(/big\.png：超过 20 MiB/u)).toBeTruthy();
+  expect(article.getByText(/n9\.txt：一次最多带 10 个附件/u)).toBeTruthy();
+  const submit = article.getByRole("button", {
+    name: "按所选拍板",
+  }) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  expect(uploads.map((u) => [u.original_filename, u.attach_to])).toEqual([
+    ["shot.png", { kind: "decision", id: "Q-1" }],
+    ...many.slice(0, 9).map((f) => [f.name, { kind: "decision", id: "Q-1" }]),
+  ]);
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p-1",
+      "Q-1",
+      "hold",
+      "看截图",
+      expect.any(String),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      uploads.map((_, n) => `F-${n + 1}`),
+    ),
+  );
+});
+
+test("C-941: the result box takes dropped files and pasted screenshots", async () => {
+  const uploads: UploadAttachmentInput[] = [];
+  const completeAction = vi.fn().mockResolvedValue(undefined);
+  render(
+    <NeedsYouPage
+      client={fakeClient({
+        needsYou: async () => page([]),
+        uploadAttachment: async (_p, _c, input) => {
+          uploads.push(input);
+          return { id: `F-${uploads.length}` };
+        },
+        completeAction,
+      })}
+      projectId="p-1"
+    />,
+  );
+  const row = within(await screen.findByRole("article", { name: "执行 H-1" }));
+  const result = row.getByLabelText("H-1 执行结果") as HTMLTextAreaElement;
+  expect(result.placeholder).toBe("可以粘贴图片或拖入文件");
+  fireEvent.change(result, { target: { value: "已完成" } });
+  dropFiles(result, new File(["log"], "run.log", { type: "text/plain" }));
+  pasteFiles(result, new File(["png"], "after.png", { type: "image/png" }));
+  await waitFor(() => expect(uploads).toHaveLength(2));
+  expect(uploads.map((u) => [u.original_filename, u.attach_to])).toEqual([
+    ["run.log", { kind: "human_action", id: "H-1" }],
+    ["after.png", { kind: "human_action", id: "H-1" }],
+  ]);
+  const submit = row.getByRole("button", {
+    name: "确认已完成",
+  }) as HTMLButtonElement;
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(completeAction).toHaveBeenCalledWith(
+      "p-1",
+      "H-1",
+      "已完成",
+      expect.any(String),
+      undefined,
+      ["F-1", "F-2"],
+    ),
+  );
+});
+
 test("C-900: a project-level decision has no upload", async () => {
   render(
     <NeedsYouPage
@@ -1867,6 +1984,10 @@ test("C-900: a project-level decision has no upload", async () => {
   expect(
     within(article).queryByRole("button", { name: /上传附件/u }),
   ).toBeNull();
+  // Nor does its supplement offer to take files.
+  const words = within(article).getByLabelText("Q-1 原话或补充说明");
+  expect((words as HTMLTextAreaElement).placeholder).toBe("");
+  expect(words.classList.contains("ui-drop-target")).toBe(false);
 });
 
 test("merge confirmation shows due time and a decreasing countdown", async () => {
