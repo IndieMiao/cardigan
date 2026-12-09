@@ -382,7 +382,9 @@ function Decision({
           required={noteRequired}
           aria-label={`${q.id} 原话或补充说明`}
           value={quote}
+          placeholder={files.placeholder}
           onChange={(e) => setQuote(e.target.value)}
+          onFiles={files.onFiles}
         />
       </label>
       {files.node}
@@ -1955,7 +1957,9 @@ function HumanAction({
             <Textarea
               aria-label={`${item.id} 执行结果`}
               value={text}
+              placeholder={files.placeholder}
               onChange={(e) => setText(e.target.value)}
+              onFiles={files.onFiles}
             />
           </label>
           {files.node}

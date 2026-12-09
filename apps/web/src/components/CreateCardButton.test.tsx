@@ -15,6 +15,7 @@ import {
   type TemplateView,
 } from "../api.js";
 import { httpSharedFiles } from "../shared-files-api.js";
+import { dropFiles, pasteFiles } from "../testing/files.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { CreateCardButton } from "./CreateCardButton.js";
 
@@ -253,6 +254,51 @@ test("a failed upload keeps the created card and retries only the files", async 
   expect(uploadAttachment.mock.calls[1]?.[3]).toBe(
     uploadAttachment.mock.calls[0]?.[3],
   );
+});
+
+test("C-941: the description takes dropped files and pasted screenshots, and says so", async () => {
+  const uploadAttachment = vi.fn<CardiganClient["uploadAttachment"]>(
+    async () => ({ id: "attachment-3" }),
+  );
+  const { onCreated } = setup({
+    attachmentMaxBytes: () => 10 * 1048576,
+    createCard: async () => ({ id: "C-10", entry_id: "C-10#1" }),
+    uploadAttachment,
+  });
+  const dialog = await open();
+  const description = dialog.getByLabelText("描述") as HTMLTextAreaElement;
+  expect(description.placeholder).toBe(
+    "可以粘贴图片或拖入文件；单个文件不超过 10 MiB",
+  );
+  fill(dialog, "标题", "拖入附件");
+  fill(dialog, "描述", "见附件");
+  pasteFiles(description);
+  expect(dialog.queryByRole("list", { name: "待上传的附件" })).toBeNull();
+  pasteFiles(description, png());
+  expect(
+    dropFiles(
+      description,
+      new File(["log"], "run.log", { type: "" }),
+      new File(["c"], "README", { type: "" }),
+    ),
+  ).toBe(false);
+  expect(
+    within(dialog.getByRole("list", { name: "待上传的附件" }))
+      .getAllByRole("listitem")
+      .map((item) => item.textContent),
+  ).toEqual([
+    expect.stringContaining("sketch.png"),
+    expect.stringContaining("run.log"),
+  ]);
+  // A refusal is named, as with the button.
+  expect(dialog.getByRole("alert").textContent).toMatch(
+    /README：不支持这种类型/u,
+  );
+  fireEvent.click(dialog.getByRole("button", { name: "创建" }));
+  await waitFor(() => expect(onCreated).toHaveBeenCalledWith("C-10"));
+  expect(
+    uploadAttachment.mock.calls.map((call) => call[2].original_filename),
+  ).toEqual(["sketch.png", "run.log"]);
 });
 
 test("files the server would refuse are listed with the reason and not added", async () => {
