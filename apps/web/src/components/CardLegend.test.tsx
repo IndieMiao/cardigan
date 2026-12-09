@@ -152,6 +152,7 @@ test("every rendered card signal and metadata badge is explained across normal, 
         set_at: base.created_at,
       },
     },
+    { ...base, template: "story", open_questions: 2 },
     {
       ...base,
       status: "cancelled" as const,

@@ -292,6 +292,8 @@ export interface CardListItem
     readonly finished: number;
     readonly total: number;
   };
+  /** C-937: story cards only; checklist questions still unanswered (omitted when 0). */
+  readonly open_questions?: number;
   readonly updated_at: string;
   readonly roles: readonly string[];
 }

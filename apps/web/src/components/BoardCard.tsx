@@ -34,6 +34,9 @@ const paths = {
   attachment: "m7 11 6-6a2 2 0 0 1 3 3l-7 7a4 4 0 0 1-6-6l7-7m-5 11 7-7",
   review_phase: "M3 5h1m3 0h10M3 10h1m3 0h10M3 15h1m3 0h10",
   reason: "M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 6v6m0-9v.1",
+  /** C-937: a speech bubble with "!", unlike the circled "i" of `reason`. */
+  questions:
+    "M4 3h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm6 3v4m0 2.5v.1",
 } as const;
 
 export function BoardCardIcon({ name }: { name: keyof typeof paths }) {
@@ -295,6 +298,13 @@ export function BoardCard({
           )}
         {display.reason &&
           badge(`原因：${card.why}`, <BoardCardIcon name="reason" />)}
+        {!!card.open_questions &&
+          badge(
+            `有 ${card.open_questions} 个问题待回答`,
+            <BoardCardIcon name="questions" />,
+            undefined,
+            boardCardStyles.questions,
+          )}
         {!!story?.total && onFilterStory && (
           <StoryFilterButton
             projectId={projectId}

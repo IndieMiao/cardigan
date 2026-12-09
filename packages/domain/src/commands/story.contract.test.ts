@@ -4,6 +4,7 @@ import { storyProgress } from "../story.js";
 import {
   type StoryDiscussion,
   storyDiscussionRounds,
+  storyOpenQuestions,
 } from "../story-discussion.js";
 import { generalCardTemplate, storyCardTemplate } from "../templates.js";
 import { postComment, requestDecision } from "./coordination.js";
@@ -455,6 +456,29 @@ test("partial answer then accepting the remainder counts once and preserves the 
     story().question_groups?.[0]?.questions.map((q) => q.resolution?.value),
   ).toEqual(["单列", "倒序"]);
   expect(storyDiscussionRounds(story())).toBe(1);
+});
+
+test("C-937: open questions count down per answer and reach zero by answer, accepting defaults, submission or proposal", () => {
+  expect(storyOpenQuestions(undefined)).toBe(0);
+  const { f, office, send, story } = discussionFixture();
+  expect(storyOpenQuestions(story())).toBe(0);
+  const first = send(office, ask).id;
+  const second = send(office, ask).id;
+  expect(storyOpenQuestions(story())).toBe(4);
+  send(human, { action: "answer", group_id: first, number: 1, answer: "两列" });
+  expect(storyOpenQuestions(story())).toBe(3);
+  send(human, { action: "accept_defaults", group_id: first });
+  expect(storyOpenQuestions(story())).toBe(2);
+  send(human, { action: "submit_answers", group_id: second, answers: [] });
+  expect(storyOpenQuestions(story())).toBe(0);
+  send(office, ask);
+  expect(storyOpenQuestions(story())).toBe(2);
+  send(office, { action: "propose" });
+  expect(storyOpenQuestions(story())).toBe(0);
+  // A card that is not a story has no checklist to answer.
+  expect(
+    storyOpenQuestions(f.state.cards.find((c) => c.id !== f.parent.id)?.story),
+  ).toBe(0);
 });
 
 test("C-715: one submission answers the filled questions, defaults the blank ones, and writes one timeline entry", () => {
