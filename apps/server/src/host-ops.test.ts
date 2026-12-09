@@ -213,6 +213,8 @@ test("C-137: diagnostics stay within P2a-10 categories and omit Needs You decisi
       // C-852: quiet sessions stopped at an Agent CLI confirmation.
       "prompt_confirmations",
       "queued",
+      // C-935: each machine's runs/<project> total and largest Assignments.
+      "run_usage",
       "runs",
       "sessions",
       "session_maintenance",
