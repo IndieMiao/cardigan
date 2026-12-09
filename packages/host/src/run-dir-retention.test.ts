@@ -510,6 +510,9 @@ test("C-935: the measurement reports each run directory and its temporary, count
   const t = await withTemporary();
   try {
     await writeFile(join(t.parent, "stray"), "z".repeat(4096));
+    const before = await measureRunDirectories(t.execution, "cardigan");
+    // A second name of the same file adds no allocated bytes (block sizes
+    // differ between file systems, so compare with the same tree).
     await link(
       join(t.parent, "A-1/temporary/game.apk"),
       join(t.parent, "A-1/temporary/copy.apk"),
@@ -520,7 +523,7 @@ test("C-935: the measurement reports each run directory and its temporary, count
     const [one, two] = m.usage;
     if (!one || !two) throw new Error("usage");
     expect(one.temporary_bytes).toBeGreaterThanOrEqual(24_000);
-    expect(one.temporary_bytes).toBeLessThan(40_000);
+    expect(one).toEqual(before.usage[0]);
     expect(one.bytes - one.temporary_bytes).toBeGreaterThanOrEqual(9000);
     expect(one.temporary_bytes).toBe(two.temporary_bytes);
     expect(m.total_bytes).toBeGreaterThanOrEqual(one.bytes + two.bytes + 4096);
