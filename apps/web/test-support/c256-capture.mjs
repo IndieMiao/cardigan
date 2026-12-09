@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
+import { captureBrowser } from "./chromium.mjs";
 
 // C-256: Plane-sized board cards. Local fixture only (the C-210 board data,
 // product stylesheet); no business server or real data. "before" swaps the
@@ -40,7 +41,7 @@ try {
     const browser = await { chromium, firefox }[engine].launch({
       ...(engine === "chromium"
         ? {
-            executablePath: process.env.CHROMIUM_PATH,
+            executablePath: captureBrowser(process.env.CHROMIUM_PATH),
             ignoreDefaultArgs: ["--hide-scrollbars"],
           }
         : {

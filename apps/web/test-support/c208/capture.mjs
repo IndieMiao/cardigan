@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import { captureBrowser } from "../chromium.mjs";
 
 // Use an already installed local Playwright; this prototype adds no dependency.
 const { chromium } = await import(
@@ -12,7 +13,7 @@ if (new URL(base).hostname !== "localhost" || new URL(base).port === "7781")
   throw Error("Use the local prototype server");
 await mkdir(output, { recursive: true });
 const browser = await chromium.launch({
-  executablePath: process.env.CHROMIUM_PATH,
+  executablePath: captureBrowser(process.env.CHROMIUM_PATH),
   headless: true,
 });
 const page = await browser.newPage({

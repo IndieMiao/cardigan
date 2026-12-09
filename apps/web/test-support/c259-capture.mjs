@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createServer } from "vite";
+import { captureBrowser } from "./chromium.mjs";
 
 // C-259: same local App fixture and DOM, baseline/current product CSS.
 // No business server or real data; Playwright is supplied outside the repo.
@@ -39,7 +40,7 @@ try {
       headless: process.env.C259_HEADED !== "1",
       ...(engine === "chromium"
         ? {
-            executablePath: process.env.CHROMIUM_PATH,
+            executablePath: captureBrowser(process.env.CHROMIUM_PATH),
             ignoreDefaultArgs: ["--hide-scrollbars"],
           }
         : {
