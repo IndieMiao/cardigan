@@ -1,5 +1,9 @@
 import type { SQLInputValue } from "node:sqlite";
-import { cardTemplate, type ProjectId } from "@cardigan/domain";
+import {
+  cardTemplate,
+  type ProjectId,
+  storyOpenQuestions,
+} from "@cardigan/domain";
 import type { ReadRepositories, Store } from "@cardigan/store";
 import {
   missingPrecheckTargets,
@@ -136,6 +140,8 @@ export function cardSummary(
     merge_solo,
     checking,
   } = card;
+  // C-937: the board marks a story whose checklist still waits for answers.
+  const openQuestions = storyOpenQuestions(card.story);
   return {
     id,
     title,
@@ -167,6 +173,7 @@ export function cardSummary(
     ...(merge_solo !== undefined ? { merge_solo } : {}),
     ...(checking ? { checking } : {}),
     ...(card.story_progress ? { story_progress: card.story_progress } : {}),
+    ...(openQuestions ? { open_questions: openQuestions } : {}),
   };
 }
 export function readCardsPage(

@@ -299,6 +299,14 @@ export const CARD_LEGEND_GROUPS: readonly {
     title: "等待、暂停与取代",
     rows: [
       {
+        id: "open-questions",
+        element: <>{icon("questions")}问题待回答</>,
+        meaning:
+          "琥珀色对话框内感叹号，需求卡的问题清单还有题没回答；悬停可查看待回答的题数。",
+        when: "需求卡有未回答的问题时。逐题回答、按推荐或整组按默认后消失；不是需求卡或没有问题清单时不显示。",
+        selectors: ['[aria-label$="个问题待回答"]'],
+      },
+      {
         id: "review-phase",
         element: <>{icon("review_phase")}审核暂停阶段</>,
         meaning:

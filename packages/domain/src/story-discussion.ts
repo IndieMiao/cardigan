@@ -119,6 +119,18 @@ export function storyDiscussionRounds(story: StoryState) {
 }
 
 /**
+ * C-937: checklist questions still waiting for an answer. Any resolution
+ * (a typed answer, accepting the recommendation or the whole group's
+ * defaults, or a proposal's default) closes the question.
+ */
+export function storyOpenQuestions(story: StoryState | undefined): number {
+  return (story?.question_groups ?? []).reduce(
+    (n, group) => n + group.questions.filter((q) => !q.resolution).length,
+    0,
+  );
+}
+
+/**
  * The card-level conditions under which the current proposal may be confirmed
  * (dependency start is checked separately). Shared by the command, Needs You
  * and the Web so none offers an action the server will refuse.

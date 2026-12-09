@@ -112,3 +112,72 @@ test("unfinished stories form their own lane with child progress; execution lane
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+/** C-937: summary rows count a story's unanswered checklist questions. */
+test("story summary rows carry the unanswered question count; settled or non-story cards omit it", () => {
+  const root = mkdtempSync(join(tmpdir(), "cg-story-questions-"));
+  const store = Store.open({ dbPath: ":memory:" });
+  try {
+    seedWebProject(store, root);
+    store.uow.run((tx) => {
+      const base = tx.cards.get(project_id, "C-1" as CardId);
+      if (!base) throw new Error("Missing fixture");
+      const q = (question: string) => ({
+        question,
+        recommended: "默认",
+        impact: "影响",
+      });
+      const settled = {
+        source: "answer" as const,
+        value: "已答",
+        entry_id: "C-1#1" as never,
+      };
+      const put = (n: number, extra: Partial<Card>) =>
+        tx.cards.put(project_id, {
+          ...base,
+          id: `C-${n}` as CardId,
+          title: `Card ${n}`,
+          status: "in_progress",
+          ...extra,
+        });
+      put(921, {
+        template: "story",
+        story: {
+          question_groups: [
+            {
+              id: "C-921#1" as never,
+              questions: [q("一"), { ...q("二"), resolution: settled }],
+            },
+            { id: "C-921#2" as never, questions: [q("三"), q("四")] },
+          ],
+        },
+      });
+      put(922, {
+        template: "story",
+        story: {
+          question_groups: [
+            {
+              id: "C-922#1" as never,
+              questions: [{ ...q("一"), resolution: settled }],
+            },
+          ],
+        },
+      });
+      put(923, { template: "story", story: {} });
+    });
+    const all = new Map(
+      readCardsPage(
+        store,
+        project_id,
+        new URL("http://fixture/cards?view=summary&limit=50&sort=id"),
+      ).cards.map((c) => [c.id, c]),
+    );
+    expect(all.get("C-921")).toHaveProperty("open_questions", 3);
+    expect(all.get("C-922")).not.toHaveProperty("open_questions");
+    expect(all.get("C-923")).not.toHaveProperty("open_questions");
+    expect(all.get("C-1")).not.toHaveProperty("open_questions");
+  } finally {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

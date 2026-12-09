@@ -79,3 +79,12 @@
     outline-offset: calc(var(--ui-focus-width) * -2);
   }
 }
+
+/* C-937: a story checklist still waiting for answers; amber like the waiting
+   signals, but an icon in the metadata row rather than the corner tag. */
+@layer components {
+  .card .questions,
+  .card .questions:hover {
+    color: var(--status-wait);
+  }
+}

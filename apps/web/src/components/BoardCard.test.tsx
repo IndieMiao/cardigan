@@ -646,3 +646,37 @@ test("a precheck and a paused review keep their own badges on the same card", ()
   expect(screen.queryByRole("link", { name: /等你拍板|^阻塞：/ })).toBeNull();
   expect(container.querySelector("[data-card-signal]")).toBeNull();
 });
+
+test("C-937 a story with unanswered questions shows the ! icon with the count; none or zero shows nothing", async () => {
+  const story: CardListItem = {
+    ...card,
+    template: "story",
+    waiting_on: [{ kind: "decision", ref: "Q-1", label: "选择发布窗口" }],
+  };
+  const { container, rerender } = renderCard({ ...story, open_questions: 3 });
+  const icon = screen.getByRole("link", { name: "有 3 个问题待回答" });
+  expect(icon.className).toContain("board-card-badge");
+  expect(icon.textContent).toBe("");
+  // Its glyph differs from the circled "i" reason icon, and it sits in the
+  // metadata row beside (not instead of) the 待拍板 corner tag.
+  const glyph = icon.querySelector("path")?.getAttribute("d");
+  expect(glyph).toMatch(/v4m0 2\.5v\.1$/);
+  expect(glyph).not.toBe("M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 6v6m0-9v.1");
+  expect(
+    container.querySelector('[data-card-signal="decision"]')?.textContent,
+  ).toBe("待拍板");
+  act(() => icon.focus());
+  expect((await screen.findByRole("tooltip")).textContent).toBe(
+    "有 3 个问题待回答",
+  );
+  for (const open_questions of [0, undefined]) {
+    rerender(
+      <BoardCard
+        card={{ ...story, open_questions }}
+        projectId="p-1"
+        display={DEFAULT_CARD_DISPLAY}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: /个问题待回答$/ })).toBeNull();
+  }
+});
