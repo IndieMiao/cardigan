@@ -562,3 +562,16 @@ test("a placeholder inside code is literal: no file needed, sent as written", as
   await waitFor(() => expect(posted).toHaveLength(1));
   expect(posted[0]?.body).toBe("占位符示例：`attachment-new-1`");
 });
+
+test("C-936: Ctrl+Enter does not post while the `#` list is open", async () => {
+  const { input, posted } = setup();
+  type(input, "见 #");
+  expect(screen.getByRole("listbox", { name: "引用附件" })).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  expect(input.value).toBe("见 #");
+  expect(screen.getByRole("listbox", { name: "引用附件" })).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Escape" });
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(posted).toHaveLength(1));
+  expect(posted[0]?.body).toBe("见 #");
+});

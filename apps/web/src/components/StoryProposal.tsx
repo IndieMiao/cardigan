@@ -365,6 +365,7 @@ function ChangeRequest({
             ref={field}
             required
             rows={3}
+            submitShortcut
             value={body}
             onChange={(e) => setBody(e.target.value)}
           />

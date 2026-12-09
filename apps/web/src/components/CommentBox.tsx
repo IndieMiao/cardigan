@@ -828,6 +828,11 @@ export function CommentBox({
             }}
             onSelect={(event) => trackMention(event.currentTarget)}
             onKeyDown={onKeyDown}
+            submitShortcut={
+              expanded && canSubmit && !listOpen && !attachmentListOpen
+                ? () => void submit()
+                : undefined
+            }
             onPaste={(event) => {
               const pasted = Array.from(event.clipboardData.files).filter(
                 (file) => file.type.startsWith("image/"),

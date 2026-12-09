@@ -164,6 +164,7 @@ export function useCardHumanAction({
           aria-label={`${id} 执行结果`}
           value={text}
           disabled={pending}
+          submitShortcut
           placeholder={files.placeholder}
           onChange={(event) => setWords({ id, text: event.target.value })}
           onFiles={files.onFiles}

@@ -884,3 +884,19 @@ test("insertMention replaces the query, adds a needed leading space and one trai
     insertMention("请@看", { start: 1, query: "", end: 2 }, "张良"),
   ).toEqual({ body: "请 @张良 看", caret: 6 });
 });
+
+test("C-936: Ctrl/Cmd+Enter does not post while the @ list is open, and posts once it is closed", async () => {
+  const { input, type, names, posted } = setup();
+  type("看过了 @b");
+  await waitFor(() => expect(names()).toEqual(["Bob", "bobby"]));
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  expect(screen.getByRole("listbox")).toBeTruthy();
+  expect(input.value).toBe("看过了 @b");
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(posted).toEqual([]);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(posted).toHaveLength(1));
+  expect(posted[0]?.body).toBe("看过了 @b");
+});

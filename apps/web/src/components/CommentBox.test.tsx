@@ -130,6 +130,53 @@ test("sending a comment posts it and clears the box", async () => {
   expect(screen.queryByRole("button", { name: "发表评论" })).toBeNull();
 });
 
+test("C-936: Ctrl/Cmd+Enter posts like the button; Enter, Shift+Enter, an empty box or a send in flight do not", async () => {
+  const posted: CommentInput[] = [];
+  let finish: (() => void) | undefined;
+  render(
+    <CommentBox
+      client={fakeClient({
+        addComment: (_projectId, _cardId, input) => {
+          posted.push(input);
+          return new Promise((resolve) => {
+            finish = () =>
+              resolve({ id: "C-1#42", body: input.body, created_at: "2026" });
+          });
+        },
+      })}
+      projectId="p-1"
+      cardId="C-1"
+    />,
+  );
+  const input = screen.getByLabelText("评论正文") as HTMLTextAreaElement;
+  // Folded box: no button, so no shortcut either.
+  fireEvent.change(input, { target: { value: "看过了" } });
+  fireEvent.change(input, { target: { value: "" } });
+  act(() => input.focus());
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  fireEvent.change(input, { target: { value: "   " } });
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  fireEvent.change(input, { target: { value: "看过了" } });
+  expect(fireEvent.keyDown(input, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(input, { key: "Enter", shiftKey: true })).toBe(true);
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true, isComposing: true });
+  expect(posted).toEqual([]);
+  // Handled: the browser inserts no line break.
+  expect(fireEvent.keyDown(input, { key: "Enter", metaKey: true })).toBe(false);
+  expect(posted).toEqual([{ body: "看过了" }]);
+  // Sending: the button is off and a second shortcut does not post again.
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "发表评论" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true),
+  );
+  fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+  expect(posted).toHaveLength(1);
+  act(() => finish?.());
+  await waitFor(() => expect(input.value).toBe(""));
+});
+
 test("pasted images are uploaded as evidence on the new comment", async () => {
   const uploads: UploadAttachmentInput[] = [];
   render(
