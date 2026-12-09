@@ -45,6 +45,55 @@ export const MAX_JSON_BODY_BYTES = 64 * 1024;
 /** Session cookie name (§3.2). */
 export const SESSION_COOKIE = "cardigan_session";
 
+/**
+ * C-949: what a `web_http` line may add besides its route template. The
+ * project is set only after login and only for a registered project (the
+ * same ids `repository_lock` and attention events log); the card query is a
+ * fixed vocabulary of parameter names, never their values.
+ */
+export interface RequestLogTags {
+  project_id?: string;
+  /** Card list shape: `board`, `list` or `ids` (dependency lookups). */
+  query?: "board" | "list" | "ids";
+  /** Names of the non-empty card filters, sorted; values are never logged. */
+  query_filters?: readonly string[];
+  /** `cursor` (a lane's next page), `page` (past the first), `delta`. */
+  query_paging?: readonly string[];
+}
+
+const CARD_FILTER_PARAMS = [
+  "next",
+  "overview",
+  "parent",
+  "q",
+  "role",
+  "status",
+  "template",
+] as const;
+
+/** C-949: the card list query's shape for `web_http`, from parameter names. */
+export function cardsQueryLog(url: URL): RequestLogTags {
+  const params = url.searchParams;
+  const present = (name: string) => (params.get(name) ?? "").trim() !== "";
+  const filter = params.get("filter");
+  const filters: string[] = CARD_FILTER_PARAMS.filter(present);
+  if (filter && filter !== "all") filters.push("filter");
+  const paging = [
+    ...(present("cursor") ? ["cursor"] : []),
+    ...(present("since_version") ? ["delta"] : []),
+    ...(present("page") && params.get("page") !== "1" ? ["page"] : []),
+  ];
+  return {
+    query: present("ids")
+      ? "ids"
+      : params.get("mode") === "board"
+        ? "board"
+        : "list",
+    query_filters: filters.sort(),
+    ...(paging.length ? { query_paging: paging } : {}),
+  };
+}
+
 /** Fixed templates only: neither identifiers nor query strings reach logs. */
 export function requestRoute(path: string): string {
   if (

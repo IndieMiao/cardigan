@@ -4,6 +4,7 @@ import {
   type ProjectId,
   storyOpenQuestions,
 } from "@cardigan/domain";
+import type { RecordReadTiming } from "@cardigan/mcp-server";
 import type { ReadRepositories, Store } from "@cardigan/store";
 import {
   missingPrecheckTargets,
@@ -176,12 +177,41 @@ export function cardSummary(
     ...(openQuestions ? { open_questions: openQuestions } : {}),
   };
 }
+/**
+ * C-949: the parts of a card page's `read_query`, each wall time (any command
+ * state loaded inside also counts in `read_state`). Names are fixed; no card
+ * content, query values or ids are recorded.
+ */
+export const CARDS_QUERY_SEGMENTS = [
+  "read_query_selectors",
+  "read_query_queue",
+  "read_query_lanes",
+  "read_query_scope",
+  "read_query_views",
+  "read_query_extras",
+] as const;
+
 export function readCardsPage(
   store: Store,
   project: ProjectId,
   url: URL,
   transaction?: ReadRepositories,
+  recordTiming?: RecordReadTiming,
 ) {
+  // One segment may cover several stretches; each is reported once, summed.
+  const spent = new Map<string, number>();
+  const time = <T>(
+    stage: (typeof CARDS_QUERY_SEGMENTS)[number],
+    read: () => T,
+  ): T => {
+    if (!recordTiming) return read();
+    const start = performance.now();
+    try {
+      return read();
+    } finally {
+      spent.set(stage, (spent.get(stage) ?? 0) + performance.now() - start);
+    }
+  };
   const params = url.searchParams;
   const filter = parseCardFilter(params.get("filter"));
   const board = params.get("mode") === "board";
@@ -216,7 +246,9 @@ export function readCardsPage(
   if (cursor && (cursor.length !== 2 || typeof cursor[1] !== "number"))
     throw new HttpRejection(400, "validation_failed", "卡片游标无效");
   const read = (tx: ReadRepositories) => {
-    const active = cardSelectors(tx, project);
+    const active = time("read_query_selectors", () =>
+      cardSelectors(tx, project),
+    );
     const derived = JSON.stringify(active);
     // TEXT affinity lets SQLite index this materialized lookup instead of scanning
     // every derived row for every card (including each board lane).
@@ -228,7 +260,7 @@ export function readCardsPage(
       "COALESCE(json_extract(derived.value, '$.status'), json_extract(c.doc, '$.status'))";
     // The lane a card is filtered, counted and paged by (C-869).
     const cardLane = `CASE WHEN json_type(c.doc, '$.story') = 'object' AND ${effectiveStatus} NOT IN ('done','cancelled') THEN '${STORY_LANE}' ELSE ${effectiveStatus} END`;
-    const queue = readWorkbenchQueue(store, tx);
+    const queue = time("read_query_queue", () => readWorkbenchQueue(store, tx));
     const where = ["c.project_id = ?"];
     const args: SQLInputValue[] = [project];
     if (selectedStatuses.length) {
@@ -242,7 +274,9 @@ export function readCardsPage(
       );
       args.push(q);
     }
-    const templateIndex = templateFilterIndex(store, tx, project);
+    const templateIndex = time("read_query_lanes", () =>
+      templateFilterIndex(store, tx, project),
+    );
     const template = params.get("template") || "";
     if (template) {
       where.push(inIds(templateKeySql));
@@ -307,23 +341,27 @@ export function readCardsPage(
         : sort === "priority"
           ? `${key} DESC, ${numericId} ASC`
           : `${key} DESC, ${numericId} DESC`;
-    const countRow = store.database
-      .prepare(`${withDerived}SELECT count(*) AS total,
+    const countRow = time("read_query_lanes", () =>
+      store.database
+        .prepare(`${withDerived}SELECT count(*) AS total,
       COALESCE(sum(json_extract(derived.value, '$.needs_me')), 0) AS needs_me,
       COALESCE(sum(json_extract(derived.value, '$.agent')), 0) AS agent
       FROM ${fromCards} WHERE c.project_id = ?`)
-      .get(derived, project);
+        .get(derived, project),
+    );
     const counts = {
       total: Number(countRow?.total ?? 0),
       needs_me: Number(countRow?.needs_me ?? 0),
       agent: Number(countRow?.agent ?? 0),
     };
     const predicate = where.join(" AND ");
-    const totals = store.database
-      .prepare(
-        `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`,
-      )
-      .all(derived, ...args);
+    const totals = time("read_query_lanes", () =>
+      store.database
+        .prepare(
+          `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`,
+        )
+        .all(derived, ...args),
+    );
     const total = totals.reduce((n, r) => n + Number(r.n), 0);
     const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / limit)));
     const lanes: Record<
@@ -379,6 +417,9 @@ export function readCardsPage(
           requestedIds ? READ_LIMITS.changedCards : limit + 1,
           board || cursor || requestedIds ? 0 : (page - 1) * limit,
         ) as typeof selected;
+      publish(rows, lane);
+    };
+    const publish = (rows: typeof selected, lane?: string) => {
       const visible = requestedIds ? rows : rows.slice(0, limit);
       selected.push(...visible);
       const last = visible.at(-1);
@@ -392,12 +433,52 @@ export function readCardsPage(
               : null,
         };
     };
-    if (board)
-      for (const lane of selectedStatuses.length ? selectedStatuses : cardLanes)
-        load(lane);
-    else load();
+    /**
+     * C-949: a board's first page of every lane in one statement. Each lane
+     * query above evaluates the lane of every card of the project again (with
+     * the derived JSON), which made the lanes most of the SQL time; a window
+     * per lane returns the same rows in the same order.
+     */
+    const loadBoard = (wanted: readonly string[]) => {
+      const rank =
+        sort === "id"
+          ? "number ASC"
+          : sort === "priority"
+            ? "key DESC, number ASC"
+            : "key DESC, number DESC";
+      const rows = store.database
+        .prepare(
+          `${withDerived}SELECT id, updated_at, key, number, lane FROM (
+            SELECT *, ROW_NUMBER() OVER (PARTITION BY lane ORDER BY ${rank}) AS rank FROM (
+              SELECT c.id AS id, ${updated} AS updated_at, ${key} AS key, ${numericId} AS number, ${cardLane} AS lane
+              FROM ${fromCards} WHERE ${where.join(" AND ")}
+            ) WHERE ${inIds("lane")}
+          ) WHERE rank <= ? ORDER BY lane, rank`,
+        )
+        .all(
+          derived,
+          ...args,
+          JSON.stringify(wanted),
+          limit + 1,
+        ) as ((typeof selected)[number] & { lane: string })[];
+      const byLane = new Map<string, typeof selected>();
+      for (const { lane, ...row } of rows) {
+        const list = byLane.get(lane);
+        if (list) list.push(row);
+        else byLane.set(lane, [row]);
+      }
+      for (const lane of wanted) publish(byLane.get(lane) ?? [], lane);
+    };
+    time("read_query_lanes", () => {
+      const wanted = selectedStatuses.length ? selectedStatuses : cardLanes;
+      if (board && !cursor && !requestedIds) loadBoard(wanted);
+      else if (board) for (const lane of wanted) load(lane);
+      else load();
+    });
     const ids = selected.map((r) => r.id);
-    let state = scopedCardState(store, tx, project, ids);
+    let state = time("read_query_scope", () =>
+      scopedCardState(store, tx, project, ids, { cardEventsFromLog: true }),
+    );
     const timestamps = new Map(selected.map((r) => [r.id, r.updated_at]));
     // Legacy timeline attachments need their entry solely to establish ownership.
     const legacy = state.attachments.flatMap((a) =>
@@ -406,7 +487,7 @@ export function readCardsPage(
         : [],
     );
     if (legacy.length)
-      state = {
+      state = time("read_query_scope", () => ({
         ...state,
         timeline: store.database
           .prepare(
@@ -414,56 +495,67 @@ export function readCardsPage(
           )
           .all(project, JSON.stringify(legacy))
           .map((r) => JSON.parse(String(r.doc))),
+      }));
+    const views = time(
+      "read_query_views",
+      () =>
+        new Map<string, CardListView>(
+          cardListViews(
+            state,
+            timestamps,
+            queue,
+            readCardDependencies(store, tx, project, undefined, true),
+            readMergeQueueState(tx, project),
+            readPrecheckAttempts(store, project, missingPrecheckTargets(state)),
+          ).map((c) => [c.id, c]),
+        ),
+    );
+    return time("read_query_extras", () => {
+      // Same counting as the story detail: children by their stored status.
+      const storyProgress = new Map<string, StoryListProgress>(
+        store.database
+          .prepare(
+            `SELECT p.id AS id,
+              (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id) AS total,
+              (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id AND json_extract(k.doc, '$.status') IN ('done','cancelled')) AS finished
+            FROM cards p WHERE p.project_id = ? AND ${inIds("p.id")} AND json_type(p.doc, '$.story') = 'object'`,
+          )
+          .all(project, JSON.stringify(ids))
+          .map((r) => [
+            String(r.id),
+            { finished: Number(r.finished), total: Number(r.total) },
+          ]),
+      );
+      const cards = ids.flatMap((id) => {
+        const c = views.get(id);
+        if (!c) return [];
+        const progress = storyProgress.get(id);
+        return [progress ? { ...c, story_progress: progress } : c];
+      });
+      return {
+        project_id: project,
+        filter,
+        counts,
+        cards:
+          params.get("view") === "summary" ? cards.map(cardSummary) : cards,
+        server_filtered: true,
+        total_filtered: total,
+        page,
+        page_size: limit,
+        lanes,
+        roles: store.database
+          .prepare(
+            "SELECT DISTINCT json_extract(doc, '$.role_id') AS role FROM work_items WHERE project_id = ? ORDER BY role",
+          )
+          .all(project)
+          .map((r) => String(r.role)),
+        templates: templateIndex.options,
       };
-    const views = new Map<string, CardListView>(
-      cardListViews(
-        state,
-        timestamps,
-        queue,
-        readCardDependencies(store, tx, project),
-        readMergeQueueState(tx, project),
-        readPrecheckAttempts(store, project, missingPrecheckTargets(state)),
-      ).map((c) => [c.id, c]),
-    );
-    // Same counting as the story detail: children by their stored status.
-    const storyProgress = new Map<string, StoryListProgress>(
-      store.database
-        .prepare(
-          `SELECT p.id AS id,
-            (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id) AS total,
-            (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id AND json_extract(k.doc, '$.status') IN ('done','cancelled')) AS finished
-          FROM cards p WHERE p.project_id = ? AND ${inIds("p.id")} AND json_type(p.doc, '$.story') = 'object'`,
-        )
-        .all(project, JSON.stringify(ids))
-        .map((r) => [
-          String(r.id),
-          { finished: Number(r.finished), total: Number(r.total) },
-        ]),
-    );
-    const cards = ids.flatMap((id) => {
-      const c = views.get(id);
-      if (!c) return [];
-      const progress = storyProgress.get(id);
-      return [progress ? { ...c, story_progress: progress } : c];
     });
-    return {
-      project_id: project,
-      filter,
-      counts,
-      cards: params.get("view") === "summary" ? cards.map(cardSummary) : cards,
-      server_filtered: true,
-      total_filtered: total,
-      page,
-      page_size: limit,
-      lanes,
-      roles: store.database
-        .prepare(
-          "SELECT DISTINCT json_extract(doc, '$.role_id') AS role FROM work_items WHERE project_id = ? ORDER BY role",
-        )
-        .all(project)
-        .map((r) => String(r.role)),
-      templates: templateIndex.options,
-    };
   };
-  return transaction ? read(transaction) : store.uow.read(read);
+  try {
+    return transaction ? read(transaction) : store.uow.read(read);
+  } finally {
+    for (const [stage, ms] of spent) recordTiming?.(stage, ms);
+  }
 }

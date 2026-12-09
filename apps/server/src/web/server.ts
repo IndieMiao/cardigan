@@ -86,10 +86,12 @@ import {
 import { FeishuSettings } from "./feishu-settings.js";
 import {
   applySecurityHeaders,
+  cardsQueryLog,
   clearedSessionCookie,
   HttpRejection,
   methodNotAllowed,
   parseCookies,
+  type RequestLogTags,
   readJsonBody,
   requestRoute,
   requireHost,
@@ -265,6 +267,8 @@ interface RequestContext {
   readonly checks: MachineChecks;
   readonly host: MachineHost | undefined;
   readonly recordTiming: (stage: string, ms: number) => void;
+  /** C-949: fixed, non-secret fields added to this request's `web_http` line. */
+  readonly tagLog: (fields: RequestLogTags) => void;
   readonly roleLaunchConfig: WebServerOptions["roleLaunchConfig"];
   readonly launchProfiles: WebServerOptions["launchProfiles"];
   readonly executionDiagnostics: WebServerOptions["executionDiagnostics"];
@@ -510,6 +514,7 @@ export async function startWebServer(
       /* Invalid URLs are handled below. */
     }
     const phases: Record<string, number> = {};
+    const tags: RequestLogTags = {};
     // C-638: named by method and route template only, for stall attribution.
     const activity = beginActivity(
       "request",
@@ -533,6 +538,7 @@ export async function startWebServer(
         },
         method: req.method,
         route,
+        ...tags,
         code: res.writableFinished ? code : "aborted",
         status: res.statusCode,
         duration_ms: performance.now() - startedAt,
@@ -542,9 +548,14 @@ export async function startWebServer(
     res.once("close", completed);
     void activity
       .run(() =>
-        handle(req, res, (stage, ms) => {
-          phases[stage] = ms;
-        }),
+        handle(
+          req,
+          res,
+          (stage, ms) => {
+            phases[stage] = ms;
+          },
+          (fields) => Object.assign(tags, fields),
+        ),
       )
       .catch((error: unknown) => {
         code = error instanceof HttpRejection ? error.code : "internal_error";
@@ -571,6 +582,7 @@ export async function startWebServer(
     req: IncomingMessage,
     res: ServerResponse,
     recordTiming: RequestContext["recordTiming"],
+    tagLog: RequestContext["tagLog"],
   ): Promise<void> {
     applySecurityHeaders(res, offsiteFor(dataDir)?.imageOrigin());
     // Parsing against a fixed base keeps the URL independent of the Host header;
@@ -589,6 +601,7 @@ export async function startWebServer(
         pairings,
         host: options.machineHost,
         recordTiming,
+        tagLog,
         buildInfo,
         cardsCache: options.cardsCache,
         read,
@@ -925,6 +938,9 @@ async function handleApi(context: RequestContext): Promise<void> {
         `project ${project_id} not found`,
       );
     }
+    // C-949: only a registered project's id, after login, like the project
+    // ids other log events carry; a path that names no project logs none.
+    context.tagLog({ project_id });
     return await serveProjectRoute(context, project_id, rest);
   }
 
@@ -1167,6 +1183,7 @@ async function serveProjectRoute(
   }
 
   if (rest === "/cards" || rest === "/cards/version") {
+    context.tagLog(cardsQueryLog(url));
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
     const cache = {
