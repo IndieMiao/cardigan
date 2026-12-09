@@ -387,6 +387,8 @@ export function CreateCardDialog({
                 name="goal"
                 required
                 defaultValue={draft?.goal}
+                // C-947: a prefilled description shows whole, not one line.
+                rows={draft ? 8 : undefined}
                 readOnly={!!created}
                 placeholder={fileDropPlaceholder(attachmentLimit)}
                 onFiles={addFiles}
