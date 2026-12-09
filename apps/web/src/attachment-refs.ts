@@ -84,6 +84,15 @@ export const formatMiB = (bytes: number) =>
     : `${(bytes / 1048576).toFixed(1)} MiB`;
 
 /**
+ * C-941: the placeholder of a box that takes pasted images and dropped files,
+ * worded as the comment box's.
+ */
+export const fileDropPlaceholder = (maxBytes: number | undefined) =>
+  maxBytes === undefined
+    ? "可以粘贴图片或拖入文件"
+    : `可以粘贴图片或拖入文件；单个文件不超过 ${formatMiB(maxBytes)}`;
+
+/**
  * Why a file cannot be uploaded, or undefined when it can. `maxBytes` is the
  * host's published limit; null when the server does not publish one (C-616),
  * which leaves the size to the server.

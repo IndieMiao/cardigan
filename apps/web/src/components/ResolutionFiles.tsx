@@ -5,6 +5,7 @@ import {
   attachmentRefKind,
   checkUpload,
   type FileProblem,
+  fileDropPlaceholder,
   fileLabel,
   formatBytes,
   UPLOAD_ACCEPT,
@@ -56,6 +57,12 @@ export interface ResolutionFiles {
   reset(): void;
   /** Upload button, chosen files and refusals; null without a card. */
   readonly node: ReactNode;
+  /**
+   * C-941: the answer's text box takes pasted images and dropped files as the
+   * upload button does, and says so in its placeholder; none without a card.
+   */
+  readonly onFiles: ((files: File[]) => void) | undefined;
+  readonly placeholder: string | undefined;
 }
 
 /**
@@ -143,6 +150,7 @@ export function useResolutionFiles({
   };
 
   const add = (chosen: readonly File[]) => {
+    if (disabled) return;
     const accepted: ChosenFile[] = [];
     const rejected: FileProblem[] = [];
     let room = MAX_RESOLUTION_ATTACHMENTS - files.length;
@@ -245,6 +253,10 @@ export function useResolutionFiles({
     ensure,
     reset,
     node,
+    onFiles: cardId ? add : undefined,
+    placeholder: cardId
+      ? fileDropPlaceholder(client.attachmentMaxBytes?.())
+      : undefined,
   };
 }
 

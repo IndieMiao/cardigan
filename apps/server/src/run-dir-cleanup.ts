@@ -5,16 +5,27 @@ import {
   type RuntimeTargets,
   reclaimableRunDirectories,
   reclaimRunDirectories,
+  runDirectoryHolds,
 } from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
+import type { ExecutionConfig } from "@cardigan/runtime-herdr";
 import type { Store } from "@cardigan/store";
 import { type LoopStartup, startTimerLoop } from "./loop.js";
+import {
+  type RunTemporarySettings,
+  RunTemporarySweep,
+  runTemporarySettings,
+} from "./run-temporary-cleanup.js";
 
 /**
  * C-743: released Assignments' run directories on every machine (the control
  * host and remote workers) are reclaimed once released for more than the
  * configured days. Each round writes `host_run_dirs_reclaimed` on the project
  * stream, which PM reads and diagnostics summarize.
+ *
+ * C-935: after its own step, each machine's round also runs the run
+ * temporary sweep (`RunTemporarySweep`): released temporaries after a short
+ * grace period, the runs usage for diagnostics, and oversize notices.
  */
 export const RUN_DIR_RECLAIMED = "host_run_dirs_reclaimed";
 export type RunDirMode = "auto" | "preview" | "off";
@@ -54,6 +65,8 @@ export class RunDirRetention {
       readonly now?: () => number;
       readonly budgetMs?: number;
       readonly report?: (message: string) => void;
+      /** C-935: the per-machine temporary step; none when absent. */
+      readonly temporaries?: RunTemporarySweep;
     } = {},
   ) {}
   /** Another machine is due in this pass, or a machine ran out of budget. */
@@ -61,7 +74,7 @@ export class RunDirRetention {
     return this.pending.length > 0 || this.more;
   }
   async tick() {
-    if (this.settings.mode === "off") return;
+    if (this.settings.mode === "off" && !this.options.temporaries) return;
     if (!this.pending.length) {
       this.more = false;
       this.pending = this.store.uow
@@ -85,6 +98,19 @@ export class RunDirRetention {
     while (this.pending.length);
   }
   private async machine(project: ProjectId, machine: string) {
+    if (this.settings.mode !== "off") await this.directories(project, machine);
+    const temporaries = this.options.temporaries;
+    if (!temporaries) return;
+    let execution: ExecutionConfig;
+    try {
+      execution = this.targets.resolve(project, machine).execution;
+    } catch {
+      this.options.report?.(`run temporary sweep on ${machine} unavailable`);
+      return;
+    }
+    await temporaries.machine(project, machine, execution);
+  }
+  private async directories(project: ProjectId, machine: string) {
     const now = (this.options.now ?? Date.now)();
     // Re-read immediately before the call: a later fence or keep wins.
     const state = this.store.uow.read((tx) => loadCommandState(tx, project));
@@ -183,8 +209,18 @@ export function startRunDirLoop(
   startup?: LoopStartup,
   intervalMs = 15 * 60_000,
   settings: RunDirSettings = runDirSettings(),
+  temporary: RunTemporarySettings = runTemporarySettings(),
 ) {
-  const executor = new RunDirRetention(store, targets, settings, { report });
+  const temporaries = new RunTemporarySweep(store, temporary, {
+    report,
+    budgetMs: 120_000,
+    directoryHolds: (state, now) =>
+      runDirectoryHolds(state, settings.days, now),
+  });
+  const executor = new RunDirRetention(store, targets, settings, {
+    report,
+    temporaries,
+  });
   return startTimerLoop({
     name: "run_dir_retention",
     startup,

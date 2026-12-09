@@ -223,9 +223,11 @@ export function useCardDecision({
             value={typed}
             disabled={pending}
             submitShortcut
+            placeholder={files.placeholder}
             onChange={(event) =>
               setWords({ id: q.id, text: event.target.value })
             }
+            onFiles={files.onFiles}
           />
         </DetailChoiceField>
       )}
@@ -240,7 +242,9 @@ export function useCardDecision({
             value={reason}
             disabled={pending}
             submitShortcut
+            placeholder={files.placeholder}
             onChange={(event) => setReason(event.target.value)}
+            onFiles={files.onFiles}
           />
         </DetailChoiceField>
       )}

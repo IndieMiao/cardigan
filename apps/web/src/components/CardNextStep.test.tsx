@@ -18,7 +18,7 @@ import {
   type TemplateView,
   type UploadAttachmentInput,
 } from "../api.js";
-import { chooseFiles } from "../testing/files.js";
+import { chooseFiles, dropFiles, pasteFiles } from "../testing/files.js";
 import { card, cardDetail, fakeClient, NOW } from "../testing/fixtures.js";
 import { CardDetailPage } from "../views/CardDetailPage.js";
 import { MergePanel } from "../views/MergePanel.js";
@@ -598,6 +598,58 @@ test("C-900: any option takes words and files; a refusal keeps them", async () =
   );
 });
 
+test("C-941: a screenshot pasted or a file dropped into the words joins the decision's files", async () => {
+  const uploads: UploadAttachmentInput[] = [];
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({
+      card: quiet,
+      decisions: [decision({ card_id: "C-1" })],
+    }),
+    {
+      client: fakeClient({
+        recordDecision,
+        attachmentMaxBytes: () => 20 * 1048576,
+        uploadAttachment: async (_p, _c, input) => {
+          uploads.push(input);
+          return { id: `F-${uploads.length}` };
+        },
+      }),
+    },
+  );
+  fireEvent.click(radios(region)[1] as HTMLInputElement);
+  const words = within(region).getByLabelText(
+    "Q-3 补充说明",
+  ) as HTMLTextAreaElement;
+  expect(words.placeholder).toBe(
+    "可以粘贴图片或拖入文件；单个文件不超过 20 MiB",
+  );
+  pasteFiles(words);
+  pasteFiles(words, new File(["png"], "shot.png", { type: "image/png" }));
+  dropFiles(words, new File(["log"], "run.log", { type: "text/plain" }));
+  await waitFor(() => expect(uploads).toHaveLength(2));
+  expect(uploads.map((u) => [u.original_filename, u.attach_to])).toEqual([
+    ["shot.png", { kind: "decision", id: "Q-3" }],
+    ["run.log", { kind: "decision", id: "Q-3" }],
+  ]);
+  await waitFor(() => expect(confirm(region).disabled).toBe(false));
+  fireEvent.click(confirm(region));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "b",
+      "",
+      expect.any(String),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      ["F-1", "F-2"],
+    ),
+  );
+});
+
 test("C-900: “其他” makes the same field the required decision", () => {
   const { region } = panel(
     cardDetail({ card: quiet, decisions: [decision()] }),
@@ -1000,6 +1052,50 @@ test("C-900: an action without quick results is completed with its result and fi
   expect(completeAction.mock.calls[1]?.[3]).toBe(
     completeAction.mock.calls[0]?.[3],
   );
+});
+
+test("C-941: the action's result box takes dropped files and pasted screenshots", async () => {
+  const uploads: UploadAttachmentInput[] = [];
+  const { region } = panel(
+    cardDetail({
+      card: {
+        ...card,
+        waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+      },
+      human_actions: [
+        {
+          id: "H-4",
+          card_id: "C-1",
+          instructions: "轮换凭据",
+          why_human: "",
+          expected_return: "",
+          status: "open",
+        },
+      ],
+    }),
+    {
+      client: fakeClient({
+        uploadAttachment: async (_p, _c, input) => {
+          uploads.push(input);
+          return { id: `F-${uploads.length}` };
+        },
+      }),
+    },
+  );
+  const result = within(region).getByLabelText(
+    "H-4 执行结果",
+  ) as HTMLTextAreaElement;
+  expect(result.placeholder).toBe("可以粘贴图片或拖入文件");
+  dropFiles(result, new File(["log"], "run.log", { type: "text/plain" }));
+  pasteFiles(result, new File(["png"], "after.png", { type: "image/png" }));
+  await waitFor(() => expect(uploads).toHaveLength(2));
+  expect(uploads.map((u) => [u.original_filename, u.attach_to])).toEqual([
+    ["run.log", { kind: "human_action", id: "H-4" }],
+    ["after.png", { kind: "human_action", id: "H-4" }],
+  ]);
+  expect(
+    within(region).getByRole("list", { name: "H-4 的附件" }).textContent,
+  ).toContain("after.png");
 });
 
 test("C-900: a quick result takes the written words and files along", async () => {
@@ -1432,10 +1528,10 @@ const storyDetail = (answered: boolean) =>
   });
 
 test.each([
-  [false, "第 1 题回答"],
-  [true, "第 2 题回答"],
+  [false, "第 1 题"],
+  [true, "第 2 题"],
 ])(
-  "C-695 V-3335: 回答问题 focuses the first open answer, not the comment box (first answered: %s)",
+  "C-695 V-3335: 回答问题 focuses the first open question's choice, not the comment box (first answered: %s)",
   async (answered, label) => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -1455,7 +1551,12 @@ test.each([
     const next = await screen.findByRole("region", { name: "下一步" });
     fireEvent.click(within(next).getByRole("button", { name: "回答问题" }));
     await waitFor(() =>
-      expect(document.activeElement?.getAttribute("aria-label")).toBe(label),
+      expect(document.activeElement).toBe(
+        within(screen.getByRole("radiogroup", { name: label })).getByRole(
+          "radio",
+          { name: "按推荐" },
+        ),
+      ),
     );
     expect(
       screen.getByRole("tab", { name: /时间线/ }).getAttribute("aria-selected"),
