@@ -1,0 +1,10 @@
+@layer legacy, theme, base, components, utilities;
+
+@layer components {
+  .tag[data-ui="badge"] {
+    flex: none;
+    background: var(--surface-muted);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+}

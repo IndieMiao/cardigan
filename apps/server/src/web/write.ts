@@ -889,6 +889,7 @@ export async function serveWrite(
           goal: text,
           acceptance_criteria: z.array(text).optional(),
           parent_card_id: id("card").optional(),
+          related_cards: z.array(id("card")).max(20).optional(),
           state_and_save: z
             .union([
               z.literal("无写入"),
@@ -934,6 +935,9 @@ export async function serveWrite(
             source: { kind: "quote", text: input.goal },
             ...(input.parent_card_id
               ? { parent_card_id: input.parent_card_id }
+              : {}),
+            ...(input.related_cards?.length
+              ? { related_cards: input.related_cards }
               : {}),
             ...(input.state_and_save
               ? { state_and_save: input.state_and_save }
