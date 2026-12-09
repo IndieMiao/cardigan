@@ -564,3 +564,53 @@ test("C-935: a usage reply naming a non-Assignment entry or a temporary larger t
       }),
     ).rejects.toThrow("Invalid run directory usage reply");
 });
+
+test("C-935: an open human action holds a temporary only when its text points into that run directory", () => {
+  const minute = 60_000;
+  const base = fixture();
+  const at = (n: number) => ({
+    ...released(n, 5),
+    released_at: new Date(now - 60 * minute).toISOString(),
+  });
+  const action = (n: number, text: string, requester?: number) =>
+    ({
+      id: id("human_action", n),
+      status: "open",
+      requested_by: requester ? `assignment:A-${requester}` : "human",
+      instructions: text,
+      why_human: "需要真机",
+      expected_return: "结果",
+      blocked_work_items: [],
+      follow_up_work_items: [id("work_item", 1)],
+    }) as unknown as HumanAction;
+  const state = {
+    ...base,
+    cards: [card(1)],
+    work_items: [1, 2, 3, 4].map((n) => ({
+      ...base.work_items[0],
+      id: id("work_item", n),
+      card_id: id("card", 1),
+      assignment_id: id("assignment", n),
+    })),
+    assignments: [at(1), at(2), at(3), at(4)],
+    runs: [],
+    human_actions: [
+      // Names A-1's work only: holds its whole run directory, not temporary.
+      action(1, "装最新附件里的包到真机验证"),
+      action(
+        2,
+        "安装 /Users/w/sensen/runs/sensen-godot/A-2/temporary/game.apk 后验证",
+      ),
+      action(3, "安装 $TMPDIR/build/game.apk", 3),
+    ],
+    events: [],
+  } as unknown as CommandState;
+  expect(
+    reclaimableRunTemporaries(state, 30 * minute, now).get("local"),
+  ).toEqual(["A-1", "A-4"]);
+  expect(reclaimableRunDirectories(state, 0, now + 1).get("local")).toEqual([
+    "A-2",
+    "A-3",
+    "A-4",
+  ]);
+});

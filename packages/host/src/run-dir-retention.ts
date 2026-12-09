@@ -49,7 +49,7 @@ export function reclaimableRunDirectories(
   now: number,
 ): Map<string, string[]> {
   return byMachine(
-    runDirHolds(s, now - days * 86_400_000, { humanActions: true }),
+    runDirHolds(s, now - days * 86_400_000, { humanActions: "all" }),
   );
 }
 
@@ -57,9 +57,11 @@ export function reclaimableRunDirectories(
  * C-935: released Assignments whose run `temporary` may go, grouped by
  * machine: released at least `graceMs` ago, terminal exit confirmed, no
  * unfinished Run, no pending host operation and not kept by its card. An
- * open human action does not hold this scratch directory: the rest of the
- * run directory stays for it. Whether a process still uses the directory is
- * checked on the machine itself, right before removal.
+ * open human action holds this scratch directory only when its text points
+ * into it (a `runs/<project>/<A>` path, or TMPDIR / `temporary` for its own
+ * requester): the rest of the run directory stays for it anyway. Whether a
+ * process still uses the directory is checked on the machine itself, right
+ * before removal.
  */
 export function reclaimableRunTemporaries(
   s: CommandState,
@@ -71,7 +73,7 @@ export function reclaimableRunTemporaries(
 
 /** C-935: every released Assignment and what still holds its run directory. */
 export function runDirectoryHolds(s: CommandState, days: number, now: number) {
-  return runDirHolds(s, now - days * 86_400_000, { humanActions: true });
+  return runDirHolds(s, now - days * 86_400_000, { humanActions: "all" });
 }
 
 /** C-935: every released Assignment and what still holds its `temporary`. */
@@ -80,7 +82,34 @@ export function runTemporaryHolds(
   graceMs: number,
   now: number,
 ) {
-  return runDirHolds(s, now - graceMs, { humanActions: false });
+  return runDirHolds(s, now - graceMs, { humanActions: "referencing" });
+}
+
+/** `…/runs/<project>/<A>/…`: an Assignment's run directory named in text. */
+const RUN_PATH =
+  /\/runs\/[A-Za-z0-9_][A-Za-z0-9._-]*\/(A-[1-9][0-9]*)(?![0-9])/gu;
+/** The requester's own scratch directory, however it is spelled. */
+const SCRATCH = /TMPDIR|\/temporary(?![A-Za-z0-9_-])/u;
+
+/**
+ * C-935: Assignments whose `temporary` an open human action may need: any
+ * run directory its text names, and its requester's (and requesting Run's
+ * owner's) when the text mentions TMPDIR or a `temporary` path.
+ */
+function referencedRunDirectories(
+  action: CommandState["human_actions"][number],
+  requesters: readonly string[],
+) {
+  const text = [
+    action.instructions,
+    action.why_human,
+    action.expected_return,
+    action.terminal?.command ?? "",
+  ].join("\n");
+  const out = new Set<string>();
+  for (const match of text.matchAll(RUN_PATH)) if (match[1]) out.add(match[1]);
+  if (SCRATCH.test(text)) for (const id of requesters) out.add(id);
+  return out;
 }
 
 function byMachine(
@@ -99,7 +128,14 @@ function byMachine(
 function runDirHolds(
   s: CommandState,
   cutoff: number,
-  options: { readonly humanActions: boolean },
+  options: {
+    /**
+     * `all`: any open human action naming the Assignment or its work holds
+     * it (whole run directories); `referencing`: only one whose text points
+     * into its run directory (C-935 temporaries).
+     */
+    readonly humanActions: "all" | "referencing";
+  },
 ) {
   const running = new Set<string>(
     s.runs.filter((r) => !finished.has(r.status)).map((r) => r.assignment_id),
@@ -112,15 +148,7 @@ function runDirHolds(
   );
   const namedWork = new Set<string>();
   const named = new Set<string>();
-  for (const h of s.human_actions) {
-    if (!open.has(h.id)) continue;
-    for (const w of [
-      ...h.blocked_work_items,
-      ...(h.follow_up_work_items ?? []),
-    ])
-      namedWork.add(w);
-    if (h.host_assignment_id) named.add(h.host_assignment_id);
-  }
+  const requesters = new Map<string, string[]>();
   for (const e of s.events) {
     if (e.type !== "human_action_requested") continue;
     const p = e.payload as {
@@ -130,9 +158,27 @@ function runDirHolds(
       preparation_run_id?: string;
     } | null;
     if (!p?.human_action_id || !open.has(p.human_action_id)) continue;
-    if (p.assignment_id) named.add(p.assignment_id);
     const owner = runOwner.get(p.run_id ?? p.preparation_run_id ?? "");
-    if (owner) named.add(owner);
+    const ids = [p.assignment_id, owner].filter((v): v is string => !!v);
+    requesters.set(p.human_action_id, [
+      ...(requesters.get(p.human_action_id) ?? []),
+      ...ids,
+    ]);
+  }
+  const referenced = new Set<string>();
+  for (const h of s.human_actions) {
+    if (!open.has(h.id)) continue;
+    const by = requesters.get(h.id) ?? [];
+    const author = /^assignment:(A-[1-9][0-9]*)$/u.exec(h.requested_by)?.[1];
+    for (const id of referencedRunDirectories(h, author ? [...by, author] : by))
+      referenced.add(id);
+    for (const w of [
+      ...h.blocked_work_items,
+      ...(h.follow_up_work_items ?? []),
+    ])
+      namedWork.add(w);
+    if (h.host_assignment_id) named.add(h.host_assignment_id);
+    for (const id of by) named.add(id);
   }
   const kept = new Set(
     s.cards.filter((c) => c.keep_run_dirs).map((c) => String(c.id)),
@@ -161,9 +207,12 @@ function runDirHolds(
               ? "host_ops"
               : work !== undefined && kept.has(cardOf.get(work) ?? "")
                 ? "kept_by_card"
-                : options.humanActions &&
-                    (named.has(a.id) ||
-                      (work !== undefined && namedWork.has(work)))
+                : (
+                      options.humanActions === "all"
+                        ? named.has(a.id) ||
+                          (work !== undefined && namedWork.has(work))
+                        : referenced.has(a.id)
+                    )
                   ? "human_action"
                   : undefined;
     out.set(a.id, { machine_id: a.machine_id, ...(hold ? { hold } : {}) });
