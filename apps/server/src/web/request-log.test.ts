@@ -128,3 +128,68 @@ test("Workbench logs one duration and fixed route per read/write/error without r
     await f.close();
   }
 });
+
+test("C-949 project reads log their registered project and the card query's shape, never its values", async () => {
+  const entries: Readonly<Record<string, unknown>>[] = [];
+  const password = "fictional-password-for-log-test";
+  const f = await webHarness({ password, log: (event) => entries.push(event) });
+  try {
+    seedWebProject(f.store, f.dataDir);
+    const cookie = await f.login(password);
+    const request = async (path: string) => {
+      const before = entries.length;
+      await call(f.port, path, {
+        cookie,
+        headers: { origin: f.server.url },
+      });
+      expect(entries).toHaveLength(before + 1);
+      return entries.at(-1);
+    };
+    expect(
+      await request(
+        `/api/projects/${project_id}/cards?view=summary&mode=board&sort=updated&q=query-secret&status=done&role=&parent=`,
+      ),
+    ).toMatchObject({
+      route: "/api/projects/:project_id/cards",
+      status: 200,
+      project_id,
+      query: "board",
+      query_filters: ["q", "status"],
+      phases_ms: {
+        read_query: expect.any(Number),
+        read_query_selectors: expect.any(Number),
+        read_query_lanes: expect.any(Number),
+        read_query_scope: expect.any(Number),
+        read_query_views: expect.any(Number),
+        read_query_serialize: expect.any(Number),
+      },
+    });
+    const list = await request(
+      `/api/projects/${project_id}/cards?view=summary&filter=needs_me&page=2&since_version=query-secret`,
+    );
+    expect(list).toMatchObject({
+      project_id,
+      query: "list",
+      query_filters: ["filter"],
+      query_paging: ["delta", "page"],
+    });
+    expect(
+      await request(`/api/projects/${project_id}/cards?ids=C-1`),
+    ).toMatchObject({ project_id, query: "ids", query_filters: [] });
+    expect(
+      await request(`/api/projects/${project_id}/needs-you`),
+    ).toMatchObject({
+      route: "/api/projects/:project_id/needs-you",
+      project_id,
+    });
+    // A path naming no project logs no project, whatever it says.
+    const unknown = await request("/api/projects/path-secret/cards");
+    expect(unknown).toMatchObject({ status: 404 });
+    expect(unknown).not.toHaveProperty("project_id");
+    const logs = JSON.stringify(entries);
+    expect(logs).not.toContain("query-secret");
+    expect(logs).not.toContain("path-secret");
+  } finally {
+    await f.close();
+  }
+});

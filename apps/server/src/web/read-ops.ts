@@ -259,11 +259,22 @@ async function readOp(
   switch (op.kind) {
     case "cards": {
       const url = new URL(op.url);
-      return json(
-        op.version
-          ? readCardsVersion(store, op.project, url, op.cache)
-          : readCachedCardsPage(store, op.project, url, op.cache),
+      if (op.version)
+        return json(readCardsVersion(store, op.project, url, op.cache));
+      const page = readCachedCardsPage(
+        store,
+        op.project,
+        url,
+        op.cache,
+        (stage, ms) => {
+          timings[stage] = ms;
+        },
       );
+      // C-949: the last part of `read_query`.
+      const started = performance.now();
+      const body = JSON.stringify(page);
+      timings.read_query_serialize = performance.now() - started;
+      return { body, timings };
     }
     case "card": {
       const url = new URL(op.url);

@@ -46,6 +46,17 @@ export const PROFILES = {
     attachments: 48,
     decisions: 56,
   },
+  // C-949: the cardigan project's size on 2026-12-09 (C-949, W-2840, A-2798,
+  // R-14571, Q-1598, ~25.5万 events per C-944); numbers only, no data read.
+  "production-2612": {
+    cards: 950,
+    work_items: 2840,
+    timeline: 70000,
+    events: 255000,
+    runs: 14500,
+    attachments: 6000,
+    decisions: 1600,
+  },
   "production-like": {
     cards: 286,
     work_items: 916,

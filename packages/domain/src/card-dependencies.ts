@@ -53,6 +53,47 @@ function historyFor(events: readonly Event[], card: Card) {
   );
 }
 
+/**
+ * C-949: each card's accepted completions, by one pass over both immutable
+ * collections per snapshot, instead of a work items and a deliveries scan
+ * for every card the critical path checks (every card of the project).
+ */
+const acceptedCompletions = new WeakMap<
+  readonly WorkItem[],
+  WeakMap<readonly Delivery[], ReadonlyMap<CardId, readonly Delivery[]>>
+>();
+function acceptedCompletionsOf(
+  state: CardDependencyState,
+  card: Card,
+): readonly Delivery[] {
+  let byDeliveries = acceptedCompletions.get(state.work_items);
+  if (!byDeliveries) {
+    byDeliveries = new WeakMap();
+    acceptedCompletions.set(state.work_items, byDeliveries);
+  }
+  let index = byDeliveries.get(state.deliveries);
+  if (!index) {
+    const owners = new Map<string, Set<CardId>>();
+    for (const w of state.work_items) {
+      const cards = owners.get(w.id);
+      if (cards) cards.add(w.card_id);
+      else owners.set(w.id, new Set([w.card_id]));
+    }
+    const built = new Map<CardId, Delivery[]>();
+    for (const v of state.deliveries) {
+      if (v.kind !== "card_completion" || v.status !== "accepted") continue;
+      for (const owner of owners.get(v.work_item_id) ?? []) {
+        const list = built.get(owner);
+        if (list) list.push(v);
+        else built.set(owner, [v]);
+      }
+    }
+    index = built;
+    byDeliveries.set(state.deliveries, index);
+  }
+  return index.get(card.id) ?? [];
+}
+
 /** A terminal label alone is not proof that a prerequisite completed normally. */
 export function cardDependencyComplete(
   state: CardDependencyState,
@@ -78,30 +119,23 @@ export function cardDependencyComplete(
       (e) => e.type === "card_marked_done" && e.actor.kind === "human",
     );
   if (template.completion.mode !== "review") return false;
-  const owners = new Set(
-    state.work_items.filter((w) => w.card_id === card.id).map((w) => w.id),
-  );
-  return state.deliveries.some(
-    (v) =>
-      v.kind === "card_completion" &&
-      v.status === "accepted" &&
-      owners.has(v.work_item_id) &&
-      events.some((e) => {
-        const p = e.payload as Record<string, unknown> | null;
-        return (
-          p?.delivery_id === v.id &&
-          ((e.type === "review_submitted" &&
-            (p.verdict === "pass" ||
-              (p.verdict === "conditional" && !!p.followup_card_id))) ||
-            (e.type === "completion_reviewed" &&
-              e.actor.kind === "human" &&
-              p.verdict === "pass") ||
-            (e.type === "delivery_submitted" &&
-              e.actor.kind === "system" &&
-              !!v.system_completion) ||
-            e.type === "review_reused")
-        );
-      }),
+  return acceptedCompletionsOf(state, card).some((v) =>
+    events.some((e) => {
+      const p = e.payload as Record<string, unknown> | null;
+      return (
+        p?.delivery_id === v.id &&
+        ((e.type === "review_submitted" &&
+          (p.verdict === "pass" ||
+            (p.verdict === "conditional" && !!p.followup_card_id))) ||
+          (e.type === "completion_reviewed" &&
+            e.actor.kind === "human" &&
+            p.verdict === "pass") ||
+          (e.type === "delivery_submitted" &&
+            e.actor.kind === "system" &&
+            !!v.system_completion) ||
+          e.type === "review_reused")
+      );
+    }),
   );
 }
 

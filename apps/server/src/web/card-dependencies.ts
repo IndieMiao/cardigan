@@ -7,6 +7,7 @@ import {
   deriveCardStatus,
   type ProjectId,
 } from "@cardigan/domain";
+import { loadCommandState } from "@cardigan/mcp-server";
 import {
   type ReadRepositories,
   readCardDependencyEvents,
@@ -19,6 +20,15 @@ export function readCardDependencies(
   tx: ReadRepositories,
   project: ProjectId,
   detailCards?: ReadonlySet<CardId>,
+  /**
+   * C-949: answer the evidence from the project's command state instead of
+   * reading and parsing every delivery, review and merge event of the project
+   * on each read. Domain code reads `events` only through `eventsOfTypes`
+   * (the completion evidence types), which the command state's history index
+   * answers over the complete history, closed cards included. Its cache is
+   * warm in a read worker, which a card page loads anyway for the run queue.
+   */
+  fromCommandState = false,
 ): CardDependencyState | undefined {
   const cards = tx.cards.list(project);
   if (
@@ -33,7 +43,10 @@ export function readCardDependencies(
     return undefined;
   return {
     cards,
-    events: readCardDependencyEvents(store.database, project),
+    events:
+      fromCommandState && tx.events.listStreams
+        ? loadCommandState(tx, project).events
+        : readCardDependencyEvents(store.database, project),
     card_templates: tx.card_templates.list(project),
     work_items: tx.work_items.list(project),
     deliveries: tx.deliveries.list(project),
