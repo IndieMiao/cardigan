@@ -1,13 +1,10 @@
 export { collectRoleRuleInventory } from "./role-rule-inventory.js";
 
-import {
-  access,
-  lstat,
-  mkdir,
-  readdir,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
+import { removeLeaf } from "./build-leaf.js";
+
+export { type LeafLeftover, leftoverName } from "./build-leaf.js";
+
+import { access, lstat, mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type {
   Assignment,
@@ -238,7 +235,12 @@ export class GitWorktreeService {
         ),
       isDirectory: async (path) => (await lstat(path)).isDirectory(),
       directories: subdirectories,
-      removeEmpty: rmdir,
+      // C-950: a build leaf holding only a dangling `.git` pointer counts as empty.
+      removeEmpty: (path) =>
+        removeLeaf(path, {
+          builds: this.builds,
+          repositories: this.repositories,
+        }),
       prepareWorktree: async (path) => {
         await mkdir(dirname(path), { recursive: true });
       },

@@ -157,6 +157,28 @@ export function workerGitRejection(
   return REJECTION.exec(message)?.[1] as WorkerGitRejection | undefined;
 }
 
+/**
+ * C-950: what a refused leaf still holds, from a release helper's optional
+ * `worker_git_entries=<count>:<name>/...` line (at most five names of
+ * `[A-Za-z0-9._-]`, `?` for any other). Carried as the error's `leftover`
+ * property; an older helper sends no such line.
+ */
+export interface WorkerGitLeftover {
+  readonly count: number;
+  readonly names: readonly string[];
+}
+const LEFTOVER =
+  /(?:^|\n)worker_git_entries=([0-9]{1,9}):((?:[A-Za-z0-9._?-]{1,64})(?:\/[A-Za-z0-9._?-]{1,64}){0,4})?(?:\r?\n|$)/u;
+function workerGitLeftover(stderr: string): WorkerGitLeftover | undefined {
+  const match = LEFTOVER.exec(stderr);
+  if (!match) return undefined;
+  const count = Number(match[1]);
+  const names = match[2] ? match[2].split("/") : [];
+  if (names.length > count || names.some((n) => n.includes("?") && n !== "?"))
+    return undefined;
+  return { count, names };
+}
+
 /** Project both direct SSH exits and stderr forwarded by host Git to fixed labels. */
 export function workerGitFailure(
   operation: WorkerGitOperation,
@@ -175,6 +197,7 @@ export function workerGitFailure(
   const pack = operation === "receive-pack" || operation === "upload-pack";
   // For a pack the direct process is host Git. Its exit or timer alone says
   // nothing about the worker: require a helper/SSH diagnostic in that case.
+  let leftover: WorkerGitLeftover | undefined;
   const [reason, fromWorker] = ((): [string, boolean] => {
     if (
       (e?.killed && e.signal === "SIGKILL") ||
@@ -191,8 +214,12 @@ export function workerGitFailure(
       const reason = /(?:^|\n)worker_git_reason=([a-z_]+)(?:\r?\n|$)/u.exec(
         stderr,
       )?.[1];
+      const known = (workerGitRejectionReasons as readonly string[]).includes(
+        reason ?? "",
+      );
+      if (known) leftover = workerGitLeftover(stderr);
       return [
-        (workerGitRejectionReasons as readonly string[]).includes(reason ?? "")
+        known
           ? `helper rejected request: ${reason}`
           : "helper rejected request",
         true,
@@ -235,7 +262,7 @@ export function workerGitFailure(
     new Failure(
       `Worker Git operation failed (${operation}: ${reason}${status})`,
     ),
-    { executionExited: false },
+    { executionExited: false, ...(leftover ? { leftover } : {}) },
   );
 }
 

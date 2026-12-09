@@ -33,10 +33,85 @@ def require(ok):
 
 class Rejected(ValueError):
     """C-791: a refusal whose cause the controller may act on. Only the fixed
-    label leaves the worker, never a path, errno text or traceback."""
-    def __init__(self, reason):
+    label leaves the worker, never a path, errno text or traceback (C-950:
+    plus `leftover` entry names restricted to SAFE_NAME)."""
+    def __init__(self, reason, entries=None):
         super().__init__('worker_git_rejected')
         self.reason = reason
+        self.entries = entries
+
+
+SAFE_NAME = re.compile(r'[A-Za-z0-9._-]{1,64}')
+
+
+def leftover(fd):
+    """C-950: `<count>:<name>/...` of what a refused leaf still holds: the
+    first five names in order, any name outside SAFE_NAME shown as `?`."""
+    names = sorted(os.listdir(fd))
+    shown = [name if SAFE_NAME.fullmatch(name) else '?' for name in names[:5]]
+    return f'{len(names)}:' + '/'.join(shown)
+
+
+def path_line(dir_fd, name, prefix):
+    """C-950: one `<prefix><path>` line of a small regular file of this
+    account (never through a symlink): the path, None when missing, or
+    False when it is anything else."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return False
+    try:
+        info = os.fstat(fd)
+        if not (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+                and info.st_uid == os.getuid() and info.st_size <= 4096):
+            return False
+        text = os.read(fd, 4097).decode('utf-8', 'replace')
+    finally:
+        os.close(fd)
+    if not text.startswith(prefix):
+        return False
+    match = re.fullmatch(r'([^\n\x00]+)\n?', text[len(prefix):])
+    return match.group(1) if match else False
+
+
+def dangling_pointer(fd, leaf, repo):
+    """C-950: the build leaf's only entry is a `.git` pointer at nothing this
+    repository has registered for the leaf: its target is missing, lies
+    outside `.git/worktrees`, or is an administrative directory whose own
+    `gitdir` back-pointer is missing or names another worktree (Git names it
+    after the leaf's basename, so a review worktree may own it). Anything
+    unreadable is never guessed dangling. Mirrors git-service build-leaf.ts."""
+    if os.listdir(fd) != ['.git']:
+        return False
+    pointer = path_line(fd, '.git', 'gitdir: ')
+    if not pointer:
+        return False
+    target = os.path.normpath(os.path.join(leaf, pointer))
+    try:
+        os.lstat(target)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    inside = os.path.relpath(os.path.realpath(target), os.path.realpath(f'{repo}/.git/worktrees'))
+    if inside in ('.', '..') or inside.startswith('../'):
+        return True
+    try:
+        admin = os.open(target, DIRECTORY)
+    except OSError:
+        return False
+    try:
+        back = path_line(admin, 'gitdir', '')
+    finally:
+        os.close(admin)
+    if back is None:
+        return True
+    if back is False:
+        return False
+    owner = os.path.dirname(os.path.normpath(os.path.join(target, back)))
+    return os.path.realpath(owner) != os.path.realpath(leaf)
 
 
 def rejection(error):
@@ -316,15 +391,33 @@ class Workspace:
                 # Not a private 0700 directory of this account (mode, owner,
                 # ACL or a symlink): never repaired from here.
                 raise Rejected('unsafe_directory') from error
-            os.close(fd)
             try:
-                os.rmdir(path)
-            except OSError as error:
-                # Leftover contents are never recursed into; only a person
-                # can judge them. Other errors may pass on a later round.
-                raise Rejected('not_empty' if error.errno in (errno.ENOTEMPTY, errno.EEXIST)
-                               else 'permission' if error.errno in (errno.EACCES, errno.EPERM)
-                               else 'remove_failed') from error
+                # C-950: an unregistered build leaf left holding only a
+                # dangling `.git` pointer is empty for this purpose.
+                try:
+                    dangling = path == self.leaves[1] and dangling_pointer(fd, path, self.repo)
+                except OSError:
+                    dangling = False
+                if dangling:
+                    try:
+                        os.unlink('.git', dir_fd=fd)
+                    except FileNotFoundError:
+                        pass
+                try:
+                    os.rmdir(path)
+                except OSError as error:
+                    # Leftover contents are never recursed into; only a person
+                    # can judge them. Other errors may pass on a later round.
+                    if error.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                        try:
+                            entries = leftover(fd)
+                        except OSError:
+                            entries = None
+                        raise Rejected('not_empty', entries) from error
+                    raise Rejected('permission' if error.errno in (errno.EACCES, errno.EPERM)
+                                   else 'remove_failed') from error
+            finally:
+                os.close(fd)
             return None
         raise ValueError('unsupported_operation')
 
@@ -693,6 +786,11 @@ def refuse(error):
     reason = rejection(error)
     if reason:
         print('worker_git_reason=' + reason, file=sys.stderr)
+    # C-950: a further optional line; a controller that does not know it
+    # still reads the two above.
+    entries = getattr(error, 'entries', None)
+    if entries:
+        print('worker_git_entries=' + entries, file=sys.stderr)
     sys.exit(75)
 
 

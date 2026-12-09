@@ -150,7 +150,8 @@ function helper(request: runtime.WorkerGitRequest): unknown {
       if (readdirSync(local(path)).length)
         throw runtime.workerGitFailure("remove-empty", {
           code: 75,
-          stderr: `worker_git_rejected\n${helperReason ? `worker_git_reason=${helperReason}\n` : ""}`,
+          // C-950: the release helper also names what is left.
+          stderr: `worker_git_rejected\n${helperReason ? `worker_git_reason=${helperReason}\nworker_git_entries=${readdirSync(local(path)).length}:${readdirSync(local(path)).sort().slice(0, 5).join("/")}\n` : ""}`,
         });
       rmdirSync(local(path));
       return null;
@@ -539,7 +540,7 @@ test("C-791 a build the helper refuses as non-empty backs off, becomes one findi
   expect(openCleanupFindings()).toEqual([
     expect.objectContaining({
       assignment_id: "A-326",
-      detail: `${MACHINE} 上的构建目录连续 1 次清理失败：目录非空；需要人处理，处理后自动消除`,
+      detail: `${MACHINE} 上的构建目录连续 1 次清理失败：目录非空（剩 1 项：.godot）；需要人处理，处理后自动消除`,
     }),
   ]);
   expect(lowSpaceEvents("reconcile_finding")).toHaveLength(1);
@@ -603,7 +604,8 @@ test("C-791 a refusal without a reason (previous helper) backs off exponentially
   expect(openCleanupFindings()).toEqual([
     expect.objectContaining({
       assignment_id: "A-320",
-      detail: expect.stringContaining("未给出原因"),
+      // C-950: the fixed label says it was a bare helper refusal.
+      detail: `${MACHINE} 上的构建目录连续 5 次清理失败：helper 拒绝但没说明原因，可能是旧版 helper（remove-empty: helper rejected request; exit 75）；已退避重试`,
     }),
   ]);
   expect(lowSpaceEvents("reconcile_finding")).toHaveLength(1);

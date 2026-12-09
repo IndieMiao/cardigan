@@ -530,6 +530,51 @@ test("a registration whose directory vanished is rebuilt and also cleaned up", a
   expect(await serverGit().listBuildCheckouts(project)).toEqual([]);
 });
 
+test("C-950 a build left with only a dangling .git pointer goes in one sweep; any other leftover is named", async () => {
+  await startReviewer();
+  f.endRun(s.reviewer);
+  await cleanup().sweep(f.project_id);
+  const build = buildPath();
+  expect(existsSync(build)).toBe(false);
+  // SEN-H-261: the registration is gone, only the worktree's pointer stayed.
+  // Its basename names the review worktree's administrative directory,
+  // which exists but points back at another worktree.
+  const pointer = `gitdir: ${join(clone(), ".git", "worktrees", s.reviewer.id)}\n`;
+  const admin = join(clone(), ".git", "worktrees", s.reviewer.id);
+  expect(readFileSync(join(admin, "gitdir"), "utf8")).not.toContain(build);
+  mkdirSync(build);
+  writeFileSync(join(build, ".git"), pointer);
+  await cleanup().sweep(f.project_id);
+  expect(existsSync(build)).toBe(false);
+  expect(existsSync(join(admin, "gitdir"))).toBe(true);
+  // Anything else stays, and the finding says what is left.
+  mkdirSync(build);
+  writeFileSync(join(build, ".git"), pointer);
+  writeFileSync(join(build, "out.log"), "evidence");
+  const reports: string[] = [];
+  await new CleanupExecutor({
+    store: f.store,
+    git: serverGit(),
+    runtime,
+    clock: f.clock,
+    report: (message) => reports.push(message),
+  }).sweep(f.project_id);
+  expect(readdirSync(build).sort()).toEqual([".git", "out.log"]);
+  expect(readFileSync(join(build, ".git"), "utf8")).toBe(pointer);
+  expect(
+    f.store
+      .listReconcileFindings(f.project_id, { openOnly: true })
+      .filter((finding) => finding.kind === "build_cleanup_rejected"),
+  ).toEqual([
+    expect.objectContaining({
+      assignment_id: s.reviewer.id,
+      detail:
+        "local 上的构建目录连续 1 次清理失败：目录非空（剩 2 项：.git、out.log）；需要人处理，处理后自动消除",
+    }),
+  ]);
+  expect(reports).toEqual([expect.stringContaining("ENOTEMPTY")]);
+});
+
 test("a failed preparation is a diagnosable start failure, on the server and the CLI path", async () => {
   // Unregistered leftovers the host must not recurse into block a fresh build.
   mkdirSync(join(buildPath(), "leftover"), { recursive: true });
