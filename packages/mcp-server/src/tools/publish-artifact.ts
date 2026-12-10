@@ -82,7 +82,10 @@ export interface PublicationOptions {
     release: ReleaseTagRequest,
   ) => Promise<ReleaseTagOutcome>;
 }
-/** C-953: what a release tag records; `source_commit` only under a release chain. */
+/**
+ * C-953: what a release tag records; `source_commit` only under a release
+ * chain. Without it the host may find it from the signed bytes (C-957).
+ */
 export interface ReleaseTagRequest {
   readonly version: string;
   readonly versionCode: number;
@@ -97,6 +100,8 @@ export type ReleaseTagOutcome =
       readonly status: "created" | "exists";
       readonly tag: string;
       readonly commit: string;
+      /** C-957: the signed candidates the commit was found from (plain publish approval). */
+      readonly candidates?: readonly string[];
     }
   | {
       /** The tag already names another commit; it is left untouched. */
@@ -104,6 +109,7 @@ export type ReleaseTagOutcome =
       readonly tag: string;
       readonly commit: string;
       readonly existing_commit: string;
+      readonly candidates?: readonly string[];
     }
   | {
       readonly status: "skipped" | "failed";
@@ -547,13 +553,18 @@ async function runPublication(
 export function releaseTagLine(
   outcome: Exclude<ReleaseTagOutcome, { status: "not_configured" }>,
 ): string {
+  // C-957: where a plain publish approval's source commit came from.
+  const from =
+    "candidates" in outcome && outcome.candidates?.length
+      ? `（按签后 SHA-256 对上签名候选 ${outcome.candidates.join("、")} 取得）`
+      : "";
   switch (outcome.status) {
     case "created":
-      return `已在中心仓库打附注 tag ${outcome.tag} → 出包源提交 ${outcome.commit}`;
+      return `已在中心仓库打附注 tag ${outcome.tag} → 出包源提交 ${outcome.commit}${from}`;
     case "exists":
-      return `附注 tag ${outcome.tag} 已指向出包源提交 ${outcome.commit}，无需再打`;
+      return `附注 tag ${outcome.tag} 已指向出包源提交 ${outcome.commit}${from}，无需再打`;
     case "conflict":
-      return `tag 冲突：${outcome.tag} 已指向 ${outcome.existing_commit}，与出包源提交 ${outcome.commit} 不符，未覆盖`;
+      return `tag 冲突：${outcome.tag} 已指向 ${outcome.existing_commit}，与出包源提交 ${outcome.commit}${from} 不符，未覆盖`;
     default:
       return `未打 tag${outcome.tag ? ` ${outcome.tag}` : ""}：${outcome.reason}`;
   }

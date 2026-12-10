@@ -152,7 +152,8 @@ node <部署目录>/apps/server/dist/publish-precheck-main.js <项目编号> [<A
 在 `publish-targets.json` 的项目条目里加可选的 `tag_template`（必须含且只含一个 `<version>`，例如 `"tag_template": "dynamicfarm-<version>"`）。配置后，`publish_artifact` 外发核验成功时，主机在中心仓库（`<数据目录>/central/<项目>.git`）给发布链拍板记录的出包源提交打附注 tag，说明写 versionCode、签后 SHA-256、外发地址和外发拍板编号；结果写进外发返回值的 `tag` 和卡片时间线。不配置时不打 tag，外发行为不变。
 
 - 同名 tag 已指向同一提交：视为已完成。指向别的提交：不覆盖，时间线写“tag 冲突”。
-- 外发失败或中断不打 tag；普通外发拍板（非发布链）没有源提交记录，时间线写“未打 tag”。
+- 外发失败或中断不打 tag。
+- 普通外发拍板（非发布链）没有源提交记录（C-957）：主机用签后 SHA-256 在移动签名账本（`<数据目录>/mobile-signing/audit.sqlite`，只读调用 `host.py <控制目录> source <签后 SHA-256>`）里找本项目输出正是这份字节、已签名且未撤销的候选，取候选清单里的 `commit` 打 tag，tag 说明与发布链相同，时间线注明对上的候选编号。没有候选、只有已撤销的候选、或多份候选指向不同提交时不打，时间线写“未打 tag”及原因；账本读不了记为失败。
 - tag 只留在中心仓库：中心仓库推送远端只推基线分支（`push.followTags=false`），Agent 镜像也不带 tag。
 
 给已外发的版本补 tag，以控制服务用户运行（Agent 碰不到中心仓库和主机配置）：

@@ -105,6 +105,7 @@ import {
   openMobileArtifact,
   registerChainCandidate,
   requestMobileSignature,
+  signedCandidateSource,
 } from "./mobile-signing.js";
 import { recordStorageCors } from "./offsite-cors-notice.js";
 import { OFFSITE_SYNC_INTERVAL_MS, OffsiteSync } from "./offsite-sync.js";
@@ -687,8 +688,12 @@ async function assembleServer(
       ? trackedPublisher(store, apkPublisher(config.dataDir))
       : undefined;
   // C-953: release tags in the central repository, when the target has a template.
+  // C-957: a plain publish approval's source commit from its signed candidate.
   const tagRelease = publisher
-    ? centralReleaseTagger(config.dataDir)
+    ? centralReleaseTagger(config.dataDir, {
+        signedSource: (project, sha256) =>
+          signedCandidateSource(config.dataDir, project, sha256),
+      })
     : undefined;
   let mcp: RunningServer;
   try {
