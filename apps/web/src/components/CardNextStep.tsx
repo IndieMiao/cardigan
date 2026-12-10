@@ -43,7 +43,12 @@ import { Tooltip } from "./Tooltip.js";
 import { Button } from "./ui/button.js";
 
 /** Where a panel action leads when the action itself still lives elsewhere. */
-export type NextStepTarget = "proposal" | "questions" | "comment";
+export type NextStepTarget =
+  | "proposal"
+  | "questions"
+  | "comment"
+  /** C-959: the overview's 提炼成规范 progress. */
+  | "distillation";
 
 /** C-695: what the card waits for, most urgent first (C-687 §3.2). */
 export type NextStepState =

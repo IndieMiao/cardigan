@@ -219,6 +219,8 @@ export interface CardView {
   readonly waiting_on: readonly WaitingOnItem[];
   readonly next_owners: readonly NextOwnerItem[];
   readonly related_cards: readonly string[];
+  /** C-958: the card's “提炼成规范” requests, oldest first; absent when none. */
+  readonly distillations?: readonly import("@cardigan/domain").CardDistillation[];
   /** C-954: design cards; follow-ups, offered schemes and the chosen one. */
   readonly design_outcome?: import("@cardigan/domain").DesignOutcome;
   /** C-955: present only on design cards. */
@@ -1182,7 +1184,23 @@ export interface StoryConfirmation {
   readonly card_ids: readonly string[];
   readonly replayed: boolean;
 }
+/** C-958: a distillation draft waiting for the owner (C-959: with its images). */
+export interface NeedsDistillation {
+  readonly card_id: string;
+  readonly card_title: string;
+  readonly number: number;
+  readonly request: string;
+  readonly draft: import("@cardigan/domain").DistillationDraft;
+  readonly design_check?: import("@cardigan/domain").CardDistillation["design_check"];
+  readonly returned?: { readonly note: string; readonly at: string };
+  readonly updated_at: string;
+  /** C-959: the draft's images; older servers omit it. */
+  readonly image_attachments?: readonly AttachmentView[];
+}
+export type DistillationVerdict = "confirm" | "return" | "discard";
 export interface NeedsPage {
+  /** C-958: only the 待拍板 tab and the full page carry them. */
+  readonly distillation_confirmations?: readonly NeedsDistillation[];
   /** C-503: older servers omit it. */
   readonly story_proposals?: readonly NeedsStoryProposal[];
   /** C-750: older servers omit it. */
@@ -2975,6 +2993,24 @@ export interface CardiganClient {
     projectId: string,
     cardId: string,
     implementationCard: string,
+    idempotencyKey?: string,
+  ): Promise<void>;
+  /** C-959: the owner asks PM Office to distill this card into a rule. */
+  requestDistillation(
+    projectId: string,
+    cardId: string,
+    note: string,
+    idempotencyKey?: string,
+  ): Promise<void>;
+  /** C-959: the owner confirms, returns or discards a distillation draft. */
+  decideDistillation(
+    projectId: string,
+    cardId: string,
+    input: {
+      readonly number: number;
+      readonly verdict: DistillationVerdict;
+      readonly note?: string;
+    },
     idempotencyKey?: string,
   ): Promise<void>;
   setCardSensitive(
@@ -4896,6 +4932,36 @@ export class HttpCardiganClient implements CardiganClient {
       projectId,
       `cards/${encodeURIComponent(cardId)}/design-followup`,
       { implementation_card: implementationCard },
+      idempotencyKey,
+    );
+  }
+  async requestDistillation(
+    projectId: string,
+    cardId: string,
+    note: string,
+    idempotencyKey = crypto.randomUUID(),
+  ): Promise<void> {
+    await this.write(
+      projectId,
+      `cards/${encodeURIComponent(cardId)}/distill`,
+      note ? { note } : {},
+      idempotencyKey,
+    );
+  }
+  async decideDistillation(
+    projectId: string,
+    cardId: string,
+    input: {
+      readonly number: number;
+      readonly verdict: DistillationVerdict;
+      readonly note?: string;
+    },
+    idempotencyKey = crypto.randomUUID(),
+  ): Promise<void> {
+    await this.write(
+      projectId,
+      `cards/${encodeURIComponent(cardId)}/distillation-decision`,
+      input,
       idempotencyKey,
     );
   }

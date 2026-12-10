@@ -1,0 +1,26 @@
+{
+  "detail-1440-dark.png": {
+    "hash": "5606310ced228684e1eb682af789be7608b3108d0fe1a63d1e5cb34a79aee556",
+    "replaces": [
+      "41cec5f7ceb673816c449a4b37e30e21c2f78a440d10bdeb682f0fa3d03bde2d"
+    ]
+  },
+  "detail-1440-light.png": {
+    "hash": "4584bea90b202ae1e17203c0a6a47b6d1cf5f6980fa6c0956009309f76f85072",
+    "replaces": [
+      "4754d1b8e45e42b7495ebc9fe578ce8b32856d490972bff3465f7ca0cb69203f"
+    ]
+  },
+  "detail-390-dark.png": {
+    "hash": "7b255da22123bdeaef920ba0053390ba0502e2b89102075bc5086c23335225b7",
+    "replaces": [
+      "1474f48ecfebe5d9a79708ae502d03a2892d19b29837e5442daf0751d17c5aed"
+    ]
+  },
+  "detail-390-light.png": {
+    "hash": "b7df1d8872fcdf3ffbdf61a524aa184b8ba96a165ab4039c5a59b502ced1df2b",
+    "replaces": [
+      "d2faba2cdef3c68cfeb04c8031b172909e4d1f9adc375c16d701b586d47b3252"
+    ]
+  }
+}

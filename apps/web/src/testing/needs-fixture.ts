@@ -15,6 +15,9 @@ export function fixtureNeedsSection(
       ...(page.story_proposals
         ? { story_proposals: page.story_proposals }
         : {}),
+      ...(page.distillation_confirmations
+        ? { distillation_confirmations: page.distillation_confirmations }
+        : {}),
     };
   if (section === "merges")
     return {
@@ -57,7 +60,8 @@ export function fixtureNeedsSection(
 export function fixtureNeedsCounts(page: NeedsPage): NeedsCounts {
   const decisions =
     fixtureNeedsSection(page, "decisions").decisions.length +
-    (page.story_proposals?.length ?? 0);
+    (page.story_proposals?.length ?? 0) +
+    (page.distillation_confirmations?.length ?? 0);
   const merges = fixtureNeedsSection(page, "merges").decisions.length;
   // C-822: the server counts only the owner's actions, as `handler` says.
   const actions = page.human_actions.filter((a) =>
