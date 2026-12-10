@@ -91,6 +91,7 @@ import {
   riskTagAutoMergeAllowed,
 } from "./delegation.js";
 import { resolveDeliveryRework } from "./delivery-rework.js";
+import { postMergeReadyWhen, producerUnderway } from "./follow-up-readiness.js";
 import {
   applyHeldResumeAnswer,
   checkHeldResumeAnswer,
@@ -2243,11 +2244,13 @@ export function requestHumanAction(
       : "human";
     // C-840: work this card still needs is no post-merge follow-up; the
     // action is ready now instead of waiting for a merge it holds up.
+    // C-965: likewise for a producer already in progress; a card that never
+    // merges has no post-merge default.
     const required = unfinishedRequiredCards(items);
     const condition =
       p.ready_when ??
-      (!blocks && items.length && !required.length
-        ? { kind: "card_merged" as const, card_id: p.card_id }
+      (!blocks && items.length && !required.length && !producerUnderway(items)
+        ? postMergeReadyWhen(d, p.card_id)
         : undefined);
     const readyWhen = condition
       ? readyCondition(
@@ -2712,7 +2715,7 @@ export function triageHumanAction(
     const condition =
       p.ready_when ??
       (reclassify && !blocksMerge && action.card_id
-        ? { kind: "card_merged" as const, card_id: action.card_id }
+        ? postMergeReadyWhen(d, action.card_id)
         : undefined);
     const readyWhen = condition
       ? readyCondition(
