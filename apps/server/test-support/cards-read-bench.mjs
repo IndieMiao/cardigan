@@ -4,7 +4,7 @@
  *
  *   node test-support/cards-read-bench.mjs --db FIXTURE.db --work NEW_DIR \
  *     [--dist DIR] [--reads 21] [--actors] [--closed 0.85] [--linked] \
- *     [--query PARAMS] [--delta]
+ *     [--history] [--query PARAMS] [--delta] [--analyze] [--churn all]
  *
  * The fixture is copied into NEW_DIR (created, must not exist) and only the
  * copy is touched. `--actors` gives filler events the assignment actor shape
@@ -22,6 +22,14 @@
  * round. `--query "overview=progress"` adds page parameters (a filtered
  * board); `--delta` asks each read for the change since the previous one, as
  * the Workbench's refresh does.
+ * C-964: `--history` adds what production's profile (C-964#7) showed the
+ * board's scope still holds there: attachments with their upload events,
+ * decision follow-up events, a run for every delivery and review, run
+ * documents and human actions as large as production's (see the block
+ * below). Run it with `LC_ALL=zh_CN.UTF-8`: production's collator is zh-CN.
+ * `--analyze` gives the planner production's statistics (`PRAGMA optimize`,
+ * as db-optimize.ts does); `--churn all` also rewrites one row of every
+ * cached collection before each read.
  * Before each read one event is appended to an open card through a second
  * connection, as background writes do in production, so every read sees a
  * new version (no page cache hit). Reads run as the read worker does:
@@ -48,6 +56,7 @@ const { values } = parseArgs({
     closed: { type: "string" },
     "merge-queue": { type: "boolean" },
     linked: { type: "boolean" },
+    history: { type: "boolean" },
     query: { type: "string" },
     delta: { type: "boolean" },
     analyze: { type: "boolean" },
@@ -79,6 +88,37 @@ copyFileSync(values.db, dbPath);
 
 const writer = Store.open({ dbPath });
 const db = writer.database;
+// The shape of an Agent's event actor (tools as in a coder Assignment).
+const tools = [
+  "whoami",
+  "get_card",
+  "get_updates",
+  "ack_events",
+  "post_comment",
+  "heartbeat",
+  "finish_run",
+  "report_blocker",
+  "request_human_action",
+  "request_decision",
+  "upload_attachment",
+  "read_attachment",
+  "project_snapshot",
+  "get_capability_guide",
+  "list_memory",
+  "get_memory",
+  "search_memory",
+  "propose_memory_change",
+  "list_shared_files",
+  "get_shared_file",
+  "upload_shared_file",
+  "commit_shared_file",
+  "get_check_log",
+  "request_macos_check",
+  "run_probe",
+  "submit_delivery",
+  "request_recheck",
+  "request_check",
+];
 if (values.dependencies) {
   // Before `--actors`, so evidence events get the Agent actor shape too.
   const rows = db
@@ -287,38 +327,208 @@ if (values.linked) {
   }
   db.exec("COMMIT");
 }
+if (values.history) {
+  // C-964: the history behind sensen-godot's cards that C-960's `--linked`
+  // still lacked, after the production profile (C-964#7): the board's scope
+  // there holds ~16 attachments per card, each with its `attachment_uploaded`
+  // event (3945 rows by attachment), ~5 events per decision (2258 rows by
+  // decision), and a run for every delivery and review (1605 runs; ~8 per
+  // assignment, run documents ~1.9 KB, C-960#8). Here deliveries and reviews
+  // pointed at runs that did not exist, attachments had no events and
+  // decisions ~1.4 events each.
+  const counters = new Map(
+    db
+      .prepare("SELECT stream, seq FROM event_counters WHERE project_id = ?")
+      .all(project)
+      .map((r) => [String(r.stream), Number(r.seq)]),
+  );
+  const nextSeq = (stream) => {
+    const seq = (counters.get(stream) ?? 0) + 1;
+    counters.set(stream, seq);
+    return seq;
+  };
+  // Dated after the fixture's history, as the newest activity: the board's
+  // `updated` lanes then lead with the cards this history touched last.
+  let serialId = 0;
+  const eventId = () =>
+    newUlid(
+      Date.parse("2026-06-16T00:00:00.000Z") + serialId,
+      Uint8Array.from({ length: 10 }, (_, i) => (serialId >> (i * 3)) & 255),
+    );
+  const insertEvent = db.prepare(
+    "INSERT INTO events (project_id, id, card_id, stream, seq, type, doc) VALUES (?, ?, ?, ?, ?, ?, ?)",
+  );
+  const assignmentIds = db
+    .prepare("SELECT id FROM assignments WHERE project_id = ? ORDER BY id")
+    .all(project)
+    .map((r) => String(r.id));
+  const event = (card, type, payload) => {
+    const stream = card ?? "";
+    const id = eventId();
+    serialId++;
+    const seq = nextSeq(stream);
+    insertEvent.run(
+      project,
+      id,
+      card,
+      stream,
+      seq,
+      type,
+      JSON.stringify({
+        id,
+        ...(card ? { card_id: card } : {}),
+        seq,
+        type,
+        actor: {
+          kind: "assignment",
+          project_id: project,
+          assignment_id: assignmentIds[serialId % assignmentIds.length],
+          role_id: "coder",
+          role_version: 29,
+          allowed_tools: tools,
+          capabilities: ["produce"],
+        },
+        payload,
+        created_at: new Date(
+          Date.parse("2026-06-16T00:00:00.000Z") + serialId,
+        ).toISOString(),
+      }),
+    );
+  };
+  db.exec("BEGIN");
+  // Attachments: eight more per card, then every attachment's upload event.
+  const attachments = db
+    .prepare(
+      "SELECT doc FROM attachments WHERE project_id = ? ORDER BY CAST(substr(id, 12) AS INTEGER)",
+    )
+    .all(project)
+    .map((r) => JSON.parse(String(r.doc)));
+  const insertAttachment = db.prepare(
+    "INSERT INTO attachments (project_id, id, sha256, doc) VALUES (?, ?, ?, ?)",
+  );
+  const firstOfCard = new Map();
+  for (const a of attachments)
+    if (a.card_id && !firstOfCard.has(a.card_id)) firstOfCard.set(a.card_id, a);
+  let attachmentNumber = 900000;
+  for (const a of firstOfCard.values())
+    for (let k = 0; k < 8; k++) {
+      const id = `attachment-${attachmentNumber++}`;
+      const copy = { ...a, id };
+      insertAttachment.run(project, id, copy.sha256, JSON.stringify(copy));
+      attachments.push(copy);
+    }
+  for (const a of attachments)
+    event(a.card_id ?? null, "attachment_uploaded", { attachment_id: a.id });
+  // Decisions: four more events each, on the decision's card.
+  for (const row of db
+    .prepare(
+      "SELECT json_extract(doc, '$.id') AS id, json_extract(doc, '$.card_id') AS card FROM decisions WHERE project_id = ? ORDER BY rowid",
+    )
+    .all(project))
+    for (let k = 0; k < 4; k++)
+      event(
+        row.card == null ? null : String(row.card),
+        "fixture_decision_noted",
+        {
+          decision_id: String(row.id),
+          note: k,
+        },
+      );
+  // Human actions: production has ~0.38 per card (271 on 710, ~2.7 KB each;
+  // C-960#6, #8), the fixture nine in all.
+  const cardIds = db
+    .prepare(
+      "SELECT id FROM cards WHERE project_id = ? ORDER BY CAST(substr(id, 3) AS INTEGER)",
+    )
+    .all(project)
+    .map((r) => String(r.id));
+  const insertAction = db.prepare(
+    "INSERT INTO human_actions (project_id, id, doc) VALUES (?, ?, ?)",
+  );
+  let action = 90000;
+  cardIds.forEach((card, i) => {
+    if (i < 40 || i % 3 !== 0) return;
+    const id = `H-${action++}`;
+    insertAction.run(
+      project,
+      id,
+      JSON.stringify({
+        id,
+        key: id,
+        card_id: card,
+        requested_by: `assignment:${assignmentIds[i % assignmentIds.length]}`,
+        instructions: "合成人工操作说明：在主机上核对配置并回传结果。".repeat(
+          40,
+        ),
+        why_human: "需要人在主机上操作。",
+        expected_return: "回传核对结果。",
+        triage: "pm_ops",
+        triage_rationale: "合成分拣结果。",
+        blocked_work_items: [],
+        status: "completed",
+      }),
+    );
+  });
+  for (const [stream, seq] of counters)
+    db.prepare(
+      "INSERT INTO event_counters (project_id, stream, seq) VALUES (?, ?, ?) ON CONFLICT (project_id, stream) DO UPDATE SET seq = excluded.seq",
+    ).run(project, stream, seq);
+  // Runs: one for every delivery and review that names a missing run, on
+  // its work item's assignment; then every run's summary as long as
+  // production's documents.
+  const assignmentOf = new Map();
+  for (const row of db
+    .prepare(
+      "SELECT id, json_extract(doc, '$.work_item_id') AS item FROM assignments WHERE project_id = ? ORDER BY rowid",
+    )
+    .all(project))
+    if (row.item != null && !assignmentOf.has(String(row.item)))
+      assignmentOf.set(String(row.item), String(row.id));
+  const template = JSON.parse(
+    String(
+      db
+        .prepare(
+          "SELECT doc FROM runs WHERE project_id = ? AND json_extract(doc, '$.status') = 'completed' LIMIT 1",
+        )
+        .get(project).doc,
+    ),
+  );
+  const insertRun = db.prepare(
+    "INSERT OR IGNORE INTO runs (project_id, id, assignment_id, trigger_event_id, doc) VALUES (?, ?, ?, ?, ?)",
+  );
+  for (const table of ["deliveries", "reviews"])
+    for (const row of db
+      .prepare(
+        `SELECT json_extract(t.doc, '$.run_id') AS run, json_extract(t.doc, '$.work_item_id') AS item FROM ${table} t
+        WHERE t.project_id = ? AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.project_id = t.project_id AND r.id = json_extract(t.doc, '$.run_id'))`,
+      )
+      .all(project)) {
+      const assignment = assignmentOf.get(String(row.item));
+      if (!assignment || row.run == null) continue;
+      const id = String(row.run);
+      const trigger = `bench-${id}`;
+      insertRun.run(
+        project,
+        id,
+        assignment,
+        trigger,
+        JSON.stringify({
+          ...template,
+          id,
+          assignment_id: assignment,
+          trigger_event_id: trigger,
+        }),
+      );
+    }
+  db.prepare(
+    "UPDATE runs SET doc = json_set(doc, '$.summary', ?) WHERE project_id = ?",
+  ).run(
+    "合成执行摘要：改动、测试命令与结果、未覆盖的风险。".repeat(60),
+    project,
+  );
+  db.exec("COMMIT");
+}
 if (values.actors) {
-  // The shape of an Agent's event actor (tools as in a coder Assignment).
-  const tools = [
-    "whoami",
-    "get_card",
-    "get_updates",
-    "ack_events",
-    "post_comment",
-    "heartbeat",
-    "finish_run",
-    "report_blocker",
-    "request_human_action",
-    "request_decision",
-    "upload_attachment",
-    "read_attachment",
-    "project_snapshot",
-    "get_capability_guide",
-    "list_memory",
-    "get_memory",
-    "search_memory",
-    "propose_memory_change",
-    "list_shared_files",
-    "get_shared_file",
-    "upload_shared_file",
-    "commit_shared_file",
-    "get_check_log",
-    "request_macos_check",
-    "run_probe",
-    "submit_delivery",
-    "request_recheck",
-    "request_check",
-  ];
   const assignments = db
     .prepare("SELECT id FROM assignments WHERE project_id = ? ORDER BY id")
     .all(project)
@@ -500,6 +710,7 @@ console.log(
       closed,
       merge_queue: Boolean(values["merge-queue"]),
       linked: Boolean(values.linked),
+      history: Boolean(values.history),
       query: values.query ?? "",
       delta: Boolean(values.delta),
     },
