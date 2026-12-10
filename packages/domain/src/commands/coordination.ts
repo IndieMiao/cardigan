@@ -172,6 +172,7 @@ import {
   text,
   unwrap,
 } from "./core.js";
+import { designOtherChosen } from "./design-review.js";
 import { endRun } from "./end-run.js";
 import {
   classifyOrdinaryHost,
@@ -1731,6 +1732,8 @@ function resolveDecisionDraft(
     resolveDeliveryRework(d, decision, p.option);
   if (preset && decision.trigger === "completion_review")
     resolveHumanCompletionReview(d, decision, p.option);
+  // C-954: free text on a design card's review is no conclusion; PM follows up.
+  if (!preset) designOtherChosen(d, result);
   if (preset) applyHeldResumeAnswer(d, decision, p.option);
   if (
     decision.category === "scope_change" ||

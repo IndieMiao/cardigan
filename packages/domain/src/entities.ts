@@ -184,6 +184,61 @@ export interface CardCloseRequest {
   readonly set_at: Timestamp;
 }
 
+/**
+ * C-954: where a design card's result goes after it closes. At least one is
+ * required before the card can complete.
+ */
+export type DesignFollowup =
+  | { readonly kind: "implementation_card"; readonly card_id: CardId }
+  /** A project memory entry key, e.g. `art/locked-components`. */
+  | { readonly kind: "memory"; readonly ref: string }
+  /** A design document location, e.g. `locked-components.md LOCK-03`. */
+  | { readonly kind: "doc"; readonly ref: string }
+  | { readonly kind: "none"; readonly reason: string };
+/** C-954: one scheme offered in the human completion review of a design card. */
+export interface DesignOption {
+  readonly key: string;
+  readonly description: string;
+  /** Choosing it needs code changes, so the follow-ups must name an implementation card. */
+  readonly requires_implementation: boolean;
+}
+/** C-954: why a design card's follow-up still reads as undecided. */
+export type DesignUndecided =
+  | {
+      readonly reason: "other";
+      readonly decision_id: DecisionId;
+      readonly raw_quote: string;
+      readonly at: Timestamp;
+      /** PM's reading of the owner's words, shown on the re-raised review. */
+      readonly pm_mapping?: {
+        readonly recommended?: string;
+        readonly note: string;
+        readonly decision_id: DecisionId;
+        readonly by: Author;
+        readonly at: Timestamp;
+      };
+    }
+  | {
+      readonly reason: "needs_implementation_card";
+      readonly decision_id: DecisionId;
+      readonly at: Timestamp;
+    };
+export interface DesignOutcome {
+  readonly followups: readonly DesignFollowup[];
+  readonly options?: readonly DesignOption[];
+  /** The option the owner chose in the completion review: the card's conclusion. */
+  readonly conclusion?: {
+    readonly option: string;
+    readonly description: string;
+    readonly requires_implementation: boolean;
+    readonly decision_id: DecisionId;
+    readonly at: Timestamp;
+  };
+  readonly undecided?: DesignUndecided;
+  readonly updated_by: Author;
+  readonly updated_at: Timestamp;
+}
+
 /** New UI cards explicitly distinguish display-only work from a write contract. */
 export type UiStateAndSave =
   | "无写入"
@@ -249,6 +304,8 @@ export interface Card {
    * while the card can be marked done; never marks it done by itself.
    */
   readonly close_request?: CardCloseRequest;
+  /** C-954: a design card's follow-ups, offered schemes and chosen conclusion. */
+  readonly design_outcome?: DesignOutcome;
   readonly resolution?: "done" | "superseded" | "duplicate" | "wontdo";
   /** The replacement card, distinct from other related cards. */
   readonly superseded_by?: CardId;

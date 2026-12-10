@@ -658,8 +658,29 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
     "system_assignment_deferred",
     "system_completion_deferred",
     "system_wait_reminded",
+    "design_followups_missing",
+    "design_outcome_undecided",
   ])) {
-    if (e.actor.kind !== "system" || !e.card_id) continue;
+    if (e.actor.kind === "assignment" || !e.card_id) continue;
+    // C-954: a design card's missing or undecided follow-up stays listed until fixed.
+    if (
+      e.type === "design_followups_missing" ||
+      e.type === "design_outcome_undecided"
+    ) {
+      const card = state.cards.find((c) => c.id === e.card_id);
+      const outcome = card?.design_outcome;
+      if (
+        card &&
+        card.status !== "cancelled" &&
+        (e.type === "design_followups_missing"
+          ? card.status !== "done" && !outcome?.followups.length
+          : outcome?.undecided?.decision_id === payload(e).decision_id &&
+            outcome?.undecided?.reason === payload(e).reason)
+      )
+        latest.set(`design:${card.id}`, e);
+      continue;
+    }
+    if (e.actor.kind !== "system") continue;
     const p = payload(e);
     if (
       e.type === "system_assignment_deferred" &&
@@ -712,11 +733,16 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
                 ? (payload(e).assignment_id as string)
                 : null,
             detail:
-              e.type === "system_completion_deferred"
+              e.type === "system_completion_deferred" ||
+              e.type === "design_followups_missing"
                 ? String(payload(e).reason)
-                : e.type === "system_assignment_deferred"
-                  ? `系统未能指派 ${payload(e).work_item_id}：${payload(e).reason}`
-                  : String(payload(e).body),
+                : e.type === "design_outcome_undecided"
+                  ? payload(e).reason === "other"
+                    ? `设计卡验收拍板 ${payload(e).decision_id} 所有者选了“其他”，后续去向未定，请重新发起验收拍板`
+                    : `设计卡所选方案需要改代码，后续去向还没有实现卡`
+                  : e.type === "system_assignment_deferred"
+                    ? `系统未能指派 ${payload(e).work_item_id}：${payload(e).reason}`
+                    : String(payload(e).body),
             waited_ms: Math.max(0, Date.parse(now) - Date.parse(e.created_at)),
           },
         ]

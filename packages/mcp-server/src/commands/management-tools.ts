@@ -748,6 +748,75 @@ const schemas = {
       .describe(
         "常驻 PM 设置暂停原因和恢复条件；传 null 解除。不能与其它字段混用",
       ),
+    design_outcome: z
+      .object({
+        followups: z
+          .array(
+            z.discriminatedUnion("kind", [
+              z
+                .object({
+                  kind: z.literal("implementation_card"),
+                  card_id: id("card"),
+                })
+                .strict(),
+              z
+                .object({
+                  kind: z.literal("memory"),
+                  ref: text.describe("项目记忆条目 key"),
+                })
+                .strict(),
+              z
+                .object({
+                  kind: z.literal("doc"),
+                  ref: text.describe(
+                    "设计文档位置，例如 locked-components.md LOCK-03",
+                  ),
+                })
+                .strict(),
+              z.object({ kind: z.literal("none"), reason: text }).strict(),
+            ]),
+          )
+          .min(1)
+          .optional()
+          .describe(
+            "后续去向，整组替换，至少一项：实现卡编号、项目记忆条目、设计文档、“不做”加理由；没写时设计卡不能完成",
+          ),
+        options: z
+          .array(
+            z
+              .object({
+                key: text.describe("方案编号，如 A、B"),
+                description: text,
+                requires_implementation: z
+                  .boolean()
+                  .describe("选这个方案是否需要改代码"),
+              })
+              .strict(),
+          )
+          .min(1)
+          .nullable()
+          .optional()
+          .describe(
+            "完成验收里给所有者选的方案，整组替换，第一个为建议项；系统另加“维持现状”和“需要修改”。传 null 清除",
+          ),
+        reask: z
+          .object({
+            note: text.describe("为什么重发；所有者原话怎么理解"),
+            recommended: text
+              .optional()
+              .describe("能看出原话对应哪一项时填该方案编号"),
+          })
+          .strict()
+          .optional()
+          .describe(
+            "所有者选“其他”后重新发起设计卡的验收拍板；不能与 followups、options 混用",
+          ),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "设计卡（design 模板或设计角色产出的 artifact 卡）的后续去向、验收方案选项或重新发起验收拍板。不能与其它字段混用",
+      ),
     title: text.optional(),
     goal: text.optional(),
     acceptance_criteria: z.array(text).min(1).optional(),
@@ -1291,7 +1360,7 @@ export function managementTools(
     defineTool({
       name: "update_card",
       description:
-        "Update card metadata or planning state, register its repository and no-merge start point, or one pre-merge check (pre_merge_check); close_request asks the owner to mark a finished card done.",
+        "Update card metadata or planning state, register its repository and no-merge start point, or one pre-merge check (pre_merge_check); close_request asks the owner to mark a finished card done; design_outcome records a design card's follow-ups and schemes.",
       input: z.object({ ...schemas.update_card, idempotency_key }),
       handler: ({ idempotency_key, ...params }, context) =>
         executeCommand(

@@ -17,6 +17,7 @@ import {
   unwrap,
 } from "./core.js";
 import { systemCompletionSubmission } from "./delivery.js";
+import { deferDesignCompletion } from "./design-review.js";
 import { refreshFastPatch } from "./fast-patch.js";
 import { independentReviewRechecks } from "./independent-review-recheck.js";
 import { latestMergeCheck } from "./merge-check-view.js";
@@ -228,6 +229,15 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
     return null;
   }
   const { products, reviews, verifiers, binding } = ready.value;
+  // C-954: say once why a design card's completion is not aggregated yet.
+  if (
+    deferDesignCompletion(
+      d,
+      card,
+      products.map((v) => v.id),
+    )
+  )
+    return null;
   const primary = products.find(
     (v) =>
       d.work(v.work_item_id).template_key === template.primary_work_item_key,

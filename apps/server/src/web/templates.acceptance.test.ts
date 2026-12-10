@@ -368,6 +368,15 @@ test.each([
         requested_verifiers: [],
       });
       expect(product.status).toBe("accepted");
+      // C-954: an artifact card produced by a design role is a design card and
+      // names its follow-up before completion.
+      if (templateId === "artifact")
+        await call(planner, "update_card", {
+          card_id: card.id,
+          design_outcome: {
+            followups: [{ kind: "doc", ref: "approved-design.md" }],
+          },
+        });
       const requestCompletion = () =>
         call<Delivery>(producer, "submit_delivery", {
           work_item_id: production.id,

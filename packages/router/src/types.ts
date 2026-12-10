@@ -74,6 +74,7 @@ export type RuleId =
   | "6.4/precheck finished"
   | "flow-v2/B2"
   | "flow-v2/B3a"
+  | "C-954/design followup undecided"
   | "D6/missing independent reviewer"
   | "6.4/system rules"
   | "C-722/office alert"

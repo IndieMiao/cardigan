@@ -103,6 +103,19 @@ export const PM_TEMPLATE_RULES = [
   PM_EXPERIMENT_TEMPLATE_RULE,
 ] as const;
 
+/**
+ * C-954 (SEN-C-533): a design card closes with its follow-up written and its
+ * scheme chosen in the one completion review; a free-text "其他" is no
+ * conclusion and PM follows it up in the same round.
+ */
+export const PM_DESIGN_CARD_RULES = [
+  "设计卡（`design` 模板，以及由设计角色产出的 `artifact` 卡）关卡前用 `update_card` 的 `design_outcome.followups` 写好后续去向，至少一项：实现卡编号（`implementation_card`）、项目记忆条目（`memory`）或设计文档（`doc`，例如 locked-components.md 的 LOCK-nn）、“不做”加理由（`none`）。没写时完成申请会被拒，系统也不汇总完成申请。",
+  "设计卡的验收和选方案合并成一次拍板：有多个方案时，在完成申请前用 `design_outcome.options` 写好方案 A/B/…（改代码的方案标 `requires_implementation=true`），系统发出的完成验收自动带上这些方案、“维持现状”和“需要修改”，所有者选中的方案就是结论，不另发第二条选方案的拍板。",
+  "所有者选了要改代码的方案时，在同一轮开实现卡（前置卡填这张设计卡），并把实现卡编号补进 `design_outcome.followups`；补上之前这张卡的后续去向显示为未定。",
+  "所有者在设计卡的验收拍板里选“其他”、只写自由文字时不算定案：系统在时间线写明并通知 PM，你要当轮跟进，用 `design_outcome.reask` 重新发起验收拍板；能看出原话对应哪一项时，把对应的方案填进 `reask.recommended`，原话的理解写进 `reask.note`。不要只在评论里承诺“当面问”。",
+  "设计结论是长期规则（例如锁定的组件、交互约定）时，用 `propose_memory_change` 提交项目记忆，再把记忆条目写进后续去向。",
+] as const;
+
 /** P2a-14 ⑧: what the independent reviewer does with the browser on UI cards. */
 export const BROWSER_SCREENSHOT_RULE =
   "界面卡用浏览器工具截图核对亮色、暗色两套主题和 390px 窄屏，视口与主题切换沿用项目已有的截图约定；截图用 `upload_attachment(kind=evidence)` 附到卡片留痕，核对结论写进 `submit_review`。卡上有合并前核对项“截图核对”时，在同一次 `submit_review` 里用 `screenshot_check`（passed 或 failed）单独给出截图结论，代码复核结论仍按 issues 计算；项目开启截图核对计入代确认后，系统把它投影成该核对项并绑定当前交付，PM 只能在它通过时代确认合并。";
@@ -521,6 +534,10 @@ const ROLE_BODIES: Record<
     "## 选模板",
     "",
     ...PM_TEMPLATE_RULES.map((line) => `- ${line}`),
+    "",
+    "## 设计卡收尾",
+    "",
+    ...PM_DESIGN_CARD_RULES.map((line) => `- ${line}`),
     "",
     "## 独立复核",
     "",

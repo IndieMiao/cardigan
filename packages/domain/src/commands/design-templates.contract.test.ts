@@ -246,6 +246,23 @@ describe("design template flow (p2v-12 §2.4)", () => {
       ],
       runs: [run(1), run(2)],
     };
+    // C-954: a design card names its follow-up before it can complete.
+    s = apply(
+      s,
+      value(
+        updateCard(
+          s,
+          human,
+          {
+            card_id: created.data.id,
+            design_outcome: {
+              followups: [{ kind: "doc", ref: "settings.md" }],
+            },
+          },
+          p,
+        ),
+      ),
+    );
     return { p, card_id: created.data.id, production, review, state: s };
   };
   const designer = actor(1, "ui_ux_designer");
