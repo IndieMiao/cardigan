@@ -36,10 +36,12 @@ import {
   syncDeviceActionsEverywhere,
 } from "./device-enablement.js";
 import { heldDevices } from "./device-leases.js";
+import { attachedDevices, knownModel } from "./device-presence.js";
 import {
   DEVICE_PROVIDERS,
   type HostDeviceProvider,
 } from "./device-providers.js";
+import { DeviceRegistry } from "./device-registry.js";
 import {
   type CapabilityDefinition,
   loadMachineCapabilityCatalog,
@@ -280,10 +282,48 @@ export async function refreshMachineObservations(
       } catch {
         raw = undefined;
       }
+      const inventory = normalizeDeviceInventory(provider.type, raw ?? []);
+      const previous = (previousHealth?.devices ?? []).filter(
+        (d) => d.type === provider.type,
+      );
+      const held = heldDevices(store, machine, provider.type);
+      // C-951: a held device the listing cannot see (its Run's adb server has
+      // it) is looked up in the USB registry: gone there, it is reported
+      // missing instead of being kept in use and available.
+      const unseen = [...held]
+        .filter((id) => !inventory.some((d) => d.id === id))
+        .sort();
+      const usb = await attachedDevices(
+        provider,
+        {
+          execution: target.execution,
+          os: target.machine.os,
+          probe,
+          ...(options.signal ? { signal: options.signal } : {}),
+        },
+        unseen,
+      );
+      const registry = new DeviceRegistry(store);
       const listed = mergeHeldDevices(
-        normalizeDeviceInventory(provider.type, raw ?? []),
-        previousHealth?.devices?.filter((d) => d.type === provider.type),
-        heldDevices(store, machine, provider.type),
+        [
+          ...inventory,
+          ...unseen
+            .filter(
+              (id) =>
+                usb?.get(id) === true && !previous.some((d) => d.id === id),
+            )
+            .map(
+              (id): DeviceObservation => ({
+                type: provider.type,
+                id,
+                state: "in_use",
+                ...knownModel(previous, registry, machine, provider.type, id),
+              }),
+            ),
+        ],
+        previous,
+        held,
+        new Set(unseen.filter((id) => usb?.get(id) === false)),
       );
       devices = [...(devices ?? []), ...listed];
       // C-817: register new devices, run initializations a person asked for,

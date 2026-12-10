@@ -159,6 +159,31 @@ test("a held device stays listed as in use with what was last known", () => {
   expect(mergeHeldDevices([], [tablet], new Set())).toEqual([]);
 });
 
+test("C-951: a held device found absent from USB is not kept as in use, and comes back with what is known once seen again", () => {
+  const held = new Set([tablet.id]);
+  // Not listed (the holder's adb server has it) and not on USB: gone.
+  expect(mergeHeldDevices([], [tablet], held, held)).toEqual([]);
+  // A listing that does see it wins over the USB answer.
+  expect(
+    mergeHeldDevices(
+      [{ type: TYPE, id: tablet.id, state: "offline" }],
+      [tablet],
+      held,
+      held,
+    ),
+  ).toEqual([{ ...tablet, state: "in_use" }]);
+  // Absent but not held: nothing to keep either way.
+  expect(mergeHeldDevices([], [tablet], new Set(), held)).toEqual([]);
+  // Back on USB after it was dropped: in use, with the model given.
+  expect(
+    mergeHeldDevices(
+      [{ type: TYPE, id: tablet.id, state: "in_use", model: "MRR-W39" }],
+      [],
+      held,
+    ),
+  ).toEqual([{ type: TYPE, id: tablet.id, state: "in_use", model: "MRR-W39" }]);
+});
+
 test("a session environment may only name the device", () => {
   expect(
     validateDeviceSessionEnv({

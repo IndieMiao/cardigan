@@ -238,6 +238,7 @@ export function configureMachinePlacement(
                         ? (observed.health.devices ?? [])
                         : [],
                       new Set(reserved.reserved),
+                      observed.health?.available ? observed.health : undefined,
                     ) - (pendingDevices.get(id)?.get(type) ?? 0),
                   ),
                 ]),

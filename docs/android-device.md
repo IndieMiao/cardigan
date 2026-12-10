@@ -79,7 +79,7 @@ cardigan machine check mac-mini --project sensen
 | 状态 | 含义 |
 |---|---|
 | `available` | 可用，可派发 |
-| `in_use` | 某个 Run 正在独占（它的 adb 服务占着设备，检查时看不到，保留上次的信息） |
+| `in_use` | 某个 Run 正在独占（它的 adb 服务占着设备，检查时看不到，保留上次的信息）；检查时会读系统的 USB 设备表确认它还接着，不在 USB 上或只剩 HID 接口时从列表去掉（[C-951](plans/C-951.md)） |
 | `unauthorized` | 平板上还没确认这个账号的授权 |
 | `offline` | 连接异常，重插或重启平板 |
 | `unavailable` | 其它情况，例如 Linux 上账号没有 USB 设备权限（udev 规则） |
@@ -131,5 +131,5 @@ Run 拿到设备时的环境：
 - 工作项一直排队，原因“安卓真机：没有空闲的可用设备”：真机还没在 Needs You 启用或没给这个项目，被别的 Run 占着，被其它项目预约，或者最近一次检查里没有可用的真机。用 `cardigan machine device list` 看启用状态。看 `cardigan machine show <机器>` 的 `device_leases` 和 `health.devices`，授权或重插后重新 `machine check`。
 - 原因“安卓真机：本机 adb_slots 未包含 android.device”：按第 3 节补配置。
 - 已启用的真机拔掉、掉授权或离线时，只有排队中的工作在等它，才会在 Needs You 出现提醒（在场检查后一两分钟内出现）。重新接好或授权后，下一次在场检查或机器检查会自动结项。
-- 真机在使用中被拔掉：本次 Run 的 adb 会找不到设备；Run 结束、租约释放后，下一次在场检查把它从列表中去掉。
+- 真机在使用中被拔掉：本次 Run 的 adb 会找不到设备；在场检查和机器检查读系统的 USB 设备表（macOS `ioreg`、Linux sysfs，不碰 adb 服务）发现它不在了，就从列表中去掉。租约释放后，这台真机要等在场检查重新看到它（释放后几秒内检查）才会再发给下一个 Run；期间排队原因写“未确认设备在场”，确认不在时写“设备不在场”（[C-951](plans/C-951.md)）。
 - 容量页或 `cardigan machine show` 出现“未登记的模拟器”：项目账号下有不属于任何 Run 槽位的模拟器进程（通常是没拿到模拟器的 Run 自己起的）。机器的模拟器被别的项目预约关闭或超出名额时，巡检（`sweep_minutes`）按进程停掉它，并在认得出的 Run 的卡上说明；没拿到模拟器的 Run 启动环境里本来就没有可用的 AVD（[C-844](plans/C-844.md)）。

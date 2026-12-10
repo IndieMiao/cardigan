@@ -171,17 +171,23 @@ export function usableDevice(device: DeviceObservation) {
  * A device held by a Run is usually invisible to (or unusable by) the
  * listing. Keep it as `in_use` with what was last known, so its machine keeps
  * the capability and later work queues for it instead of finding no machine.
+ *
+ * C-951: a held device the listing did not see and that a check which does
+ * not need the device (the machine's USB registry) found `absent` is not
+ * kept: it is reported missing, not available.
  */
 export function mergeHeldDevices(
   observed: readonly DeviceObservation[],
   previous: readonly DeviceObservation[] | undefined,
   held: ReadonlySet<string>,
+  absent: ReadonlySet<string> = new Set(),
 ): DeviceObservation[] {
   const result = new Map(observed.map((d) => [d.id, d]));
   for (const id of held) {
     const seen = result.get(id);
+    if (!seen && absent.has(id)) continue;
     const before = previous?.find((d) => d.id === id);
-    const known = seen?.state === "available" ? seen : before;
+    const known = seen?.state === "available" ? seen : (before ?? seen);
     const type = seen?.type ?? before?.type;
     if (!type) continue;
     result.set(id, {

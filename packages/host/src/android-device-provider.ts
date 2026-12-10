@@ -299,6 +299,75 @@ export const ANDROID_DEVICE_HOLDER_COMMAND = [
   ANDROID_DEVICE_HOLDER_SCRIPT,
 ] as const;
 
+/**
+ * C-951: which of the serials given as one JSON argv (never code) are on USB
+ * now, read only from the operating system's USB registry: macOS
+ * `ioreg -a -r -c IOUSBHostDevice` (plist), Linux `/sys/bus/usb/devices`.
+ * Nothing is started, asked or claimed, so a device a Run's adb server holds
+ * is seen as well. Per serial: `adb` (the adb interface class ff/42/01 is
+ * there), `no_adb` (interfaces are listed, none is adb: for example only
+ * HID), `usb` (on USB, interfaces not readable). A serial not on USB has no
+ * entry. Prints `{"devices": {...}}`; exits non-zero when the registry could
+ * not be read.
+ */
+export const ANDROID_DEVICE_USB_SCRIPT = `import json,os,plistlib,subprocess,sys
+want=set(s for s in json.loads(sys.argv[1]) if isinstance(s,str))
+RANK={'no_adb':0,'usb':1,'adb':2}
+found={}
+def note(serial,interfaces):
+ if not isinstance(serial,str) or serial.strip() not in want: return
+ serial=serial.strip()
+ v='adb' if (255,66,1) in interfaces else ('no_adb' if interfaces else 'usb')
+ if RANK[v]>RANK.get(found.get(serial),-1): found[serial]=v
+def num(v):
+ try: return int(v,16) if isinstance(v,str) else int(v)
+ except (TypeError,ValueError): return -1
+if sys.platform=='darwin':
+ out=subprocess.run(['/usr/sbin/ioreg','-a','-r','-c','IOUSBHostDevice','-l'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=6,check=True).stdout
+ roots=plistlib.loads(out) if out.strip() else []
+ if not isinstance(roots,list): sys.exit(1)
+ def kids(d):
+  c=d.get('IORegistryEntryChildren')
+  return [k for k in c if isinstance(k,dict)] if isinstance(c,list) else []
+ def device(d): return 'idProduct' in d and 'bInterfaceClass' not in d and 'bInterfaceNumber' not in d
+ def interfaces(d):
+  r=set()
+  for k in kids(d):
+   if device(k): continue
+   if 'bInterfaceClass' in k: r.add((num(k.get('bInterfaceClass')),num(k.get('bInterfaceSubClass')),num(k.get('bInterfaceProtocol'))))
+   r|=interfaces(k)
+  return r
+ def walk(d):
+  if device(d): note(d.get('USB Serial Number') or d.get('kUSBSerialNumberString'),interfaces(d))
+  for k in kids(d): walk(k)
+ for r in roots:
+  if isinstance(r,dict): walk(r)
+else:
+ base='/sys/bus/usb/devices'
+ names=os.listdir(base)
+ def read(*p):
+  with open(os.path.join(base,*p)) as f: return f.read().strip()
+ for n in names:
+  if ':' in n: continue
+  try: serial=read(n,'serial')
+  except OSError: continue
+  r=set()
+  for m in names:
+   if m.startswith(n+':'):
+    try: r.add(tuple(num(read(m,k)) for k in ('bInterfaceClass','bInterfaceSubClass','bInterfaceProtocol')))
+    except OSError: pass
+  note(serial,r)
+print(json.dumps(dict(devices=found)),flush=True)
+`;
+
+export const ANDROID_DEVICE_USB_COMMAND = [
+  "python3",
+  "-I",
+  "-B",
+  "-c",
+  ANDROID_DEVICE_USB_SCRIPT,
+] as const;
+
 const STATES: Readonly<Record<string, DeviceObservation["state"]>> = {
   device: "available",
   unauthorized: "unauthorized",
@@ -422,6 +491,42 @@ export const androidDeviceProvider: HostDeviceProvider = {
       normalizeDeviceInventory(ANDROID_DEVICE_TYPE, raw).find(
         (d) => d.id === device.id,
       ) ?? "missing"
+    );
+  },
+  async attached({ execution, os, probe, signal }, devices) {
+    const ids = [
+      ...new Set(
+        devices
+          .filter(
+            (d) =>
+              d.type === ANDROID_DEVICE_TYPE && DEVICE_ID_PATTERN.test(d.id),
+          )
+          .map((d) => d.id),
+      ),
+    ].slice(0, MAX_DEVICES_PER_PROVIDER);
+    if (!ids.length) return undefined;
+    const result = await probe(
+      execution,
+      os,
+      [...ANDROID_DEVICE_USB_COMMAND, JSON.stringify(ids)],
+      signal,
+    );
+    if (!result.ok) return undefined;
+    let found: unknown;
+    try {
+      found = (JSON.parse(result.output) as { devices?: unknown } | null)
+        ?.devices;
+    } catch {
+      return undefined;
+    }
+    if (!found || typeof found !== "object" || Array.isArray(found))
+      return undefined;
+    const entries = found as Record<string, unknown>;
+    return new Map(
+      ids.map((id) => {
+        const value = Object.hasOwn(entries, id) ? entries[id] : undefined;
+        return [id, value === "adb" || value === "usb"];
+      }),
     );
   },
   async list({ execution, os, probe, signal }) {

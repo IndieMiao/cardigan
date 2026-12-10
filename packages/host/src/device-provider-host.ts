@@ -38,4 +38,15 @@ export interface HostDeviceProvider
     target: HostDeviceTarget,
     device: { readonly type: string; readonly id: string },
   ): Promise<DeviceObservation | "missing" | undefined>;
+  /**
+   * C-951: which of these devices are attached right now, read only from the
+   * operating system's USB registry (no adb server is started, asked or
+   * claimed), so a device a Run holds can be checked too. `false`: not on
+   * USB, or on USB without its debugging interface. An id without an entry
+   * or undefined: no answer (keep what is known).
+   */
+  attached?(
+    target: HostDeviceTarget,
+    devices: readonly { readonly type: string; readonly id: string }[],
+  ): Promise<ReadonlyMap<string, boolean> | undefined>;
 }
