@@ -3103,6 +3103,61 @@ export function routeEvent(input: RouteInput): RouteResult {
       );
       break;
     }
+    // C-958: “提炼成规范”. PM Office drafts after the owner asks or returns a
+    // draft and follows up once it takes effect; the owner sees a draft ready
+    // for confirmation in Needs You.
+    case "distillation_requested":
+    case "distillation_returned":
+    case "distillation_effective":
+    case "distillation_discarded":
+    case "distillation_drafted":
+    case "distillation_design_checked": {
+      const card = input.snapshot.cards.find(
+        (c) => c.id === input.event.card_id,
+      );
+      if (!card || card.status === "cancelled") break;
+      const p = input.event.payload;
+      const number = `#${String(payloadObject(p).number ?? "")}`;
+      const type = input.event.type;
+      if (
+        type === "distillation_drafted" ||
+        type === "distillation_design_checked"
+      ) {
+        if (
+          type === "distillation_drafted" &&
+          payloadString(p, "status") !== "awaiting_owner"
+        )
+          break;
+        note(
+          input,
+          draft,
+          recipient.needs_you(),
+          "needs_you",
+          "C-958/distillation",
+          `${subject(input)} 提炼草稿 ${number} 待你确认，确认前不生效。`,
+        );
+        break;
+      }
+      if (input.event.actor.kind === "assignment") break;
+      const pages = payloadStrings(p, "affected_pages");
+      const summary =
+        type === "distillation_requested"
+          ? `所有者要求把 ${subject(input)} 提炼成规范（${number}）${payloadString(p, "note") ? `：“${payloadString(p, "note")}”` : ""}。读最终交付、审核意见和所有者原话，用 propose_memory_change 起草需所有者确认的记忆，再用 post_comment 的 distillation（step=draft）提交草稿。`
+          : type === "distillation_returned"
+            ? `所有者退回 ${subject(input)} 的提炼草稿 ${number}：“${payloadString(p, "note") ?? ""}”。只按所有者的意见改措辞，重新提交 distillation 草稿。`
+            : type === "distillation_effective"
+              ? `${subject(input)} 的提炼 ${number} 已生效。${pages.length ? `受影响页面：${pages.join("、")}，按清单起草改造实现卡交所有者确认后再开。` : "没有受影响页面。"}设计文档改动还没提交时开卡落地。`
+              : `所有者放弃了 ${subject(input)} 的提炼 ${number}，草稿里待确认的记忆提议已驳回。`;
+      note(
+        input,
+        draft,
+        recipient.pm_office(),
+        "card",
+        "C-958/distillation",
+        summary,
+      );
+      break;
+    }
     // C-954: a design card's follow-up is missing or undecided; both PM
     // contexts pick it up in the same round instead of a comment promise.
     case "design_followups_missing":

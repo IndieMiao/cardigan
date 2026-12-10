@@ -116,6 +116,21 @@ export const PM_DESIGN_CARD_RULES = [
   "设计结论是长期规则（例如锁定的组件、交互约定）时，用 `propose_memory_change` 提交项目记忆，再把记忆条目写进后续去向。",
 ] as const;
 
+/**
+ * C-958: “提炼成规范”. The owner asks on a card; PM Office drafts, a design
+ * director checks UI drafts, and nothing takes effect before the owner
+ * confirms in Needs You.
+ */
+export const PM_DISTILLATION_RULES = [
+  "所有者在卡片上发起“提炼成规范”后，系统在该卡登记提炼项并通知 PM Office，同时列进 PM 的系统待处理项；PM Ops 不代做。PM Office 当轮起草：用 `get_card` 读这张卡的最终交付、审核意见和所有者原话（含来源卡链接的拍板），不凭记忆概括。",
+  "草稿要素缺一不可：适用范围、规则本身、正例和反例（至少各一条）、来源卡、受影响的现有页面清单（没有就传空列表，不能省略）。规则先用 `propose_memory_change` 写进项目记忆：新条目设 `owner_confirm=true`、`kind=rule`、`load` 按适用范围选；已有条目只能改需所有者确认、且分组没有委托 PM 代确认的条目，否则另起新条目。提议的 `sources` 写来源卡条目或拍板。",
+  "界面样式和组件类（`kind=ui`）还要起草项目仓库设计文档的改动（例如 sensen 的 docs/governance/locked-components.md 或组件规范），写明路径和改动；已有提交时带上提交号，没有就写改动说明。记忆条目里只留索引（文档路径和锚点），效果图用 `upload_attachment` 传到本卡或子卡，再在记忆提议里引用。",
+  "草稿用 `post_comment` 的 `distillation`（`step=draft`）提交，`memory` 列出依据的记忆提议的 key 和版本号；系统核对提议存在、需所有者确认且未处理。规则类提交后直接进所有者的 Needs You；界面类进入“等设计核对”。",
+  "界面类草稿先由设计总监核一遍：用 `create_card` 开子卡（父卡填本卡，选带设计总监必需审核项的模板），把草稿、效果图和设计文档改动写进目标和验收标准；设计总监对当前草稿的审核通过后，用 `distillation`（`step=design_check`，`review_id` 填该审核编号）登记，系统才交所有者。草稿重交后要重新核对，旧审核不算数。",
+  "所有者确认前，草稿里的记忆提议不生效，你不能代确认；草稿等所有者确认期间不能改，所有者退回后再按意见改。所有者确认（可以先在记忆页改了再确认）后系统把提议设为生效，并在卡片时间线写“已提炼：记忆条目 / 设计文档”。你只能改措辞，不能改所有者确认的结论。",
+  "生效后：设计文档只有改动说明、还没提交的，开文档卡落地；受影响页面要改造的，按清单起草实现卡，交所有者确认后再开，不在提炼里直接改代码。所有者放弃提炼时，系统一并驳回草稿里待确认的记忆提议。",
+] as const;
+
 /** P2a-14 ⑧: what the independent reviewer does with the browser on UI cards. */
 export const BROWSER_SCREENSHOT_RULE =
   "界面卡用浏览器工具截图核对亮色、暗色两套主题和 390px 窄屏，视口与主题切换沿用项目已有的截图约定；截图用 `upload_attachment(kind=evidence)` 附到卡片留痕，核对结论写进 `submit_review`。卡上有合并前核对项“截图核对”时，在同一次 `submit_review` 里用 `screenshot_check`（passed 或 failed）单独给出截图结论，代码复核结论仍按 issues 计算；项目开启截图核对计入代确认后，系统把它投影成该核对项并绑定当前交付，PM 只能在它通过时代确认合并。";
@@ -538,6 +553,10 @@ const ROLE_BODIES: Record<
     "## 设计卡收尾",
     "",
     ...PM_DESIGN_CARD_RULES.map((line) => `- ${line}`),
+    "",
+    "## 提炼成规范",
+    "",
+    ...PM_DISTILLATION_RULES.map((line) => `- ${line}`),
     "",
     "## 独立复核",
     "",

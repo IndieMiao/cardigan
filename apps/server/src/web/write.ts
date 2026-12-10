@@ -20,11 +20,13 @@ import {
   DEFAULT_MAX_RUN_LIMIT,
   type DomainError,
   deactivateRole,
+  decideDistillation,
   isDecisionOther,
   issueInstruction,
   latestCardTemplate,
   MAX_REF_SLOT,
   MAX_VIDEO_POSTER_BYTES,
+  MemoryError,
   manageCardTemplate,
   markCardDone,
   markNoticesRead,
@@ -44,6 +46,7 @@ import {
   recordDecision,
   recordHelperUpgradeChecks,
   replacePrimaryWorkItem,
+  requestDistillation,
   rollbackRole,
   runLimitMaximumMessage,
   type SystemReminderPolicy,
@@ -92,6 +95,7 @@ import {
   RoleMarkdownError,
 } from "@cardigan/roles";
 import {
+  distillationMemoryFacts,
   getRoleVersion,
   listRoleVersions,
   persistRoleEffect,
@@ -99,6 +103,7 @@ import {
   type ReadRepositories,
   type Store,
   type StoreTransactionContext,
+  settleMemoryProposalsAsOwner,
   type WebSession,
 } from "@cardigan/store";
 import { z } from "zod";
@@ -787,7 +792,7 @@ async function serveRoleWrite(c: WriteContext, rest: string): Promise<boolean> {
   return true;
 }
 const routes =
-  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|source-unrelated)$/u;
+  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)$/u;
 /** Returns false for read routes, leaving M5.1's handlers and method checks intact. */
 export async function serveWrite(
   c: WriteContext,
@@ -1440,6 +1445,8 @@ export async function serveWrite(
           "merge-solo",
           "merge-window",
           "design-followup",
+          "distill",
+          "distillation-decision",
         ]
       : group === "decisions"
         ? ["comments", "resolve", "source-unrelated"]
@@ -1684,6 +1691,72 @@ export async function serveWrite(
             data: { card: result.value.data, changed, auto_merge_due_at },
           },
         };
+      });
+    } else if (operation === "distill") {
+      // C-958: the owner asks PM Office to distill this card into a rule.
+      const p = parsed(
+        z.object({ note: z.string().max(500).optional() }).strict(),
+        body,
+        "提炼要求最多 500 字。",
+      );
+      output = run(context, (s, a, ports) =>
+        requestDistillation(
+          s,
+          a,
+          { card_id, ...(p.note === undefined ? {} : { note: p.note }) },
+          ports,
+        ),
+      );
+    } else if (operation === "distillation-decision") {
+      // C-958: the owner's confirmation settles the draft's memory proposals
+      // in the same transaction; a failure rolls both back.
+      const p = parsed(
+        z
+          .object({
+            number: z.number().int().positive(),
+            verdict: z.enum(["confirm", "return", "discard"]),
+            note: z.string().max(500).optional(),
+          })
+          .strict(),
+        body,
+        "请提交提炼编号和处理结果（confirm、return 或 discard）。",
+      );
+      const now = c.clock.now();
+      output = execute(context, (tx) => {
+        const result = applyCommand(context, tx, (s, a, ports) =>
+          decideDistillation(
+            s,
+            a,
+            {
+              card_id,
+              number: p.number,
+              verdict: p.verdict,
+              ...(p.note === undefined ? {} : { note: p.note }),
+            },
+            {
+              ...ports,
+              memory_revisions: (refs) =>
+                distillationMemoryFacts(c.store, c.project_id, refs),
+            },
+          ),
+        );
+        try {
+          settleMemoryProposalsAsOwner(
+            c.store,
+            c.project_id,
+            {
+              confirm: result.confirm_revision_ids,
+              reject: result.reject_revision_ids,
+              note: `提炼 ${card_id} #${p.number}`,
+            },
+            now,
+          );
+        } catch (error) {
+          if (error instanceof MemoryError)
+            rejected({ code: error.code, message: error.message });
+          throw error;
+        }
+        return result;
       });
     } else if (operation === "design-followup") {
       const p = parsed(

@@ -4,6 +4,8 @@ import {
   checkMemoryInvariants,
   checkMemoryPlan,
   currentMemoryRevision,
+  type DistillationMemoryFact,
+  type DistillationMemoryRef,
   type DomainError,
   decideMemoryAsOwner,
   editMemory,
@@ -43,6 +45,7 @@ import {
   memoryLedgerLine,
   memoryLedgerSources,
   memoryNoteChars,
+  ownerDelegationOf,
   proposeMemoryChange,
   type Result,
   reviewMemoryProposal,
@@ -436,8 +439,31 @@ function write(
   space: MemorySpace = projectMemorySpace(context),
 ): MemoryWriteResult {
   requireProject(store, context);
+  return store.uow.run(() =>
+    writeWithin(store, context, principal, ref, idempotency, now, plan, space),
+  );
+}
+
+/** `write` inside the caller's transaction (C-958). */
+function writeWithin(
+  store: Store,
+  context: string,
+  principal: MemoryPrincipal,
+  ref: string,
+  idempotency: MemoryIdempotency | undefined,
+  now: string,
+  plan: (
+    snapshot: MemorySnapshot,
+    ids: MemoryIds,
+    storage: string,
+  ) => {
+    plan: MemoryPlan;
+    assets?: { ids: string[]; inputs: readonly MemoryAssetInput[] };
+  },
+  space: MemorySpace = projectMemorySpace(context),
+): MemoryWriteResult {
   const project = memoryStorageOf(context, space);
-  return store.uow.run(() => {
+  {
     const replayed = replay<MemoryWriteResult>(store, project, idempotency);
     if (replayed.found) return replayed.value;
     const before = snapshotOf(store, project, ref, space);
@@ -493,7 +519,7 @@ function write(
       result,
     );
     return result;
-  });
+  }
 }
 
 /** Input of a proposal or edit, addressed by key within the project layer. */
@@ -817,6 +843,99 @@ export function decideMemory(
       plan: checked(decideMemoryAsOwner(s, input, { principal, now })),
     }),
   );
+}
+
+/**
+ * C-958: what a distillation needs to know about the memory proposals it
+ * names (`key` rN, project layer), in order; `undefined` when the revision
+ * does not exist. Plain reads without a UnitOfWork: the card command calls
+ * it inside its own transaction.
+ */
+export function distillationMemoryFacts(
+  store: Store,
+  project: string,
+  refs: readonly DistillationMemoryRef[],
+): (DistillationMemoryFact | undefined)[] {
+  const delegations = delegationsOf(store, project);
+  return refs.map((ref) => {
+    const entry = entryRow(store, project, ref.key);
+    if (!entry || entry.scope !== "project" || entry.key !== ref.key)
+      return undefined;
+    const revisions = revisionsOf(store, project, entry.id);
+    const revision = revisions.find((r) => r.number === ref.revision);
+    if (!revision) return undefined;
+    const current = revisions.find((r) => r.id === entry.current_revision_id);
+    return {
+      key: entry.key,
+      revision: revision.number,
+      revision_id: revision.id,
+      entry_id: entry.id,
+      title: revision.title,
+      status: revision.status,
+      entry_status: entry.status,
+      owner_confirm: entry.owner_confirm,
+      delegated: ownerDelegationOf(entry, delegations) !== undefined,
+      ...(current
+        ? {
+            current: {
+              revision: current.number,
+              decided_by_owner: current.decided_by?.kind === "human",
+              decided_at: current.decided_at,
+            },
+          }
+        : {}),
+    };
+  });
+}
+
+/**
+ * C-958: the owner confirms or rejects proposals inside the caller's
+ * transaction, so a distillation and its memory take effect together.
+ */
+export function settleMemoryProposalsAsOwner(
+  store: Store,
+  project: string,
+  settle: {
+    readonly confirm: readonly string[];
+    readonly reject: readonly string[];
+    readonly note?: string;
+  },
+  now: string,
+): MemoryWriteResult[] {
+  const principal: MemoryPrincipal = { kind: "owner" };
+  const one = (revision_id: string, verdict: "confirm" | "reject") => {
+    const row = store.database
+      .prepare(
+        "SELECT entry_id AS id FROM memory_revisions WHERE id = ? AND project_id = ?",
+      )
+      .get(revision_id, project) as Row | undefined;
+    if (!row) fail("not_found", "没有这条记忆提议");
+    return writeWithin(
+      store,
+      project,
+      principal,
+      String((row as Row).id),
+      undefined,
+      now,
+      (s) => ({
+        plan: checked(
+          decideMemoryAsOwner(
+            s,
+            {
+              revision_id,
+              verdict,
+              ...(settle.note ? { note: settle.note } : {}),
+            },
+            { principal, now },
+          ),
+        ),
+      }),
+    );
+  };
+  return [
+    ...settle.confirm.map((id) => one(id, "confirm")),
+    ...settle.reject.map((id) => one(id, "reject")),
+  ];
 }
 
 /** The owner rolls back to an earlier revision (a new revision). */
@@ -1774,6 +1893,11 @@ export function memoryToolHost(store: Store) {
         now,
         options,
       ),
+    // C-958: read inside the card command's transaction.
+    distillationFacts: (
+      project: string,
+      refs: readonly DistillationMemoryRef[],
+    ) => distillationMemoryFacts(store, project, refs),
     // C-883: an employee's own notes, written at once.
     writeNote: (
       project: string,

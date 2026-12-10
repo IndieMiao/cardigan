@@ -173,6 +173,10 @@ import {
   unwrap,
 } from "./core.js";
 import { designOtherChosen } from "./design-review.js";
+import {
+  type DistillationComment,
+  distillationCommentChange,
+} from "./distillation.js";
 import { endRun } from "./end-run.js";
 import {
   classifyOrdinaryHost,
@@ -279,6 +283,8 @@ export function postComment(
     host_report_for?: HumanActionId;
     review_plan?: ReviewPlanComment;
     review_alignment?: ReviewAlignmentComment;
+    /** C-958: PM Office's distillation draft or design check. */
+    distillation?: DistillationComment;
   } & Partial<
       Pick<
         TimelineEntry,
@@ -304,6 +310,23 @@ export function postComment(
       "validation_failed",
       "需求讨论必须是单独的卡片评论",
     );
+    ensure(
+      !p.distillation ||
+        !(
+          p.story_discussion ||
+          p.story_summary ||
+          p.host_report_for ||
+          p.host_result_for ||
+          p.review_plan ||
+          p.review_alignment ||
+          p.work_item_id ||
+          p.supersedes
+        ),
+      "validation_failed",
+      "提炼草稿和设计核对必须是单独的卡片评论",
+    );
+    const distillation =
+      p.distillation && distillationCommentChange(d, card, p.distillation);
     const discussion =
       p.story_discussion && storyDiscussionChange(d, card, p.story_discussion);
     const body = discussion
@@ -404,6 +427,7 @@ export function postComment(
       },
     );
     if (discussion && d.timeline[0]) discussion.apply(d.timeline[0].id);
+    if (distillation && d.timeline[0]) distillation.apply(d.timeline[0].id);
     if (p.story_summary) {
       // C-762: PM Ops may draft it only after the system handed this
       // settlement over; confirming the story stays with the human.

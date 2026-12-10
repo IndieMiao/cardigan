@@ -1,5 +1,7 @@
 import {
   type AttachmentId,
+  type DistillationMemoryFact,
+  type DistillationMemoryRef,
   isMemoryReviewer,
   MEMORY_ASSET_POLARITIES,
   MEMORY_KINDS,
@@ -103,6 +105,14 @@ export interface MemoryToolHost {
     options: { readonly idempotency: MemoryIdempotency },
   ): MemoryWriteResult;
   asset(project: ProjectId, id: string): MemoryAsset | undefined;
+  /**
+   * C-958: the memory proposals a distillation draft names, read on the
+   * card command's transaction (`post_comment.distillation`).
+   */
+  distillationFacts?(
+    project: ProjectId,
+    refs: readonly DistillationMemoryRef[],
+  ): readonly (DistillationMemoryFact | undefined)[];
   /** C-882: count a read toward the entry's usage (advisory). */
   recordUse?(
     project: ProjectId,

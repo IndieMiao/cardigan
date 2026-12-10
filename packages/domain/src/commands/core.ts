@@ -94,6 +94,11 @@ export interface CommandPorts {
     project: I.ProjectId,
     sha: string,
   ) => readonly E.Event[];
+  /**
+   * C-958: host-only reader of the project memory proposals a distillation
+   * draft names, inside the command's transaction. Never MCP parameters.
+   */
+  readonly memory_revisions?: import("../distillation.js").DistillationMemoryReader;
   /** Registered repositories of this project, supplied by the host, not the proposal. */
   readonly project_repositories?: readonly {
     readonly repo: string;
@@ -205,6 +210,8 @@ type CommandName =
   | "manage_templates"
   | "mark_card_done"
   | "confirm_story_proposal"
+  | "request_distillation"
+  | "decide_distillation"
   | "clear_released_runtime_refs"
   | "request_worktree_cleanup"
   | "request_held_assignment_resume"

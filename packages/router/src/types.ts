@@ -75,6 +75,7 @@ export type RuleId =
   | "flow-v2/B2"
   | "flow-v2/B3a"
   | "C-954/design followup undecided"
+  | "C-958/distillation"
   | "D6/missing independent reviewer"
   | "6.4/system rules"
   | "C-722/office alert"
