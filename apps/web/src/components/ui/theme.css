@@ -71,6 +71,16 @@
     --ui-meter: 3px;
     /* C-695: leading line of a panel that waits on you (“下一步”). */
     --ui-attention-line: 3px;
+    /* C-962: the signed-in person's own timeline comment: 1px border plus
+       this inset makes the same 3px leading line, in the accent, on a faint
+       accent tint of the timeline card. */
+    --ui-own-line: var(--accent);
+    --ui-own-line-inset: 2px;
+    --ui-own-surface: color-mix(
+      in srgb,
+      var(--accent) 10%,
+      var(--timeline-card)
+    );
     /* C-695: the panel's text column wraps its buttons below under this. */
     --ui-next-step-body: 360px;
     /* C-699: the overview's facts column and the label column inside it. */

@@ -10,6 +10,7 @@ import {
   attachmentTarget,
   entryAttachmentRefs,
 } from "../attachment-refs.js";
+import { useCurrentMemberId } from "../current-member.js";
 import { eventLabel, markedDoneLabel } from "../events.js";
 import { renderMarkdown } from "../markdown.js";
 import { linkableReferences, linkifyReferences } from "../refs.js";
@@ -19,6 +20,7 @@ import { AttachmentList, splitSuperseded } from "./AttachmentGrid.js";
 import { AttachmentPreview, isBitmap } from "./AttachmentPreview.js";
 import { AttachmentRefBody } from "./AttachmentRefBody.js";
 import { EmptyState, LongContent, Time } from "./Foundation.js";
+import { timelineOwnEntryClassName } from "./layout/TimelineHeadLayout.js";
 import { mergeBlockerMessage } from "./MergeBlockers.js";
 import { MergeCheck } from "./MergeCheck.js";
 import { TimelineContent } from "./TimelineContent.js";
@@ -107,6 +109,12 @@ export const timelineAuthor = (entry: TimelineEntryView) =>
       : entry.author_role === "pm"
         ? "pm"
         : "agent";
+/** C-962: a comment the person signed in to this Workbench wrote. */
+export const ownComment = (entry: TimelineEntryView, memberId?: string) =>
+  memberId !== undefined &&
+  entry.type === "comment" &&
+  entry.author === "human" &&
+  entry.member?.id === memberId;
 const timelineAliases = (entry: TimelineEntryView) =>
   [
     entry.delivery_id && `delivery-${entry.delivery_id}`,
@@ -171,6 +179,7 @@ export function Timeline({
   anchor,
   referencedAttachments,
 }: TimelineProps) {
+  const memberId = useCurrentMemberId();
   const groups = timelineGroups(entries)
     .map((group) =>
       group.filter(
@@ -225,7 +234,7 @@ export function Timeline({
           detail.decisions.some((d) => d.id === entry.decision_id)));
     return (
       <li
-        className={`timeline-entry timeline-${entry.type}${["delivery", "review", "decision"].includes(timelineCategory(entry)) ? " timeline-record" : ""}${entry.retracted ? " timeline-retracted" : ""}`}
+        className={`timeline-entry timeline-${entry.type}${["delivery", "review", "decision"].includes(timelineCategory(entry)) ? " timeline-record" : ""}${entry.retracted ? " timeline-retracted" : ""}${ownComment(entry, memberId) ? ` ${timelineOwnEntryClassName}` : ""}`}
         key={entry.id}
         id={`entry-${entry.id}`}
         data-timeline-type={entry.type}

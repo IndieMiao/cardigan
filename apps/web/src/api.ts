@@ -67,6 +67,11 @@ export interface SessionInfo {
   readonly video_chunk_bytes?: number;
 }
 
+/** C-962: who is signed in to this Workbench session (`GET /api/me`). */
+export interface CurrentMemberView {
+  readonly member: MemberView | null;
+}
+
 export interface ProjectSummary {
   readonly id: string;
   readonly name: string;
@@ -3273,6 +3278,8 @@ export interface CardiganClient {
     extra?: ActionOptionExtra,
   ): Promise<void>;
   session(): Promise<SessionInfo>;
+  /** C-962: the member of the signed-in session; absent in older fakes. */
+  me?(): Promise<CurrentMemberView>;
   /** Upload limit from the latest session read; unknown before it. */
   attachmentMaxBytes?(): number | undefined;
   login(password: string): Promise<void>;
@@ -3514,6 +3521,9 @@ export class HttpCardiganClient implements CardiganClient {
         : undefined;
     if (!this.readScope) clearSharedReads();
     return session;
+  }
+  me(): Promise<CurrentMemberView> {
+    return this.request<CurrentMemberView>("/api/me");
   }
   attachmentMaxBytes() {
     return this.attachmentLimit;

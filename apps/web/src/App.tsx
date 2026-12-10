@@ -21,6 +21,10 @@ import { ServiceUpdatingFeedback } from "./components/ServiceUpdatingFeedback.js
 import { NavIcon, SidebarNav } from "./components/SidebarNav.js";
 import * as Dialog from "./components/ui/dialog.js";
 import { SelectControl } from "./components/ui/select-control.js";
+import {
+  CurrentMemberProvider,
+  useSignedInMemberId,
+} from "./current-member.js";
 import { FullIdProvider } from "./full-id.js";
 import {
   ActivityPage,
@@ -196,6 +200,7 @@ function Workbench({
       : undefined;
 
   const live = useProjectStream(client, selected?.id, onLoggedOut);
+  const memberId = useSignedInMemberId(client);
   const needs = useNeedsResource(
     client,
     selected?.id,
@@ -309,242 +314,247 @@ function Workbench({
   };
 
   return (
-    <AppShell className="app">
-      {narrow && (
-        <header className="mobile-header">
-          <Dialog.Root open={drawerOpen} onOpenChange={setDrawerOpen}>
-            <Dialog.Trigger asChild>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="打开导航"
-              >
-                <NavIcon name="menu" />
-              </button>
-            </Dialog.Trigger>
-            <Dialog.Portal>
-              <Dialog.Overlay className="nav-drawer-overlay" />
-              <Dialog.Content
-                className="nav-drawer sidebar-panel"
-                aria-describedby={undefined}
-                onOpenAutoFocus={(event) => {
-                  event.preventDefault();
-                  closeRef.current?.focus();
-                }}
-                onCloseAutoFocus={(event) => {
-                  // Choosing an entry moves on to the page; Escape, the overlay
-                  // and the close button return to the menu button (default).
-                  if (!focusMainOnClose.current) return;
-                  focusMainOnClose.current = false;
-                  event.preventDefault();
-                  mainRef.current?.focus();
-                }}
-              >
-                <Dialog.Title className="visually-hidden">
-                  项目导航
-                </Dialog.Title>
-                <SidebarNav
-                  {...navProps}
-                  projectSwitcher={projectSwitcher}
-                  feedback={feedback}
-                  onNavigate={() => {
-                    focusMainOnClose.current = true;
-                    setDrawerOpen(false);
+    <CurrentMemberProvider value={memberId}>
+      <AppShell className="app">
+        {narrow && (
+          <header className="mobile-header">
+            <Dialog.Root open={drawerOpen} onOpenChange={setDrawerOpen}>
+              <Dialog.Trigger asChild>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="打开导航"
+                >
+                  <NavIcon name="menu" />
+                </button>
+              </Dialog.Trigger>
+              <Dialog.Portal>
+                <Dialog.Overlay className="nav-drawer-overlay" />
+                <Dialog.Content
+                  className="nav-drawer sidebar-panel"
+                  aria-describedby={undefined}
+                  onOpenAutoFocus={(event) => {
+                    event.preventDefault();
+                    closeRef.current?.focus();
                   }}
-                  brandAction={
-                    <Dialog.Close asChild>
-                      <button
-                        ref={closeRef}
-                        type="button"
-                        className="icon-button"
-                        aria-label="关闭导航"
-                      >
-                        <NavIcon name="close" />
-                      </button>
-                    </Dialog.Close>
-                  }
+                  onCloseAutoFocus={(event) => {
+                    // Choosing an entry moves on to the page; Escape, the overlay
+                    // and the close button return to the menu button (default).
+                    if (!focusMainOnClose.current) return;
+                    focusMainOnClose.current = false;
+                    event.preventDefault();
+                    mainRef.current?.focus();
+                  }}
+                >
+                  <Dialog.Title className="visually-hidden">
+                    项目导航
+                  </Dialog.Title>
+                  <SidebarNav
+                    {...navProps}
+                    projectSwitcher={projectSwitcher}
+                    feedback={feedback}
+                    onNavigate={() => {
+                      focusMainOnClose.current = true;
+                      setDrawerOpen(false);
+                    }}
+                    brandAction={
+                      <Dialog.Close asChild>
+                        <button
+                          ref={closeRef}
+                          type="button"
+                          className="icon-button"
+                          aria-label="关闭导航"
+                        >
+                          <NavIcon name="close" />
+                        </button>
+                      </Dialog.Close>
+                    }
+                  />
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+            <span className="brand">Cardigan</span>
+            <RunModeControl
+              client={client}
+              revision={live.revision}
+              placement="header"
+            />
+            {selected !== undefined && (
+              <a
+                className="mobile-needs"
+                href={routeHash({ kind: "needs-you", projectId: selected.id })}
+                aria-label={
+                  needsCount > 0
+                    ? `Needs You，${needsCount} 件待处理`
+                    : "Needs You"
+                }
+                aria-current={activeView === "needs-you" ? "page" : undefined}
+              >
+                <NavIcon name="inbox" />
+                {needsCount > 0 && (
+                  <span className="nav-count">{needsCount}</span>
+                )}
+              </a>
+            )}
+          </header>
+        )}
+        <AppSidebar
+          className="sidebar sidebar-panel"
+          aria-label="Workbench 导航"
+        >
+          <SidebarNav
+            {...navProps}
+            runMode={
+              !narrow && (
+                <RunModeControl
+                  client={client}
+                  revision={live.revision}
+                  placement="sidebar"
                 />
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
-          <span className="brand">Cardigan</span>
-          <RunModeControl
-            client={client}
-            revision={live.revision}
-            placement="header"
+              )
+            }
+            projectSwitcher={projectSwitcher}
+            feedback={feedback}
           />
-          {selected !== undefined && (
-            <a
-              className="mobile-needs"
-              href={routeHash({ kind: "needs-you", projectId: selected.id })}
-              aria-label={
-                needsCount > 0
-                  ? `Needs You，${needsCount} 件待处理`
-                  : "Needs You"
-              }
-              aria-current={activeView === "needs-you" ? "page" : undefined}
-            >
-              <NavIcon name="inbox" />
-              {needsCount > 0 && (
-                <span className="nav-count">{needsCount}</span>
-              )}
-            </a>
-          )}
-        </header>
-      )}
-      <AppSidebar className="sidebar sidebar-panel" aria-label="Workbench 导航">
-        <SidebarNav
-          {...navProps}
-          runMode={
-            !narrow && (
-              <RunModeControl
-                client={client}
-                revision={live.revision}
-                placement="sidebar"
-              />
-            )
-          }
-          projectSwitcher={projectSwitcher}
-          feedback={feedback}
-        />
-      </AppSidebar>
+        </AppSidebar>
 
-      <AppContent
-        className="content"
-        id="main-content"
-        ref={mainRef}
-        tabIndex={-1}
-      >
-        <RequestFeedback
-          {...projectResource}
-          retry={projectResource.reload}
-          pendingMessage="正在加载项目…"
-        />
-        {projects.kind === "ready" && projects.projects.length === 0 && (
-          <EmptyState>
-            还没有项目。先在终端运行{" "}
-            <code>cardigan project create &lt;id&gt;</code>。
-          </EmptyState>
-        )}
-        {invalidHash !== undefined && route === undefined && (
+        <AppContent
+          className="content"
+          id="main-content"
+          ref={mainRef}
+          tabIndex={-1}
+        >
           <RequestFeedback
-            error={`无法识别链接 ${invalidHash}；请从项目导航重新进入。`}
+            {...projectResource}
+            retry={projectResource.reload}
+            pendingMessage="正在加载项目…"
           />
-        )}
-        {selected && (
-          <CapacityProvider
-            key={selected.id}
-            client={client}
-            projectId={selected.id}
-            revision={live.revision + live.capacityRevision}
-            canEdit
-          >
-            <PageLoader key={`${selected?.id}/${route?.kind}`}>
-              {selected && route?.kind === "help" && (
-                <HelpPage projectId={selected.id} />
-              )}
-              {selected && route?.kind === "memory" && (
-                <MemoryPage projectId={selected.id} />
-              )}
-              {selected && route?.kind === "shared-files" && (
-                <SharedFilesPage projectId={selected.id} />
-              )}
-              {selected && route?.kind === "decision-history" && (
-                <DecisionHistoryPage
-                  client={client}
-                  projectId={selected.id}
-                  revision={live.revision}
-                />
-              )}
-              {selected && route?.kind === "settings" && (
-                <SettingsPage
-                  key={selected.id}
-                  client={client}
-                  projectId={selected.id}
-                  revision={live.revision}
-                  machineRevision={live.revision + live.capacityRevision}
-                />
-              )}
-              {selected && route?.kind === "activity" && (
-                <ActivityPage
-                  key={selected.id}
-                  client={client}
-                  projectId={selected.id}
-                  revision={live.revision}
-                />
-              )}
-              {selected && route?.kind === "release-notes" && (
-                <ReleaseNotesPage
-                  key={selected.id}
-                  client={client}
-                  projectId={selected.id}
-                  revision={live.revision}
-                />
-              )}
-              {selected && route?.kind === "snapshot" && (
-                <SnapshotPage
-                  key={selected.id}
-                  client={client}
-                  projectId={selected.id}
-                  revision={live.revision}
-                />
-              )}
-              {selected && route?.kind === "execution" && (
-                <ExecutionPage
-                  key={selected.id}
-                  client={client}
-                  projectId={selected.id}
-                  revision={live.revision}
-                  contextRevision={live.contextRevision}
-                />
-              )}
-              {selected !== undefined && route?.kind === "needs-you" && (
-                <FullIdProvider code={selected.code}>
-                  <NeedsYouPage
-                    counts={needs}
+          {projects.kind === "ready" && projects.projects.length === 0 && (
+            <EmptyState>
+              还没有项目。先在终端运行{" "}
+              <code>cardigan project create &lt;id&gt;</code>。
+            </EmptyState>
+          )}
+          {invalidHash !== undefined && route === undefined && (
+            <RequestFeedback
+              error={`无法识别链接 ${invalidHash}；请从项目导航重新进入。`}
+            />
+          )}
+          {selected && (
+            <CapacityProvider
+              key={selected.id}
+              client={client}
+              projectId={selected.id}
+              revision={live.revision + live.capacityRevision}
+              canEdit
+            >
+              <PageLoader key={`${selected?.id}/${route?.kind}`}>
+                {selected && route?.kind === "help" && (
+                  <HelpPage projectId={selected.id} />
+                )}
+                {selected && route?.kind === "memory" && (
+                  <MemoryPage projectId={selected.id} />
+                )}
+                {selected && route?.kind === "shared-files" && (
+                  <SharedFilesPage projectId={selected.id} />
+                )}
+                {selected && route?.kind === "decision-history" && (
+                  <DecisionHistoryPage
+                    client={client}
+                    projectId={selected.id}
+                    revision={live.revision}
+                  />
+                )}
+                {selected && route?.kind === "settings" && (
+                  <SettingsPage
                     key={selected.id}
                     client={client}
                     projectId={selected.id}
                     revision={live.revision}
-                    invalidation={live.needsKey}
+                    machineRevision={live.revision + live.capacityRevision}
                   />
-                </FullIdProvider>
-              )}
-              {selected !== undefined && route?.kind === "merge-batch" && (
-                <MergeBatchPage
-                  client={client}
-                  projectId={selected.id}
-                  batchId={route.batchId}
-                  revision={live.revision}
-                />
-              )}
-              {selected !== undefined && route?.kind === "card" && (
-                <CardDetailPage
-                  key={`${selected.id}/${route.cardId}`}
-                  client={client}
-                  projectId={selected.id}
-                  cardRevision={live.cardRevision}
-                  cardId={route.cardId}
-                  {...(route.anchor === undefined
-                    ? {}
-                    : { anchor: route.anchor })}
-                />
-              )}
-              {selected !== undefined && route?.kind === "cards" && (
-                <CardListPage
-                  client={client}
-                  key={selected.id}
-                  projectId={selected.id}
-                  revision={live.revision}
-                  changedCards={live.changedCards}
-                  changedCardsSince={live.changedCardsSince}
-                  cardRevision={live.cardRevision}
-                />
-              )}
-            </PageLoader>
-          </CapacityProvider>
-        )}
-      </AppContent>
-    </AppShell>
+                )}
+                {selected && route?.kind === "activity" && (
+                  <ActivityPage
+                    key={selected.id}
+                    client={client}
+                    projectId={selected.id}
+                    revision={live.revision}
+                  />
+                )}
+                {selected && route?.kind === "release-notes" && (
+                  <ReleaseNotesPage
+                    key={selected.id}
+                    client={client}
+                    projectId={selected.id}
+                    revision={live.revision}
+                  />
+                )}
+                {selected && route?.kind === "snapshot" && (
+                  <SnapshotPage
+                    key={selected.id}
+                    client={client}
+                    projectId={selected.id}
+                    revision={live.revision}
+                  />
+                )}
+                {selected && route?.kind === "execution" && (
+                  <ExecutionPage
+                    key={selected.id}
+                    client={client}
+                    projectId={selected.id}
+                    revision={live.revision}
+                    contextRevision={live.contextRevision}
+                  />
+                )}
+                {selected !== undefined && route?.kind === "needs-you" && (
+                  <FullIdProvider code={selected.code}>
+                    <NeedsYouPage
+                      counts={needs}
+                      key={selected.id}
+                      client={client}
+                      projectId={selected.id}
+                      revision={live.revision}
+                      invalidation={live.needsKey}
+                    />
+                  </FullIdProvider>
+                )}
+                {selected !== undefined && route?.kind === "merge-batch" && (
+                  <MergeBatchPage
+                    client={client}
+                    projectId={selected.id}
+                    batchId={route.batchId}
+                    revision={live.revision}
+                  />
+                )}
+                {selected !== undefined && route?.kind === "card" && (
+                  <CardDetailPage
+                    key={`${selected.id}/${route.cardId}`}
+                    client={client}
+                    projectId={selected.id}
+                    cardRevision={live.cardRevision}
+                    cardId={route.cardId}
+                    {...(route.anchor === undefined
+                      ? {}
+                      : { anchor: route.anchor })}
+                  />
+                )}
+                {selected !== undefined && route?.kind === "cards" && (
+                  <CardListPage
+                    client={client}
+                    key={selected.id}
+                    projectId={selected.id}
+                    revision={live.revision}
+                    changedCards={live.changedCards}
+                    changedCardsSince={live.changedCardsSince}
+                    cardRevision={live.cardRevision}
+                  />
+                )}
+              </PageLoader>
+            </CapacityProvider>
+          )}
+        </AppContent>
+      </AppShell>
+    </CurrentMemberProvider>
   );
 }

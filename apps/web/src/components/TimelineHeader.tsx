@@ -4,6 +4,10 @@ import { EmployeeIdentity } from "./EmployeeIdentity.js";
 import { Time } from "./Foundation.js";
 import { IdentityRow } from "./IdentityRow.js";
 import { IdTag } from "./IdTag.js";
+import {
+  TimelineHead,
+  timelineHeadActorClassName,
+} from "./layout/TimelineHeadLayout.js";
 
 const paths: Record<string, string> = {
   comment: "M4 4h16v12H9l-5 4V4Z M8 8h8 M8 12h5",
@@ -44,9 +48,11 @@ export function TimelineIcon({ entry }: { entry: TimelineEntryView }) {
 export function TimelineActor({
   entry,
   compact = false,
+  className,
 }: {
   entry: TimelineEntryView;
   compact?: boolean;
+  className?: string | undefined;
 }) {
   const assignment = entry.author.startsWith("assignment:")
     ? entry.author.slice(11)
@@ -60,7 +66,7 @@ export function TimelineActor({
       : entry.author;
   return (
     <IdentityRow
-      className={`timeline-identity actor-${role}${compact ? " compact" : ""}`}
+      className={`timeline-identity actor-${role}${compact ? " compact" : ""}${className ? ` ${className}` : ""}`}
     >
       <EmployeeIdentity
         {...entry}
@@ -71,6 +77,7 @@ export function TimelineActor({
     </IdentityRow>
   );
 }
+/** C-962: the time sits at the top right; hover names the action and the full time. */
 export function TimelineHeader({
   entry,
   action,
@@ -81,15 +88,22 @@ export function TimelineHeader({
   conclusion?: ReactNode;
 }) {
   return (
-    <IdentityRow as="header" className="timeline-head">
-      <TimelineActor entry={entry} />
-      {conclusion}
-      <p className="timeline-when">
-        {action}于 <Time value={entry.created_at} relative />
-        {entry.retracted && (
-          <span className="timeline-retracted-label"> 已撤回</span>
-        )}
-      </p>
-    </IdentityRow>
+    <TimelineHead
+      actor={
+        <TimelineActor entry={entry} className={timelineHeadActorClassName} />
+      }
+      conclusion={conclusion}
+      marks={
+        entry.retracted && (
+          <span className="timeline-retracted-label">已撤回</span>
+        )
+      }
+      time={
+        <>
+          <span className="visually-hidden">{action}于 </span>
+          <Time value={entry.created_at} relative action={action} />
+        </>
+      }
+    />
   );
 }

@@ -1,0 +1,53 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  /* C-962: speaker, then result and time as one trailing group. The speaker
+     grows to fill the row and does not shrink below its one-line width (up
+     to the full row); the group goes to the next row when it no longer fits
+     beside it. Decided by the header's own width, not the viewport. */
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 0 var(--ui-space-3);
+    margin: 0 0 var(--ui-space-4);
+  }
+  .actor {
+    flex: 1 0 auto;
+  }
+  /* Indented past the compact timeline avatar and its gap: on a row of its
+     own the group starts under the name; beside the speaker the indent is
+     only extra room taken from the speaker's free space. */
+  .trail {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--ui-space-3);
+    min-width: 0;
+    margin-inline-start: calc(var(--ui-avatar-compact) + var(--ui-space-2));
+  }
+  /* Outranks the legacy auto margin and one-line rule of the result. */
+  .trail > .conclusion {
+    margin: 0;
+    flex-wrap: wrap;
+    white-space: normal;
+  }
+  /* As tall as the speaker row, so the time centres on the name. */
+  .when {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-height: var(--ui-avatar-size);
+    margin: 0;
+    white-space: nowrap;
+  }
+
+  /* C-962: the signed-in person's own comment: an accent leading line and a
+     faint accent tint. The line is drawn inside the border box, so the
+     entry, its icon and its text keep their place. */
+  .own {
+    border-left-color: var(--ui-own-line);
+    background: var(--ui-own-surface);
+    box-shadow: inset var(--ui-own-line-inset) 0 0 var(--ui-own-line);
+  }
+}
