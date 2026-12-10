@@ -17,6 +17,7 @@ import {
   text,
 } from "./core.js";
 import { isPmOps } from "./delegation.js";
+import { postMergeReadyWhen } from "./follow-up-readiness.js";
 import { queueResumedRun, resumeWork } from "./resumption.js";
 import { commandWithReadyVerifiers as command } from "./system-rules.js";
 
@@ -172,6 +173,8 @@ export function changeMergeBlocking(
       merge_blocking_changes: history,
     };
   } else {
+    // C-965: no deferral to a merge that never comes.
+    const deferTo = card ? postMergeReadyWhen(d, card) : undefined;
     next = {
       ...rest,
       blocks_merge: false,
@@ -183,7 +186,9 @@ export function changeMergeBlocking(
         ]),
       ],
       ...(card
-        ? { ready_when: { kind: "card_merged" as const, card_id: card } }
+        ? deferTo
+          ? { ready_when: deferTo }
+          : {}
         : readyWhen
           ? {
               ready_when: readyWhen,

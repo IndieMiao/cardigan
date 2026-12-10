@@ -16,6 +16,7 @@ import {
   readyNotices,
   requestDecision,
   requestHumanAction,
+  setHumanActionMergeBlocking,
   standingTools,
   triageHumanAction,
 } from "../index.js";
@@ -694,4 +695,117 @@ test("V-823: a non-Git card finished by completion review makes its waiters read
     ],
   };
   expect(readyNotices(recorded, last)).toEqual([]);
+});
+
+// C-965 (SEN-C-532, SEN-C-528): a follow-up never waits for a merge that
+// will not come, nor for the merge of a card whose producer is already at
+// work on it (e.g. a signing item waiting for the operator's approval).
+const signingItem = (f: Fixture, status: "in_progress" | "todo", n = 9) => {
+  const base = f.state.work_items.find((w) => w.id === id("work_item", 1));
+  if (!base) throw new Error("missing fixture");
+  const item = {
+    ...base,
+    id: id("work_item", n),
+    title: "送签",
+    role_id: "release_ops",
+    required: false,
+    status,
+    template_key: "signing",
+  } as typeof base;
+  f.state = { ...f.state, work_items: [...f.state.work_items, item] };
+  return item;
+};
+const patchCard = (f: Fixture, patch: Partial<(typeof f.state.cards)[0]>) => {
+  f.state = {
+    ...f.state,
+    cards: f.state.cards.map((c) =>
+      c.id === id("card", 1) ? { ...c, ...patch } : c,
+    ),
+  };
+};
+
+test("C-965: a follow-up for a producer already in progress is ready now, even on a card in review", () => {
+  const f = setup(false);
+  patchCard(f, { status: "review" });
+  const signing = signingItem(f, "in_progress");
+  const action = f.commit(
+    ask(f, {
+      instructions: "张良：请登记并批准 internal 测试包送签候选",
+      why_human: "送签批准只能由主机操作员完成",
+      blocked_work_items: [signing.id],
+    }),
+  );
+  expect(action.follow_up_work_items).toEqual([signing.id]);
+  expect(action.ready_when).toBeUndefined();
+  expect(needsYouItemReady(f.state, action)).toBe(true);
+  // A producer that has not started is still a post-merge follow-up.
+  const later = signingItem(f, "todo", 10);
+  const deferred = f.commit(ask(f, { blocked_work_items: [later.id] }));
+  expect(deferred.ready_when).toEqual({
+    kind: "card_merged",
+    card_id: id("card", 1),
+  });
+});
+
+test("C-965: on a card that never merges a follow-up is ready now", () => {
+  const withoutRepo = (f: Fixture) => {
+    f.state = {
+      ...f.state,
+      cards: f.state.cards.map((c) => {
+        if (c.id !== id("card", 1)) return c;
+        const { repo: _repo, ...rest } = c;
+        return rest;
+      }),
+    };
+  };
+  for (const prepare of [
+    (f: Fixture) =>
+      patchCard(f, { template: "experiment", template_version: 1 }),
+    withoutRepo,
+  ]) {
+    const f = setup(false);
+    prepare(f);
+    setWork(f, 3, { required: false });
+    const action = f.commit(
+      ask(f, { blocked_work_items: [id("work_item", 3)] }),
+    );
+    expect(action.follow_up_work_items).toEqual([id("work_item", 3)]);
+    expect(action.ready_when).toBeUndefined();
+    expect(needs(f).human_actions.map((h) => h.id)).toContain(action.id);
+    expect(needs(f).later).toEqual([]);
+  }
+});
+
+test("C-965: a hold lifted into a follow-up is ready now on a card that never merges, and still waits for the merge otherwise", () => {
+  const lift = (f: Fixture) => {
+    const hold = f.commit(
+      ask(f, {
+        blocks_merge: true,
+        prerequisite: "credential" as const,
+        blocked_work_items: [id("work_item", 1)],
+      }),
+    );
+    expect(hold.blocked_work_items).toEqual([id("work_item", 1)]);
+    return f.commit(
+      setHumanActionMergeBlocking(
+        f.state,
+        human,
+        { human_action_id: hold.id, blocks_merge: false, reason: "改为跟进" },
+        f.io,
+      ),
+    );
+  };
+  const noMerge = setup(false);
+  patchCard(noMerge, { template: "experiment", template_version: 1 });
+  const ready = lift(noMerge);
+  expect(ready.blocks_merge).toBe(false);
+  expect(ready.follow_up_work_items).toEqual([id("work_item", 1)]);
+  expect(ready.ready_when).toBeUndefined();
+  // On a merging card the lifted hold is a post-merge follow-up, even though
+  // the producer it paused resumes (e.g. field evidence after deployment).
+  const merging = setup(false);
+  expect(lift(merging).ready_when).toEqual({
+    kind: "card_merged",
+    card_id: id("card", 1),
+  });
 });

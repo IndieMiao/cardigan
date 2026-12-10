@@ -4,6 +4,7 @@ import { Store } from "@cardigan/store";
 import { expect, test, vi } from "vitest";
 import { authenticate } from "./auth.js";
 import { loadCommandState, persistEffect, unwrap } from "./commands/execute.js";
+import { ToolError } from "./errors.js";
 import { startMcpServer } from "./server.js";
 import {
   acceptingVerifierFor,
@@ -194,7 +195,8 @@ test("request has no selector beyond platform; host release needs the same runni
           return "must not release";
         },
       }),
-    ).rejects.toThrow("未放行");
+      // C-965: the refusal names the Run that ended mid-request.
+    ).rejects.toThrow("没有运行中的 Run");
   } finally {
     store.close();
   }
@@ -340,6 +342,186 @@ test("C-877: a release_ops producer whose Run started before its dependency was 
       worker_uid: 43,
     });
     expect(signMobile).toHaveBeenCalledOnce();
+  } finally {
+    store.close();
+  }
+});
+
+// C-965: SEN-C-532 / SEN-C-528. A test card in review keeps its signing
+// producer able to sign; a closed card does not, and every refusal names the
+// part that failed.
+test("C-965: a signing producer in progress signs while its card is in review; closed cards and lost scope are refused with the reason", async () => {
+  const store = Store.open({ dbPath: ":memory:" });
+  try {
+    const { assignment: a } = seedProject(store, {
+      allowed_tools: ["request_mobile_signature"],
+    });
+    const issued = store.issueToken({
+      project_id,
+      assignment_id: a.id,
+      role: { role_version: 1, allowed_tools: ["request_mobile_signature"] },
+    });
+    const caller = authenticate(store, issued.token);
+    if (!caller.ok) throw Error("missing test actor");
+    const ctx = { store, identity: caller.value, revalidateToken: vi.fn() };
+    const generation = "c".repeat(32);
+    const ref = {
+      machine_id: a.machine_id,
+      runtime_machine: "remote",
+      launch_generation: { run_id: "R-1" as never, generation },
+      terminal_ref: "t1",
+      agent_name: "fixture",
+    };
+    const r: Run = {
+      id: "R-1" as never,
+      assignment_id: a.id,
+      trigger_event_id: "event-1" as never,
+      kind: "initial",
+      status: "running",
+      role_version: 1,
+      model: "fixture",
+      agent_cli_version: "test",
+      outcome: null,
+      summary: "",
+      launch_publication: {
+        phase: "started",
+        generation,
+        target: {
+          project_id,
+          machine_id: a.machine_id,
+          session: "test",
+          generation: "one",
+          fingerprint: "c".repeat(64),
+        },
+        lease_until: "2099-01-01T00:00:00.000Z",
+        agent_name: "fixture",
+        work_dir: "fixture",
+        sha: null,
+        token_id: issued.record.id,
+        runtime_ref: ref,
+        process: {
+          uid: 44,
+          machine: "remote",
+          boot: "fixture",
+          pid: 102,
+          start: "1",
+          process_group: 102,
+          terminal: "t1",
+        },
+        log_offset: 0,
+        artifacts: [],
+        wait: false,
+      },
+    };
+    const item = { ...workItems, assignment_id: a.id, status: "in_progress" };
+    store.uow.run((tx) => {
+      tx.assignments.put(project_id, {
+        ...a,
+        runtime_state: "running",
+        runtime_ref: ref,
+      });
+      tx.work_items.put(project_id, item as typeof workItems);
+      tx.cards.put(project_id, { ...serverCard, status: "review" });
+      tx.runs.put(project_id, r);
+    });
+    // The host's ledger holds the approved candidate; here it just signs.
+    const signMobile = vi.fn(async (scope: unknown, current: () => void) => {
+      current();
+      return scope;
+    });
+    const sign = (options: Parameters<typeof mobileSigningTool>[0]) =>
+      mobileSigningTool(options).handler({ platform: "android" }, ctx);
+    const refusal = async (
+      options: Parameters<typeof mobileSigningTool>[0],
+    ) => {
+      const error = await sign(options).then(
+        () => undefined,
+        (e: unknown) => e as ToolError,
+      );
+      expect(error).toBeInstanceOf(ToolError);
+      return error as ToolError;
+    };
+    for (const status of ["review", "awaiting_merge", "in_progress"] as const) {
+      store.uow.run((tx) =>
+        tx.cards.put(project_id, { ...serverCard, status }),
+      );
+      await expect(sign({ signMobile })).resolves.toMatchObject({
+        card: workItems.card_id,
+        run: r.id,
+        worker_uid: 44,
+      });
+    }
+    expect(signMobile).toHaveBeenCalledTimes(3);
+    for (const [status, label] of [
+      ["done", "已完成"],
+      ["cancelled", "已取消"],
+    ] as const) {
+      store.uow.run((tx) =>
+        tx.cards.put(project_id, { ...serverCard, status }),
+      );
+      const error = await refusal({ signMobile });
+      expect(error.code).toBe("unauthorized");
+      expect(error.message).toContain("当前任务未获移动签名授权");
+      expect(error.message).toContain(`卡 ${serverCard.id} ${label}`);
+      expect(error.details).toEqual({ check: "card" });
+    }
+    expect(signMobile).toHaveBeenCalledTimes(3);
+    store.uow.run((tx) =>
+      tx.cards.put(project_id, { ...serverCard, status: "review" }),
+    );
+
+    // The producer itself must be in progress.
+    store.uow.run((tx) =>
+      tx.work_items.put(project_id, {
+        ...item,
+        status: "delivered",
+      } as typeof workItems),
+    );
+    let error = await refusal({ signMobile });
+    expect(error.details).toEqual({ check: "work_item" });
+    expect(error.message).toContain(`产出项 ${workItems.id} 状态为 delivered`);
+    store.uow.run((tx) =>
+      tx.work_items.put(project_id, item as typeof workItems),
+    );
+
+    // The Run must be running and current.
+    store.uow.run((tx) =>
+      tx.runs.put(project_id, { ...r, status: "completed" }),
+    );
+    error = await refusal({ signMobile });
+    expect(error.details).toEqual({ check: "run" });
+    expect(error.message).toContain("没有运行中的 Run");
+    store.uow.run((tx) =>
+      tx.runs.put(project_id, { ...r, pending_finish: true } as Run),
+    );
+    error = await refusal({ signMobile });
+    expect(error.details).toEqual({ check: "run" });
+    expect(error.message).toContain(`Run ${r.id} 正在结束`);
+    store.uow.run((tx) => tx.runs.put(project_id, r));
+
+    // Scope intact but the host refused before any claim: no approved
+    // candidate for this Run.
+    error = await refusal({
+      signMobile: async () => {
+        throw new Error("Signing unavailable");
+      },
+    });
+    expect(error.code).toBe("illegal_transition");
+    expect(error.details).toEqual({ check: "candidate" });
+    expect(error.message).toContain("没有放行本 Run 的候选");
+
+    // The scope lost during the request names what was lost, not the candidate.
+    error = await refusal({
+      signMobile: async (_scope, current) => {
+        store.uow.run((tx) =>
+          tx.cards.put(project_id, { ...serverCard, status: "cancelled" }),
+        );
+        current();
+        return "must not release";
+      },
+    });
+    expect(error.details).toEqual({ check: "card" });
+    expect(error.message).toContain("已取消");
   } finally {
     store.close();
   }

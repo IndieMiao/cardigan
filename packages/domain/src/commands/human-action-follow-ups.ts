@@ -1,5 +1,6 @@
 import type { Actor } from "../entities.js";
 import { type CommandPorts, type CommandState, command } from "./core.js";
+import { postMergeReadyWhen } from "./follow-up-readiness.js";
 import { queueResumedRun, resumeWork } from "./resumption.js";
 
 /** Only implicit legacy holds become follow-ups; explicit classifications stay intact. */
@@ -21,6 +22,10 @@ export function refreshHumanActionFollowUps(
           !action.blocked_work_items.length
         )
           continue;
+        const deferTo =
+          !action.ready_when && action.card_id
+            ? postMergeReadyWhen(d, action.card_id)
+            : undefined;
         d.put("human_actions", {
           ...action,
           blocks_merge: false,
@@ -31,14 +36,7 @@ export function refreshHumanActionFollowUps(
               ...action.blocked_work_items,
             ]),
           ],
-          ...(!action.ready_when && action.card_id
-            ? {
-                ready_when: {
-                  kind: "card_merged" as const,
-                  card_id: action.card_id,
-                },
-              }
-            : {}),
+          ...(deferTo ? { ready_when: deferTo } : {}),
         });
         const resumed = action.blocked_work_items.flatMap((id) => {
           const item = d.list("work_items").find((w) => w.id === id);
