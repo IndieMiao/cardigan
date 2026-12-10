@@ -526,3 +526,170 @@ test("C-965: a signing producer in progress signs while its card is in review; c
     store.close();
   }
 });
+
+// C-965 (SEN-C-528, A-2291): a Run continued in the session an earlier Run
+// launched signs on that session's launch record: same generation, token and
+// process UID. A replaced or stopping session, or a Run from another session,
+// is refused and says which.
+test("C-965: a follow-on Run in the same session signs on the session's launch record", async () => {
+  const store = Store.open({ dbPath: ":memory:" });
+  try {
+    const { assignment: a } = seedProject(store, {
+      allowed_tools: ["request_mobile_signature"],
+    });
+    const issued = store.issueToken({
+      project_id,
+      assignment_id: a.id,
+      role: { role_version: 1, allowed_tools: ["request_mobile_signature"] },
+    });
+    const caller = authenticate(store, issued.token);
+    if (!caller.ok) throw Error("missing test actor");
+    const ctx = { store, identity: caller.value, revalidateToken: vi.fn() };
+    const generation = "d".repeat(32);
+    const ref = {
+      machine_id: a.machine_id,
+      runtime_machine: "remote",
+      launch_generation: { run_id: "R-1" as never, generation },
+      terminal_ref: "t1",
+      agent_name: "fixture",
+    };
+    const publication: NonNullable<Run["launch_publication"]> = {
+      phase: "started",
+      generation,
+      target: {
+        project_id,
+        machine_id: a.machine_id,
+        session: "test",
+        generation: "one",
+        fingerprint: "d".repeat(64),
+      },
+      lease_until: "2099-01-01T00:00:00.000Z",
+      agent_name: "fixture",
+      work_dir: "fixture",
+      sha: null,
+      token_id: issued.record.id,
+      runtime_ref: ref,
+      process: {
+        uid: 45,
+        machine: "remote",
+        boot: "fixture",
+        pid: 103,
+        start: "1",
+        process_group: 103,
+        terminal: "t1",
+      },
+      log_offset: 0,
+      artifacts: [],
+      wait: false,
+      provision_attempted: true,
+    };
+    const base = {
+      assignment_id: a.id,
+      trigger_event_id: "event-1" as never,
+      role_version: 1,
+      model: "fixture",
+      agent_cli_version: "test",
+      outcome: null,
+      summary: "",
+    };
+    // R-1 launched the session and completed; R-2 runs in it, unpublished.
+    const launch: Run = {
+      ...base,
+      id: "R-1" as never,
+      kind: "initial",
+      status: "completed",
+      launch_publication: publication,
+    };
+    const followOn: Run = {
+      ...base,
+      id: "R-2" as never,
+      trigger_event_id: "event-2" as never,
+      kind: "followup",
+      status: "running",
+      recovery_runtime: ref,
+    };
+    store.uow.run((tx) => {
+      tx.assignments.put(project_id, {
+        ...a,
+        runtime_state: "running",
+        runtime_ref: ref,
+      });
+      tx.work_items.put(project_id, {
+        ...workItems,
+        assignment_id: a.id,
+        status: "in_progress",
+      });
+      tx.cards.put(project_id, { ...serverCard, status: "review" });
+      tx.runs.put(project_id, launch);
+      tx.runs.put(project_id, followOn);
+    });
+    const signMobile = vi.fn(async (scope: unknown, current: () => void) => {
+      current();
+      return scope;
+    });
+    const sign = () =>
+      mobileSigningTool({ signMobile }).handler({ platform: "android" }, ctx);
+    await expect(sign()).resolves.toEqual({
+      project: project_id,
+      machine: a.machine_id,
+      card: workItems.card_id,
+      assignment: a.id,
+      run: followOn.id,
+      platform: "android",
+      worker_uid: 45,
+    });
+    const refused = async (message: string) => {
+      const error = await sign().then(
+        () => undefined,
+        (e: unknown) => e as ToolError,
+      );
+      expect(error).toBeInstanceOf(ToolError);
+      expect(error?.details).toEqual({ check: "run" });
+      expect(error?.message).toContain(message);
+    };
+    const putLaunch = (
+      patch: Partial<NonNullable<Run["launch_publication"]>>,
+    ) =>
+      store.uow.run((tx) =>
+        tx.runs.put(project_id, {
+          ...launch,
+          launch_publication: { ...publication, ...patch },
+        }),
+      );
+    // The session is being replaced or has stopped.
+    putLaunch({ phase: "stopping" });
+    await refused("会话已换或正在停止");
+    putLaunch({ phase: "exited" });
+    await refused("会话已换或正在停止");
+    // A new launch generation: the recorded session is not this one.
+    putLaunch({ generation: "e".repeat(32) });
+    await refused("会话已换");
+    // The token is not the one the session was launched with.
+    putLaunch({ token_id: "other-token" });
+    await refused("当前令牌不是会话启动 Run R-1 签发的");
+    putLaunch({});
+    // A Run dispatched to another session, or one that launched its own.
+    store.uow.run((tx) =>
+      tx.runs.put(project_id, {
+        ...followOn,
+        recovery_runtime: {
+          ...ref,
+          launch_generation: { run_id: "R-9" as never, generation },
+        },
+      }),
+    );
+    await refused("Run R-2 不是本会话的 Run");
+    store.uow.run((tx) =>
+      tx.runs.put(project_id, {
+        ...followOn,
+        launch_publication: { ...publication, generation: "f".repeat(32) },
+      }),
+    );
+    await refused("Run R-2 不是本会话的 Run");
+    store.uow.run((tx) => tx.runs.put(project_id, followOn));
+    await expect(sign()).resolves.toMatchObject({ run: followOn.id });
+    expect(signMobile).toHaveBeenCalledTimes(2);
+  } finally {
+    store.close();
+  }
+});

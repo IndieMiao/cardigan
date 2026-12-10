@@ -111,23 +111,63 @@ function signingScope(
       );
     if (r.pending_finish || r.dispatch_stop || r.inactivity_stop)
       throw denied("run", `Run ${r.id} 正在结束`);
+    if (r.role_version !== token.role_version)
+      throw denied("run", `Run ${r.id} 的角色版本与当前令牌不符`);
+    // C-965: a Run continued in a session launched by an earlier Run has no
+    // launch record of its own; the session's launch Run vouches for the
+    // process, its UID and the token, as long as that session still runs.
+    const generation = a.runtime_ref.launch_generation;
+    if (!generation) throw denied("run", `指派 ${a.id} 的当前会话没有启动记录`);
+    if (r.launch_publication && r.id !== generation.run_id)
+      throw denied(
+        "run",
+        `Run ${r.id} 不是本会话的 Run：它自己启动过会话，指派当前会话由 ${generation.run_id} 启动`,
+      );
+    const dispatched = r.recovery_runtime?.launch_generation;
     if (
-      r.role_version !== token.role_version ||
-      r.launch_publication?.phase !== "started" ||
-      !r.launch_publication.process ||
-      !Number.isSafeInteger(r.launch_publication.process.uid) ||
-      r.launch_publication.process.uid <= 0 ||
-      a.runtime_ref.launch_generation?.run_id !== r.id ||
-      a.runtime_ref.launch_generation.generation !==
-        r.launch_publication.generation ||
-      r.launch_publication.token_id !== token.id ||
-      r.launch_publication.target.machine_id !== a.machine_id ||
-      r.launch_publication.target.project_id !== p
+      dispatched &&
+      (dispatched.run_id !== generation.run_id ||
+        dispatched.generation !== generation.generation)
     )
-      throw denied("run", `Run ${r.id} 的启动记录与当前指派、令牌或机器不符`);
+      throw denied(
+        "run",
+        `Run ${r.id} 不是本会话的 Run：它派发到 ${dispatched.run_id} 启动的会话，指派当前会话由 ${generation.run_id} 启动`,
+      );
+    const launch =
+      r.id === generation.run_id ? r : tx.runs.get(p, generation.run_id);
+    const published = launch?.launch_publication;
+    if (launch?.assignment_id !== a.id || !published)
+      throw denied(
+        "run",
+        `会话启动 Run ${generation.run_id} 的启动记录缺失或不属于指派 ${a.id}`,
+      );
+    if (published.phase !== "started")
+      throw denied(
+        "run",
+        `会话已换或正在停止：${launch.id} 启动的会话处于 ${published.phase}`,
+      );
+    if (published.generation !== generation.generation)
+      throw denied(
+        "run",
+        `会话已换：指派当前会话的启动代次与 ${launch.id} 的启动记录不符`,
+      );
+    if (published.token_id !== token.id)
+      throw denied("run", `当前令牌不是会话启动 Run ${launch.id} 签发的那一份`);
+    const process = published.process;
+    if (
+      !process ||
+      !Number.isSafeInteger(process.uid) ||
+      process.uid <= 0 ||
+      published.target.machine_id !== a.machine_id ||
+      published.target.project_id !== p
+    )
+      throw denied(
+        "run",
+        `会话启动 Run ${launch.id} 的进程或机器记录与当前指派不符`,
+      );
     return {
       project: p,
-      worker_uid: r.launch_publication.process.uid,
+      worker_uid: process.uid,
       machine: a.machine_id,
       card: w.card_id,
       assignment: a.id,
