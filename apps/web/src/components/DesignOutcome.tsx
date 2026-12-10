@@ -37,10 +37,22 @@ export function designImplementationDraft(
   const design =
     designs.findLast((d) => d.status === "accepted") ??
     designs.findLast((d) => d.status !== "superseded");
+  // As the domain's delivery files (C-809): those the delivery lists (a
+  // designer uploads first, then names them on submit_delivery), then those
+  // uploaded onto it; only this card's own, each once.
+  const own = new Set(attachments.map((a) => a.id));
   const files = design
-    ? attachments.filter(
-        (a) => a.attach_to.kind === "delivery" && a.attach_to.id === design.id,
-      )
+    ? [
+        ...new Set([
+          ...(design.attachments ?? []),
+          ...attachments
+            .filter(
+              (a) =>
+                a.attach_to.kind === "delivery" && a.attach_to.id === design.id,
+            )
+            .map((a) => a.id),
+        ]),
+      ].filter((id) => own.has(id))
     : [];
   const chosen = card.design_outcome?.conclusion;
   const href = routeHash({ kind: "card", projectId, cardId: card.id });
@@ -50,9 +62,7 @@ export function designImplementationDraft(
       ...(chosen
         ? [`选定方案：${chosen.description}（${chosen.option}）`]
         : []),
-      ...(files.length
-        ? [`设计稿附件：${files.map((a) => a.id).join("、")}`]
-        : []),
+      ...(files.length ? [`设计稿附件：${files.join("、")}`] : []),
       `设计卡：[${card.id} ${linkLabel(card.title)}](${href})`,
     ].join("\n\n"),
     related_cards: [card.id],

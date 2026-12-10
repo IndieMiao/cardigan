@@ -157,14 +157,18 @@ function design(
         summary: "两个方案的设计稿",
         subject: { kind: "doc_version", value: "2" },
         status: "accepted",
+        // As a designer delivers: upload first (onto a timeline entry), then
+        // list the files; attachment-99 is not this card's and is dropped.
+        attachments: ["attachment-3", "attachment-99"],
       },
     ],
     attachments: [
       attachment({
         id: "attachment-3",
         mime: "image/png",
-        attach_to: { kind: "delivery", id: "V-2" },
+        attach_to: { kind: "timeline_entry", id: "C-1#1" },
       }),
+      // Uploaded onto the delivery itself; it counts too, listed once.
       attachment({
         id: "attachment-4",
         mime: "image/png",

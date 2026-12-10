@@ -528,6 +528,8 @@ export interface DeliveryView extends AuthorView {
   /** When the delivery was submitted (from its event); absent on old servers. */
   readonly submitted_at?: string;
   readonly test_results?: readonly { command: string; result: string }[];
+  /** Attachment ids the producer listed on submit; absent on old servers. */
+  readonly attachments?: readonly string[];
   readonly evidence?: readonly { kind: string; details: unknown }[];
   readonly known_gaps?: readonly {
     description: string;
