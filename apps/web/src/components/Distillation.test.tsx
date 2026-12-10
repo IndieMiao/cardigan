@@ -107,6 +107,8 @@ test("提炼成规范 asks with one optional line; written on 提交, then the d
     name: "查看提炼 #1 进度：整理中",
   });
   expect(entry.textContent).toBe("提炼整理中");
+  // The notice stays after the entry turned into the progress.
+  expect(screen.getByText("已发起提炼")).toBeTruthy();
   expect(
     within(await status()).queryByRole("button", { name: "提炼成规范" }),
   ).toBeNull();

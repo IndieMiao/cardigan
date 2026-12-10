@@ -1,6 +1,6 @@
 import type { CardDistillation, DistillationStatus } from "@cardigan/domain";
 import { DISTILLATION_LIMITS, openDistillation } from "@cardigan/domain";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   type CardiganClient,
@@ -77,49 +77,54 @@ export function DistillAction({
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
-  if (!canDistill(card)) return null;
   const current = openDistillation(card);
-  if (current) {
-    const { label } = DISTILLATION_STATUS[current.status];
-    const text = `提炼${label}`;
-    return current.status === "awaiting_owner" ? (
-      <Button asChild variant="ghost">
-        <a
-          href={routeHash({ kind: "needs-you", projectId })}
-          aria-label={`提炼 #${current.number} ${label}，到 Needs You 处理`}
-        >
-          {text}
-        </a>
-      </Button>
-    ) : (
-      <Button
-        type="button"
-        variant="ghost"
-        aria-label={`查看提炼 #${current.number} 进度：${label}`}
-        onClick={onReveal}
+  // A request made meanwhile (another tab) closes the dialog for good.
+  const started = current !== undefined;
+  useEffect(() => {
+    if (started) setOpen(false);
+  }, [started]);
+  if (!canDistill(card)) return null;
+  const label = current && DISTILLATION_STATUS[current.status].label;
+  const entry = !current ? (
+    <Button
+      ref={trigger}
+      type="button"
+      variant="ghost"
+      aria-haspopup="dialog"
+      disabled={disabled}
+      onClick={() => {
+        setMessage("");
+        setOpen(true);
+      }}
+    >
+      提炼成规范
+    </Button>
+  ) : current.status === "awaiting_owner" ? (
+    <Button asChild variant="ghost">
+      <a
+        href={routeHash({ kind: "needs-you", projectId })}
+        aria-label={`提炼 #${current.number} ${label}，到 Needs You 处理`}
       >
-        {text}
-      </Button>
-    );
-  }
+        提炼{label}
+      </a>
+    </Button>
+  ) : (
+    <Button
+      type="button"
+      variant="ghost"
+      aria-label={`查看提炼 #${current.number} 进度：${label}`}
+      onClick={onReveal}
+    >
+      提炼{label}
+    </Button>
+  );
+  // The notice outlives the entry turning into the progress after the re-read.
   return (
     <>
-      <Button
-        ref={trigger}
-        type="button"
-        variant="ghost"
-        aria-haspopup="dialog"
-        disabled={disabled}
-        onClick={() => {
-          setMessage("");
-          setOpen(true);
-        }}
-      >
-        提炼成规范
-      </Button>
+      {entry}
       <RequestFeedback message={message} />
-      <Dialog open={open} onOpenChange={setOpen}>
-        {open && (
+      <Dialog open={open && !current} onOpenChange={setOpen}>
+        {open && !current && (
           <DistillDialog
             card={card}
             client={client}
