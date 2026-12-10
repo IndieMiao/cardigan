@@ -38,6 +38,12 @@ import { CardSuperseded } from "../components/CardSuperseded.js";
 import { CardTemplate } from "../components/CardTemplate.js";
 import { CommentBox } from "../components/CommentBox.js";
 import {
+  DesignConclusion,
+  DesignImplementationButton,
+  designNeedsImplementation,
+  useDesignLink,
+} from "../components/DesignOutcome.js";
+import {
   EmptyState,
   IdTag,
   LongContent,
@@ -490,6 +496,24 @@ function CardContent({
     cardId,
   });
   const [activeAction, setActiveAction] = useState<"card" | "completion">();
+  // C-955: the implementation card opened here is written into the design
+  // card's follow-ups; then the page moves to the new card.
+  const designLink = useDesignLink({
+    client,
+    projectId,
+    cardId,
+    onLinked: useCallback(
+      (created: string) => {
+        reload();
+        window.location.hash = routeHash({
+          kind: "card",
+          projectId,
+          cardId: created,
+        });
+      },
+      [reload, projectId],
+    ),
+  });
   const [primaryPanels, setPrimaryPanels] = useState<HTMLElement | null>(null);
   const [dock, setDock] = useState<HTMLElement | null>(null);
   // C-696: “C-48 已完成” stays 4 seconds in the shared feedback stack; the
@@ -816,7 +840,7 @@ function CardContent({
               primaryActions={
                 card.status === "done" &&
                 (card.resolution ?? "done") === "done" &&
-                templateIdentity(card, detail.template).experiment && (
+                templateIdentity(card, detail.template).experiment ? (
                   <AdoptExperimentButton
                     detail={detail}
                     client={client}
@@ -831,6 +855,17 @@ function CardContent({
                       });
                     }}
                   />
+                ) : (
+                  designNeedsImplementation(card) && (
+                    <DesignImplementationButton
+                      detail={detail}
+                      client={client}
+                      projectId={projectId}
+                      disabled={!!activeAction}
+                      link={designLink}
+                      onCreated={reload}
+                    />
+                  )
                 )
               }
             />
@@ -989,6 +1024,11 @@ function CardContent({
                     </LongContent>
                   </section>
                 )}
+                <DesignConclusion
+                  detail={detail}
+                  projectId={projectId}
+                  link={designLink}
+                />
               </>
             )}
             <CardDependencies

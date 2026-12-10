@@ -1,3 +1,4 @@
+import type { UiStateAndSave } from "@cardigan/domain";
 import { useCallback, useRef, useState } from "react";
 import {
   ApiError,
@@ -51,6 +52,10 @@ export interface CreateCardDraft {
   readonly goal: string;
   /** Linked from both ends once the card is created. */
   readonly related_cards: readonly string[];
+  /** C-955: preselected when the project lets people open it. */
+  readonly template_id?: string;
+  /** C-955: carried over from the design card when the template asks for it. */
+  readonly state_and_save?: UiStateAndSave;
 }
 
 const isStory = (t: TemplateView) => t.builtin && (t.story || t.id === "story");
@@ -131,13 +136,16 @@ export function CreateCardDialog({
     ) ?? [];
   const template =
     choice ??
-    (parentId
-      ? (templates.find((t) => t.id === "dev") ?? templates[0])?.id
-      : (templates.find(isStory)?.id ?? "story"));
+    (draft?.template_id && templates.some((t) => t.id === draft.template_id)
+      ? draft.template_id
+      : parentId
+        ? (templates.find((t) => t.id === "dev") ?? templates[0])?.id
+        : (templates.find(isStory)?.id ?? "story"));
   const selected = templates.find((t) => t.id === template);
   const story = selected !== undefined && isStory(selected);
   const choosing = parentId ? templates.length > 0 : templates.length > 1;
-  const [readOnly, setReadOnly] = useState(false);
+  const draftSave = draft?.state_and_save;
+  const [readOnly, setReadOnly] = useState(draftSave === "无写入");
   const [files, setFiles] = useState<readonly PendingFile[]>([]);
   const [problems, setProblems] = useState<readonly FileProblem[]>([]);
   // The card exists but some files are not uploaded yet: the form is fixed.
@@ -149,7 +157,7 @@ export function CreateCardDialog({
   const videoLimit = client.videoMaxBytes?.();
   const reset = () => {
     setTemplate(undefined);
-    setReadOnly(false);
+    setReadOnly(draftSave === "无写入");
     setFiles([]);
     setProblems([]);
     setCreated(undefined);
@@ -428,7 +436,15 @@ export function CreateCardDialog({
                   }).map(([key, label]) => (
                     <label key={key}>
                       {label}
-                      <Input name={key} required />
+                      <Input
+                        name={key}
+                        required
+                        defaultValue={
+                          typeof draftSave === "object"
+                            ? draftSave[key as keyof typeof draftSave]
+                            : undefined
+                        }
+                      />
                     </label>
                   ))}
               </fieldset>

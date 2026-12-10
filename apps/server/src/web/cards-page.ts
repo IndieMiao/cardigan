@@ -143,6 +143,11 @@ export function cardSummary(
   } = card;
   // C-937: the board marks a story whose checklist still waits for answers.
   const openQuestions = storyOpenQuestions(card.story);
+  // C-955: and a finished design card whose result has nowhere to go yet.
+  const designUndecided =
+    card.design_followup?.status === "undecided" &&
+    status === "done" &&
+    (resolution ?? "done") === "done";
   return {
     id,
     title,
@@ -175,6 +180,7 @@ export function cardSummary(
     ...(checking ? { checking } : {}),
     ...(card.story_progress ? { story_progress: card.story_progress } : {}),
     ...(openQuestions ? { open_questions: openQuestions } : {}),
+    ...(designUndecided ? { design_undecided: true } : {}),
   };
 }
 /**

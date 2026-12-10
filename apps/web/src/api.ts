@@ -219,6 +219,11 @@ export interface CardView {
   readonly waiting_on: readonly WaitingOnItem[];
   readonly next_owners: readonly NextOwnerItem[];
   readonly related_cards: readonly string[];
+  /** C-954: design cards; follow-ups, offered schemes and the chosen one. */
+  readonly design_outcome?: import("@cardigan/domain").DesignOutcome;
+  /** C-955: present only on design cards. */
+  readonly design_followup?: import("@cardigan/domain").DesignFollowupStatus;
+  readonly state_and_save?: import("@cardigan/domain").UiStateAndSave;
   readonly source?:
     | { readonly kind: "quote"; readonly text: string }
     | { readonly kind: "decision"; readonly decision_id: string };
@@ -296,6 +301,8 @@ export interface CardListItem
   };
   /** C-937: story cards only; checklist questions still unanswered (omitted when 0). */
   readonly open_questions?: number;
+  /** C-955: a finished design card whose follow-up is still undecided. */
+  readonly design_undecided?: boolean;
   readonly updated_at: string;
   readonly roles: readonly string[];
 }
@@ -2961,6 +2968,13 @@ export interface CardiganClient {
     solo: boolean,
     idempotencyKey?: string,
   ): Promise<void>;
+  /** C-955: add an implementation card to a design card's follow-ups. */
+  linkDesignImplementation(
+    projectId: string,
+    cardId: string,
+    implementationCard: string,
+    idempotencyKey?: string,
+  ): Promise<void>;
   setCardSensitive(
     projectId: string,
     cardId: string,
@@ -4867,6 +4881,19 @@ export class HttpCardiganClient implements CardiganClient {
       projectId,
       `cards/${encodeURIComponent(cardId)}/merge-solo`,
       { solo },
+      idempotencyKey,
+    );
+  }
+  async linkDesignImplementation(
+    projectId: string,
+    cardId: string,
+    implementationCard: string,
+    idempotencyKey = crypto.randomUUID(),
+  ): Promise<void> {
+    await this.write(
+      projectId,
+      `cards/${encodeURIComponent(cardId)}/design-followup`,
+      { implementation_card: implementationCard },
       idempotencyKey,
     );
   }

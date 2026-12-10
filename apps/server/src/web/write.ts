@@ -260,6 +260,8 @@ const cardCancel = z
   })
   .strict();
 const cardSupersede = z.object({ superseded_by: id("card") }).strict();
+/** C-955: “按设计开实现卡” links the new card as the design's follow-up. */
+const designFollowup = z.object({ implementation_card: id("card") }).strict();
 const primaryReplacement = z
   .object({
     replacement_work_item_id: id("work_item"),
@@ -785,7 +787,7 @@ async function serveRoleWrite(c: WriteContext, rest: string): Promise<boolean> {
   return true;
 }
 const routes =
-  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|source-unrelated)$/u;
+  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|source-unrelated)$/u;
 /** Returns false for read routes, leaving M5.1's handlers and method checks intact. */
 export async function serveWrite(
   c: WriteContext,
@@ -1437,6 +1439,7 @@ export async function serveWrite(
           "sensitive",
           "merge-solo",
           "merge-window",
+          "design-followup",
         ]
       : group === "decisions"
         ? ["comments", "resolve", "source-unrelated"]
@@ -1681,6 +1684,35 @@ export async function serveWrite(
             data: { card: result.value.data, changed, auto_merge_due_at },
           },
         };
+      });
+    } else if (operation === "design-followup") {
+      const p = parsed(
+        designFollowup,
+        body,
+        "请填写同项目的实现卡编号，例如 C-123。",
+      );
+      // Append inside the write, on the stored follow-ups: a PM edit made
+      // while the dialog was open is kept, and a retry adds nothing twice.
+      output = run(context, (s, a, ports) => {
+        const current = s.cards.find((c) => c.id === card_id);
+        const followups = current?.design_outcome?.followups ?? [];
+        const result = updateCard(
+          s,
+          a,
+          {
+            card_id,
+            design_outcome: {
+              followups: [
+                ...followups,
+                { kind: "implementation_card", card_id: p.implementation_card },
+              ],
+            },
+          },
+          ports,
+        );
+        return result.ok || /\p{Script=Han}/u.test(result.error.message)
+          ? result
+          : cardResult(result, "design-followup");
       });
     } else if (operation === "supersede") {
       const p = parsed(

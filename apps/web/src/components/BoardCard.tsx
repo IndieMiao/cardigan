@@ -39,6 +39,9 @@ const paths = {
     "M4 3h12a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H9l-4 3v-3H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm6 3v4m0 2.5v.1",
 } as const;
 
+/** C-955: the board's hover text on an undecided finished design card. */
+export const DESIGN_UNDECIDED_LABEL = "方案未定";
+
 export function BoardCardIcon({ name }: { name: keyof typeof paths }) {
   return (
     <svg
@@ -302,6 +305,14 @@ export function BoardCard({
         {!!card.open_questions &&
           badge(
             `有 ${card.open_questions} 个问题待回答`,
+            <BoardCardIcon name="questions" />,
+            undefined,
+            boardCardStyles.questions,
+          )}
+        {/* C-955: a finished design card whose follow-up is undecided. */}
+        {card.design_undecided &&
+          badge(
+            DESIGN_UNDECIDED_LABEL,
             <BoardCardIcon name="questions" />,
             undefined,
             boardCardStyles.questions,
