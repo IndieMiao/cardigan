@@ -1090,6 +1090,28 @@ test("C-953: a tag conflict or a failing tagger is reported on the result and th
       { status: "exists" },
       `附注 tag dynamicfarm-1.0 已指向出包源提交 ${"c".repeat(40)}，无需再打`,
     ],
+    [
+      // C-957: a plain publish approval's commit, found from its signed candidate.
+      4,
+      async () => ({
+        status: "created" as const,
+        tag: "dynamicfarm-1.0",
+        commit: "c".repeat(40),
+        candidates: ["e".repeat(32)],
+      }),
+      { status: "created", candidates: ["e".repeat(32)] },
+      `已在中心仓库打附注 tag dynamicfarm-1.0 → 出包源提交 ${"c".repeat(40)}（按签后 SHA-256 对上签名候选 ${"e".repeat(32)} 取得）`,
+    ],
+    [
+      5,
+      async () => ({
+        status: "skipped" as const,
+        tag: "dynamicfarm-1.0",
+        reason: `签后 SHA-256 对上 2 份已签名候选，分别指向不同提交 ${"a".repeat(40)}、${"b".repeat(40)}，无法确定出包源提交`,
+      }),
+      { status: "skipped" },
+      `未打 tag dynamicfarm-1.0：签后 SHA-256 对上 2 份已签名候选，分别指向不同提交 ${"a".repeat(40)}、${"b".repeat(40)}，无法确定出包源提交`,
+    ],
   ] as const) {
     const digest = String(n).repeat(64);
     const f = approved(digest, `Q-${n}` as Decision["id"], `attachment-${n}`);

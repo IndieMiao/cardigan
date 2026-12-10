@@ -158,6 +158,8 @@ def approve(root, db, s):
 CHAIN_TTL = 7 * 86400
 DECISION = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}', re.ASCII)
 USABLE = ('approved', 'pending', 'peer_signed', 'signed')
+# C-957: at most this many candidates answer one `source` lookup.
+SOURCE_LIMIT = 64
 
 
 def chain_grants(db):
@@ -550,6 +552,18 @@ def main():
         details = read_failure(db, sys.argv[3]) if obs and obs[0] == 'failed' else {}
         print(canonical({'candidate':json.loads(row[0]),'state':row[1],'output':row[2],'revoked':bool(row[3]),
                          'worker_receipt':{'state':obs[0],'sha256':obs[1],**details} if obs else None}))
+    elif cmd == 'source':
+        # C-957: read-only. The signed candidates whose stored output is exactly
+        # these signed bytes, with the source commit from their manifest. No
+        # bytes, no hashing, no event; the caller decides what counts.
+        require(len(sys.argv) == 4 and re.fullmatch('[0-9a-f]{64}', sys.argv[3]))
+        rows = db.execute("SELECT id,spec,revoked FROM grants WHERE state='signed' AND output=? ORDER BY id LIMIT ?",
+                          (sys.argv[3], SOURCE_LIMIT)).fetchall()
+        matches = []
+        for rid, spec, revoked in rows:
+            s = json.loads(spec)
+            matches.append({'id': rid, 'project': s['project'], 'commit': s['commit'], 'revoked': bool(revoked)})
+        print(canonical({'matches': matches}))
     elif cmd == 'revoke':
         rid=sys.argv[3]
         require(db.execute('UPDATE grants SET revoked=1 WHERE id=?',(rid,)).rowcount == 1)

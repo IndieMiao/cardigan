@@ -1045,6 +1045,39 @@ sys.stdout.buffer.write(p.stdout.readline())''', str(HELPERS/'host.py'), str(sel
                 self.assertEqual(caught.exception.category, 'archive_invalid')
 
 
+class SignedSource(unittest.TestCase):
+    """C-957: `host.py source` names the signed candidates of exact signed bytes, read-only."""
+    def test_lists_signed_outputs_only_with_their_manifest_commit(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = directory(Path(d), 'control'); db = host.ledger(root); self.addCleanup(db.close)
+            out, other = 'd' * 64, 'e' * 64
+            def grant(rid, project, commit, state, output, revoked=0):
+                spec = {'id': rid, 'project': project, 'commit': commit}
+                db.execute('INSERT INTO grants(id,scope,spec,state,output,revoked) VALUES(?,?,?,?,?,?)',
+                           (rid, rid, canonical(spec), state, output, revoked))
+            grant('2' * 32, 'sensen', 'a' * 40, 'signed', out)
+            grant('1' * 32, 'other', 'b' * 40, 'signed', out)
+            grant('3' * 32, 'sensen', 'c' * 40, 'signed', out, revoked=1)
+            grant('4' * 32, 'sensen', 'f' * 40, 'signed', other)
+            grant('5' * 32, 'sensen', '9' * 40, 'pending', None)
+            before = db.execute('SELECT COUNT(*) FROM events').fetchone()
+            def source(*argv):
+                return subprocess.run([sys.executable, '-IB', str(HELPERS / 'host.py'), str(root), 'source', *argv],
+                                      capture_output=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+            shown = source(out)
+            self.assertEqual(shown.returncode, 0)
+            self.assertEqual(json.loads(shown.stdout), {'matches': [
+                {'id': '1' * 32, 'project': 'other', 'commit': 'b' * 40, 'revoked': False},
+                {'id': '2' * 32, 'project': 'sensen', 'commit': 'a' * 40, 'revoked': False},
+                {'id': '3' * 32, 'project': 'sensen', 'commit': 'c' * 40, 'revoked': True}]})
+            self.assertEqual(json.loads(source('0' * 64).stdout), {'matches': []})
+            for bad in (('D' * 64,), ('d' * 63,), (out, 'extra'), ()):
+                refused = source(*bad)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertEqual(refused.stdout, b'')
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM events').fetchone(), before)
+
+
 class DeviceArchive(unittest.TestCase):
     def test_nested_signatures_and_entitlement_denial(self):
         import datetime

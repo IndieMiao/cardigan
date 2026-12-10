@@ -1,6 +1,6 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -587,4 +587,116 @@ export async function registerChainCandidate(
     clearTimeout(timer);
     source.destroy();
   }
+}
+
+/** C-957: which signed candidate produced a published package's exact bytes. */
+export type SignedSource =
+  | {
+      readonly status: "found";
+      readonly commit: string;
+      /** Every usable candidate of this project with these bytes (same commit). */
+      readonly candidates: readonly string[];
+    }
+  /** No candidate of this project has these signed bytes, or no ledger here. */
+  | { readonly status: "none" }
+  /** Only revoked candidates of this project have these signed bytes. */
+  | { readonly status: "revoked"; readonly candidates: readonly string[] }
+  | {
+      readonly status: "ambiguous";
+      readonly commits: readonly string[];
+      readonly candidates: readonly string[];
+    }
+  /** The ledger could not be read or answered unexpectedly. */
+  | { readonly status: "unavailable" };
+
+/** Mirrors `SOURCE_LIMIT` in host.py: a full answer may hide another commit. */
+const SOURCE_LIMIT = 64;
+
+/**
+ * C-957: look a signed package's SHA-256 up in the control ledger through the
+ * read-only `host.py source`, the candidates in `grants` whose stored output
+ * is exactly these bytes. Only this project's signed, unrevoked candidates
+ * count; their manifest's source commit is the package's source commit only
+ * when they all agree. A host without a signing ledger has no candidate.
+ */
+export async function signedCandidateSource(
+  dataDir: string,
+  project: string,
+  sha256: string,
+  timing: Pick<MobileSigningTiming, "program"> & {
+    readonly timeoutMs?: number;
+  } = {},
+): Promise<SignedSource> {
+  if (!/^[a-f0-9]{64}$/u.test(sha256)) return { status: "none" };
+  const root = join(dataDir, "mobile-signing");
+  try {
+    await lstat(root);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT"
+      ? { status: "none" }
+      : { status: "unavailable" };
+  }
+  const [file = "/usr/bin/python3", ...prefix] = timing.program ?? [
+    "/usr/bin/python3",
+    "-IB",
+    HOST,
+  ];
+  let text: string;
+  try {
+    text = await new Promise<string>((resolve, reject) =>
+      execFile(
+        file,
+        [...prefix, root, "source", sha256],
+        {
+          cwd: dataDir,
+          env: { PATH: "/usr/bin:/bin", LANG: "C" },
+          encoding: "utf8",
+          maxBuffer: 64 * 1024,
+          timeout: timing.timeoutMs ?? 30_000,
+          killSignal: "SIGKILL",
+        },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      ),
+    );
+  } catch {
+    return { status: "unavailable" };
+  }
+  let matches: {
+    id: string;
+    project: string;
+    commit: string;
+    revoked: boolean;
+  }[];
+  try {
+    const parsed = JSON.parse(text) as { matches?: unknown };
+    if (
+      !Array.isArray(parsed.matches) ||
+      parsed.matches.length > SOURCE_LIMIT ||
+      !parsed.matches.every(
+        (m) =>
+          typeof m === "object" &&
+          m !== null &&
+          /^[0-9a-f]{32}$/u.test(String(m.id)) &&
+          typeof m.project === "string" &&
+          /^[0-9a-f]{40}$/u.test(String(m.commit)) &&
+          typeof m.revoked === "boolean",
+      )
+    )
+      return { status: "unavailable" };
+    matches = parsed.matches;
+  } catch {
+    return { status: "unavailable" };
+  }
+  const own = matches.filter((m) => m.project === project);
+  const usable = own.filter((m) => !m.revoked);
+  if (usable.length === 0)
+    return own.length
+      ? { status: "revoked", candidates: own.map((m) => m.id) }
+      : { status: "none" };
+  const commits = [...new Set(usable.map((m) => m.commit))];
+  const candidates = usable.map((m) => m.id);
+  const [commit] = commits;
+  return commits.length === 1 && commit && matches.length < SOURCE_LIMIT
+    ? { status: "found", commit, candidates }
+    : { status: "ambiguous", commits, candidates };
 }

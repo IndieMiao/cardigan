@@ -7,6 +7,7 @@ import type {
   ReleaseTagOutcome,
   ReleaseTagRequest,
 } from "@cardigan/mcp-server";
+import type { SignedSource } from "./mobile-signing.js";
 import { publicationTarget } from "./publication-target.js";
 
 /**
@@ -47,6 +48,64 @@ export interface ReleaseTaggerOptions {
   readonly transport?: CentralGitTransport;
   /** Test seam; production takes the project's host repository lock. */
   readonly lock?: ReturnType<typeof hostRepositoryLock>;
+  /**
+   * C-957: the signed candidate behind a published package's SHA-256, asked
+   * only when the approval recorded no source commit (a plain publish
+   * approval). Omitted: such a publication is skipped as under C-953.
+   */
+  readonly signedSource?: (
+    project: string,
+    sha256: string,
+  ) => Promise<SignedSource>;
+}
+
+const NO_SOURCE = "外发拍板没有记录出包源提交";
+/**
+ * C-957: the source commit of a plain publish approval's package, from the
+ * signed candidate whose output is exactly these bytes; otherwise the fixed
+ * reason it stays untagged.
+ */
+async function candidateSource(
+  signedSource: NonNullable<ReleaseTaggerOptions["signedSource"]>,
+  project: string,
+  sha256: string,
+): Promise<
+  | { readonly commit: string; readonly candidates: readonly string[] }
+  | { readonly status: "skipped" | "failed"; readonly reason: string }
+> {
+  let found: SignedSource;
+  try {
+    found = await signedSource(project, sha256);
+  } catch {
+    found = { status: "unavailable" };
+  }
+  switch (found.status) {
+    case "found":
+      return { commit: found.commit, candidates: found.candidates };
+    case "none":
+      return {
+        status: "skipped",
+        reason: `${NO_SOURCE}，签后 SHA-256 也没有对上本项目的已签名候选`,
+      };
+    case "revoked":
+      return {
+        status: "skipped",
+        reason: `${NO_SOURCE}，签后 SHA-256 对上的签名候选 ${found.candidates.join("、")} 已撤销`,
+      };
+    case "ambiguous":
+      return {
+        status: "skipped",
+        reason:
+          found.commits.length > 1
+            ? `签后 SHA-256 对上 ${found.candidates.length} 份已签名候选，分别指向不同提交 ${found.commits.join("、")}，无法确定出包源提交`
+            : "签后 SHA-256 对上的已签名候选过多，无法确定出包源提交",
+      };
+    default:
+      return {
+        status: "failed",
+        reason: "签名账本不可读，查不到签后包对应的签名候选",
+      };
+  }
 }
 
 /**
@@ -69,13 +128,28 @@ export function centralReleaseTagger(
     }
     if (template === undefined) return { status: "not_configured" };
     const tag = releaseTagName(template, release.version);
-    const commit = release.source_commit;
-    if (!commit)
-      return {
-        status: "skipped",
-        tag,
-        reason: "外发拍板没有记录出包源提交（不是发布链拍板）",
-      };
+    let source:
+      | { readonly commit: string; readonly candidates?: readonly string[] }
+      | undefined = release.source_commit
+      ? { commit: release.source_commit }
+      : undefined;
+    if (!source) {
+      if (!options.signedSource)
+        return {
+          status: "skipped",
+          tag,
+          reason: `${NO_SOURCE}（不是发布链拍板）`,
+        };
+      const found = await candidateSource(
+        options.signedSource,
+        project,
+        release.sha256,
+      );
+      if ("reason" in found) return { ...found, tag };
+      source = found;
+    }
+    const { commit, candidates } = source;
+    const from = candidates ? { candidates } : {};
     if (!PROJECT.test(project))
       return { status: "failed", tag, reason: "项目编号不能作为仓库名" };
     const repository = join(transport.root, `${project}.git`);
@@ -103,9 +177,10 @@ export function centralReleaseTagger(
             tag,
             commit,
             existing_commit: outcome.commit,
+            ...from,
           };
         default:
-          return { status: outcome.status, tag, commit };
+          return { status: outcome.status, tag, commit, ...from };
       }
     } catch {
       return {
