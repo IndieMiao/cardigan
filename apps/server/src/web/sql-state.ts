@@ -2,11 +2,17 @@ import type { SQLInputValue } from "node:sqlite";
 import {
   attachmentRefMatches,
   type CommandState,
+  type Event,
   extractReferences,
   type ProjectId,
+  type Run,
   type WorkItem,
 } from "@cardigan/domain";
-import type { ReadRepositories, Store } from "@cardigan/store";
+import {
+  NON_RESIDENT_EVENT_TYPES,
+  type ReadRepositories,
+  type Store,
+} from "@cardigan/store";
 
 type Collection =
   | "cards"
@@ -141,6 +147,14 @@ const unique = <T extends { readonly id: string }>(
   values: readonly T[],
 ): T[] => [...new Map(values.map((v) => [v.id, v])).values()];
 
+/** Compile-time constants: the event types the decoded log leaves out. */
+const NON_RESIDENT = [...NON_RESIDENT_EVENT_TYPES]
+  .map((type) => {
+    if (!/^[a-z][a-z0-9_]*$/u.test(type))
+      throw new Error("C-964: invalid non-resident event type");
+    return `'${type}'`;
+  })
+  .join(", ");
 /**
  * The card events a scoped state keeps (`events.type` is never NULL). SQL
  * LIKE ignores case and `_` matches any one character, so `run_%` is "starts
@@ -317,6 +331,61 @@ function cachedRows<T extends Identified>(
   return rows;
 }
 
+const runGroups = new WeakMap<readonly Run[], Map<string, readonly Run[]>>();
+function runsByAssignment(
+  list: readonly Run[],
+): ReadonlyMap<string, readonly Run[]> {
+  let groups = runGroups.get(list);
+  if (!groups) {
+    const built = new Map<string, Run[]>();
+    for (const run of list) {
+      const group = built.get(run.assignment_id);
+      if (group) group.push(run);
+      else built.set(run.assignment_id, [run]);
+    }
+    groups = built;
+    runGroups.set(list, groups);
+  }
+  return groups;
+}
+const FINISHED_RUNS: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+]);
+
+/**
+ * C-964: the runs `scopedCardState` selects (by id, or unfinished on one of
+ * the assignments), chosen from the transaction's cached runs instead of
+ * evaluating `json_extract(doc, '$.status')` on every run of those
+ * assignments in SQL (~25 ms for a production board). The order is still
+ * SQL's `ORDER BY assignment_id, trigger_event_id`, which is unique per
+ * project. `undefined` if a run is missing from the cache.
+ */
+function cachedRuns(
+  store: Store,
+  tx: ReadRepositories,
+  project: ProjectId,
+  ids: readonly (string | undefined)[],
+  assignments: readonly string[],
+): Run[] | undefined {
+  const list = tx.runs.list(project);
+  const wanted = new Set<string>();
+  for (const id of ids) if (typeof id === "string") wanted.add(id);
+  const byAssignment = runsByAssignment(list);
+  // SQL's `NOT IN` is not true for a missing status either.
+  for (const assignment of new Set(assignments))
+    for (const run of byAssignment.get(assignment) ?? [])
+      if (typeof run.status === "string" && !FINISHED_RUNS.has(run.status))
+        wanted.add(run.id);
+  return cachedRows(
+    store,
+    list,
+    `SELECT id FROM runs WHERE rowid IN (SELECT rowid FROM runs WHERE project_id = ? AND ${inIds("id")}) ORDER BY assignment_id, trigger_event_id`,
+    [project, JSON.stringify([...wanted])],
+  );
+}
+
 /** Domain presentation still receives all dependencies of the selected cards. */
 export function scopedCardState(
   store: Store,
@@ -346,6 +415,20 @@ function loadScopedCardState(
     where: string,
     args: readonly SQLInputValue[] = [],
   ) => readDocs(store, project, table, where, args);
+  // C-964: with cached entities, the same work item rows in the same order
+  // without reading and parsing their documents again (813 per production
+  // board read). Not cards: the cached card carries the decoding default
+  // `flow_version: 1` (decode-entity.ts) where its document has none, and
+  // card views pass the stored card through.
+  const workItems = (where: string, args: readonly SQLInputValue[]) =>
+    (options.cachedEntities
+      ? cachedRows(
+          store,
+          tx.work_items.list(project),
+          `SELECT id FROM work_items WHERE project_id = ? AND (${where})`,
+          [project, ...args],
+        )
+      : undefined) ?? query("work_items", where, args);
   let cards = query("cards", inIds("id"), [JSON.stringify(ids)]);
   const sourceIds = cards.flatMap((c) =>
     c.source.kind === "decision" ? [c.source.decision_id] : [],
@@ -366,7 +449,7 @@ function loadScopedCardState(
   ]);
   const cardIds = JSON.stringify(cards.map((c) => c.id));
   const cardSet = new Set(cards.map((c) => c.id));
-  let work_items = query("work_items", inIds("card_id"), [cardIds]);
+  let work_items = workItems(inIds("card_id"), [cardIds]);
   const itemIds = JSON.stringify(work_items.map((w) => w.id));
   const itemSet = new Set(work_items.map((w) => w.id));
   // C-688: array membership and OR across keys cannot seek an index, so SQL
@@ -395,7 +478,7 @@ function loadScopedCardState(
   // affects() resolves every explicitly affected work item, even on another card.
   work_items = unique([
     ...work_items,
-    ...query("work_items", inIds("id"), [
+    ...workItems(inIds("id"), [
       JSON.stringify([
         ...decisions.flatMap((q) => q.affected_work_items),
         ...work_items.flatMap((w) => w.depends_on),
@@ -476,31 +559,28 @@ function loadScopedCardState(
     ],
     "delivery_id, rowid",
   );
-  const runs = alternatives(
-    "runs",
-    [
-      [
-        inIds("id"),
-        [
-          JSON.stringify([
-            ...deliveries.map((d) => d.run_id),
-            ...reviews.map((r) => r.run_id),
-          ]),
-        ],
-      ],
-      [
-        `${inIds("assignment_id")} AND json_extract(doc, '$.status') NOT IN ('completed','failed','cancelled')`,
-        [
-          JSON.stringify(
-            work_items.flatMap((w) =>
-              w.assignment_id ? [w.assignment_id] : [],
-            ),
-          ),
-        ],
-      ],
-    ],
-    "assignment_id, trigger_event_id",
+  const runIds = [
+    ...deliveries.map((d) => d.run_id),
+    ...reviews.map((r) => r.run_id),
+  ];
+  const runAssignments = work_items.flatMap((w) =>
+    w.assignment_id ? [w.assignment_id] : [],
   );
+  const runs =
+    (options.cachedEntities
+      ? cachedRuns(store, tx, project, runIds, runAssignments)
+      : undefined) ??
+    alternatives(
+      "runs",
+      [
+        [inIds("id"), [JSON.stringify(runIds)]],
+        [
+          `${inIds("assignment_id")} AND json_extract(doc, '$.status') NOT IN ('completed','failed','cancelled')`,
+          [JSON.stringify(runAssignments)],
+        ],
+      ],
+      "assignment_id, trigger_event_id",
+    );
   const authors = [
     ...decisions.map((q) => q.raised_by),
     ...human_actions.map((h) => h.requested_by),
@@ -556,24 +636,31 @@ function loadScopedCardState(
         streams.after(card.id, 0).filter((e) => scopedEventType(e.type)),
       )
     : [];
-  const events = unique(
-    (
+  // C-964: the selected cards' own streams come from the log, so the SQL
+  // selectors below only need the rows on other streams (and the rows the
+  // log never keeps). Production's board read parsed ~6,200 rows (4 MB) of
+  // its own cards' attachment and decision events here again per refresh.
+  const elsewhere = streams
+    ? ` AND (card_id IS NULL OR card_id NOT IN (SELECT value FROM json_each(?)) OR type IN (${NON_RESIDENT}))`
+    : "";
+  const selected = (
+    [
+      ...(streams ? [] : ([["card_id", cardIds]] as const)),
       [
-        ...(streams ? [] : ([["card_id", cardIds]] as const)),
-        [
-          "json_extract(doc, '$.payload.decision_id')",
-          JSON.stringify(decisions.map((q) => q.id)),
-        ],
-        [
-          "json_extract(doc, '$.payload.attachment_id')",
-          JSON.stringify(attachments.map((a) => a.id)),
-        ],
-      ] as const
-    )
-      .flatMap(([column, ids]) =>
-        query("events", `${inIds(column)} AND ${SCOPED_EVENT_TYPES}`, [ids]),
-      )
-      .concat(cardEvents),
+        "json_extract(doc, '$.payload.decision_id')",
+        JSON.stringify(decisions.map((q) => q.id)),
+      ],
+      [
+        "json_extract(doc, '$.payload.attachment_id')",
+        JSON.stringify(attachments.map((a) => a.id)),
+      ],
+    ] as const
+  ).flatMap(([column, ids]) =>
+    query(
+      "events",
+      `${inIds(column)} AND ${SCOPED_EVENT_TYPES}${elsewhere}`,
+      streams ? [ids, cardIds] : [ids],
+    ),
   );
   const activeRunIds = runs
     .filter((r) => ["acked", "running", "unknown"].includes(r.status))
@@ -585,6 +672,13 @@ function loadScopedCardState(
         [JSON.stringify(activeRunIds)],
       )
     : [];
+  // The log's rows of the selected cards are distinct, and neither the SQL
+  // rows (other streams or types the log leaves out) nor the run starts
+  // (`run_*`, which `scopedEventType` drops) can repeat them: only those
+  // few need de-duplicating.
+  const events = streams
+    ? cardEvents.concat(unique([...selected, ...starts]))
+    : unique([...unique(selected), ...starts]);
   return {
     ...emptyState(tx, project),
     cards,
@@ -596,11 +690,39 @@ function loadScopedCardState(
     human_actions,
     runs,
     attachments,
-    events: unique([...events, ...starts]).sort(
-      (a, b) =>
-        (a.card_id ?? "").localeCompare(b.card_id ?? "") || a.seq - b.seq,
-    ),
+    events: byCardThenSeq(events),
   };
+}
+
+const cardThenSeq = (a: Event, b: Event) =>
+  (a.card_id ?? "").localeCompare(b.card_id ?? "") || a.seq - b.seq;
+/**
+ * C-964: `events.sort(cardThenSeq)` without comparing every pair of events
+ * with `localeCompare` (ICU collation; production runs with a zh-CN
+ * collator, ~16 ms for a board's 32k events): group by card, order the
+ * cards with the same comparison, and each card's events by seq. A card's
+ * events never share a seq (one row per stream and seq), so the order is
+ * the same; should two different cards ever collate equal, sort as before.
+ */
+export function byCardThenSeq(events: Event[]): Event[] {
+  const groups = new Map<string, Event[]>();
+  for (const event of events) {
+    const key = event.card_id ?? "";
+    const group = groups.get(key);
+    if (group) group.push(event);
+    else groups.set(key, [event]);
+  }
+  const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  for (let i = 1; i < keys.length; i++)
+    if ((keys[i - 1] as string).localeCompare(keys[i] as string) === 0)
+      return events.sort(cardThenSeq);
+  const sorted: Event[] = [];
+  for (const key of keys)
+    for (const event of (groups.get(key) as Event[]).sort(
+      (a, b) => a.seq - b.seq,
+    ))
+      sorted.push(event);
+  return sorted;
 }
 
 /** Resolve explicit references without loading unrelated project collections. */
