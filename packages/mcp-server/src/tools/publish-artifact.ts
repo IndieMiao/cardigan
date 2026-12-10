@@ -578,11 +578,13 @@ async function releaseTag(
   const p = actor.project_id;
   let outcome: ReleaseTagOutcome;
   try {
-    const source_commit = store.uow.read(
-      (tx) =>
-        releaseChainOf(tx.decisions.get(p, request.decision_id as DecisionId))
-          ?.source_commit,
-    );
+    // Only a publication approved as the chain was built from its commit.
+    const source_commit = store.uow.read((tx) => {
+      const q = tx.decisions.get(p, request.decision_id as DecisionId);
+      return q?.resolution?.option === RELEASE_CHAIN_OPTION
+        ? releaseChainOf(q)?.source_commit
+        : undefined;
+    });
     outcome = await options.tagRelease(p, {
       version: request.version,
       versionCode: request.versionCode,

@@ -1026,10 +1026,26 @@ test("C-953: the release tag follows a verified publication only, and never chan
       ).rejects.toThrow(category);
     expect(tagRelease).not.toHaveBeenCalled();
     // Verified without a template: result and timeline exactly as before.
-    // A plain publish approval records no source commit.
+    // An approval resolved as plain publish gives no source commit, even
+    // when it also lists a release chain option.
     const result = await publicationTool({
       publishArtifact: async (_p, _a, _r, claim) => {
         claim(url, true);
+        store.uow.run((tx) => {
+          const q = tx.decisions.get(project_id, "Q-9" as Decision["id"]);
+          if (!q) throw Error();
+          tx.decisions.put(project_id, {
+            ...q,
+            options: [
+              ...q.options,
+              {
+                key: "release_chain",
+                description: `发布链 ${"c".repeat(40)} 发布到 ${url}`,
+                impact: "按链执行",
+              },
+            ],
+          });
+        });
         return { url, size: 6, sha256: digest };
       },
       tagRelease,
