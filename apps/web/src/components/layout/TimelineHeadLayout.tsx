@@ -5,9 +5,11 @@ import styles from "./TimelineHeadLayout.module.css";
 
 /**
  * C-962: a timeline entry's header. The speaker on the left; the result of a
- * structured record and the time on the right of the same row. Below 760px
- * the time moves under the speaker (aligned with the name) and the result
- * follows, so the header never scrolls sideways.
+ * structured record and the time together on the right of the same row. The
+ * speaker keeps its one-line width while it fits; when the header (not the
+ * viewport) is too narrow for both, result and time move as one group to the
+ * next row, under the name, so the speaker is never squeezed and nothing
+ * scrolls sideways.
  */
 export function TimelineHead({
   actor,
@@ -22,16 +24,15 @@ export function TimelineHead({
   time: ReactNode;
 }) {
   return (
-    <IdentityRow
-      as="header"
-      className={cn("timeline-head", styles.head, conclusion && styles.result)}
-    >
+    <IdentityRow as="header" className={cn("timeline-head", styles.head)}>
       {actor}
-      {conclusion}
-      <p className={cn("timeline-when", styles.when)}>
-        {marks}
-        {time}
-      </p>
+      <div className={styles.trail}>
+        {conclusion}
+        <p className={cn("timeline-when", styles.when)}>
+          {marks}
+          {time}
+        </p>
+      </div>
     </IdentityRow>
   );
 }

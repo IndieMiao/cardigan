@@ -121,11 +121,12 @@ test("U6c each structural result is in the right header cell, appears once and c
       const heading = within(row).getByRole("heading", {
         name: `${id} ${type} ${result}`,
       });
-      expect(heading.parentElement?.classList).toContain("timeline-head");
+      // C-962: the result sits in the header's trailing group with the time.
+      const head = heading.closest(".timeline-head") as Element;
+      expect(head).toBeTruthy();
+      expect(heading.nextElementSibling?.classList).toContain("timeline-when");
       expect(getComputedStyle(heading).flexWrap).toBe("wrap");
-      expect(
-        getComputedStyle(heading.parentElement as Element).alignItems,
-      ).toBe("center");
+      expect(getComputedStyle(head).alignItems).toBe("center");
       expect(row.querySelectorAll(".timeline-conclusion")).toHaveLength(1);
       expect(
         row.querySelector(".structured-entry > .timeline-conclusion"),

@@ -14,9 +14,10 @@ import "@fontsource-variable/jetbrains-mono";
 import "../src/components/ui/theme.css";
 
 // C-962 evidence only: one synthetic card whose timeline holds the signed-in
-// member's comment, another member's comment, Agent comments (one retracted),
-// a delivery and a review with their results, and a status line. No backend,
-// database or production data; names are made up.
+// member's comments (one retracted), another member's comment, Agent and PM
+// comments (one retracted), two deliveries (one by a long-named author) and a
+// review with their results. No backend, database or production data; names
+// are made up.
 Date.now = () => Date.parse(NOW);
 const ago = (minutes: number) =>
   new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
@@ -38,6 +39,18 @@ const engineer = {
   title: "前端工程师",
   avatar: null,
 };
+const longName = {
+  id: "E-5",
+  name: "欧阳长名字的前端工程师示例",
+  title: "前端工程师",
+  avatar: null,
+};
+const pm = {
+  id: "E-6",
+  name: "许然",
+  title: "PM",
+  avatar: null,
+};
 const reviewer = {
   id: "E-4",
   name: "顾言",
@@ -54,6 +67,14 @@ const detail = cardDetail({
       kind: "code",
       summary: "时间挪到右上角，自己的评论加竖线。",
       subject: { kind: "git_head", value: "a".repeat(40) },
+      status: "accepted",
+    },
+    {
+      id: "V-2",
+      work_item_id: "W-1",
+      kind: "code",
+      summary: "长名作者的交付，头部放不下时结论和时间换到名字下方。",
+      subject: { kind: "git_head", value: "b".repeat(40) },
       status: "accepted",
     },
   ] as unknown as CardDetail["deliveries"],
@@ -76,6 +97,37 @@ const detail = cardDetail({
       member: me,
       body: "im 私聊功能是否在",
       created_at: ago(0),
+    }),
+    timelineEntry({
+      id: "C-1#11",
+      event_seq: 11,
+      type: "delivery",
+      delivery_id: "V-2",
+      work_item_id: "W-1",
+      author: "assignment:A-99999",
+      employee: longName,
+      author_role: "frontend_engineer",
+      created_at: ago(2),
+    }),
+    timelineEntry({
+      id: "C-1#10",
+      event_seq: 10,
+      type: "comment",
+      author: "human",
+      member: me,
+      body: "自己的评论已撤回。",
+      retracted: true,
+      created_at: ago(3),
+    }),
+    timelineEntry({
+      id: "C-1#9",
+      event_seq: 9,
+      type: "comment",
+      author: "assignment:A-2282",
+      employee: pm,
+      author_role: "pm",
+      body: "PM 的评论，样式不变。",
+      created_at: ago(4),
     }),
     timelineEntry({
       id: "C-1#7",
@@ -138,7 +190,7 @@ const detail = cardDetail({
       created_at: ago(90),
     }),
   ],
-  counts: { timeline: 7, deliveries: 1, reviews: 1, open_decisions: 0 },
+  counts: { timeline: 10, deliveries: 2, reviews: 1, open_decisions: 0 },
 });
 const client = fakeClient({
   subscribe: (_project, callbacks) => {

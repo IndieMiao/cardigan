@@ -78,7 +78,7 @@
     --ui-own-line-inset: 2px;
     --ui-own-surface: color-mix(
       in srgb,
-      var(--accent) 7%,
+      var(--accent) 10%,
       var(--timeline-card)
     );
     /* C-695: the panel's text column wraps its buttons below under this. */

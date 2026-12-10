@@ -170,6 +170,12 @@ try {
                   }
                 : null,
               conclusion: box(conclusion),
+              trail: box(
+                when?.parentElement !== head ? when?.parentElement : null,
+              ),
+              actorLines: actor
+                ? Math.round(actor.getBoundingClientRect().height / 32)
+                : null,
               timeRightGap:
                 head && when
                   ? px(
@@ -207,7 +213,7 @@ try {
     return metrics;
   };
 
-  for (const width of [1440, 390])
+  for (const width of [1440, 800, 761, 390])
     for (const theme of ["light", "dark"]) {
       const suffix = `${width}-${theme}.png`;
       // The reference page at the same width and theme.
@@ -221,8 +227,9 @@ try {
           .find((t) => t.textContent?.startsWith("时间线"))
           ?.click(),
       );
-      await until("document.querySelectorAll('.timeline-entry').length >= 7");
-      // Upper part: own comment, Agent comment, another member's comment.
+      await until("document.querySelectorAll('.timeline-entry').length >= 10");
+      // Upper part: own comment, long-named delivery, own retracted comment,
+      // PM and Agent comments, another member's comment.
       const top = () =>
         run(() =>
           document
@@ -290,7 +297,7 @@ try {
       left,
       right,
     );
-  for (const width of [1440, 390])
+  for (const width of [1440, 800, 761, 390])
     for (const theme of ["light", "dark"]) {
       const suffix = `${width}-${theme}.png`;
       for (const page of ["timeline", "records"])
@@ -334,10 +341,10 @@ try {
         source: git("rev-parse", "HEAD:apps/web/src"),
         changedSource: git("status", "--porcelain", "--", "src"),
         browser: version,
-        viewport: "1440x1000 / 390x1000, DPR 1",
+        viewport: "1440x1000 / 800x1000 / 761x1000 / 390x1000, DPR 1",
         fonts:
           "Inter Variable, Noto Sans SC Variable, JetBrains Mono Variable (lockfile)",
-        data: "c962-fixture.tsx: 1 card, 7 timeline entries (2 by the signed-in member M-1, 1 by member M-2, 2 Agent comments one retracted, 1 delivery, 1 review); fixed clock 2026-01-01 00:00 UTC",
+        data: "c962-fixture.tsx: 1 card, 10 timeline entries (3 by the signed-in member M-1 one retracted, 1 by member M-2, 3 Agent/PM comments one retracted, 2 deliveries one by a long-named author, 1 review); fixed clock 2026-01-01 00:00 UTC",
         cases: results,
         diffs,
       },

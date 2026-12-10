@@ -65,9 +65,10 @@ test("C-962 the time sits in the header row after the speaker, relative only; ho
   );
   const head = document.querySelector(".timeline-head") as HTMLElement;
   const when = head.querySelector(".timeline-when") as HTMLElement;
-  // Speaker first, time last, both direct cells of the header.
+  // Speaker first; the time closes the trailing group after it.
+  expect(head.children).toHaveLength(2);
   expect(head.firstElementChild?.classList).toContain("timeline-identity");
-  expect(head.lastElementChild).toBe(when);
+  expect(head.lastElementChild?.lastElementChild).toBe(when);
   const time = when.querySelector("time") as HTMLElement;
   expect(time.textContent).toBe("3 分钟前");
   expect(time.title).toMatch(/^评论于 2026/);
@@ -122,12 +123,13 @@ test("C-962 a structured record puts its result between the speaker and the time
     />,
   );
   const head = document.querySelector(".timeline-head") as HTMLElement;
-  expect([...head.children].map((c) => c.className.split(" ")[0])).toEqual([
-    "identity-row",
-    "identity-row",
-    "timeline-when",
-  ]);
-  expect(head.children[1]?.classList).toContain("timeline-conclusion");
+  // Speaker, then result and time as one group that wraps together.
+  expect(head.children).toHaveLength(2);
+  expect(head.children[0]?.classList).toContain("timeline-identity");
+  const trail = head.children[1] as HTMLElement;
+  expect(trail.children).toHaveLength(2);
+  expect(trail.children[0]?.classList).toContain("timeline-conclusion");
+  expect(trail.children[1]?.classList).toContain("timeline-when");
   expect(head.querySelector("time")?.title).toMatch(/^提交交付于 /);
 });
 
@@ -214,11 +216,12 @@ test("C-962 the signed-in member is read from /api/me; a failed or missing read 
   expect(screen.getByText("none")).toBeTruthy();
 });
 
-test("C-962 layout: one header row on wide screens, time under the name on narrow ones; own comments use theme tokens", () => {
-  expect(layoutCss).toContain('grid-template-areas: "actor conclusion when";');
-  expect(layoutCss).toContain(
-    'grid-template-areas: "actor" "when" "conclusion";',
-  );
+test("C-962 layout: by the header's own width the speaker keeps one line and result+time wrap under the name; own comments use theme tokens", () => {
+  // No viewport breakpoint: wrapping follows the header's width.
+  expect(layoutCss).not.toContain("@media");
+  expect(layoutCss).toContain("flex-wrap: wrap;");
+  expect(layoutCss).toMatch(/\.actor \{\s*flex: 1 0 auto;/);
+  expect(layoutCss).toMatch(/\.trail \{[^}]*flex: 0 1 auto;/);
   expect(layoutCss).toContain(
     "margin-inline-start: calc(var(--ui-avatar-compact) + var(--ui-space-2));",
   );
