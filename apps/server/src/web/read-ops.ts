@@ -6,6 +6,8 @@ import type {
   ProjectId,
 } from "@cardigan/domain";
 import {
+  distillationOfMemoryRevision,
+  distillationsAwaitingOwner,
   eventsOfTypes,
   workerAgentToolsAction,
   workerHelperAction,
@@ -329,7 +331,17 @@ async function readOp(
         ? { ...source, project_settings: op.projectSettings }
         : source;
       // C-880: memory proposals waiting for the owner (outside CommandState).
-      const memory = memoryConfirmations(store, op.project);
+      // C-958: those a distillation draft names say so; the draft itself is
+      // listed once under distillation_confirmations.
+      const memory = memoryConfirmations(store, op.project).map((item) => {
+        const distillation = distillationOfMemoryRevision(
+          state.cards,
+          item.key,
+          item.revision,
+        );
+        return distillation ? { ...item, distillation } : item;
+      });
+      const distillations = distillationsAwaitingOwner(state.cards);
       if (op.counts)
         return json({
           project_id: op.project,
@@ -340,6 +352,7 @@ async function readOp(
             op.runtimeUnknownGraceMs,
           ),
           memory_confirmations: memory.length,
+          distillation_confirmations: distillations.length,
         });
       const facts = await hostFacts(state, op.project, "needs", host);
       return json({
@@ -361,6 +374,7 @@ async function readOp(
           (_project, machine) => facts[machine.id]?.tools,
         ),
         memory_confirmations: memory,
+        distillation_confirmations: distillations,
       });
     }
     case "notices":

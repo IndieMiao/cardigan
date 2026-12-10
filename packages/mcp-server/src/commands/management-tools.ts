@@ -51,6 +51,7 @@ import {
 } from "@cardigan/domain";
 import { z } from "zod";
 import { ToolError } from "../errors.js";
+import type { MemoryToolOptions } from "../tools/memory.js";
 import type { PublicationOptions } from "../tools/publish-artifact.js";
 import { agentCard } from "../tools/shared.js";
 import { defineTool, type ToolContext } from "../tools/types.js";
@@ -284,6 +285,65 @@ const schemas = {
       .optional()
       .describe(
         "对齐回合（连续第 3 次驳回后）：作者或审核员用 propose 提出 1–10 条不变量（invariants），对方 reply_to 该条后 confirm 同意或 dispute 写明分歧；同意后写入 card.invariants 并恢复审核，分歧交 PM 裁决",
+      ),
+    distillation: z
+      .discriminatedUnion("step", [
+        z
+          .object({
+            step: z.literal("draft"),
+            number: z.number().int().positive(),
+            kind: z.enum(["rule", "ui"]),
+            scope: text.describe("适用范围"),
+            rule: text.describe("规则本身"),
+            positive_examples: z.array(text).min(1).describe("正例"),
+            negative_examples: z.array(text).min(1).describe("反例"),
+            source_cards: z.array(id("card")).describe("来源卡；本卡自动包含"),
+            affected_pages: z
+              .array(text)
+              .describe("受影响的现有页面清单；没有时传空列表"),
+            memory: z
+              .array(
+                z
+                  .object({
+                    key: text,
+                    revision: z.number().int().positive(),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .describe(
+                "草稿依据的项目记忆提议（propose_memory_change 返回的 key 和版本号），须是需所有者确认的条目",
+              ),
+            doc: z
+              .object({
+                path: text,
+                change: text,
+                commit: z.string().optional(),
+              })
+              .strict()
+              .optional()
+              .describe(
+                "设计文档改动（ui 必填）：路径、改动或改动说明、已有的提交",
+              ),
+            images: z
+              .array(text)
+              .optional()
+              .describe("效果图附件编号（ui 至少一张），本卡或子卡上的图片"),
+          })
+          .strict(),
+        z
+          .object({
+            step: z.literal("design_check"),
+            number: z.number().int().positive(),
+            review_id: id("review").describe(
+              "设计总监对当前草稿的通过审核（本卡或子卡上）",
+            ),
+          })
+          .strict(),
+      ])
+      .optional()
+      .describe(
+        "C-958 提炼成规范，仅 PM Office：draft 提交草稿（规则类直接交所有者确认，界面类先等设计总监核对）；design_check 登记设计总监的通过审核。所有者确认前都不生效",
       ),
     host_report_for: id("human_action")
       .optional()
@@ -1128,7 +1188,7 @@ async function precheckPublishApproval(
 
 export function managementTools(
   clock?: Clock,
-  publication: PublicationOptions = {},
+  publication: PublicationOptions & MemoryToolOptions = {},
 ) {
   function wire<P, T>(
     name: keyof typeof schemas & ToolName,
@@ -1186,7 +1246,17 @@ export function managementTools(
                       a.project_id,
                     ),
                   }
-                : ports,
+                : p.distillation?.step === "draft" &&
+                    publication.memory?.distillationFacts
+                  ? {
+                      ...ports,
+                      memory_revisions: (refs) =>
+                        publication.memory?.distillationFacts?.(
+                          a.project_id,
+                          refs,
+                        ) ?? [],
+                    }
+                  : ports,
             ),
           clock,
         ),

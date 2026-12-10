@@ -306,6 +306,8 @@ export interface Card {
   readonly close_request?: CardCloseRequest;
   /** C-954: a design card's follow-ups, offered schemes and chosen conclusion. */
   readonly design_outcome?: DesignOutcome;
+  /** C-958: “提炼成规范” requests on this card, oldest first; at most one open. */
+  readonly distillations?: readonly CardDistillation[];
   readonly resolution?: "done" | "superseded" | "duplicate" | "wontdo";
   /** The replacement card, distinct from other related cards. */
   readonly superseded_by?: CardId;
@@ -336,6 +338,92 @@ export interface Card {
   readonly created_by: Author;
   readonly created_at: Timestamp;
 }
+/**
+ * C-958: “提炼成规范” on a card. Rules and limits in `distillation.ts`.
+ * requested → (design_review →) awaiting_owner → effective | discarded.
+ */
+export type DistillationStatus =
+  | "requested"
+  | "design_review"
+  | "awaiting_owner"
+  | "effective"
+  | "discarded";
+/** `rule`: a rule only; `ui`: an interface style or component. */
+export type DistillationKind = "rule" | "ui";
+/** A project memory proposal the draft rests on (`key` rN). */
+export interface DistillationMemoryRef {
+  readonly key: string;
+  readonly revision: number;
+}
+
+export interface DistillationDoc {
+  /** Repository path, e.g. `docs/governance/locked-components.md`. */
+  readonly path: string;
+  /** The change, or a description of it when not yet committed. */
+  readonly change: string;
+  /** Commit holding the change, when PM already has one. */
+  readonly commit?: string;
+}
+
+export interface DistillationDraft {
+  readonly kind: DistillationKind;
+  /** 适用范围 */
+  readonly scope: string;
+  /** 规则本身 */
+  readonly rule: string;
+  readonly positive_examples: readonly string[];
+  readonly negative_examples: readonly string[];
+  /** 来源卡; always includes the distilled card. */
+  readonly source_cards: readonly CardId[];
+  /** 受影响的现有页面清单; empty when none. */
+  readonly affected_pages: readonly string[];
+  readonly memory: readonly (DistillationMemoryRef & {
+    readonly entry_id: string;
+    readonly title: string;
+  })[];
+  /** Required for `ui`. */
+  readonly doc?: DistillationDoc;
+  /** 效果图 (image attachments); at least one for `ui`. */
+  readonly images: readonly AttachmentId[];
+  readonly entry_id: TimelineEntryId;
+  readonly by: Author;
+  readonly at: Timestamp;
+  /** Highest review number when drafted; only later reviews check it. */
+  readonly review_watermark: number;
+}
+
+export interface CardDistillation {
+  /** 1, 2, … per card; shown as 提炼 #n. */
+  readonly number: number;
+  readonly status: DistillationStatus;
+  /** The owner's one-line ask; may be empty. */
+  readonly request: string;
+  readonly requested_at: Timestamp;
+  readonly request_entry_id: TimelineEntryId;
+  readonly draft?: DistillationDraft;
+  /** A design director's passed review of the current UI draft. */
+  readonly design_check?: {
+    readonly review_id: ReviewId;
+    readonly card_id: CardId;
+    readonly entry_id: TimelineEntryId;
+    readonly at: Timestamp;
+  };
+  /** The owner's latest return note. */
+  readonly returned?: { readonly note: string; readonly at: Timestamp };
+  readonly effective?: {
+    readonly memory: readonly (DistillationMemoryRef & {
+      readonly entry_id: string;
+    })[];
+    readonly doc?: DistillationDoc;
+    readonly entry_id: TimelineEntryId;
+    readonly at: Timestamp;
+  };
+  readonly discarded?: { readonly note: string; readonly at: Timestamp };
+  /** Event of the latest step; PM's pending list points at it. */
+  readonly event_id: EventId;
+  readonly updated_at: Timestamp;
+}
+
 export interface MergeClassificationInput {
   readonly checked_versions: readonly PreMergeCheckedVersion[];
   readonly read_through_seq: number;

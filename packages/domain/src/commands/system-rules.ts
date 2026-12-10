@@ -1,4 +1,5 @@
 import { cardDependenciesAllowStart } from "../card-dependencies.js";
+import { openDistillation } from "../distillation.js";
 import type { Actor, Delivery, Event, WorkItem } from "../entities.js";
 import { appendEvents, eventsOfType, eventsOfTypes } from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
@@ -718,34 +719,58 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
     )
       latest.set(`wait:${p.wait_id}`, e);
   }
-  return [...latest.values()].flatMap((e) =>
-    e.card_id
-      ? [
-          {
-            event_id: e.id,
-            card_id: e.card_id,
-            work_item_id:
-              typeof payload(e).work_item_id === "string"
-                ? (payload(e).work_item_id as WorkItemId)
-                : null,
-            assignment_id:
-              typeof payload(e).assignment_id === "string"
-                ? (payload(e).assignment_id as string)
-                : null,
-            detail:
-              e.type === "system_completion_deferred" ||
-              e.type === "design_followups_missing"
-                ? String(payload(e).reason)
-                : e.type === "design_outcome_undecided"
-                  ? payload(e).reason === "other"
-                    ? `设计卡验收拍板 ${payload(e).decision_id} 所有者选了“其他”，后续去向未定，请重新发起验收拍板`
-                    : `设计卡所选方案需要改代码，后续去向还没有实现卡`
-                  : e.type === "system_assignment_deferred"
-                    ? `系统未能指派 ${payload(e).work_item_id}：${payload(e).reason}`
-                    : String(payload(e).body),
-            waited_ms: Math.max(0, Date.parse(now) - Date.parse(e.created_at)),
-          },
-        ]
-      : [],
-  );
+  // C-958: a distillation waiting for PM Office's draft or design check.
+  const distilling = state.cards.flatMap((card) => {
+    const open =
+      card.status === "cancelled" ? undefined : openDistillation(card);
+    if (!open || open.status === "awaiting_owner") return [];
+    return [
+      {
+        event_id: open.event_id,
+        card_id: card.id,
+        work_item_id: null,
+        assignment_id: null,
+        detail:
+          open.status === "requested"
+            ? `所有者要求提炼成规范（#${open.number}${open.request ? `：${open.request}` : ""}${open.returned ? `；上次退回：${open.returned.note}` : ""}），请 PM Office 起草`
+            : `提炼草稿 #${open.number} 是界面类，等设计总监核对后用 distillation.design_check 登记`,
+        waited_ms: Math.max(0, Date.parse(now) - Date.parse(open.updated_at)),
+      },
+    ];
+  });
+  return [...latest.values()]
+    .flatMap((e) =>
+      e.card_id
+        ? [
+            {
+              event_id: e.id,
+              card_id: e.card_id,
+              work_item_id:
+                typeof payload(e).work_item_id === "string"
+                  ? (payload(e).work_item_id as WorkItemId)
+                  : null,
+              assignment_id:
+                typeof payload(e).assignment_id === "string"
+                  ? (payload(e).assignment_id as string)
+                  : null,
+              detail:
+                e.type === "system_completion_deferred" ||
+                e.type === "design_followups_missing"
+                  ? String(payload(e).reason)
+                  : e.type === "design_outcome_undecided"
+                    ? payload(e).reason === "other"
+                      ? `设计卡验收拍板 ${payload(e).decision_id} 所有者选了“其他”，后续去向未定，请重新发起验收拍板`
+                      : `设计卡所选方案需要改代码，后续去向还没有实现卡`
+                    : e.type === "system_assignment_deferred"
+                      ? `系统未能指派 ${payload(e).work_item_id}：${payload(e).reason}`
+                      : String(payload(e).body),
+              waited_ms: Math.max(
+                0,
+                Date.parse(now) - Date.parse(e.created_at),
+              ),
+            },
+          ]
+        : [],
+    )
+    .concat(distilling);
 }
