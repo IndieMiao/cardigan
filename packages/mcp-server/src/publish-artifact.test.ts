@@ -1002,13 +1002,6 @@ test("C-953: the release tag follows a verified publication only, and never chan
   const digest = "9".repeat(64);
   const f = approved(digest, "Q-9" as Decision["id"], "attachment-9");
   const { store, ctx, request, url } = f;
-  const body = () =>
-    store.uow.read((tx) =>
-      tx.timeline
-        .list(project_id)
-        .map((e) => e.body)
-        .join("\n"),
-    );
   try {
     const tagRelease = vi.fn<NonNullable<PublicationOptions["tagRelease"]>>(
       async () => ({ status: "not_configured" }),
