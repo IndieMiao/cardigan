@@ -34,7 +34,10 @@
     white-space: nowrap;
   }
   @media (max-width: 760px) {
-    .head,
+    .head {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "actor" "when";
+    }
     .head.result {
       grid-template-columns: minmax(0, 1fr);
       grid-template-areas: "actor" "when" "conclusion";
