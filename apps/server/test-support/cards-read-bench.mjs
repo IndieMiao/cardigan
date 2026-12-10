@@ -50,6 +50,8 @@ const { values } = parseArgs({
     linked: { type: "boolean" },
     query: { type: "string" },
     delta: { type: "boolean" },
+    analyze: { type: "boolean" },
+    churn: { type: "string" },
   },
 });
 if (!values.db || !values.work)
@@ -375,6 +377,10 @@ if (values["merge-queue"])
       created_at: new Date().toISOString(),
     }),
   );
+// C-964: production's background process runs `PRAGMA optimize` after every
+// deployment and daily (db-optimize.ts), so its planner has statistics.
+if (values.analyze)
+  db.exec("PRAGMA analysis_limit = 1000; PRAGMA optimize = 0x10002");
 // Production's Store bumps these versions on every write; the bench writes
 // through `tx.events.append`, which does too.
 const open = db
@@ -412,6 +418,23 @@ const first = await runWorkbenchRead(reader, op());
 // Workbench's refresh does (production's `query_paging: ["delta"]`).
 let since = values.delta ? JSON.parse(first.body).snapshot_version : undefined;
 
+const CHURN = [
+  "cards",
+  "work_items",
+  "assignments",
+  "runs",
+  "deliveries",
+  "reviews",
+  "decisions",
+  "human_actions",
+  "attachments",
+  "timeline",
+];
+const churn = (values.churn ?? "")
+  .split(",")
+  .filter(Boolean)
+  .flatMap((t) => (t === "all" ? CHURN : [t]));
+if (churn.some((t) => !CHURN.includes(t))) throw new Error("bad --churn");
 let serial = 0;
 const samples = [];
 for (let i = 0; i < reads; i++) {
@@ -430,6 +453,14 @@ for (let i = 0; i < reads; i++) {
       created_at: new Date().toISOString(),
     }),
   );
+  // C-964: production's background writes touch more than events between
+  // two refreshes (runs, assignments, work items, ...). Rewrite the newest
+  // row of each listed collection unchanged: its triggers bump the
+  // collection's version as any write does.
+  for (const table of churn)
+    db.prepare(
+      `UPDATE ${table} SET doc = doc WHERE rowid = (SELECT max(rowid) FROM ${table} WHERE project_id = ?)`,
+    ).run(project);
   const result = await runWorkbenchRead(reader, op(since));
   samples.push(result.timings);
   if (values.delta) {
