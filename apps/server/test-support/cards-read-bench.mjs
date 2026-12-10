@@ -611,7 +611,7 @@ if (values.global) {
   ).run(padding, project);
   db.prepare(
     `INSERT INTO assignments (project_id, id, machine_id, mcp_token_id, doc, last_mcp_activity_at)
-    SELECT ?, id, machine_id, NULL, json_set(doc, '$.project_id', ?), last_mcp_activity_at
+    SELECT ?, id, machine_id, 'bench-other-' || mcp_token_id, json_set(doc, '$.project_id', ?), last_mcp_activity_at
     FROM assignments WHERE project_id = ? ORDER BY rowid LIMIT 2844`,
   ).run(OTHER, OTHER, project);
   db.prepare(

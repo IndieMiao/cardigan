@@ -347,7 +347,8 @@ function typeIndex(events: readonly Event[]) {
   if (!index || !positions) {
     const map = new Map<string, Event[]>();
     const at = new Map<string, number[]>();
-    events.forEach((event, i) => {
+    let i = 0;
+    for (const event of events) {
       const list = map.get(event.type);
       if (list) {
         list.push(event);
@@ -356,7 +357,8 @@ function typeIndex(events: readonly Event[]) {
         map.set(event.type, [event]);
         at.set(event.type, [i]);
       }
-    });
+      i++;
+    }
     index = map;
     positions = at;
     byType.set(events, index);

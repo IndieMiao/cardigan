@@ -82,10 +82,14 @@ test("new snapshots invalidate prechecks without changing rolled-back or foreign
 test("all-card reads scan the event snapshot once and still authenticate each caller", () => {
   const base = fixture();
   const events = [event(1), event(2, 2, "other", "failed")];
+  // One pass over the array, whichever way it is walked (C-966: a type-set
+  // lookup now comes from the type index's single `for…of` pass).
   const filter = vi.spyOn(events, "filter");
+  const iterate = vi.spyOn(events, Symbol.iterator);
   for (const card of [1, 2, 3, 1]) prechecks(events, id("card", card));
-  expect(filter).toHaveBeenCalledTimes(1);
+  expect(filter.mock.calls.length + iterate.mock.calls.length).toBe(1);
   filter.mockRestore();
+  iterate.mockRestore();
   const card = base.cards[0];
   if (!card) throw new Error("Missing fixture card");
   const state = {
