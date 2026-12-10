@@ -483,7 +483,10 @@ export function readCardsPage(
     });
     const ids = selected.map((r) => r.id);
     let state = time("read_query_scope", () =>
-      scopedCardState(store, tx, project, ids, { cardEventsFromLog: true }),
+      scopedCardState(store, tx, project, ids, {
+        cardEventsFromLog: true,
+        cachedEntities: true,
+      }),
     );
     const timestamps = new Map(selected.map((r) => [r.id, r.updated_at]));
     // Legacy timeline attachments need their entry solely to establish ownership.
@@ -513,25 +516,37 @@ export function readCardsPage(
             readCardDependencies(store, tx, project, undefined, true),
             readMergeQueueState(tx, project),
             readPrecheckAttempts(store, project, missingPrecheckTargets(state)),
+            new Set(ids),
           ).map((c) => [c.id, c]),
         ),
     );
     return time("read_query_extras", () => {
       // Same counting as the story detail: children by their stored status.
+      // C-960: one pass over the project's cards for all of the page's
+      // stories (two correlated scans per story made this grow with stories
+      // × cards); a story without children still counts 0 of 0.
+      const stories = store.database
+        .prepare(
+          `SELECT id FROM cards WHERE project_id = ? AND ${inIds("id")} AND json_type(doc, '$.story') = 'object'`,
+        )
+        .all(project, JSON.stringify(ids))
+        .map((r) => String(r.id));
       const storyProgress = new Map<string, StoryListProgress>(
-        store.database
-          .prepare(
-            `SELECT p.id AS id,
-              (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id) AS total,
-              (SELECT count(*) FROM cards k WHERE k.project_id = p.project_id AND json_extract(k.doc, '$.parent_card_id') = p.id AND json_extract(k.doc, '$.status') IN ('done','cancelled')) AS finished
-            FROM cards p WHERE p.project_id = ? AND ${inIds("p.id")} AND json_type(p.doc, '$.story') = 'object'`,
-          )
-          .all(project, JSON.stringify(ids))
-          .map((r) => [
-            String(r.id),
-            { finished: Number(r.finished), total: Number(r.total) },
-          ]),
+        stories.map((id) => [id, { finished: 0, total: 0 }]),
       );
+      if (stories.length)
+        for (const r of store.database
+          .prepare(
+            `SELECT json_extract(doc, '$.parent_card_id') AS parent, count(*) AS total,
+              sum(json_extract(doc, '$.status') IN ('done','cancelled')) AS finished
+            FROM cards WHERE project_id = ? AND json_extract(doc, '$.parent_card_id') IN (SELECT value FROM json_each(?))
+            GROUP BY parent`,
+          )
+          .all(project, JSON.stringify(stories)))
+          storyProgress.set(String(r.parent), {
+            finished: Number(r.finished),
+            total: Number(r.total),
+          });
       const cards = ids.flatMap((id) => {
         const c = views.get(id);
         if (!c) return [];

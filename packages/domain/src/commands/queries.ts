@@ -267,20 +267,42 @@ export function projectSnapshot(
             isRoleActive(state.roles, employee.role_id),
         )
         .map(({ id, name, title, role_id }) => ({ id, name, title, role_id })),
-      cards: (() => {
-        const ordered = d.state.cards.some((c) => c.depends_on_cards?.length);
-        const lengths = ordered ? cardCriticalPathLengths(d.state) : undefined;
-        const sources = cardViewSources(d);
-        return [...d.list("cards")]
-          .sort((a, b) =>
-            lengths
-              ? b.priority - a.priority ||
-                (lengths.get(b.id) ?? 0) - (lengths.get(a.id) ?? 0)
-              : 0,
-          )
-          .map((c) => cardView(d, c.id, false, sources));
-      })(),
+      cards: snapshotCards(d),
     };
+  });
+}
+
+/** The snapshot's cards in its order; `only` keeps just those cards' views. */
+function snapshotCards(d: CommandDraft, only?: ReadonlySet<string>) {
+  const ordered = d.state.cards.some((c) => c.depends_on_cards?.length);
+  const lengths = ordered ? cardCriticalPathLengths(d.state) : undefined;
+  const sources = cardViewSources(d);
+  return [...d.list("cards")]
+    .sort((a, b) =>
+      lengths
+        ? b.priority - a.priority ||
+          (lengths.get(b.id) ?? 0) - (lengths.get(a.id) ?? 0)
+        : 0,
+    )
+    .filter((c) => !only || only.has(c.id))
+    .map((c) => cardView(d, c.id, false, sources));
+}
+
+/**
+ * C-960: `projectSnapshot(...).cards` of only the given cards, under the same
+ * access checks. A card page loads its cards' related, parent and dependency
+ * cards so their views are right, but shows only its own; each card's view
+ * reads the state, never another card's view, so it is the snapshot's view.
+ */
+export function projectCardViews(
+  state: CommandState,
+  actor: Actor,
+  only: ReadonlySet<string>,
+) {
+  return command(state, actor, "project_snapshot", undefined, (d) => {
+    d.pm();
+    d.projectAccess();
+    return snapshotCards(d, only);
   });
 }
 
