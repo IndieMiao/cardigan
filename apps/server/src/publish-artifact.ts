@@ -15,6 +15,7 @@ import {
   type PublicationOptions,
 } from "@cardigan/mcp-server";
 import {
+  apkFilename,
   ossEnvironment,
   type PublishTarget,
   publicationTarget,
@@ -146,8 +147,9 @@ export const ossApi =
 
 /**
  * The objects already under this release's prefix, if each one is a file this
- * publication itself writes (`app.apk`, `SHA256SUMS`, `release.json`) at its
- * exact size and the APK is among them; an empty directory gives an empty set.
+ * publication itself writes (the APK named `apk`, `SHA256SUMS`, `release.json`)
+ * at its exact size and the APK is among them; an empty directory gives an
+ * empty set.
  * Anything else (a stranger, a wrong size, a manifest without the APK, a
  * truncated listing) is undefined: the directory is sealed, never repaired.
  * ossutil renders a single listed object as an object, several as an array.
@@ -156,6 +158,7 @@ export function ownObjects(
   listed: Record<string, unknown>,
   prefix: string,
   sizes: ReadonlyMap<string, number>,
+  apk: string,
 ): Set<string> | undefined {
   const contents = Array.isArray(listed.Contents)
     ? listed.Contents
@@ -182,7 +185,7 @@ export function ownObjects(
       return undefined;
     names.add(name as string);
   }
-  return names.size === 0 || names.has("app.apk") ? names : undefined;
+  return names.size === 0 || names.has(apk) ? names : undefined;
 }
 
 export const run: Execute = async (
@@ -304,7 +307,7 @@ export function apkPublisher(
     const dir = await mkdtemp(join(dataDir, "publish-apk-"));
     let stage: PublicationError["category"] = "artifact";
     try {
-      const filename = "app.apk",
+      const filename = apkFilename(t, request.version),
         apk = join(dir, filename),
         first = await stageApk(dataDir, a, apk);
       stage = "signature";
@@ -397,6 +400,7 @@ export function apkPublisher(
           ["SHA256SUMS", sums.length],
           ["release.json", release.length],
         ]),
+        filename,
       );
       if (!present) throw Error();
       // A directory holding only this release's own files is resumed only against this

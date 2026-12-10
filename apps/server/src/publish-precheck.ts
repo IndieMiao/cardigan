@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Attachment } from "@cardigan/domain";
 import { PublicationError } from "@cardigan/mcp-server";
 import {
+  DEFAULT_APK_FILENAME,
   ossEnvironment,
   type PublishTarget,
   publicationTarget,
@@ -87,7 +88,11 @@ async function executable(path: string) {
   await access(path, constants.X_OK);
 }
 
-/** The release directory and version a URL names under `t`, or a fixed-wording refusal. */
+/**
+ * The release directory and version a URL names under `t`, or a fixed-wording refusal.
+ * The APK name follows the target's file name template (C-952); a `<version>` in it
+ * must repeat the version in the directory.
+ */
 export function releaseLocation(
   t: PublishTarget,
   sha256: string,
@@ -95,11 +100,13 @@ export function releaseLocation(
 ): { prefix: string; version: string } | string {
   const sha12 = sha256.slice(0, 12);
   const [head, tail] = t.prefix_template.split("<version>") as [string, string];
-  const expected = `${t.origin}/${head}<version>${tail.replace("<sha12>", sha12)}app.apk`;
+  const file = t.filename_template ?? DEFAULT_APK_FILENAME;
+  const rest = `${tail.replace("<sha12>", sha12)}${file}`;
+  const expected = `${t.origin}/${head}<version>${rest}`;
   const version =
     where.version ??
     new RegExp(
-      `^${literal(`${t.origin}/${head}`)}(${VERSION})${literal(`${tail.replace("<sha12>", sha12)}app.apk`)}$`,
+      `^${literal(`${t.origin}/${head}`)}(${VERSION})${rest.split("<version>").map(literal).join("\\1")}$`,
       "u",
     ).exec(where.url ?? "")?.[1];
   if (!version || !new RegExp(`^${VERSION}$`, "u").test(version))
