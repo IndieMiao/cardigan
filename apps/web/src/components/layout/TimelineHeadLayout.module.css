@@ -23,7 +23,7 @@
     justify-self: end;
     margin: 0;
   }
-  /* One line as tall as the avatar, so the time centres on the name. */
+  /* One line as tall as the speaker row, so the time centres on the name. */
   .when {
     grid-area: when;
     display: flex;
@@ -44,10 +44,10 @@
       justify-self: start;
       margin-block-start: var(--ui-space-2);
     }
-    /* Under the name, past the avatar and its gap. */
+    /* Under the name, past the compact timeline avatar and its gap. */
     .when {
       min-height: 0;
-      margin-inline-start: calc(var(--ui-avatar-size) + var(--ui-space-2));
+      margin-inline-start: calc(var(--ui-avatar-compact) + var(--ui-space-2));
       white-space: normal;
     }
   }

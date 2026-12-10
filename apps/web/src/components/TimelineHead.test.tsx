@@ -43,8 +43,8 @@ function Probe({
 }) {
   return <output>{useSignedInMemberId(client) ?? "none"}</output>;
 }
-const me = { id: "M-1", name: "邵杰", title: "所有者", avatar: null };
-const other = { id: "M-2", name: "林黛玉", title: "成员", avatar: null };
+const me = { id: "M-1", name: "周明", title: "所有者", avatar: null };
+const other = { id: "M-2", name: "陈晓", title: "成员", avatar: null };
 
 test("C-962 the time sits in the header row after the speaker, relative only; hover names the action and full time", () => {
   vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-09T12:00:00Z"));
@@ -220,7 +220,7 @@ test("C-962 layout: one header row on wide screens, time under the name on narro
     'grid-template-areas: "actor" "when" "conclusion";',
   );
   expect(layoutCss).toContain(
-    "margin-inline-start: calc(var(--ui-avatar-size) + var(--ui-space-2));",
+    "margin-inline-start: calc(var(--ui-avatar-compact) + var(--ui-space-2));",
   );
   expect(layoutCss).toContain("background: var(--ui-own-surface);");
   expect(layoutCss).toContain(
