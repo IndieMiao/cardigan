@@ -4,6 +4,10 @@ import { systemCompletionCurrent } from "./completion-binding.js";
 import { type CommandDraft, ensure, unwrap } from "./core.js";
 import { deliveryDecisionAttachments } from "./decision-attachments.js";
 import { assignDecision } from "./delegation.js";
+import {
+  designReviewOptions,
+  recordDesignConclusion,
+} from "./design-review.js";
 import { completionPassed } from "./merge.js";
 import { resolveCardTemplate } from "./templates.js";
 
@@ -14,13 +18,15 @@ export function requestHumanCompletionReview(
   d: CommandDraft,
   card: Card,
   delivery: Delivery,
-): void {
+  /** C-954: PM re-raises after the owner answered "其他" in free text. */
+  reask?: { readonly note: string; readonly recommended?: string },
+): Decision | undefined {
   const template = resolveCardTemplate(d, card);
   if (
     template.completion.mode !== "review" ||
     template.completion.reviewer !== "human"
   )
-    return;
+    return undefined;
   // A replacement request withdraws the old human review, just as verifier targets do.
   for (const old of d.list("decisions")) {
     if (
@@ -34,6 +40,8 @@ export function requestHumanCompletionReview(
       });
   }
   const id = d.ids.next(d.state.project_id, "decision");
+  // C-954: a design card's review carries its schemes; the choice is the conclusion.
+  const design = designReviewOptions(d, card, reask?.recommended);
   const decision: Decision = assignDecision(d, {
     id,
     key: id,
@@ -43,16 +51,20 @@ export function requestHumanCompletionReview(
     trigger: "completion_review",
     category: "feature_detail",
     target: { delivery_id: delivery.id },
-    question: `验收 ${card.id} 的完成申请 ${delivery.id}`,
-    context: delivery.summary,
+    question: design
+      ? `验收 ${card.id} 的完成申请 ${delivery.id}，并选定设计方案`
+      : `验收 ${card.id} 的完成申请 ${delivery.id}`,
+    context: reask
+      ? `PM 重新发起：${reask.note}\n\n${delivery.summary}`
+      : delivery.summary,
     ...(delivery.plain_summary
       ? { plain_summary: { ...delivery.plain_summary } }
       : {}),
-    options: [
+    options: design?.options ?? [
       { key: "approve", description: "验收通过", impact: "进入合并或完成" },
       { key: "reject", description: "退回修改", impact: "重新提交完成申请" },
     ],
-    recommended: "approve",
+    recommended: design?.recommended ?? "approve",
     affected_cards: [card.id],
     affected_work_items: [delivery.work_item_id],
     // C-809: what to judge and against what, without leaving the decision.
@@ -75,6 +87,7 @@ export function requestHumanCompletionReview(
     { decision_id: id, affected_work_items: [] },
     { type: "decision_request", decision_id: id, body: decision.question },
   );
+  return decision;
 }
 export function resolveHumanCompletionReview(
   d: CommandDraft,
@@ -126,23 +139,32 @@ export function resolveHumanCompletionReview(
     "stale_target",
     "完成申请已失效",
   );
+  ensure(
+    decision.options.some((o) => o.key === option),
+    "validation_failed",
+    "完成验收没有这个选项",
+  );
+  // C-954: every option but "reject" passes; a design scheme is also the conclusion.
+  const passed = option !== "reject";
   d.put("deliveries", {
     ...delivery,
     status: unwrap(
-      transition(
-        "delivery",
-        delivery.status,
-        option === "approve" ? "accept" : "reject",
-      ),
+      transition("delivery", delivery.status, passed ? "accept" : "reject"),
     ),
   });
   d.emit("completion_reviewed", card.id, {
     decision_id: decision.id,
     delivery_id: delivery.id,
-    verdict: option === "approve" ? "pass" : "reject",
-    rework_allowed: option === "reject",
+    verdict: passed ? "pass" : "reject",
+    rework_allowed: !passed,
+    ...(passed && option !== "approve" ? { option } : {}),
   });
-  if (option === "approve") completionPassed(d, card, delivery);
+  if (passed)
+    completionPassed(
+      d,
+      recordDesignConclusion(d, card, decision, option),
+      delivery,
+    );
   else
     d.put("cards", {
       ...card,

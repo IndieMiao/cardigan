@@ -47,6 +47,7 @@ import {
   unwrap,
 } from "./core.js";
 import { supersedeDelivery } from "./delivery-invalidation.js";
+import { requireDesignFollowups } from "./design-review.js";
 import { checkEmployeeSeparation } from "./employee-assignment.js";
 import {
   attachExperimentPatch,
@@ -643,6 +644,8 @@ export function deliverySubmission(
     for (const old of previous) supersedeDelivery(d, card, old);
     const checks: { key: string; passed: boolean }[] = [];
     if (completion) {
+      // C-954: a design card says where its result goes before it can complete.
+      requireDesignFollowups(d, card);
       const product = d
         .list("deliveries")
         .find(

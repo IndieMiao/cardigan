@@ -3103,6 +3103,32 @@ export function routeEvent(input: RouteInput): RouteResult {
       );
       break;
     }
+    // C-954: a design card's follow-up is missing or undecided; both PM
+    // contexts pick it up in the same round instead of a comment promise.
+    case "design_followups_missing":
+    case "design_outcome_undecided": {
+      if (input.event.actor.kind === "assignment") break;
+      const card = input.snapshot.cards.find(
+        (c) => c.id === input.event.card_id,
+      );
+      if (!card || card.status === "cancelled") break;
+      const summary =
+        input.event.type === "design_followups_missing"
+          ? `${subject(input)} 设计卡缺后续去向，系统未生成完成申请：请用 update_card 的 design_outcome.followups 补上实现卡、记忆或设计文档、或“不做”加理由。`
+          : payloadString(input.event.payload, "reason") === "other"
+            ? `${subject(input)} 所有者在 ${payloadString(input.event.payload, "decision_id") ?? "验收拍板"} 选了“其他”：“${payloadString(input.event.payload, "raw_quote") ?? ""}”。不算定案，请本轮用 update_card 的 design_outcome.reask 重新发起，能对应选项时填 recommended。`
+            : `${subject(input)} 所选设计方案需要改代码，后续去向还没有实现卡：请本轮开实现卡并登记到 design_outcome.followups。`;
+      for (const to of [recipient.pm_ops(), recipient.pm_office()])
+        note(
+          input,
+          draft,
+          to,
+          "completion",
+          "C-954/design followup undecided",
+          summary,
+        );
+      break;
+    }
     case "system_assignment_deferred":
     case "system_wait_reminded": {
       const interactive =

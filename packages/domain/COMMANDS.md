@@ -111,6 +111,8 @@ S24：`pauseStandingAssignment` 是只允许同项目 human 的主机命令，�
 
 `update_card.deadline`：省略保留原值，日期字符串设置截止日期，`null` 清除字段并在时间线注明。人用 `cardigan card update <C-n> --deadline <YYYY-MM-DD>|none`。
 
+C-954：`update_card.design_outcome` 只用于设计卡（`design` 模板或设计角色产出的 `artifact` 卡），不能与其它字段混用：`followups` 整组替换后续去向（至少一项：实现卡、项目记忆、设计文档、“不做”加理由），`options` 整组替换完成验收里的方案（`null` 清除），`reask` 在所有者选“其他”后重新发起完成验收拍板。设计卡缺后续去向时完成申请被拒，系统也不汇总完成申请。详见 docs/plans/C-954.md。
+
 S21 / V10a：MCP create_card 可省略 repo／base_branch。需要仓库的模板由适配层在命令事务内从 Token 所属项目登记信息补齐；显式字段保留，缺少登记默认值返回 validation_failed。不需要仓库的模板不自动绑定项目仓库。domain createCard 按模板检查字段，不做仓储 IO。幂等使用未补默认值的原始请求作为指纹；成功重放不重新读取项目配置。create_card／update_card 的 MCP 响应隐藏 repo，实体变更仍保存完整字段。
 
 ## P2-V V1a 全局员工命令

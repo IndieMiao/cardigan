@@ -11,6 +11,7 @@ import {
   PM_CARD_DEPENDENCY_RULE,
   PM_DECISION_RULES,
   PM_DELEGATION_RULES,
+  PM_DESIGN_CARD_RULES,
   PM_FLOW_LITE_RULES,
   PM_OFFICE_REPORTING_RULES,
   PM_OPS_EVENT_RULES,
@@ -214,6 +215,15 @@ const templateSection = [
   "",
 ].join("\n");
 
+// C-954 inserts its own section after template choice.
+const designSection = [
+  "## 设计卡收尾",
+  "",
+  ...PM_DESIGN_CARD_RULES.map((line) => `- ${line}`),
+  "",
+  "",
+].join("\n");
+
 test("V12b template rules follow planning in the PM prompt only", () => {
   const prompt = corePromptFor("pm");
   const section = prompt.indexOf(templateSection);
@@ -246,6 +256,7 @@ test("PL.1 places the three source blocks in their prescribed sections", () => {
   // V12b inserts its own section after planning; strip it the same way.
   const prompt = corePromptFor("pm")
     .replace(templateSection, "")
+    .replace(designSection, "")
     .replace(`## 独立复核\n\n${independentReviewSection}\n\n`, "")
     .split("\n")
     .filter((line) => !p2a.has(line))
@@ -676,4 +687,25 @@ test("the default PM Office workflow keeps clarification on the story, not in Ne
     "其余问题留在卡上",
   ])
     expect(prompt).toContain(phrase);
+});
+
+test("C-954 design-card rules sit after template choice in every PM context only", () => {
+  const section = designSection;
+  const prompt = corePromptFor("pm");
+  expect(prompt.indexOf(section)).toBeGreaterThan(prompt.indexOf("## 选模板"));
+  expect(prompt.indexOf(section)).toBeLessThan(prompt.indexOf("## 独立复核"));
+  for (const { mode, prompt: launched } of modePrompts)
+    expect(launched, mode).toContain(section);
+  for (const role of ["coder", "reviewer"] as const)
+    expect(corePromptFor(role), role).not.toContain("## 设计卡收尾");
+  const rules = PM_DESIGN_CARD_RULES.join("\n");
+  for (const required of [
+    "design_outcome.followups",
+    "合并成一次拍板",
+    "不另发第二条",
+    "当轮跟进",
+    "design_outcome.reask",
+    "propose_memory_change",
+  ])
+    expect(rules).toContain(required);
 });

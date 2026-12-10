@@ -69,6 +69,10 @@ import {
   unwrap,
 } from "./core.js";
 import { isPmOps } from "./delegation.js";
+import {
+  applyDesignOutcome,
+  type DesignOutcomeInput,
+} from "./design-outcome.js";
 import { recordFrameworkLinks } from "./framework-dependencies.js";
 import { cancelCardHumanActions } from "./human-action-lifecycle.js";
 import { bindRequiredVerifier } from "./late-verifier.js";
@@ -663,6 +667,8 @@ export function updateCard(
     close_request?: CardCloseRequestInput;
     /** C-160: add or update one pre-merge check; not mixed with other edits. */
     pre_merge_check?: PreMergeCheckInput;
+    /** C-954: a design card's follow-ups, schemes or re-raised review; not mixed with other edits. */
+    design_outcome?: DesignOutcomeInput;
     merge_classification?: MergeClassificationInput;
   } & CardRepositoryInput,
   ports: CommandPorts,
@@ -705,6 +711,16 @@ export function updateCard(
         "请所有者结卡不能与其他卡片修改混用",
       );
       return applyCloseRequest(d, card, p.close_request);
+    }
+    if (p.design_outcome !== undefined) {
+      ensure(
+        Object.keys(p).every((key) =>
+          ["card_id", "design_outcome"].includes(key),
+        ),
+        "validation_failed",
+        "后续去向和方案选项不能与其他卡片修改混用",
+      );
+      return applyDesignOutcome(d, card, p.design_outcome);
     }
     if (p.merge_classification !== undefined) {
       ensure(
