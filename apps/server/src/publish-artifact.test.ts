@@ -55,7 +55,7 @@ const request = {
   version: "1.0.1",
   versionCode: 13,
 };
-async function setup() {
+async function setup(extra: Record<string, unknown> = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "apk-publish-")));
   roots.push(root);
   await mkdir(join(root, "publish", "fixture"), {
@@ -81,7 +81,7 @@ async function setup() {
   );
   await writeFile(
     join(root, "publish-targets.json"),
-    JSON.stringify({ [project]: target }),
+    JSON.stringify({ [project]: { ...target, ...extra } }),
     { mode: 0o600 },
   );
   await fileAttachmentStore(root).put(sha, apk);
@@ -481,6 +481,99 @@ test.each([
   expect(f.objects.size).toBe(download ? 1 : 0);
   expect(f.claim).toHaveBeenCalledTimes(download ? 1 : 0);
 });
+
+test("C-952: a file name template names the APK object, its sums, manifest URL and resume", async () => {
+  const f = await setup({ filename_template: "Gensen-<version>.apk" });
+  const url = `${target.origin}/${f.prefix}Gensen-1.0.1.apk`;
+  await expect(f.call()).resolves.toEqual({
+    url,
+    size: apk.length,
+    sha256: sha,
+  });
+  expect([...f.objects.keys()].sort()).toEqual(
+    [
+      `${f.prefix}Gensen-1.0.1.apk`,
+      `${f.prefix}SHA256SUMS`,
+      `${f.prefix}release.json`,
+    ].sort(),
+  );
+  expect(f.objects.get(`${f.prefix}Gensen-1.0.1.apk`)).toEqual(apk);
+  const sums = f.objects.get(`${f.prefix}SHA256SUMS`)!.toString();
+  expect(sums).toContain(`${sha}  Gensen-1.0.1.apk\n`);
+  expect(sums).not.toContain("app.apk");
+  expect(
+    JSON.parse(f.objects.get(`${f.prefix}release.json`)!.toString()),
+  ).toMatchObject({ url, sha256: sha });
+  const contentType = f.execute.mock.calls
+    .filter(([, args]) => args[1] === "put-object")
+    .map(([, args]) => [
+      args[args.indexOf("--key") + 1],
+      args[args.indexOf("--content-type") + 1],
+    ]);
+  expect(contentType[0]).toEqual([
+    `${f.prefix}Gensen-1.0.1.apk`,
+    "application/vnd.android.package-archive",
+  ]);
+  // Resume after the APK write: the templated APK is this release's own and
+  // is only read back; the sidecars are written.
+  const r = await setup({ filename_template: "Gensen-<version>.apk" });
+  r.objects.set(`${r.prefix}Gensen-1.0.1.apk`, apk);
+  r.flags.resumable = true;
+  await expect(r.call()).resolves.toMatchObject({ url });
+  expect(r.claim).toHaveBeenCalledExactlyOnceWith(url, true);
+  expect(
+    r.execute.mock.calls
+      .filter(([, args]) => args[1] === "put-object")
+      .map(([, args]) => args[args.indexOf("--key") + 1]),
+  ).toEqual([`${r.prefix}SHA256SUMS`, `${r.prefix}release.json`]);
+  expect(r.reads.get(`false${r.prefix}Gensen-1.0.1.apk`)).toBe(1);
+  // Everything already there: verification only, nothing written.
+  const before = r.execute.mock.calls.filter(
+    ([, args]) => args[1] === "put-object",
+  ).length;
+  await expect(r.call()).resolves.toMatchObject({ url });
+  expect(
+    r.execute.mock.calls.filter(([, args]) => args[1] === "put-object"),
+  ).toHaveLength(before);
+  // An `app.apk` is not this target's file any more: the directory is sealed.
+  const stale = await setup({ filename_template: "Gensen-<version>.apk" });
+  stale.objects.set(`${stale.prefix}app.apk`, apk);
+  stale.flags.resumable = true;
+  await expect(stale.call()).rejects.toThrow("immutable_prefix");
+  expect(stale.claim).not.toHaveBeenCalled();
+  expect(stale.objects.size).toBe(1);
+});
+test("C-952: a template without <version> is a fixed name", async () => {
+  const f = await setup({ filename_template: "mapfarm.apk" });
+  await expect(f.call()).resolves.toMatchObject({
+    url: `${target.origin}/${f.prefix}mapfarm.apk`,
+  });
+  expect(f.objects.has(`${f.prefix}mapfarm.apk`)).toBe(true);
+});
+test.each([
+  "Gensen-<version>",
+  "Gensen.APK",
+  "sub/Gensen-<version>.apk",
+  "sub\\Gensen.apk",
+  "../Gensen.apk",
+  "Gensen..apk",
+  ".apk",
+  ".hidden.apk",
+  "<version>-<version>.apk",
+  "Gensen <version>.apk",
+  "<sha12>.apk",
+  "",
+])(
+  "C-952: an invalid file name template %j fails configuration and names the field",
+  async (template) => {
+    const f = await setup({ filename_template: template });
+    await expect(f.call()).rejects.toThrow(
+      "configuration（本项目发布配置字段不合格：filename_template）",
+    );
+    expect(f.execute).not.toHaveBeenCalled();
+    expect(f.objects.size).toBe(0);
+  },
+);
 
 // Verbatim `apksigner verify --verbose --print-certs` stdout from Android SDK Build Tools
 // 37.0.0 (apksigner 0.9) on disposable test keys, recorded in review evidence attachment-8965.

@@ -17,6 +17,7 @@ import {
   formatPrecheck,
   precheckFailures,
   publicationPrecheck,
+  releaseLocation,
 } from "./publish-precheck.js";
 
 const roots: string[] = [];
@@ -25,7 +26,7 @@ afterEach(async () => {
     await rm(root, { recursive: true, force: true });
 });
 
-async function setup() {
+async function setup(extra: Record<string, unknown> = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "apk-precheck-")));
   roots.push(root);
   await chmod(root, 0o700);
@@ -71,7 +72,7 @@ async function setup() {
   );
   await writeFile(
     join(root, "publish-targets.json"),
-    JSON.stringify({ fixture: target }),
+    JSON.stringify({ fixture: { ...target, ...extra } }),
     { mode: 0o600 },
   );
   const flags = {
@@ -271,6 +272,81 @@ test("C-754: a URL outside the configured release layout is refused with the exp
         .sort(),
     ).toEqual(["manifest", "target_prefix"]);
   }
+});
+
+test("C-952: with a file name template the approval URL must end in that APK name", async () => {
+  const f = await setup({ filename_template: "Gensen-<version>.apk" });
+  const sha12 = apkSha.slice(0, 12);
+  const templated = `https://download.example.invalid/fixture/test/1.0.0-${sha12}/Gensen-1.0.0.apk`;
+  const results = await publicationPrecheck("fixture", f.root, f.execute, {
+    artifact: artifact({ url: templated }),
+  });
+  expect(results.every((r) => r.ok === true)).toBe(true);
+  for (const wrong of [
+    url,
+    templated.replace("Gensen-1.0.0.apk", "Gensen-1.0.1.apk"),
+    templated.replace("Gensen-1.0.0.apk", "Gensen-.apk"),
+    templated.replace("Gensen-", "gensen-"),
+  ]) {
+    const refused = await publicationPrecheck("fixture", f.root, f.execute, {
+      artifact: artifact({ url: wrong }),
+    });
+    expect(refused.find((r) => r.step === "url")).toEqual({
+      step: "url",
+      ok: false,
+      detail: `须为 https://download.example.invalid/fixture/test/<version>-${sha12}/Gensen-<version>.apk`,
+    });
+  }
+});
+test("C-952: releaseLocation follows the template, defaulting to app.apk", () => {
+  const base = {
+    type: "aliyun-oss",
+    credential_file: "publish/fixture/aliyun-config.json",
+    profile: "fixture",
+    bucket: "fixture-test",
+    region: "us-west-1",
+    origin: "https://dl.example.invalid",
+    prefix_template: "a/<version>-<sha12>/",
+    package_name: "org.example.test",
+    test_certificate_sha256: "b".repeat(64),
+    ossutil: "/t/ossutil",
+    apksigner: "/t/apksigner",
+    apkanalyzer: "/t/apkanalyzer",
+  } as const;
+  const sha = "f".repeat(64);
+  const dir = "https://dl.example.invalid/a/0.4.12-ffffffffffff/";
+  const expected = { version: "0.4.12", prefix: "a/0.4.12-ffffffffffff/" };
+  expect(releaseLocation(base, sha, { url: `${dir}app.apk` })).toEqual(
+    expected,
+  );
+  const gensen = { ...base, filename_template: "Gensen-<version>.apk" };
+  expect(
+    releaseLocation(gensen, sha, { url: `${dir}Gensen-0.4.12.apk` }),
+  ).toEqual(expected);
+  expect(releaseLocation(gensen, sha, { url: `${dir}app.apk` })).toBe(
+    "须为 https://dl.example.invalid/a/<version>-ffffffffffff/Gensen-<version>.apk",
+  );
+  // Regex metacharacters in the template are literal.
+  expect(
+    releaseLocation(gensen, sha, { url: `${dir}GensenX0.4.12.apk` }),
+  ).toBeTypeOf("string");
+  expect(
+    releaseLocation(gensen, sha, { url: `${dir}Gensen-0.4.12Xapk` }),
+  ).toBeTypeOf("string");
+  const fixed = { ...base, filename_template: "mapfarm.apk" };
+  expect(releaseLocation(fixed, sha, { url: `${dir}mapfarm.apk` })).toEqual(
+    expected,
+  );
+  expect(releaseLocation(gensen, sha, { version: "0.4.12" })).toEqual(expected);
+});
+test("C-952: an invalid file name template fails the configuration step naming the field", async () => {
+  const f = await setup({ filename_template: "../Gensen.apk" });
+  const results = await publicationPrecheck("fixture", f.root, f.execute);
+  expect(results[0]).toEqual({
+    step: "configuration",
+    ok: false,
+    detail: "本项目发布配置字段不合格：filename_template",
+  });
 });
 
 test("C-754: a credentials file with several profiles is reported with the count, never values", async () => {
