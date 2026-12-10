@@ -13,6 +13,7 @@ import {
   publicationApprovalProblem,
   RELEASE_CHAIN_OPTION,
   RELEASE_NOTE_MISSING_HINT,
+  releaseChainOf,
   releaseChainSmoked,
   releaseChainUrl,
   releaseMergedCards,
@@ -69,7 +70,47 @@ export interface PublicationOptions {
     a: Attachment,
     url: string,
   ) => Promise<readonly string[]>;
+  /**
+   * C-953: after a verified publication, the host's annotated release tag on
+   * the package's source commit in the central repository. Never moves an
+   * existing tag; `not_configured` (no tag template) leaves the publication
+   * exactly as before. It runs after the verified outcome is recorded and
+   * never changes it.
+   */
+  tagRelease?: (
+    project: string,
+    release: ReleaseTagRequest,
+  ) => Promise<ReleaseTagOutcome>;
 }
+/** C-953: what a release tag records; `source_commit` only under a release chain. */
+export interface ReleaseTagRequest {
+  readonly version: string;
+  readonly versionCode: number;
+  readonly sha256: string;
+  readonly url: string;
+  readonly decision_id: string;
+  readonly source_commit?: string;
+}
+export type ReleaseTagOutcome =
+  | { readonly status: "not_configured" }
+  | {
+      readonly status: "created" | "exists";
+      readonly tag: string;
+      readonly commit: string;
+    }
+  | {
+      /** The tag already names another commit; it is left untouched. */
+      readonly status: "conflict";
+      readonly tag: string;
+      readonly commit: string;
+      readonly existing_commit: string;
+    }
+  | {
+      readonly status: "skipped" | "failed";
+      readonly tag?: string;
+      /** Fixed wording; never paths, tool output or configuration values. */
+      readonly reason: string;
+    };
 /** Never put raw tool/SDK errors, paths or configuration into responses or audits. */
 export class PublicationError extends Error {
   constructor(
@@ -101,7 +142,9 @@ type Phase =
   | "claimed"
   | "resumed"
   | "failed"
-  | "verified";
+  | "verified"
+  /** C-953: the release tag outcome after a verified publication. */
+  | "tagged";
 /** Host stages that fail before the first OSS write; the approval is not claimed by them. */
 const BEFORE_WRITE = new Set<string>([
   "configuration",
@@ -455,7 +498,15 @@ async function runPublication(
           `${result.url} · ${result.size} bytes · SHA-256 ${result.sha256}`,
         );
       });
-      return result;
+      const tag = await releaseTag(
+        options,
+        store,
+        run.actor,
+        a.card_id,
+        request,
+        result,
+      );
+      return tag ? { ...result, tag } : result;
     } finally {
       running.delete(slot);
       running.delete(bytes);
@@ -490,6 +541,71 @@ async function runPublication(
   } finally {
     if (flying) inFlight.delete(flight);
   }
+}
+
+/** C-953: the timeline wording of one release tag outcome. */
+export function releaseTagLine(
+  outcome: Exclude<ReleaseTagOutcome, { status: "not_configured" }>,
+): string {
+  switch (outcome.status) {
+    case "created":
+      return `已在中心仓库打附注 tag ${outcome.tag} → 出包源提交 ${outcome.commit}`;
+    case "exists":
+      return `附注 tag ${outcome.tag} 已指向出包源提交 ${outcome.commit}，无需再打`;
+    case "conflict":
+      return `tag 冲突：${outcome.tag} 已指向 ${outcome.existing_commit}，与出包源提交 ${outcome.commit} 不符，未覆盖`;
+    default:
+      return `未打 tag${outcome.tag ? ` ${outcome.tag}` : ""}：${outcome.reason}`;
+  }
+}
+/**
+ * C-953: tag the source commit of a verified publication. Runs after the
+ * verified outcome is recorded and never throws: a tag that cannot be made
+ * is only reported, the publication stays verified. Without a configured
+ * tag template nothing is recorded and the result is unchanged.
+ */
+async function releaseTag(
+  options: PublicationOptions,
+  store: McpBackend,
+  actor: Actor,
+  card: CardId,
+  request: PublishInput,
+  result: { url: string; size: number; sha256: string },
+): Promise<
+  Exclude<ReleaseTagOutcome, { status: "not_configured" }> | undefined
+> {
+  if (!options.tagRelease) return undefined;
+  const p = actor.project_id;
+  let outcome: ReleaseTagOutcome;
+  try {
+    // Only a publication approved as the chain was built from its commit.
+    const source_commit = store.uow.read((tx) => {
+      const q = tx.decisions.get(p, request.decision_id as DecisionId);
+      return q?.resolution?.option === RELEASE_CHAIN_OPTION
+        ? releaseChainOf(q)?.source_commit
+        : undefined;
+    });
+    outcome = await options.tagRelease(p, {
+      version: request.version,
+      versionCode: request.versionCode,
+      sha256: result.sha256,
+      url: result.url,
+      decision_id: request.decision_id,
+      ...(source_commit ? { source_commit } : {}),
+    });
+  } catch {
+    outcome = { status: "failed", reason: "主机打 tag 出错" };
+  }
+  if (outcome.status === "not_configured") return undefined;
+  const done = outcome;
+  try {
+    store.uow.run((tx) =>
+      audit(tx, actor, card, request, "tagged", releaseTagLine(done)),
+    );
+  } catch {
+    /* The outcome is still returned; the publication stays verified. */
+  }
+  return done;
 }
 
 /**

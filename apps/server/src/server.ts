@@ -119,6 +119,7 @@ import {
 } from "./publication-recovery.js";
 import { apkPublisher } from "./publish-artifact.js";
 import { approvalPrecheck } from "./publish-precheck.js";
+import { centralReleaseTagger } from "./release-tag.js";
 import { RepositoryLockMetrics } from "./repository-lock-metrics.js";
 import { backfillStreamedInlineImages } from "./streamed-image-backfill.js";
 import {
@@ -685,6 +686,10 @@ async function assembleServer(
     runtimeEnv.CARDIGAN_ARTIFACT_PUBLICATION === "1"
       ? trackedPublisher(store, apkPublisher(config.dataDir))
       : undefined;
+  // C-953: release tags in the central repository, when the target has a template.
+  const tagRelease = publisher
+    ? centralReleaseTagger(config.dataDir)
+    : undefined;
   let mcp: RunningServer;
   try {
     mcp =
@@ -723,6 +728,7 @@ async function assembleServer(
               memoryBriefing: (project, input) =>
                 readMemoryBriefing(store, project, input),
               ...(publisher ? { publishArtifact: publisher } : {}),
+              ...(tagRelease ? { tagRelease } : {}),
               // C-754: a publish approval reaches no one unless this host could honour it.
               precheckPublication: publisher
                 ? approvalPrecheck(config.dataDir)
@@ -1413,7 +1419,8 @@ async function assembleServer(
     );
   else void warmed.then(() => startup.resolve(true));
   // C-609: publications a restart cut off continue without their caller.
-  if (publisher) void resumeInterruptedPublications(store, publisher);
+  if (publisher)
+    void resumeInterruptedPublications(store, publisher, tagRelease);
   return {
     url: mcp.url,
     host: mcp.host,

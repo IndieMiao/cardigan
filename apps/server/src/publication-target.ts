@@ -37,6 +37,16 @@ const targetSchema = z
       .string()
       .max(500)
       .regex(/^(?:[a-zA-Z0-9][a-zA-Z0-9._-]*\/)+<version>-<sha12>\/$/u),
+    /**
+     * C-953: optional annotated release tag on the package's source commit,
+     * e.g. `dynamicfarm-<version>`; omitted means no tag (unchanged behaviour).
+     */
+    tag_template: z
+      .string()
+      .max(200)
+      .regex(/^(?:[a-zA-Z0-9][a-zA-Z0-9._/-]*)?<version>[a-zA-Z0-9._-]*$/u)
+      .refine((v) => !/\.\.|\/\/|\/\.|\.\/|\.lock\/|\.lock$|\.$/u.test(v))
+      .optional(),
     filename_template: filenameTemplate.optional(),
     package_name: z.string().regex(/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/u),
     test_certificate_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
