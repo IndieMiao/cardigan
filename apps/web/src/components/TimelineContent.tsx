@@ -11,6 +11,7 @@ import { EmployeeIdentity } from "./EmployeeIdentity.js";
 import { IdTag, LongContent, StatusTag } from "./Foundation.js";
 import { IdentityRow } from "./IdentityRow.js";
 import { DetailChoiceTag } from "./layout/CardDetailLayout.js";
+import { timelineHeadConclusionClassName } from "./layout/TimelineHeadLayout.js";
 import { Markdown } from "./Operations.js";
 import { TimelineHeader } from "./TimelineHeader.js";
 import { TimelineVersion } from "./TimelineVersion.js";
@@ -46,7 +47,10 @@ export function TimelineContent({
                 : "记录拍板"
       }
       conclusion={
-        <IdentityRow as="h4" className="timeline-conclusion">
+        <IdentityRow
+          as="h4"
+          className={`timeline-conclusion ${timelineHeadConclusionClassName}`}
+        >
           <IdTag id={id} label={type} /> {result}
         </IdentityRow>
       }

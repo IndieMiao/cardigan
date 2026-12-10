@@ -1,0 +1,63 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  /* C-962: speaker | (result) | time on one row; the speaker cell shrinks and
+     wraps inside itself, so the time stays at the top right. */
+  .head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "actor when";
+    align-items: start;
+    gap: var(--ui-space-2) var(--ui-space-3);
+    margin: 0 0 var(--ui-space-4);
+  }
+  .head.result {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "actor conclusion when";
+  }
+  .actor {
+    grid-area: actor;
+  }
+  /* Outranks the legacy grid placement and auto margin of the result. */
+  .head > .conclusion {
+    grid-area: conclusion;
+    justify-self: end;
+    margin: 0;
+  }
+  /* One line as tall as the avatar, so the time centres on the name. */
+  .when {
+    grid-area: when;
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-height: var(--ui-avatar-size);
+    margin: 0;
+    white-space: nowrap;
+  }
+  @media (max-width: 760px) {
+    .head,
+    .head.result {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: "actor" "when" "conclusion";
+      row-gap: 0;
+    }
+    .head > .conclusion {
+      justify-self: start;
+      margin-block-start: var(--ui-space-2);
+    }
+    /* Under the name, past the avatar and its gap. */
+    .when {
+      min-height: 0;
+      margin-inline-start: calc(var(--ui-avatar-size) + var(--ui-space-2));
+      white-space: normal;
+    }
+  }
+
+  /* C-962: the signed-in person's own comment: an accent leading line and a
+     faint accent tint. The line is drawn inside the border box, so the
+     entry, its icon and its text keep their place. */
+  .own {
+    border-left-color: var(--ui-own-line);
+    background: var(--ui-own-surface);
+    box-shadow: inset var(--ui-own-line-inset) 0 0 var(--ui-own-line);
+  }
+}

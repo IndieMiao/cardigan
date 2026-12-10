@@ -112,14 +112,17 @@ export function useNow(): number {
 export function Time({
   value,
   relative = false,
+  action,
 }: {
   value: string | null | undefined;
   relative?: boolean;
+  /** C-962: the hover text names what happened then: “评论于 {完整时间}”. */
+  action?: string;
 }) {
   const now = useNow();
   if (!value || !Number.isFinite(Date.parse(value)))
     return <span>时间未知</span>;
-  const title = fullTime(value);
+  const title = action ? `${action}于 ${fullTime(value)}` : fullTime(value);
   return (
     <time dateTime={value} title={title}>
       {relative && now - Date.parse(value) >= 86400000
