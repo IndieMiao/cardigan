@@ -333,8 +333,8 @@ export function DistillationProgress({
           return (
             <DetailFact key={item.number} label={`#${item.number}`}>
               <DetailFactGroup>
-                <StatusTag status={status} label={label} />{" "}
                 {item.request || <DetailMuted>—</DetailMuted>}
+                <StatusTag status={status} label={label} />
               </DetailFactGroup>
               <Outcome item={item} projectId={projectId} />
             </DetailFact>
