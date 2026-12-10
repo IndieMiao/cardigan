@@ -5,6 +5,24 @@ import { PublicationError } from "@cardigan/mcp-server";
 import { z } from "zod";
 
 const absoluteTool = z.string().min(1).refine(isAbsolute);
+/** The default and, without `filename_template`, the only published APK name. */
+export const DEFAULT_APK_FILENAME = "app.apk";
+/**
+ * C-952: an optional APK file name with at most one `<version>`. With the
+ * placeholder stood in by a letter it is one plain `.apk` name: no path
+ * separator, no leading dot, no `..`, nothing but `[a-zA-Z0-9._-]`.
+ */
+const filenameTemplate = z
+  .string()
+  .max(200)
+  .refine((s) => {
+    const parts = s.split("<version>");
+    return (
+      parts.length <= 2 &&
+      !s.includes("..") &&
+      /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.apk$/u.test(parts.join("v"))
+    );
+  });
 const targetSchema = z
   .object({
     type: z.literal("aliyun-oss"),
@@ -29,6 +47,7 @@ const targetSchema = z
       .regex(/^(?:[a-zA-Z0-9][a-zA-Z0-9._/-]*)?<version>[a-zA-Z0-9._-]*$/u)
       .refine((v) => !/\.\.|\/\/|\/\.|\.\/|\.lock\/|\.lock$|\.$/u.test(v))
       .optional(),
+    filename_template: filenameTemplate.optional(),
     package_name: z.string().regex(/^[a-zA-Z][\w]*(?:\.[a-zA-Z][\w]*)+$/u),
     test_certificate_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
     ossutil: absoluteTool,
@@ -37,6 +56,11 @@ const targetSchema = z
   })
   .strict();
 export type PublishTarget = z.infer<typeof targetSchema>;
+/** The published APK name for `version` under `t` (C-952). */
+export const apkFilename = (t: PublishTarget, version: string) =>
+  (t.filename_template ?? DEFAULT_APK_FILENAME)
+    .split("<version>")
+    .join(version);
 
 async function privateFile(path: string) {
   const f = await open(
