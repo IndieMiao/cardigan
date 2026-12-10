@@ -223,6 +223,9 @@ export {
   PublicationError,
   type PublicationOptions,
   type PublishInput,
+  type ReleaseTagOutcome,
+  type ReleaseTagRequest,
+  releaseTagLine,
 } from "./tools/publish-artifact.js";
 export type {
   ChainCandidate,

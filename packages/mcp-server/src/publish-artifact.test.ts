@@ -15,6 +15,7 @@ import {
   interruptedPublication,
   MAX_PUBLICATION_CONTINUATIONS,
   PublicationError,
+  type PublicationOptions,
   publicationTool,
 } from "./tools/publish-artifact.js";
 
@@ -729,11 +730,33 @@ test("an approved release chain publishes the signed APK it bound, at its templa
     // The version change reached the host but was refused at the claim, before any write.
     expect(late).toHaveBeenCalledTimes(2);
     target = url;
-    await expect(tool.handler(request, ctx)).resolves.toMatchObject({
+    // C-953: only the verified run tags, with the chain's source commit.
+    const tagRelease = vi.fn(async () => ({
+      status: "created" as const,
+      tag: "dynamicfarm-1.0",
+      commit,
+    }));
+    await expect(
+      publicationTool({ publishArtifact: pub, tagRelease }).handler(
+        request,
+        ctx,
+      ),
+    ).resolves.toMatchObject({
       url,
       sha256: signed,
+      tag: { status: "created", tag: "dynamicfarm-1.0", commit },
+    });
+    expect(tagRelease).toHaveBeenCalledTimes(1);
+    expect(tagRelease).toHaveBeenCalledWith(project_id, {
+      version: "1.0",
+      versionCode: 1,
+      sha256: signed,
+      url,
+      decision_id: "Q-1",
+      source_commit: commit,
     });
     await expect(tool.handler(request, ctx)).rejects.toThrow("already_claimed");
+    expect(tagRelease).toHaveBeenCalledTimes(1);
   } finally {
     store.close();
   }
@@ -972,5 +995,119 @@ test("C-712: a note that cannot be saved never turns a verified publication into
     expect(projectNotes(f.store)).toEqual([]);
   } finally {
     f.store.close();
+  }
+});
+
+test("C-953: the release tag follows a verified publication only, and never changes its outcome", async () => {
+  const digest = "9".repeat(64);
+  const f = approved(digest, "Q-9" as Decision["id"], "attachment-9");
+  const { store, ctx, request, url } = f;
+  const body = () =>
+    store.uow.read((tx) =>
+      tx.timeline
+        .list(project_id)
+        .map((e) => e.body)
+        .join("\n"),
+    );
+  try {
+    const tagRelease = vi.fn<NonNullable<PublicationOptions["tagRelease"]>>(
+      async () => ({ status: "not_configured" }),
+    );
+    // A failed publication (before or after writing) never tags.
+    for (const category of ["manifest", "download"] as const)
+      await expect(
+        publicationTool({
+          publishArtifact: async (_p, _a, _r, claim) => {
+            if (category === "download") claim(url);
+            throw new PublicationError(category);
+          },
+          tagRelease,
+        }).handler(request, ctx),
+      ).rejects.toThrow(category);
+    expect(tagRelease).not.toHaveBeenCalled();
+    // Verified without a template: result and timeline exactly as before.
+    // A plain publish approval records no source commit.
+    const result = await publicationTool({
+      publishArtifact: async (_p, _a, _r, claim) => {
+        claim(url, true);
+        return { url, size: 6, sha256: digest };
+      },
+      tagRelease,
+    }).handler(request, ctx);
+    expect(result).not.toHaveProperty("tag");
+    expect(tagRelease).toHaveBeenCalledWith(project_id, {
+      version: "1.0",
+      versionCode: 1,
+      sha256: digest,
+      url,
+      decision_id: "Q-9",
+    });
+    expect(f.events().map((e) => e.type)).not.toContain(
+      "artifact_publication_tagged",
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("C-953: a tag conflict or a failing tagger is reported on the result and the timeline; the publication stays verified", async () => {
+  for (const [n, tagger, expected, line] of [
+    [
+      1,
+      async () => ({
+        status: "conflict" as const,
+        tag: "dynamicfarm-1.0",
+        commit: "c".repeat(40),
+        existing_commit: "d".repeat(40),
+      }),
+      { status: "conflict", existing_commit: "d".repeat(40) },
+      `tag 冲突：dynamicfarm-1.0 已指向 ${"d".repeat(40)}，与出包源提交 ${"c".repeat(40)} 不符，未覆盖`,
+    ],
+    [
+      2,
+      async () => {
+        throw new Error("/secret/path exploded");
+      },
+      { status: "failed", reason: "主机打 tag 出错" },
+      "未打 tag：主机打 tag 出错",
+    ],
+    [
+      3,
+      async () => ({
+        status: "exists" as const,
+        tag: "dynamicfarm-1.0",
+        commit: "c".repeat(40),
+      }),
+      { status: "exists" },
+      `附注 tag dynamicfarm-1.0 已指向出包源提交 ${"c".repeat(40)}，无需再打`,
+    ],
+  ] as const) {
+    const digest = String(n).repeat(64);
+    const f = approved(digest, `Q-${n}` as Decision["id"], `attachment-${n}`);
+    try {
+      const result = await publicationTool({
+        publishArtifact: async (_p, _a, _r, claim) => {
+          claim(f.url);
+          return { url: f.url, size: 6, sha256: digest };
+        },
+        tagRelease: tagger,
+      }).handler(f.request, f.ctx);
+      expect(result).toMatchObject({ sha256: digest, tag: expected });
+      const types = f.events().map((e) => e.type);
+      expect(types.slice(-2)).toEqual([
+        "artifact_publication_verified",
+        "artifact_publication_tagged",
+      ]);
+      const entries = f.store.uow.read((tx) =>
+        tx.timeline.list(project_id).map((e) => e.body),
+      );
+      expect(entries.at(-1)).toContain(line);
+      expect(entries.join("\n")).not.toContain("/secret/path");
+      expect(entries.join("\n")).not.toContain("failed ·");
+      // The tag line never makes the publication look interrupted.
+      expect(interruptedPublication(f.events())).toBe(false);
+    } finally {
+      f.store.close();
+    }
   }
 });

@@ -147,6 +147,22 @@ node <部署目录>/apps/server/dist/publish-precheck-main.js <项目编号> [<A
 - 每步输出 ok／FAIL／skip，失败附固定文案的原因（如“凭据文件须只有 1 个 profile（当前 6 个）”“APK 包名与配置的 package_name 不符”），不输出工具原文、配置值或凭据。全部 ok 时退出码 0，有失败为 1，参数错误为 2。
 - 只读：不写 OSS、不动卡片。轮换凭据或改包名后先跑一遍，再让 PM 发起外发拍板。
 
+## 测试包外发的 git tag（C-953）
+
+在 `publish-targets.json` 的项目条目里加可选的 `tag_template`（必须含且只含一个 `<version>`，例如 `"tag_template": "dynamicfarm-<version>"`）。配置后，`publish_artifact` 外发核验成功时，主机在中心仓库（`<数据目录>/central/<项目>.git`）给发布链拍板记录的出包源提交打附注 tag，说明写 versionCode、签后 SHA-256、外发地址和外发拍板编号；结果写进外发返回值的 `tag` 和卡片时间线。不配置时不打 tag，外发行为不变。
+
+- 同名 tag 已指向同一提交：视为已完成。指向别的提交：不覆盖，时间线写“tag 冲突”。
+- 外发失败或中断不打 tag；普通外发拍板（非发布链）没有源提交记录，时间线写“未打 tag”。
+- tag 只留在中心仓库：中心仓库推送远端只推基线分支（`push.followTags=false`），Agent 镜像也不带 tag。
+
+给已外发的版本补 tag，以控制服务用户运行（Agent 碰不到中心仓库和主机配置）：
+
+```sh
+node <部署目录>/apps/server/dist/release-tag-main.js <项目编号> <版本名> <出包源提交> --version-code <n> --sha256 <签后 SHA-256> --url <外发地址> --decision <Q-n>
+```
+
+tag 名按该项目的 `tag_template` 生成；输出一行结果（已打、已存在、冲突或未打及原因）。已打或已存在时退出码 0，冲突、失败或没配模板为 1，参数错误为 2。不改卡片，也不推送。
+
 ## 外部通知（飞书）
 
 总开关和渠道开关默认关闭。开启后，系统把新的 Needs You 事项发到配置的飞书群；仅含项目、卡号、事项类型、白话标题和工作台链接。敏感事项仅显示项目、“有 1 条敏感事项待处理”和链接。不会发送操作正文、评论、附件、日志或人话概述。

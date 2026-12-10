@@ -582,3 +582,58 @@ test.each(["bundle", "file", "symlink"] as const)(
       });
   },
 );
+test("C-953: an annotated release tag is created once and never moved or replaced", async () => {
+  const repo = await f.central.ensureCentral(f.project),
+    next = await commit(f.source, "next");
+  await f.central.syncFromSource(f.project);
+  const tagger = { name: "Cardigan", email: "cardigan@localhost" };
+  const message = "测试包外发 0.4.12\n\nversionCode: 412\n";
+  const tag = (name: string, sha: string) =>
+    f.transport.createAnnotatedTag(repo, {
+      name,
+      commit: sha,
+      message,
+      tagger,
+    });
+  await expect(tag("dynamicfarm-0.4.12", f.initial)).resolves.toEqual({
+    status: "created",
+  });
+  expect(
+    await git(repo, "cat-file", "-t", "refs/tags/dynamicfarm-0.4.12"),
+  ).toBe("tag");
+  expect(await git(repo, "rev-parse", "dynamicfarm-0.4.12^{commit}")).toBe(
+    f.initial,
+  );
+  const body = await git(repo, "cat-file", "tag", "dynamicfarm-0.4.12");
+  expect(body).toContain("tagger Cardigan <cardigan@localhost>");
+  expect(body).toContain("versionCode: 412");
+  const object = await git(repo, "rev-parse", "refs/tags/dynamicfarm-0.4.12");
+  // Same commit again: done, nothing rewritten.
+  await expect(tag("dynamicfarm-0.4.12", f.initial)).resolves.toEqual({
+    status: "exists",
+  });
+  // Another commit: the existing tag stays and the conflict names its commit.
+  await expect(tag("dynamicfarm-0.4.12", next)).resolves.toEqual({
+    status: "conflict",
+    commit: f.initial,
+  });
+  expect(await git(repo, "rev-parse", "refs/tags/dynamicfarm-0.4.12")).toBe(
+    object,
+  );
+  // A commit the center does not hold creates nothing.
+  await expect(tag("dynamicfarm-0.4.13", "e".repeat(40))).resolves.toEqual({
+    status: "missing_commit",
+  });
+  await expect(
+    git(
+      repo,
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      "refs/tags/dynamicfarm-0.4.13",
+    ),
+  ).rejects.toThrow();
+  for (const name of ["bad..name", "-f", "a b", "x.lock"])
+    await expect(tag(name, f.initial)).rejects.toThrow();
+  await expect(tag("ok", "abc")).rejects.toThrow("Invalid full commit SHA");
+});

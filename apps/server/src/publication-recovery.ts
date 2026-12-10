@@ -72,6 +72,8 @@ export function trackedPublisher(
 export async function resumeInterruptedPublications(
   store: Store,
   publish: Publisher,
+  /** C-953: the same release tagging as a direct call. */
+  tagRelease?: PublicationOptions["tagRelease"],
 ): Promise<number> {
   let rows: { project_id: string; card_id: string; doc: string }[];
   try {
@@ -149,7 +151,7 @@ export async function resumeInterruptedPublications(
     continued++;
     try {
       await continuePublication(
-        { publishArtifact: publish },
+        { publishArtifact: publish, ...(tagRelease ? { tagRelease } : {}) },
         store as unknown as McpBackend,
         {
           project: entry.project as never,

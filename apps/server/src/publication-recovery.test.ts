@@ -149,8 +149,24 @@ test("C-609: a failure while the server shuts down leaves the publication to the
       claim(url, true);
       return { url, size: 6, sha256: digest };
     });
-    await expect(resumeInterruptedPublications(store, next)).resolves.toBe(1);
-    expect(types().at(-1)).toBe("artifact_publication_verified");
+    // C-953: a continued publication tags like a direct call, after verifying.
+    const tagRelease = vi.fn(async () => ({
+      status: "exists" as const,
+      tag: "app-1.0",
+      commit: "c".repeat(40),
+    }));
+    await expect(
+      resumeInterruptedPublications(store, next, tagRelease),
+    ).resolves.toBe(1);
+    expect(tagRelease).toHaveBeenCalledTimes(1);
+    expect(types().slice(-2)).toEqual([
+      "artifact_publication_verified",
+      "artifact_publication_tagged",
+    ]);
+    await expect(
+      resumeInterruptedPublications(store, next, tagRelease),
+    ).resolves.toBe(0);
+    expect(tagRelease).toHaveBeenCalledTimes(1);
   } finally {
     store.close();
   }

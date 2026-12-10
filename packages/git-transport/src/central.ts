@@ -1796,6 +1796,76 @@ export class CentralGitTransport
       throw new Error("commit-tree did not return a commit id");
     return sha;
   }
+  /**
+   * C-953: an annotated release tag `refs/tags/<name>` on a commit of this
+   * center. An existing tag is never moved or replaced: one already peeling to
+   * the same commit is `exists`, one elsewhere is a `conflict` naming the
+   * commit it peels to. `git tag` without `-f` refuses an existing name, so a
+   * concurrent writer is classified the same way afterwards.
+   */
+  async createAnnotatedTag(
+    repository: string,
+    input: {
+      readonly name: string;
+      readonly commit: string;
+      readonly message: string;
+      readonly tagger: { readonly name: string; readonly email: string };
+    },
+  ): Promise<
+    | { readonly status: "created" | "exists" }
+    | { readonly status: "conflict"; readonly commit: string }
+    | { readonly status: "missing_commit" }
+  > {
+    if (!fullSha.test(input.commit)) throw new Error("Invalid full commit SHA");
+    if (input.name.startsWith("-")) throw new Error("Invalid tag name");
+    const ref = `refs/tags/${input.name}`;
+    await this.checked(repository, ["check-ref-format", ref]);
+    const peeled = async () => {
+      const r = await this.command(repository, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        `${ref}^{commit}`,
+      ]);
+      if (r.code === 1) return undefined;
+      if (r.code !== 0 || !fullSha.test(r.stdout))
+        throw new Error("Cannot read the existing tag");
+      return r.stdout;
+    };
+    const classify = (at: string) =>
+      at === input.commit
+        ? ({ status: "exists" } as const)
+        : ({ status: "conflict", commit: at } as const);
+    const before = await peeled();
+    if (before) return classify(before);
+    if ((await this.objectType(repository, input.commit)) !== "commit")
+      return { status: "missing_commit" };
+    const r = await this.command(
+      repository,
+      [
+        "-c",
+        "tag.gpgSign=false",
+        "tag",
+        "-a",
+        "--cleanup=verbatim",
+        "-m",
+        input.message,
+        input.name,
+        input.commit,
+      ],
+      {
+        GIT_COMMITTER_NAME: input.tagger.name,
+        GIT_COMMITTER_EMAIL: input.tagger.email,
+      },
+    );
+    if (r.code !== 0) {
+      const after = await peeled();
+      if (after) return classify(after);
+      throw new Error("git tag failed");
+    }
+    return { status: "created" };
+  }
   async isReachable(repository: string, sha: string) {
     if (!fullSha.test(sha)) throw new Error("Invalid full commit SHA");
     const refs = await this.checked(repository, [
