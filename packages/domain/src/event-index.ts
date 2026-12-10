@@ -332,19 +332,58 @@ class MappedIndex implements HistoryIndex {
   }
 }
 
-function typeBucket(events: readonly Event[], type: string) {
+/**
+ * C-966: each type's positions in the array, from the same single pass that
+ * builds the type buckets, so a lookup of several types merges positions
+ * instead of filtering the whole array once per type set.
+ */
+const typePositions = new WeakMap<
+  readonly Event[],
+  ReadonlyMap<string, readonly number[]>
+>();
+function typeIndex(events: readonly Event[]) {
   let index = byType.get(events);
-  if (!index) {
+  let positions = typePositions.get(events);
+  if (!index || !positions) {
     const map = new Map<string, Event[]>();
-    for (const event of events) {
+    const at = new Map<string, number[]>();
+    events.forEach((event, i) => {
       const list = map.get(event.type);
-      if (list) list.push(event);
-      else map.set(event.type, [event]);
-    }
+      if (list) {
+        list.push(event);
+        at.get(event.type)?.push(i);
+      } else {
+        map.set(event.type, [event]);
+        at.set(event.type, [i]);
+      }
+    });
     index = map;
+    positions = at;
     byType.set(events, index);
+    typePositions.set(events, positions);
   }
-  return index.get(type) ?? noEvents;
+  return { index, positions };
+}
+
+function typeBucket(events: readonly Event[], type: string) {
+  return typeIndex(events).index.get(type) ?? noEvents;
+}
+
+/** `events.filter((e) => types.has(e.type))`: same events, order and duplicates. */
+function ofTypeSet(
+  events: readonly Event[],
+  types: readonly string[],
+): readonly Event[] {
+  const { index, positions } = typeIndex(events);
+  const present = types.filter((type) => index.has(type));
+  if (present.length <= 1)
+    return present[0] === undefined
+      ? noEvents
+      : (index.get(present[0]) ?? noEvents);
+  const merged = Float64Array.from(
+    present.flatMap((type) => positions.get(type) ?? []),
+  ).sort();
+  return Array.from(merged, (i) => events[i] as Event);
 }
 
 /** Same order and duplicates as filter; never cache a clock-dependent answer. */
@@ -460,8 +499,7 @@ export function eventsOfTypes(
   const key = unique.join("\u0000");
   let found = cache.get(key);
   if (!found) {
-    const wanted = new Set(unique);
-    const kept = events.filter((e) => wanted.has(e.type));
+    const kept = ofTypeSet(events, unique);
     found = kept.length ? kept : noEvents;
     cache.set(key, found);
   }

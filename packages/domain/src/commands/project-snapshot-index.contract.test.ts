@@ -12,6 +12,9 @@ import {
   type Event,
   mergeStage,
   parseEventId,
+  projectCardViews,
+  projectSnapshot,
+  type Review,
   referenceProjectSnapshot,
   referenceReadState,
   type TimelineEntry,
@@ -22,6 +25,7 @@ import {
   assignment,
   card,
   fixture,
+  human,
   id,
   now,
   subject,
@@ -287,4 +291,80 @@ test("next owners follow each assignments snapshot", () => {
   expect(
     deriveCardFields({ ...input, assignments: released }).next_owners,
   ).toEqual([{ kind: "role", ref: "coder" }]);
+});
+
+test("C-966 each card's review matrix reads only its own work items' reviews", () => {
+  const base = dependencyState();
+  const verify = (n: number, cardId: Card["id"], target: number): WorkItem => ({
+    ...item(n, cardId),
+    kind: "verify",
+    role_id: "reviewer",
+    status: "in_progress",
+    target_work_item_id: id("work_item", target),
+    max_review_rounds: 3,
+  });
+  const review = (
+    n: number,
+    workItem: number,
+    deliveryN: number,
+    verdict: Review["verdict"],
+  ): Review => ({
+    id: id("review", n),
+    delivery_id: id("delivery", deliveryN),
+    target_sha: subject.value,
+    work_item_id: id("work_item", workItem),
+    run_id: id("run", 1),
+    kind: "code",
+    issues: [],
+    verdict,
+    blocking: verdict === "reject",
+    recheck_required: false,
+    attachments: [],
+  });
+  const state: CommandState = {
+    ...base,
+    // C-2 holds W-4 (produce) and W-6 (verify); C-5 holds W-5 and W-7.
+    work_items: [
+      ...base.work_items,
+      verify(6, id("card", 2), 4),
+      verify(7, id("card", 5), 5),
+    ],
+    // Reviews of both cards interleaved and one of a work item no card
+    // holds: the newest of each item's own reviews wins.
+    reviews: [
+      review(3, 6, 8, "reject"),
+      review(9, 7, 10, "pass"),
+      review(4, 6, 11, "pass"),
+      review(12, 99, 11, "reject"),
+      review(5, 6, 8, "pass"),
+      review(2, 7, 10, "reject"),
+    ],
+  };
+  const snapshot = value(projectSnapshot(state, human)).data.cards;
+  const expected = (source: Card) => {
+    const items = state.work_items.filter((w) => w.card_id === source.id);
+    const deliveries = state.deliveries.filter((v) =>
+      items.some((w) => w.id === v.work_item_id),
+    );
+    return deriveReviewMatrix(deliveries, items, state.reviews);
+  };
+  for (const source of state.cards)
+    expect(snapshot.find((c) => c.id === source.id)?.review_matrix).toEqual(
+      expected(source),
+    );
+  // Not vacuous: both cards show verdicts of their own reviews only.
+  expect(
+    snapshot.find((c) => c.id === id("card", 2))?.review_matrix,
+  ).toContainEqual(
+    expect.objectContaining({ review_id: id("review", 5), verdict: "pass" }),
+  );
+  expect(
+    snapshot.find((c) => c.id === id("card", 5))?.review_matrix,
+  ).toContainEqual(
+    expect.objectContaining({ review_id: id("review", 9), verdict: "pass" }),
+  );
+  const only = new Set([id("card", 5), id("card", 2)]);
+  expect(value(projectCardViews(state, human, only)).data).toEqual(
+    snapshot.filter((c) => only.has(c.id)),
+  );
 });

@@ -504,3 +504,104 @@ test("C-383 host owner and cancellation audit survive cross-connection refresh a
     }
   });
 });
+
+test("C-966 the cached employee summary counts active assignments from the cached lists exactly as the document query", () => {
+  withTempStore((store, dataDir) => {
+    store.createProject({ id: "other-c966" });
+    const employee = (id: string): Employee =>
+      ({
+        id,
+        name: id,
+        title: "Coder",
+        bio: "",
+        avatar: null,
+        role_id: "coder",
+        launch_profile_ref: null,
+        status: "active",
+        created_at: "2026-01-01",
+        updated_at: "2026-01-01",
+      }) as Employee;
+    const put = (
+      target: Store,
+      project: string,
+      n: number,
+      overrides: Record<string, unknown>,
+    ) =>
+      target.uow.run((tx) =>
+        tx.assignments.put(
+          project as never,
+          assignment({
+            id: `A-${n}` as never,
+            mcp_token_id: `tok_${project}_${n}`,
+            ...overrides,
+          }),
+        ),
+      );
+    store.uow.run((tx) => {
+      for (const id of ["E-1", "E-2", "E-3"]) tx.employees.put(employee(id));
+    });
+    // Both projects, the same ids, every status, no or an unknown employee.
+    put(store, project_id, 1, { employee_id: "E-1" });
+    put(store, project_id, 2, { employee_id: "E-1", status: "released" });
+    put(store, project_id, 3, { employee_id: "E-2", status: "suspended" });
+    put(store, project_id, 4, {});
+    put(store, project_id, 5, { employee_id: "E-9" });
+    put(store, "other-c966", 1, { employee_id: "E-1" });
+    put(store, "other-c966", 2, { employee_id: "E-2" });
+    const read = () =>
+      store.uow.read((tx) => tx.employees.assignmentActivity());
+    const check = () => {
+      const cached = read();
+      expect(cached).toEqual(
+        createGlobalRepositories(
+          store.database,
+          "read",
+        ).employees.assignmentActivity(),
+      );
+      return Object.fromEntries(
+        cached.map((a) => [a.employee_id, a.active_assignments]),
+      );
+    };
+    expect(check()).toEqual({ "E-1": 2, "E-2": 1, "E-3": 0 });
+    const other = Store.open({ dataDir });
+    try {
+      // Another connection's status changes, in either project.
+      put(other, "other-c966", 1, { employee_id: "E-1", status: "released" });
+      expect(check()).toEqual({ "E-1": 1, "E-2": 1, "E-3": 0 });
+      put(other, project_id, 3, { employee_id: "E-2", status: "active" });
+      expect(check()).toEqual({ "E-1": 1, "E-2": 2, "E-3": 0 });
+      // A new assignment, and one deleted.
+      put(other, project_id, 6, { employee_id: "E-3" });
+      other.database.exec(
+        `DELETE FROM assignments WHERE project_id = '${project_id}' AND id = 'A-1'`,
+      );
+      expect(check()).toEqual({ "E-1": 0, "E-2": 2, "E-3": 1 });
+      other.database.exec(
+        "DELETE FROM assignments WHERE project_id = 'other-c966' AND id = 'A-2'",
+      );
+      expect(check()).toEqual({ "E-1": 0, "E-2": 1, "E-3": 1 });
+      // A rolled-back change leaves the summary as it was.
+      expect(() =>
+        store.uow.run((tx) => {
+          tx.assignments.put(
+            project_id,
+            assignment({
+              id: "A-7" as never,
+              mcp_token_id: `tok_${project_id}_7`,
+              employee_id: "E-3" as never,
+            }),
+          );
+          expect(
+            tx.employees
+              .assignmentActivity()
+              .find((a) => a.employee_id === "E-3")?.active_assignments,
+          ).toBe(2);
+          throw new Error("rollback");
+        }),
+      ).toThrow("rollback");
+      expect(check()).toEqual({ "E-1": 0, "E-2": 1, "E-3": 1 });
+    } finally {
+      other.close();
+    }
+  });
+});

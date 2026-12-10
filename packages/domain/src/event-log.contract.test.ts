@@ -862,3 +862,29 @@ test("C-671: flatMapEvents lookups go through the source index and equal scannin
     }
   }
 });
+
+test("C-966: several types merge from one type index, same events, order and duplicates as filter", () => {
+  for (let seed = 1; seed <= 60; seed++) {
+    const pick = rng(seed);
+    const batch = randomBatch(pick, new Map(), { id: 1 }, 40 + pick(40));
+    // A plain array (no attached index), with repeated event objects.
+    const plain = batch.flatMap((e, i) => (i % 7 === 3 ? [e, e] : [e]));
+    for (const set of [
+      ["noise", "run_started"],
+      ["run_started", "__proto__", "decision_requested", "noise"],
+      ["decision_requested", "absent", "noise", "decision_requested"],
+      ["absent", "other"],
+    ]) {
+      const found = eventsOfTypes(plain, set);
+      const expected = plain.filter((e) => set.includes(e.type));
+      expect(found).toEqual(expected);
+      // The same objects at the same positions, not copies.
+      expect(found.every((e, i) => e === expected[i])).toBe(true);
+    }
+    // Single-type lookups on the same array stay consistent with it.
+    for (const type of types)
+      expect(eventsOfType(plain, type)).toEqual(
+        plain.filter((e) => e.type === type),
+      );
+  }
+});

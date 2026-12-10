@@ -49,6 +49,53 @@ const templateKeySql =
   "COALESCE(json_extract(c.doc, '$.template'), '') || '@' || COALESCE(json_extract(c.doc, '$.template_version'), 1)";
 
 /**
+ * C-966: a page's project-wide aggregates (template options, lane totals,
+ * roles, story progress) are SQL over the project's cards or work items. The
+ * transaction's cached command list of a table is the same object until a
+ * write to that table replaces it, and these statements read nothing else, so
+ * their rows are kept per list (and per statement and arguments). Without the
+ * command cache every call runs the statement.
+ */
+const sameRows = new WeakMap<object, Map<string, unknown>>();
+function perLists<T>(
+  tx: ReadRepositories,
+  lists: () => readonly (readonly unknown[])[],
+  key: unknown,
+  read: () => T,
+): T {
+  if (!tx.cachedCommandState) return read();
+  const [first, ...rest] = lists();
+  if (!first) return read();
+  let memo = sameRows.get(first);
+  if (!memo) {
+    memo = new Map();
+    sameRows.set(first, memo);
+  }
+  // Later lists are part of the key by identity: a per-list serial number.
+  const id = JSON.stringify([rest.map(listSerial), key]);
+  if (memo.has(id)) return memo.get(id) as T;
+  const value = read();
+  // Bounded: keys with other selectors or filters pile up between writes.
+  for (const old of memo.keys()) {
+    if (memo.size < MAX_ROWS_PER_LIST) break;
+    memo.delete(old);
+  }
+  memo.set(id, value);
+  return value;
+}
+const MAX_ROWS_PER_LIST = 64;
+const listSerials = new WeakMap<object, number>();
+let lastListSerial = 0;
+function listSerial(list: object): number {
+  let serial = listSerials.get(list);
+  if (serial === undefined) {
+    serial = ++lastListSerial;
+    listSerials.set(list, serial);
+  }
+  return serial;
+}
+
+/**
  * C-816: the card-type filter mirrors TemplateMarker. A card resolving to a
  * builtin template is filtered by that template id and named by its title;
  * everything else (project templates, unknown ids, no template) is "custom".
@@ -280,8 +327,14 @@ export function readCardsPage(
       );
       args.push(q);
     }
+    const cardsList = () => [tx.cards.list(project)];
     const templateIndex = time("read_query_lanes", () =>
-      templateFilterIndex(store, tx, project),
+      perLists(
+        tx,
+        () => [tx.cards.list(project), tx.card_templates.list(project)],
+        ["templates", project],
+        () => templateFilterIndex(store, tx, project),
+      ),
     );
     const template = params.get("template") || "";
     if (template) {
@@ -347,13 +400,14 @@ export function readCardsPage(
         : sort === "priority"
           ? `${key} DESC, ${numericId} ASC`
           : `${key} DESC, ${numericId} DESC`;
-    const countRow = time("read_query_lanes", () =>
-      store.database
-        .prepare(`${withDerived}SELECT count(*) AS total,
+    const countSql = `${withDerived}SELECT count(*) AS total,
       COALESCE(sum(json_extract(derived.value, '$.needs_me')), 0) AS needs_me,
       COALESCE(sum(json_extract(derived.value, '$.agent')), 0) AS agent
-      FROM ${fromCards} WHERE c.project_id = ?`)
-        .get(derived, project),
+      FROM ${fromCards} WHERE c.project_id = ?`;
+    const countRow = time("read_query_lanes", () =>
+      perLists(tx, cardsList, [countSql, derived, project], () =>
+        store.database.prepare(countSql).get(derived, project),
+      ),
     );
     const counts = {
       total: Number(countRow?.total ?? 0),
@@ -361,12 +415,15 @@ export function readCardsPage(
       agent: Number(countRow?.agent ?? 0),
     };
     const predicate = where.join(" AND ");
+    const totalsSql = `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`;
+    // The role filter reads work items too.
     const totals = time("read_query_lanes", () =>
-      store.database
-        .prepare(
-          `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`,
-        )
-        .all(derived, ...args),
+      perLists(
+        tx,
+        () => [tx.cards.list(project), tx.work_items.list(project)],
+        [totalsSql, derived, args],
+        () => store.database.prepare(totalsSql).all(derived, ...args),
+      ),
     );
     const total = totals.reduce((n, r) => n + Number(r.n), 0);
     const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / limit)));
@@ -525,28 +582,36 @@ export function readCardsPage(
       // C-960: one pass over the project's cards for all of the page's
       // stories (two correlated scans per story made this grow with stories
       // × cards); a story without children still counts 0 of 0.
-      const stories = store.database
-        .prepare(
-          `SELECT id FROM cards WHERE project_id = ? AND ${inIds("id")} AND json_type(doc, '$.story') = 'object'`,
-        )
-        .all(project, JSON.stringify(ids))
-        .map((r) => String(r.id));
-      const storyProgress = new Map<string, StoryListProgress>(
-        stories.map((id) => [id, { finished: 0, total: 0 }]),
+      const storyProgress = perLists(
+        tx,
+        cardsList,
+        ["story_progress", project, ids],
+        () => {
+          const stories = store.database
+            .prepare(
+              `SELECT id FROM cards WHERE project_id = ? AND ${inIds("id")} AND json_type(doc, '$.story') = 'object'`,
+            )
+            .all(project, JSON.stringify(ids))
+            .map((r) => String(r.id));
+          const progress = new Map<string, StoryListProgress>(
+            stories.map((id) => [id, { finished: 0, total: 0 }]),
+          );
+          if (stories.length)
+            for (const r of store.database
+              .prepare(
+                `SELECT json_extract(doc, '$.parent_card_id') AS parent, count(*) AS total,
+                  sum(json_extract(doc, '$.status') IN ('done','cancelled')) AS finished
+                FROM cards WHERE project_id = ? AND json_extract(doc, '$.parent_card_id') IN (SELECT value FROM json_each(?))
+                GROUP BY parent`,
+              )
+              .all(project, JSON.stringify(stories)))
+              progress.set(String(r.parent), {
+                finished: Number(r.finished),
+                total: Number(r.total),
+              });
+          return progress as ReadonlyMap<string, StoryListProgress>;
+        },
       );
-      if (stories.length)
-        for (const r of store.database
-          .prepare(
-            `SELECT json_extract(doc, '$.parent_card_id') AS parent, count(*) AS total,
-              sum(json_extract(doc, '$.status') IN ('done','cancelled')) AS finished
-            FROM cards WHERE project_id = ? AND json_extract(doc, '$.parent_card_id') IN (SELECT value FROM json_each(?))
-            GROUP BY parent`,
-          )
-          .all(project, JSON.stringify(stories)))
-          storyProgress.set(String(r.parent), {
-            finished: Number(r.finished),
-            total: Number(r.total),
-          });
       const cards = ids.flatMap((id) => {
         const c = views.get(id);
         if (!c) return [];
@@ -564,12 +629,18 @@ export function readCardsPage(
         page,
         page_size: limit,
         lanes,
-        roles: store.database
-          .prepare(
-            "SELECT DISTINCT json_extract(doc, '$.role_id') AS role FROM work_items WHERE project_id = ? ORDER BY role",
-          )
-          .all(project)
-          .map((r) => String(r.role)),
+        roles: perLists(
+          tx,
+          () => [tx.work_items.list(project)],
+          ["roles", project],
+          () =>
+            store.database
+              .prepare(
+                "SELECT DISTINCT json_extract(doc, '$.role_id') AS role FROM work_items WHERE project_id = ? ORDER BY role",
+              )
+              .all(project)
+              .map((r) => String(r.role)),
+        ),
         templates: templateIndex.options,
       };
     });

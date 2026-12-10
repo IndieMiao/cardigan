@@ -6,7 +6,12 @@ import {
   id,
   run,
 } from "../../../../packages/domain/src/commands/test-fixtures.js";
-import { cardDetail, cardListViews, executionView } from "./read.js";
+import {
+  cardDetail,
+  cardListViews,
+  executionView,
+  webAuthorView,
+} from "./read.js";
 import {
   assignmentPresence,
   precheckIndex,
@@ -454,4 +459,111 @@ describe("running people first", () => {
       "员工4",
     ]);
   });
+});
+
+test("C-966 board participants equal the whole-state presence of every person, whatever the Runs", () => {
+  const statuses: Run["status"][] = [
+    "running",
+    "queued",
+    "dispatched",
+    "acked",
+    "unknown",
+    "completed",
+    "failed",
+    "cancelled",
+  ];
+  const itemStatuses: WorkItem["status"][] = [
+    "in_progress",
+    "blocked",
+    "waiting_decision",
+    "todo",
+  ];
+  let seed = 7;
+  const pick = (n: number) => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed % n;
+  };
+  for (let round = 0; round < 40; round++) {
+    const base = fixture();
+    const template = base.work_items[0] as WorkItem;
+    const count = 3 + pick(5);
+    // Items on two cards; people share employees and assignments repeat.
+    const items = Array.from({ length: count }, (_, i) => ({
+      ...template,
+      id: id("work_item", i + 1),
+      card_id: id("card", 1 + (i % 2)),
+      status: itemStatuses[pick(itemStatuses.length)] as WorkItem["status"],
+      assignment_id: id("assignment", i + 1),
+    })) as WorkItem[];
+    const runs = Array.from({ length: 4 + pick(30) }, (_, n) => ({
+      ...run(n + 1, 1 + pick(count + 1)),
+      status: statuses[pick(statuses.length)] as Run["status"],
+      ...(pick(3)
+        ? {
+            started_at: `2026-01-01T00:00:${String(pick(60)).padStart(2, "0")}.000Z`,
+          }
+        : {}),
+    })) as Run[];
+    const state = {
+      ...base,
+      cards: [
+        ...base.cards,
+        {
+          ...(base.cards[0] as CommandState["cards"][number]),
+          id: id("card", 2),
+        },
+      ],
+      employees: [employee(1), employee(2), employee(3)],
+      work_items: items,
+      assignments: items.map((_, i) => ({
+        ...assignment(i + 1),
+        employee_id: id("employee", 1 + pick(3)),
+        ...(pick(6) ? {} : { status: "released" as const }),
+      })),
+      runs,
+      events: [
+        precheckEvent(1, 1 + pick(count), pick(2) ? "running" : "queued"),
+      ],
+    } as CommandState;
+    // The former computation: every person's presence over the whole state.
+    const prechecksOf = precheckIndex(state);
+    const expected = (cardId: string) => {
+      const people = new Map<
+        string,
+        {
+          view: ReturnType<typeof webAuthorView>;
+          presences: ReturnType<typeof assignmentPresence>[];
+          since?: number;
+        }
+      >();
+      for (const item of state.work_items.filter((w) => w.card_id === cardId)) {
+        const a = state.assignments.find((x) => x.id === item.assignment_id);
+        if (!a || a.status === "released") continue;
+        const key = a.employee_id ?? a.id;
+        const person = people.get(key) ?? {
+          view: webAuthorView(state, `assignment:${a.id}`),
+          presences: [],
+        };
+        person.presences.push(
+          assignmentPresence(state, a, prechecksOf(cardId)),
+        );
+        const since = runningSince(state, a);
+        if (
+          since !== undefined &&
+          (person.since === undefined || since < person.since)
+        )
+          person.since = since;
+        people.set(key, person);
+      }
+      return runningFirst(
+        [...people.values()].map(({ view, presences, since }) => ({
+          view: { ...view, run_presence: strongestPresence(presences) },
+          since,
+        })),
+        ({ view, since }) => ({ presence: view.run_presence, since }),
+      ).map(({ view }) => view);
+    };
+    for (const card of cardListViews(state))
+      expect(card.participants).toEqual(expected(card.id));
+  }
 });

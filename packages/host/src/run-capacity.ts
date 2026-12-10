@@ -90,12 +90,39 @@ const queueCache = new WeakMap<
 // Only hits are cached; a rolled-back Run object is never listed again.
 const triggerEvents = new WeakMap<object, Event>();
 
+const concurrencyQueued = (r: Run) =>
+  r.status === "queued" && r.queue_reason === "concurrency_limit";
+// C-966: whether a project has a Run waiting for capacity, per immutable runs
+// list (a cached list is the same object until the project's runs change).
+const queuedRuns = new WeakMap<readonly Run[], readonly Run[]>();
+function concurrencyWaiting(runs: readonly Run[]): readonly Run[] {
+  let waiting = queuedRuns.get(runs);
+  if (!waiting) {
+    waiting = runs.filter(concurrencyQueued);
+    queuedRuns.set(runs, waiting);
+  }
+  return waiting;
+}
+/** Stands for a project's other inputs when it has no waiting Run. */
+const NOTHING_WAITING = Symbol("nothing waiting");
+
 function waitingRuns(store: Store, tx: ReadRepositories): readonly QueuedRun[] {
   const key: unknown[] = [];
-  const projects = store.listProjects().map((project) => {
+  const projects = store.listProjects().flatMap((project) => {
+    const runs = tx.runs.list(project.id);
+    // C-966: a project without a Run waiting for capacity adds nothing to the
+    // queue whatever its other lists hold, so they (and its command state,
+    // which a board refresh of another project would otherwise rebuild after
+    // every write there) are not loaded.
+    const waiting = concurrencyWaiting(runs);
+    if (!waiting.length) {
+      key.push(project.id, runs, NOTHING_WAITING);
+      return [];
+    }
     const lists = {
       id: project.id,
-      runs: tx.runs.list(project.id),
+      runs,
+      waiting,
       assignments: tx.assignments.list(project.id),
       work_items: tx.work_items.list(project.id),
       cards: tx.cards.list(project.id),
@@ -123,7 +150,7 @@ function waitingRuns(store: Store, tx: ReadRepositories): readonly QueuedRun[] {
             tx.events.listAfter(project.id, card, 0),
           )),
     );
-    return lists;
+    return [lists];
   });
   const cached = queueCache.get(store);
   if (
@@ -134,10 +161,7 @@ function waitingRuns(store: Store, tx: ReadRepositories): readonly QueuedRun[] {
   const queue: QueuedRun[] = [];
   let triggerEvent: ReturnType<Store["database"]["prepare"]> | undefined;
   for (const project of projects) {
-    const waiting = project.runs.filter(
-      (r) => r.status === "queued" && r.queue_reason === "concurrency_limit",
-    );
-    if (waiting.length === 0) continue;
+    const waiting = project.waiting;
     const assignments = new Map(
       project.assignments.map((a) => [a.id, a] as const),
     );

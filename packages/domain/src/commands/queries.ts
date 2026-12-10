@@ -109,11 +109,14 @@ type CommandCardView = Omit<CardView, "waiting_on" | "next_owners" | "why"> &
 interface CardViewSources {
   readonly items: ReadonlyMap<CardId, readonly WorkItem[]>;
   readonly deliveries: ReadonlyMap<CardId, readonly Delivery[]>;
+  /** C-966: reviews of each card's work items (the only ones its matrix reads). */
+  readonly reviews: ReadonlyMap<CardId, readonly Review[]>;
   readonly readableCards: readonly Card[];
   readonly dependencies: CommandState;
 }
 const NO_ITEMS: readonly WorkItem[] = [];
 const NO_DELIVERIES: readonly Delivery[] = [];
+const NO_REVIEWS: readonly Review[] = [];
 /**
  * C-648: card-independent sources, built once per snapshot. Groups keep the
  * draft list order, so every card sees exactly what its own filter returned.
@@ -135,6 +138,14 @@ function cardViewSources(d: CommandDraft): CardViewSources {
     if (list) list.push(v);
     else deliveries.set(card, [v]);
   }
+  const reviews = new Map<CardId, Review[]>();
+  for (const r of d.list("reviews")) {
+    const card = owner.get(r.work_item_id);
+    if (card === undefined) continue;
+    const list = reviews.get(card);
+    if (list) list.push(r);
+    else reviews.set(card, [r]);
+  }
   const assignment = d.assignment;
   const readableCards =
     assignment?.scope === "work_item"
@@ -153,6 +164,7 @@ function cardViewSources(d: CommandDraft): CardViewSources {
   return {
     items,
     deliveries,
+    reviews,
     readableCards,
     dependencies: { ...d.state, cards: readableCards },
   };
@@ -221,7 +233,11 @@ function cardView(
     ...(classification ? { merge_classification: classification } : {}),
     status,
     open_decisions: open.map((q) => q.id),
-    review_matrix: deriveReviewMatrix(deliveries, items, d.list("reviews")),
+    review_matrix: deriveReviewMatrix(
+      deliveries,
+      items,
+      sources.reviews.get(id) ?? NO_REVIEWS,
+    ),
     ...(merge_check ? { merge_check } : {}),
     ...(merge_stage ? { merge_stage } : {}),
     ...(blockers.length ? { merge_check_blockers: blockers } : {}),
