@@ -61,6 +61,7 @@ import {
   type NeedsYouSection,
   notices,
   parseAvatarReference,
+  projectCardViews,
   projectPreferences,
   projectSnapshot,
   type Result,
@@ -353,12 +354,16 @@ type WebCardView = Omit<CardView, "next_owners"> & {
     WebAuthorView)[];
 };
 
-/** `projectSnapshot` as the human sees it: every card with derived fields. */
+/**
+ * `projectSnapshot` as the human sees it: every card with derived fields, or
+ * (C-960) only the `only` cards, each the same view as in the full list.
+ */
 export function cardViews(
   state: CommandState,
   dependencyState: CardDependencyState = state,
   mergeState?: CommandState,
   precheckEvents?: readonly Event[],
+  only?: ReadonlySet<string>,
 ): WebCardView[] {
   const checkingOf = cardCheckingIndex(state, mergeState, precheckEvents);
   const itemsOf = new Map<string, WorkItem[]>();
@@ -367,45 +372,46 @@ export function cardViews(
     if (list) list.push(item);
     else itemsOf.set(item.card_id, [item]);
   }
-  return unwrap(projectSnapshot(state, human(state.project_id))).data.cards.map(
-    (card) => {
-      const template = cardTemplate(card, state.card_templates);
-      const stage = mergeState
-        ? mergeStage(mergeState, card)
-        : card.merge_stage;
-      const { merge_stage: _stage, ...fields } = card;
-      const checking = checkingOf(card);
-      return {
-        ...fields,
-        ...(stage ? { merge_stage: stage } : {}),
-        ...(checking ? { checking } : {}),
-        ...(template && isDesignCard(template, itemsOf.get(card.id) ?? [])
-          ? { design_followup: designFollowupStatus(card) }
+  const actor = human(state.project_id);
+  return (
+    only
+      ? unwrap(projectCardViews(state, actor, only)).data
+      : unwrap(projectSnapshot(state, actor)).data.cards
+  ).map((card) => {
+    const template = cardTemplate(card, state.card_templates);
+    const stage = mergeState ? mergeStage(mergeState, card) : card.merge_stage;
+    const { merge_stage: _stage, ...fields } = card;
+    const checking = checkingOf(card);
+    return {
+      ...fields,
+      ...(stage ? { merge_stage: stage } : {}),
+      ...(checking ? { checking } : {}),
+      ...(template && isDesignCard(template, itemsOf.get(card.id) ?? [])
+        ? { design_followup: designFollowupStatus(card) }
+        : {}),
+      ...(card.depends_on_cards?.length ||
+      dependencyState.cards.some((c) => c.depends_on_cards?.includes(card.id))
+        ? { dependency: cardDependencyView(dependencyState, card) }
+        : {}),
+      next_owners: card.next_owners.map((owner) => ({
+        ...owner,
+        ...webAuthorView(
+          state,
+          owner.kind === "assignment"
+            ? (`assignment:${owner.ref}` as Author)
+            : owner.kind === "human"
+              ? "human"
+              : "system",
+        ),
+        ...(owner.kind === "role"
+          ? {
+              author_role: owner.ref,
+              author_display: `未命名的 ${owner.ref}`,
+            }
           : {}),
-        ...(card.depends_on_cards?.length ||
-        dependencyState.cards.some((c) => c.depends_on_cards?.includes(card.id))
-          ? { dependency: cardDependencyView(dependencyState, card) }
-          : {}),
-        next_owners: card.next_owners.map((owner) => ({
-          ...owner,
-          ...webAuthorView(
-            state,
-            owner.kind === "assignment"
-              ? (`assignment:${owner.ref}` as Author)
-              : owner.kind === "human"
-                ? "human"
-                : "system",
-          ),
-          ...(owner.kind === "role"
-            ? {
-                author_role: owner.ref,
-                author_display: `未命名的 ${owner.ref}`,
-              }
-            : {}),
-        })),
-      };
-    },
-  );
+      })),
+    };
+  });
 }
 
 export interface CardListView extends WebCardView {
@@ -437,6 +443,11 @@ export function cardListViews(
   mergeState?: CommandState,
   /** C-567: other cards' precheck events that this page's waits point to. */
   precheckEvents?: readonly Event[],
+  /**
+   * C-960: the cards to return; the state's other cards (related, parent and
+   * dependency cards a page loads) only inform these cards' views.
+   */
+  only?: ReadonlySet<string>,
 ): CardListView[] {
   const entryCard = new Map(
     state.timeline.map((entry) => [entry.id, entry.card_id]),
@@ -506,57 +517,60 @@ export function cardListViews(
       ({ view, since }) => ({ presence: view.run_presence, since }),
     ).map(({ view }) => view);
   };
-  return cardViews(state, dependencyState, mergeState, precheckEvents).map(
-    (card) => {
-      const template = cardTemplate(card, state.card_templates);
-      const items = state.work_items.filter((item) => item.card_id === card.id),
-        completed = items.filter(
-          (item) => item.status === "accepted" || item.status === "passed",
-        ).length,
-        updated_at =
-          updatedAt?.get(card.id) ??
-          state.events
-            .filter((event) => event.card_id === card.id)
-            .map((event) => event.created_at)
-            .sort()
-            .at(-1) ??
-          card.created_at;
-      return {
-        ...card,
-        // Resolve the card's bound version from this snapshot, never the latest.
-        template_info: template
-          ? {
-              id: template.id,
-              title: template.title,
-              version: template.version,
-              builtin: template.builtin,
-              ...(template.icon === undefined ? {} : { icon: template.icon }),
-            }
-          : null,
-        ...(queue.some(
-          (r) => r.project_id === state.project_id && r.card_id === card.id,
-        )
-          ? {
-              queued_runs: queue.filter(
-                (r) =>
-                  r.project_id === state.project_id && r.card_id === card.id,
-              ),
-            }
-          : {}),
-        produce_owners: owners(items.filter((item) => item.kind === "produce")),
-        participants: participants(card.id, items),
-        work_items: items.map(({ id, title, status }) => ({
-          id,
-          title,
-          status,
-        })),
-        attachment_count: attachmentCounts.get(card.id) ?? 0,
-        progress: { completed, total: items.length },
-        updated_at,
-        roles: [...new Set(items.map((item) => item.role_id))].sort(),
-      };
-    },
-  );
+  return cardViews(
+    state,
+    dependencyState,
+    mergeState,
+    precheckEvents,
+    only,
+  ).map((card) => {
+    const template = cardTemplate(card, state.card_templates);
+    const items = state.work_items.filter((item) => item.card_id === card.id),
+      completed = items.filter(
+        (item) => item.status === "accepted" || item.status === "passed",
+      ).length,
+      updated_at =
+        updatedAt?.get(card.id) ??
+        state.events
+          .filter((event) => event.card_id === card.id)
+          .map((event) => event.created_at)
+          .sort()
+          .at(-1) ??
+        card.created_at;
+    return {
+      ...card,
+      // Resolve the card's bound version from this snapshot, never the latest.
+      template_info: template
+        ? {
+            id: template.id,
+            title: template.title,
+            version: template.version,
+            builtin: template.builtin,
+            ...(template.icon === undefined ? {} : { icon: template.icon }),
+          }
+        : null,
+      ...(queue.some(
+        (r) => r.project_id === state.project_id && r.card_id === card.id,
+      )
+        ? {
+            queued_runs: queue.filter(
+              (r) => r.project_id === state.project_id && r.card_id === card.id,
+            ),
+          }
+        : {}),
+      produce_owners: owners(items.filter((item) => item.kind === "produce")),
+      participants: participants(card.id, items),
+      work_items: items.map(({ id, title, status }) => ({
+        id,
+        title,
+        status,
+      })),
+      attachment_count: attachmentCounts.get(card.id) ?? 0,
+      progress: { completed, total: items.length },
+      updated_at,
+      roles: [...new Set(items.map((item) => item.role_id))].sort(),
+    };
+  });
 }
 
 /** A card is "needs me" when the next actor is the human or something waits on them. */

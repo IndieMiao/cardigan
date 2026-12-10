@@ -3,7 +3,8 @@
  * disposable copy of a synthetic fixture. Build apps/server first, then:
  *
  *   node test-support/cards-read-bench.mjs --db FIXTURE.db --work NEW_DIR \
- *     [--dist DIR] [--reads 21] [--actors] [--closed 0.85]
+ *     [--dist DIR] [--reads 21] [--actors] [--closed 0.85] [--linked] \
+ *     [--query PARAMS] [--delta]
  *
  * The fixture is copied into NEW_DIR (created, must not exist) and only the
  * copy is touched. `--actors` gives filler events the assignment actor shape
@@ -14,6 +15,13 @@
  * events, about production's counts), which every page then reads;
  * `--merge-queue` turns the project's merge queue on (production has it on,
  * which makes a page also read the project's merge state).
+ * C-960: `--linked` links the cards as sensen-godot's are (related cards,
+ * stories and children, prerequisites, decisions on other cards, and
+ * deliveries and reviews as many and as large as there; see below), which is
+ * what makes an unfiltered board's scope pull in linked cards round after
+ * round. `--query "overview=progress"` adds page parameters (a filtered
+ * board); `--delta` asks each read for the change since the previous one, as
+ * the Workbench's refresh does.
  * Before each read one event is appended to an open card through a second
  * connection, as background writes do in production, so every read sees a
  * new version (no page cache hit). Reads run as the read worker does:
@@ -39,6 +47,9 @@ const { values } = parseArgs({
     dependencies: { type: "boolean" },
     closed: { type: "string" },
     "merge-queue": { type: "boolean" },
+    linked: { type: "boolean" },
+    query: { type: "string" },
+    delta: { type: "boolean" },
   },
 });
 if (!values.db || !values.work)
@@ -97,6 +108,181 @@ if (values.dependencies) {
   });
   for (let i = 40; i < cards.length; i += 10)
     depend.run(JSON.stringify([cards[i - 3]]), project, cards[i]);
+  db.exec("COMMIT");
+}
+if (values.linked) {
+  // C-960: how sensen-godot's cards link to each other (C-960#6: 1136 related
+  // links on 710 cards, 56 stories with 362 children, 46% of cards with a
+  // prerequisite, decisions and work items pointing at other cards, ~2.8
+  // deliveries and ~3.6 reviews per card). The unfiltered board's scope
+  // follows these links round by round (6 rounds, 42 → 227 cards there).
+  const cards = db
+    .prepare(
+      "SELECT id FROM cards WHERE project_id = ? ORDER BY CAST(substr(id, 3) AS INTEGER)",
+    )
+    .all(project)
+    .map((r) => String(r.id));
+  const index = new Map(cards.map((id, i) => [id, i]));
+  // Links stay within a group of 52 neighbouring cards (a feature area with
+  // its four stories); only waits for another card's merge cross groups.
+  const near = (i, back) => {
+    const start = i - (i % 52);
+    return cards[Math.max(1, start + ((((i - start - back) % 52) + 52) % 52))];
+  };
+  const earlier = (i, back) => cards[Math.max(1, i - back)];
+  const setCard = db.prepare(
+    "UPDATE cards SET doc = json_set(doc, '$.related_cards', json(?), '$.depends_on_cards', json(?)) WHERE project_id = ? AND id = ?",
+  );
+  const parent = db.prepare(
+    "UPDATE cards SET doc = json_set(doc, '$.parent_card_id', ?) WHERE project_id = ? AND id = ?",
+  );
+  const story = db.prepare(
+    "UPDATE cards SET doc = json_set(doc, '$.story', json('{}'), '$.template', 'story', '$.status', ?) WHERE project_id = ? AND id = ?",
+  );
+  db.exec("BEGIN");
+  cards.forEach((id, i) => {
+    if (i < 40) return;
+    // 0–5 related cards (1.6 on average) in the card's group.
+    const links = [1, 3, 7, 19, 47]
+      .slice(0, [0, 0, 0, 1, 1, 1, 2, 2, 4, 5][i % 10])
+      .map((back) => near(i, back))
+      .filter((link) => link !== id);
+    const depends = i % 13 < 6 ? [near(i, 2)] : [];
+    setCard.run(
+      JSON.stringify([...new Set(links)]),
+      JSON.stringify(depends),
+      project,
+      id,
+    );
+  });
+  // A story every 13 cards, with the next 2–12 cards as its children; all
+  // but the newest few are finished, as in production.
+  for (let at = 40, s = 0; at < cards.length; at += 13, s++) {
+    story.run(
+      at < cards.length - 80 ? "done" : "in_progress",
+      project,
+      cards[at],
+    );
+    for (const child of cards.slice(at + 1, at + 1 + [2, 4, 4, 8, 12][s % 5]))
+      parent.run(cards[at], project, child);
+  }
+  // Decisions that also concern another card: an affected card, a work item
+  // of another card, or a card whose merge they wait for. Settled history
+  // carries them; the newest cards (the ones still open) have none yet.
+  const items = db
+    .prepare(
+      "SELECT id, card_id FROM work_items WHERE project_id = ? ORDER BY rowid",
+    )
+    .all(project);
+  const firstItem = new Map();
+  for (const w of items)
+    if (!firstItem.has(String(w.card_id)))
+      firstItem.set(String(w.card_id), String(w.id));
+  const decisions = db
+    .prepare("SELECT rowid AS r, doc FROM decisions WHERE project_id = ?")
+    .all(project);
+  const updateDecision = db.prepare(
+    "UPDATE decisions SET doc = ? WHERE rowid = ?",
+  );
+  decisions.forEach((row, n) => {
+    const q = JSON.parse(String(row.doc));
+    const i = index.get(q.card_id);
+    if (i === undefined || i < 40 || i >= cards.length - 80) return;
+    let changed = false;
+    if (n % 20 === 0) {
+      q.affected_cards = [...new Set([...q.affected_cards, near(i, 11)])];
+      changed = true;
+    }
+    const item = firstItem.get(near(i, 5));
+    if (n % 20 === 10 && item) {
+      q.affected_work_items = [...new Set([...q.affected_work_items, item])];
+      changed = true;
+    }
+    if (n % 25 === 7) {
+      q.ready_when = { kind: "card_merged", card_id: earlier(i, 23) };
+      changed = true;
+    }
+    if (changed) updateDecision.run(JSON.stringify(q), row.r);
+  });
+  // Deliveries and reviews as many and as large as production's: each
+  // produce item gets three more superseded versions, each reviewed once
+  // (every other one twice), with test results and known gaps written out.
+  const insertDelivery = db.prepare(
+    "INSERT INTO deliveries (project_id, id, work_item_id, doc) VALUES (?, ?, ?, ?)",
+  );
+  const insertReview = db.prepare(
+    "INSERT INTO reviews (project_id, id, delivery_id, doc) VALUES (?, ?, ?, ?)",
+  );
+  const verifiers = new Map();
+  for (const w of items) {
+    const list = verifiers.get(String(w.card_id)) ?? [];
+    list.push(String(w.id));
+    verifiers.set(String(w.card_id), list);
+  }
+  const prose = (n) =>
+    "合成交付说明：覆盖范围、命令与结果、未覆盖的风险。".repeat(n);
+  let d = 0;
+  let v = 0;
+  for (const [card, produce] of firstItem) {
+    const checks = (verifiers.get(card) ?? []).filter((id) => id !== produce);
+    for (let k = 0; k < 3; k++) {
+      const id = `D-${80000 + d++}`;
+      insertDelivery.run(
+        project,
+        id,
+        produce,
+        JSON.stringify({
+          id,
+          work_item_id: produce,
+          run_id: `R-${80000 + d}`,
+          kind: "code",
+          summary: prose(3),
+          subject: {
+            kind: "git_head",
+            value: (80000 + d).toString(16).padStart(40, "0"),
+          },
+          test_results: Array.from({ length: 8 }, (_, t) => ({
+            command: `pnpm --filter synthetic test ${t}`,
+            result: prose(165),
+          })),
+          evidence: [],
+          attachments: [],
+          known_gaps: [{ description: prose(2) }, { description: prose(1) }],
+          requested_verifiers: checks,
+          status: "superseded",
+          plain_summary: {
+            changed: prose(1),
+            impact: prose(1),
+            risk: "无",
+          },
+        }),
+      );
+      for (const verifier of checks.slice(0, k % 2 ? 2 : 1)) {
+        const review = `V-${80000 + v++}`;
+        insertReview.run(
+          project,
+          review,
+          id,
+          JSON.stringify({
+            id: review,
+            delivery_id: id,
+            target_sha: (80000 + d).toString(16).padStart(40, "0"),
+            work_item_id: verifier,
+            run_id: `R-${90000 + v}`,
+            kind: "code",
+            issues: [
+              { severity: "minor", description: prose(60), must_fix: false },
+              { severity: "major", description: prose(60), must_fix: true },
+            ],
+            verdict: "changes_requested",
+            blocking: false,
+            recheck_required: false,
+            attachments: [],
+          }),
+        );
+      }
+    }
+  }
   db.exec("COMMIT");
 }
 if (values.actors) {
@@ -202,18 +388,29 @@ const { runWorkbenchRead } = await import(join(dist, "web/read-ops.js"));
 const { readNeedsState } = await import(join(dist, "web/needs-state.js"));
 const reader = Store.open({ dbPath, migrate: false });
 reader.database.exec("PRAGMA query_only = ON");
-const url =
-  "http://workbench.invalid/api/projects/p/cards?filter=all&view=summary&mode=board&limit=10&sort=updated";
-const op = {
-  kind: "cards",
-  project,
-  url,
-  version: false,
-  cache: { epoch: "bench" },
+const url = new URL(
+  "http://workbench.invalid/api/projects/p/cards?filter=all&view=summary&mode=board&limit=10&sort=updated",
+);
+// C-960: extra parameters (e.g. `q=...` or `template=dev`) measure a filtered page.
+for (const [k, v] of new URLSearchParams(values.query ?? ""))
+  url.searchParams.set(k, v);
+const op = (since) => {
+  const page = new URL(url);
+  if (since) page.searchParams.set("since_version", since);
+  return {
+    kind: "cards",
+    project,
+    url: page.href,
+    version: false,
+    cache: { epoch: "bench" },
+  };
 };
 // Warm like a read worker: decode every project, then one page.
 for (const p of reader.listProjects()) readNeedsState(reader, p.id);
-const first = await runWorkbenchRead(reader, op);
+const first = await runWorkbenchRead(reader, op());
+// `--delta`: every read asks for the change since the previous page, as the
+// Workbench's refresh does (production's `query_paging: ["delta"]`).
+let since = values.delta ? JSON.parse(first.body).snapshot_version : undefined;
 
 let serial = 0;
 const samples = [];
@@ -233,8 +430,13 @@ for (let i = 0; i < reads; i++) {
       created_at: new Date().toISOString(),
     }),
   );
-  const result = await runWorkbenchRead(reader, op);
+  const result = await runWorkbenchRead(reader, op(since));
   samples.push(result.timings);
+  if (values.delta) {
+    const body = JSON.parse(result.body);
+    if (i > 0 && body.delta !== true) throw new Error("delta not served");
+    since = body.snapshot_version;
+  }
   await new Promise((done) => setTimeout(done, 50));
 }
 const stat = (key, q) => {
@@ -266,6 +468,9 @@ console.log(
       dependencies: Boolean(values.dependencies),
       closed,
       merge_queue: Boolean(values["merge-queue"]),
+      linked: Boolean(values.linked),
+      query: values.query ?? "",
+      delta: Boolean(values.delta),
     },
     counts: Object.fromEntries(
       [

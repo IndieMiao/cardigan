@@ -4,6 +4,7 @@ import {
   type CommandState,
   extractReferences,
   type ProjectId,
+  type WorkItem,
 } from "@cardigan/domain";
 import type { ReadRepositories, Store } from "@cardigan/store";
 
@@ -166,6 +167,154 @@ export interface ScopedCardStateOptions {
    * reads). Without `listStreams` the rows are read from SQL as before.
    */
   readonly cardEventsFromLog?: boolean;
+  /**
+   * C-960: use the transaction's cached, decoded collections where only their
+   * contents matter. The cards a scope ends up with are found from the cached
+   * cards, work items, decisions and human actions first (a board's scope
+   * used to run every query again for each round of linked cards it pulled
+   * in, six rounds on production's busiest board), and the deliveries,
+   * reviews and runs SQL selects are kept for which rows and in what order
+   * but no longer parse those documents again (production deliveries are
+   * ~29 KB each). Every document is the same as the row's JSON.
+   */
+  readonly cachedEntities?: boolean;
+}
+
+type Identified = { readonly id: string };
+const indexes = new WeakMap<readonly Identified[], Map<string, Identified>>();
+/** A cached collection by id; the list is immutable, so built once per list. */
+function byId<T extends Identified>(
+  list: readonly T[],
+): ReadonlyMap<string, T> {
+  let index = indexes.get(list);
+  if (!index) {
+    index = new Map(list.map((row) => [row.id, row]));
+    indexes.set(list, index);
+  }
+  return index as unknown as ReadonlyMap<string, T>;
+}
+const itemGroups = new WeakMap<
+  readonly WorkItem[],
+  Map<string, readonly WorkItem[]>
+>();
+function itemsByCard(
+  list: readonly WorkItem[],
+): ReadonlyMap<string, readonly WorkItem[]> {
+  let groups = itemGroups.get(list);
+  if (!groups) {
+    const built = new Map<string, WorkItem[]>();
+    for (const item of list) {
+      const group = built.get(item.card_id);
+      if (group) group.push(item);
+      else built.set(item.card_id, [item]);
+    }
+    groups = built;
+    itemGroups.set(list, groups);
+  }
+  return groups;
+}
+
+/**
+ * C-960: the ids `scopedCardState` is finally called with when asked for
+ * `ids`, following its rounds over the transaction's cached collections:
+ * each round adds the related, parent and source-decision cards of the
+ * requested ones, then the existing cards their decisions, human actions
+ * and work item links point at, until no card is missing. The final call
+ * then finds nothing missing and loads once; were this ever to stop short,
+ * that call would still pull the rest in itself, only more slowly.
+ */
+export function scopeCardIds(
+  tx: ReadRepositories,
+  project: ProjectId,
+  ids: readonly string[],
+): readonly string[] {
+  const cards = byId(tx.cards.list(project));
+  const decisions = tx.decisions.list(project);
+  const decisionById = byId(decisions);
+  const items = tx.work_items.list(project);
+  const itemById = byId(items);
+  const cardItems = itemsByCard(items);
+  const actions = tx.human_actions.list(project);
+  let requested = ids;
+  for (;;) {
+    const found = requested.flatMap((id) => {
+      const card = cards.get(id);
+      return card ? [card] : [];
+    });
+    const sources = found.flatMap((c) => {
+      const q =
+        c.source.kind === "decision"
+          ? decisionById.get(c.source.decision_id)
+          : undefined;
+      return q ? [q] : [];
+    });
+    const cardSet = new Set(found.map((c) => c.id as string));
+    for (const id of [
+      ...found.flatMap((c) =>
+        c.parent_card_id
+          ? [...c.related_cards, c.parent_card_id]
+          : c.related_cards,
+      ),
+      ...sources.flatMap((q) => (q.card_id ? [q.card_id] : [])),
+    ])
+      if (cards.has(id)) cardSet.add(id);
+    const own = [...cardSet].flatMap((id) => cardItems.get(id) ?? []);
+    const itemSet = new Set(own.map((w) => w.id as string));
+    const linked = [
+      ...sources,
+      ...decisions.filter(
+        (q) =>
+          (q.card_id != null && cardSet.has(q.card_id)) ||
+          (q.affected_cards ?? []).some((id) => cardSet.has(id)) ||
+          (q.affected_work_items ?? []).some((id) => itemSet.has(id)),
+      ),
+    ];
+    const waits = actions.filter(
+      (h) =>
+        (h.card_id != null && cardSet.has(h.card_id)) ||
+        (h.blocked_work_items ?? []).some((id) => itemSet.has(id)),
+    );
+    const pointed = [
+      ...linked.flatMap((q) => q.affected_work_items),
+      ...own.flatMap((w) => w.depends_on),
+      ...waits.flatMap((h) => h.blocked_work_items),
+    ].flatMap((id) => {
+      const item = itemById.get(id);
+      return item ? [item] : [];
+    });
+    const missing = [
+      ...linked.flatMap((q) => q.affected_cards),
+      ...own.map((w) => w.card_id),
+      ...pointed.map((w) => w.card_id),
+      ...[...linked, ...waits].flatMap((item) =>
+        item.ready_when && item.ready_when.kind !== "manual"
+          ? [item.ready_when.card_id]
+          : [],
+      ),
+    ].filter((id) => !cardSet.has(id) && cards.has(id));
+    if (!missing.length) return requested;
+    requested = [...new Set([...cardSet, ...missing])];
+  }
+}
+
+/**
+ * C-960: the rows `sql` selects (by `id`, in its order) as the transaction's
+ * decoded entities, or `undefined` if one is missing from `list`.
+ */
+function cachedRows<T extends Identified>(
+  store: Store,
+  list: readonly T[],
+  sql: string,
+  args: readonly SQLInputValue[],
+): T[] | undefined {
+  const index = byId(list);
+  const rows: T[] = [];
+  for (const row of store.database.prepare(sql).all(...args)) {
+    const entity = index.get(String(row.id));
+    if (!entity) return undefined;
+    rows.push(entity);
+  }
+  return rows;
 }
 
 /** Domain presentation still receives all dependencies of the selected cards. */
@@ -175,6 +324,22 @@ export function scopedCardState(
   project: ProjectId,
   ids: readonly string[],
   options: ScopedCardStateOptions = {},
+): CommandState {
+  return loadScopedCardState(
+    store,
+    tx,
+    project,
+    options.cachedEntities ? scopeCardIds(tx, project, ids) : ids,
+    options,
+  );
+}
+
+function loadScopedCardState(
+  store: Store,
+  tx: ReadRepositories,
+  project: ProjectId,
+  ids: readonly string[],
+  options: ScopedCardStateOptions,
 ): CommandState {
   const query = <K extends Collection>(
     table: K,
@@ -251,7 +416,7 @@ export function scopedCardState(
   if (missing.length) {
     const existing = query("cards", inIds("id"), [JSON.stringify(missing)]);
     if (existing.length)
-      return scopedCardState(
+      return loadScopedCardState(
         store,
         tx,
         project,
@@ -259,7 +424,25 @@ export function scopedCardState(
         options,
       );
   }
-  const deliveries = query("deliveries", inIds("work_item_id"), [itemIds]);
+  const cached = <K extends "deliveries" | "reviews" | "runs">(
+    table: K,
+    sql: string,
+    args: readonly SQLInputValue[],
+  ): CommandState[K] | undefined =>
+    options.cachedEntities
+      ? (cachedRows(
+          store,
+          tx[table].list(project) as readonly Identified[],
+          sql,
+          args,
+        ) as CommandState[K] | undefined)
+      : undefined;
+  const deliveries =
+    cached(
+      "deliveries",
+      `SELECT id FROM deliveries WHERE project_id = ? AND (${inIds("work_item_id")})`,
+      [project, itemIds],
+    ) ?? query("deliveries", inIds("work_item_id"), [itemIds]);
   // Seek each alternative independently. Factoring project_id around OR makes
   // SQLite scan the project's history instead of seeking both object keys.
   // Union rowids (not JSON documents) to deduplicate cheap identities, retaining
@@ -268,18 +451,23 @@ export function scopedCardState(
     table: K,
     selectors: readonly [string, readonly SQLInputValue[]][],
     order: string,
-  ): CommandState[K] =>
-    store.database
-      .prepare(
-        `SELECT doc FROM ${table} WHERE rowid IN (${selectors
-          .map(
-            ([where]) =>
-              `SELECT rowid FROM ${table} WHERE project_id = ? AND (${where})`,
-          )
-          .join(" UNION ")}) ORDER BY ${order}`,
-      )
-      .all(...selectors.flatMap(([, args]) => [project, ...args]))
-      .map((row) => JSON.parse(String(row.doc))) as CommandState[K];
+  ): CommandState[K] => {
+    const select = (column: string) =>
+      `SELECT ${column} FROM ${table} WHERE rowid IN (${selectors
+        .map(
+          ([where]) =>
+            `SELECT rowid FROM ${table} WHERE project_id = ? AND (${where})`,
+        )
+        .join(" UNION ")}) ORDER BY ${order}`;
+    const args = selectors.flatMap(([, args]) => [project, ...args]);
+    return (
+      cached(table, select("id"), args) ??
+      (store.database
+        .prepare(select("doc"))
+        .all(...args)
+        .map((row) => JSON.parse(String(row.doc))) as CommandState[K])
+    );
+  };
   const reviews = alternatives(
     "reviews",
     [
