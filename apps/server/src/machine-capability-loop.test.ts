@@ -3,10 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEVICE_PRESENCE_INTERVAL_MS,
+  DEVICE_PRESENCE_RECHECK_MS,
   DeviceRegistry,
   MACHINE_CAPABILITY_INTERVAL_MS,
 } from "@cardigan/host";
-import { Store } from "@cardigan/store";
+import {
+  beginMachineObservation,
+  completeMachineObservation,
+  Store,
+} from "@cardigan/store";
 import { expect, test, vi } from "vitest";
 import {
   DEVICE_INIT_FOLLOWUP_MS,
@@ -246,6 +251,95 @@ test("C-841: device presence is checked for every project's machines each minute
     expect(refreshDevicePresence).toHaveBeenCalledTimes(4);
     await vi.advanceTimersByTimeAsync(MACHINE_CAPABILITY_INTERVAL_MS);
     expect(overlapped).not.toHaveBeenCalled();
+  } finally {
+    await loop.stop();
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+    vi.useRealTimers();
+  }
+});
+
+test("C-951: a machine with a device waiting to be confirmed after its lease is checked within seconds, once per release", async () => {
+  vi.useFakeTimers();
+  const root = mkdtempSync(join(tmpdir(), "capability-recheck-"));
+  const store = Store.open({ dataDir: root });
+  store.createProject({ id: "a" });
+  const refreshMachine = vi.fn(async () => ({
+    capabilities: [],
+    health: null,
+  }));
+  const refreshDevicePresence = vi.fn(
+    async (
+      _project: string,
+      _machine: string,
+      _options?: { signal?: AbortSignal },
+    ) => ({ checked: 0, recorded: false, changed: false }),
+  );
+  const ID = "15636358020010C";
+  const now = new Date().toISOString();
+  // The phone is enabled for the project; the last check listed it as held.
+  const registry = new DeviceRegistry(store);
+  registry.discover(
+    "local",
+    { type: "android.device", id: ID, state: "available" },
+    now,
+  );
+  store.database
+    .prepare(
+      "UPDATE machine_devices SET status='enabled', projects='[\"a\"]', initialized_at=? WHERE device=?",
+    )
+    .run(now, ID);
+  const actor = { kind: "system" as const, project_id: "a" };
+  beginMachineObservation(store, actor, "a", "local", "obs", now);
+  completeMachineObservation(
+    store,
+    actor,
+    "a",
+    "local",
+    "obs",
+    {
+      status: "passed",
+      checked_at: now,
+      blockers: [],
+      launch_enabled: true,
+      devices: [{ type: "android.device", id: ID, state: "in_use" }],
+    },
+    [],
+  );
+  const lease = (generation: string, released_at: string | null) =>
+    store.database
+      .prepare(
+        "INSERT INTO machine_device_leases (generation,machine,type,device,project,assignment_id,run_id,acquired_at,released_at) VALUES (?,'local','android.device',?,'a','A-1','R-1',?,?)",
+      )
+      .run(generation, ID, now, released_at);
+  lease("held", null);
+  const loop = startMachineCapabilityLoop({
+    store,
+    runtime: { refreshMachine, refreshDevicePresence } as never,
+    onError: vi.fn(),
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    // Held: nothing to confirm yet.
+    await vi.advanceTimersByTimeAsync(DEVICE_PRESENCE_RECHECK_MS);
+    expect(refreshDevicePresence).not.toHaveBeenCalled();
+    // Released: checked at the next recheck, not at the next minute round.
+    store.database
+      .prepare(
+        "UPDATE machine_device_leases SET released_at=? WHERE generation='held'",
+      )
+      .run(new Date(Date.parse(now) + 1000).toISOString());
+    await vi.advanceTimersByTimeAsync(DEVICE_PRESENCE_RECHECK_MS);
+    expect(refreshDevicePresence.mock.calls).toEqual([
+      ["a", "local", { signal: expect.any(AbortSignal) }],
+    ]);
+    // No answer: not asked again every few seconds for the same release.
+    await vi.advanceTimersByTimeAsync(DEVICE_PRESENCE_RECHECK_MS * 3);
+    expect(refreshDevicePresence).toHaveBeenCalledTimes(1);
+    // The next lease ends: checked again.
+    lease("next", new Date(Date.parse(now) + 2000).toISOString());
+    await vi.advanceTimersByTimeAsync(DEVICE_PRESENCE_RECHECK_MS);
+    expect(refreshDevicePresence).toHaveBeenCalledTimes(2);
   } finally {
     await loop.stop();
     store.close();

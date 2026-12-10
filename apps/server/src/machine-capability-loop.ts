@@ -1,7 +1,9 @@
 import type { Clock, ProjectId } from "@cardigan/domain";
 import {
   DEVICE_PRESENCE_INTERVAL_MS,
+  DEVICE_PRESENCE_RECHECK_MS,
   DeviceRegistry,
+  devicePresenceDue,
   MACHINE_CAPABILITY_INTERVAL_MS,
   type RuntimeTargets,
   syncDeviceActionsEverywhere,
@@ -34,6 +36,8 @@ export function startMachineCapabilityLoop(options: {
     Partial<Pick<RuntimeTargets, "refreshDevicePresence">>;
   /** C-841: how often enabled, unleased devices are checked between patrols. */
   readonly devicePresenceIntervalMs?: number;
+  /** C-951: how often to look for devices waiting to be confirmed after a lease. */
+  readonly devicePresenceRecheckMs?: number;
   readonly verification?: { host: MachineHost; clock: Clock };
   /** C-666: read a remote binding's directory usage after a passing check. */
   readonly usage?: (project: ProjectId, machine: string) => Promise<void>;
@@ -263,12 +267,69 @@ export function startMachineCapabilityLoop(options: {
           }
         }),
     });
+  // C-951: a device whose lease just ended is not leased again before a
+  // presence check has seen it; such machines are checked within seconds.
+  // The key changes with every release, so a check without an answer is not
+  // repeated before the regular round.
+  const recheckMs =
+    options.devicePresenceRecheckMs ?? DEVICE_PRESENCE_RECHECK_MS;
+  const rechecked = new Map<string, string>();
+  const recheck =
+    refreshPresence &&
+    startTimerLoop({
+      startup: options.startup,
+      signal: controller.signal,
+      name: "device-presence-recheck",
+      initialDelayMs: recheckMs,
+      intervalMs: recheckMs,
+      slowTickMs: MACHINE_CAPABILITY_INTERVAL_MS,
+      onError: options.onError,
+      tick: async () => {
+        const due: [string, string, string][] = [];
+        const seen = new Set<string>();
+        for (const project of options.store.listProjects()) {
+          const machines = options.store.uow.read((tx) =>
+            tx.machines.list(project.id),
+          );
+          for (const { id: machine } of machines) {
+            const at = `${project.id}\0${machine}`;
+            seen.add(at);
+            const key = devicePresenceDue(
+              options.store,
+              project.id,
+              machine,
+              new Date().toISOString(),
+            );
+            if (key && rechecked.get(at) !== key)
+              due.push([project.id, machine, key]);
+          }
+        }
+        for (const at of rechecked.keys())
+          if (!seen.has(at)) rechecked.delete(at);
+        if (!due.length) return;
+        await exclusive(async () => {
+          for (const [project, machine, key] of due) {
+            if (controller.signal.aborted) return;
+            rechecked.set(`${project}\0${machine}`, key);
+            try {
+              await refreshPresence(project, machine, {
+                signal: controller.signal,
+              });
+            } catch {
+              if (controller.signal.aborted) return;
+              options.onError(new Error("Device presence check failed"));
+            }
+          }
+        });
+      },
+    });
   return {
     done: Promise.all([
       loop.done,
       followup?.done,
       devices.done,
       presence?.done,
+      recheck?.done,
     ]).then(() => {}),
     stop: async () => {
       controller.abort();
@@ -277,6 +338,7 @@ export function startMachineCapabilityLoop(options: {
         followup?.stop(),
         devices.stop(),
         presence?.stop(),
+        recheck?.stop(),
       ]);
     },
   };

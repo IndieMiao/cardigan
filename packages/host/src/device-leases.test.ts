@@ -10,6 +10,7 @@ import type {
 import {
   beginMachineObservation,
   completeMachineObservation,
+  recordMachineDevices,
   Store,
 } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -147,6 +148,29 @@ function observe(
     [],
   );
 }
+/** C-951: a presence check sees the listed devices again at `when`. */
+function confirm(project: string, when: string) {
+  const row = store.database
+    .prepare(
+      "SELECT observation_id FROM machine_health WHERE project_id=? AND machine_id='local'",
+    )
+    .get(project) as { observation_id: string };
+  expect(
+    recordMachineDevices(
+      store,
+      { kind: "system", project_id: project },
+      project,
+      "local",
+      row.observation_id,
+      (c) => ({
+        devices: c.health.devices ?? [],
+        checked_at: when,
+        remove: [],
+        add: [],
+      }),
+    ),
+  ).toBe(true);
+}
 function needs(n: number, capabilities: string[], project = "first") {
   const item = fixture().work_items[0];
   if (!item) throw new Error("missing item");
@@ -237,6 +261,11 @@ test("emulator only, device only and both: separate quotas, one Run per device, 
   await l.adb.reconcile("first", () => later(1000));
   l.devices.reconcile("first", () => later(1000));
   expect(l.devices.diagnostics("local")).toEqual([]);
+  // C-951: not before a check has seen the device again since the release.
+  expect(
+    (await claim(l, 6, ["android.device", "android.emulator"])).blocked,
+  ).toBe(`安卓真机：未确认设备在场（${TABLET.id}），等待在场检查`);
+  confirm("first", later(1500));
   const both = await claim(l, 6, ["android.device", "android.emulator"]);
   expect(launch(l, both.run)).toEqual({
     adb_slot: {
@@ -504,6 +533,10 @@ test("C-943 (V-3737) an earlier Run does not keep a device only the later Run's 
   );
   await l.adb.reconcile("first", () => later(1000));
   l.devices.reconcile("first", () => later(1000));
+  // C-951: released, not yet seen again: a short wait, not idle yet.
+  expect(l.idleDevices("first", "local", TYPE, earlier, at)).toEqual([]);
+  expect(l.assemblyBlock("first", "local", earlier, at)).toBe("transient");
+  confirm("first", later(1500));
   expect(l.idleDevices("first", "local", TYPE, earlier, at)).toEqual([
     TABLET.id,
   ]);

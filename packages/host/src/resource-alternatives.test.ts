@@ -12,6 +12,7 @@ import {
   beginMachineObservation,
   completeMachineObservation,
   type ReadRepositories,
+  recordMachineDevices,
   Store,
 } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -215,6 +216,29 @@ async function admit(cfg: Config, l: MachineLeases, n: number, caps: string[]) {
 }
 const env = (l: MachineLeases, r: Run) =>
   launchDevices(l, "first", "local", r.id, at);
+/** C-951: a presence check sees the listed devices again at `when`. */
+function confirm(project: string, when: string) {
+  const row = store.database
+    .prepare(
+      "SELECT observation_id FROM machine_health WHERE project_id=? AND machine_id='local'",
+    )
+    .get(project) as { observation_id: string };
+  expect(
+    recordMachineDevices(
+      store,
+      { kind: "system", project_id: project },
+      project,
+      "local",
+      row.observation_id,
+      (c) => ({
+        devices: c.health.devices ?? [],
+        checked_at: when,
+        remove: [],
+        add: [],
+      }),
+    ),
+  ).toBe(true);
+}
 async function end(l: MachineLeases, r: Run, ms: number) {
   store.uow.run((tx) =>
     tx.runs.put("first", { ...r, status: "completed" } as Run),
@@ -254,6 +278,11 @@ test("android.any takes the free tablet and leaves the emulator free, then the e
   expect((await admit(cfg, l, 4, ["android.any"])).queued).toBeDefined();
   await end(l, first.run, 2000);
   expect(l.devices.diagnostics("local")).toEqual([]);
+  // C-951: handed out again only once a check has seen it since the release.
+  expect((await admit(cfg, l, 4, ["android.any"])).queued).toContain(
+    "未确认设备在场",
+  );
+  confirm("first", later(2500));
   const fourth = await admit(cfg, l, 4, ["android.any"]);
   expect(fourth.keys).toEqual(["android.any", TYPE]);
   expect(fourth.access?.devices?.map((d) => d.id)).toEqual([TABLET.id]);
@@ -533,5 +562,7 @@ test("an earlier android.any waiter held on both options does not hold a later R
   // Once the tablet is back the android.any waiter can start: it holds again.
   waiting(2, ["android.any"]);
   await end(l, holder.run, 1000);
+  // C-951: once a check has seen it again since the release.
+  confirm("first", later(1500));
   expect(holdsLater(shared)).toBe(true);
 });

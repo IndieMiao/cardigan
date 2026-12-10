@@ -22,9 +22,11 @@ import { afterEach, expect, test, vi } from "vitest";
 import {
   ANDROID_DEVICE_INIT_SCRIPT,
   ANDROID_DEVICE_PROBE_COMMAND,
+  ANDROID_DEVICE_USB_SCRIPT,
   androidDeviceProvider,
 } from "./android-device-provider.js";
 import { chromiumSearch } from "./chromium-search.js";
+import { deviceList } from "./device-list.js";
 import { DeviceRegistry } from "./device-registry.js";
 import { refreshMachineObservations } from "./machine-capabilities.js";
 import {
@@ -1141,6 +1143,138 @@ test("C-813: machine check asks each device provider; devices and their states a
     expect(
       probe.mock.calls.some(([, , c]) => c === ANDROID_DEVICE_PROBE_COMMAND),
     ).toBe(false);
+  } finally {
+    store.close();
+  }
+});
+
+test("C-951: a device a Run holds that is no longer on USB is reported missing by the machine check, not in use and available; back on USB it is in use again", async () => {
+  const store = Store.open({ dataDir: temp() });
+  try {
+    store.createProject({ id: "a" });
+    const machine = () => {
+      const registered = store.uow.read((tx) => tx.machines.get("a", "local"));
+      if (!registered) throw new Error("Missing fixture machine");
+      return registered;
+    };
+    const execution: ExecutionConfig = { mode: "local", dataDir: temp() };
+    const VIVO = "15636358020010C";
+    let listed: unknown[] = [
+      { serial: VIVO, state: "device", model: "V2130A", android: "13" },
+    ];
+    /** What the USB registry has per serial (see ANDROID_DEVICE_USB_SCRIPT). */
+    let usb: Record<string, string> | undefined = { [VIVO]: "adb" };
+    const probe = vi.fn(
+      async (_e: ExecutionConfig, _os: string, command: CapabilityCommand) => {
+        if (command === ANDROID_DEVICE_PROBE_COMMAND)
+          return { ok: true, output: JSON.stringify({ devices: listed }) };
+        if (Array.isArray(command) && command[4] === ANDROID_DEVICE_INIT_SCRIPT)
+          return { ok: true, output: JSON.stringify({ result: "ok" }) };
+        if (Array.isArray(command) && command[4] === ANDROID_DEVICE_USB_SCRIPT)
+          return usb
+            ? { ok: true, output: JSON.stringify({ devices: usb }) }
+            : { ok: false, output: "" };
+        return Array.isArray(command) && command[0] === "adb"
+          ? { ok: true, output: "Version 37.0.3" }
+          : { ok: false, output: "" };
+      },
+    );
+    const now = "2026-12-09T23:30:14.000Z";
+    const options = {
+      store,
+      project: "a",
+      machine: "local",
+      target: () => ({ execution, machine: machine() }),
+      check: async () => ({ blockers: [], launch_enabled: true }),
+      catalog: () =>
+        BUILTIN_MACHINE_CAPABILITIES.filter((c) => c.key === "android.sdk"),
+      probe,
+      deviceProviders: [androidDeviceProvider],
+      now: () => now,
+    };
+    const keys = (r: Awaited<ReturnType<typeof refreshMachineObservations>>) =>
+      r.capabilities.map((c) => c.key).sort();
+    await refreshMachineObservations(options);
+    new DeviceRegistry(store).request({
+      machine: "local",
+      type: "android.device",
+      id: VIVO,
+      request: "enable",
+      projects: ["a"],
+      now,
+    });
+    await refreshMachineObservations(options);
+    // A Run holds the phone; its own adb server has it, so the listing does
+    // not see it.
+    store.database
+      .prepare(
+        `INSERT INTO machine_device_leases (generation,machine,type,device,project,assignment_id,run_id,acquired_at) VALUES ('g','local','android.device','${VIVO}','a','A-2093','R-16259','2026-12-09T23:26:18.000Z')`,
+      )
+      .run();
+    listed = [];
+    // Still on USB with its adb interface: in use, the machine keeps it.
+    const held = await refreshMachineObservations(options);
+    expect(held.health?.devices).toEqual([
+      {
+        type: "android.device",
+        id: VIVO,
+        state: "in_use",
+        model: "V2130A",
+        version: "13",
+      },
+    ]);
+    expect(keys(held)).toContain(`android.device:${VIVO}`);
+    // Only the USB registry was read for the held phone, with its serial.
+    expect(
+      probe.mock.calls
+        .map(([, , c]) => c)
+        .filter((c) => Array.isArray(c) && c[4] === ANDROID_DEVICE_USB_SCRIPT),
+    ).toContainEqual([
+      "python3",
+      "-I",
+      "-B",
+      "-c",
+      ANDROID_DEVICE_USB_SCRIPT,
+      JSON.stringify([VIVO]),
+    ]);
+    // Gone from USB (23:29 ioreg) while held: missing, not available.
+    usb = {};
+    const gone = await refreshMachineObservations(options);
+    expect(gone.health?.devices).toEqual([]);
+    expect(keys(gone)).toEqual(["android.sdk"]);
+    expect(
+      deviceList(store, "a", "local", now).map((d) => [
+        d.id,
+        d.state,
+        d.holder?.run_id,
+      ]),
+    ).toEqual([[VIVO, "missing", "R-16259"]]);
+    // On USB with only a HID interface (19:2x): not usable either.
+    usb = { [VIVO]: "no_adb" };
+    expect((await refreshMachineObservations(options)).health?.devices).toEqual(
+      [],
+    );
+    // No answer from the USB registry: what is known is kept (in use).
+    usb = { [VIVO]: "adb" };
+    await refreshMachineObservations(options);
+    usb = undefined;
+    const unknown = await refreshMachineObservations(options);
+    expect(unknown.health?.devices?.map((d) => d.state)).toEqual(["in_use"]);
+    // Plugged back in while still held: in use again with what is known.
+    usb = {};
+    await refreshMachineObservations(options);
+    usb = { [VIVO]: "adb" };
+    const back = await refreshMachineObservations(options);
+    expect(back.health?.devices).toEqual([
+      {
+        type: "android.device",
+        id: VIVO,
+        state: "in_use",
+        model: "V2130A",
+        version: "13",
+      },
+    ]);
+    expect(keys(back)).toContain(`android.device:${VIVO}`);
   } finally {
     store.close();
   }

@@ -1,5 +1,12 @@
 import { spawn } from "node:child_process";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -16,6 +23,8 @@ import {
   ANDROID_DEVICE_INIT_STEPS,
   ANDROID_DEVICE_PROBE_COMMAND,
   ANDROID_DEVICE_PROBE_SCRIPT,
+  ANDROID_DEVICE_USB_COMMAND,
+  ANDROID_DEVICE_USB_SCRIPT,
   androidDeviceProvider,
   parseAndroidDevices,
   ANDROID_DEVICE_TYPE as TYPE,
@@ -501,4 +510,197 @@ test("C-833: the real holder script names the adb server port that lists the dev
   } finally {
     for (const s of servers) s.kill("SIGKILL");
   }
+}, 20_000);
+
+test("C-951: attached asks the USB registry once for valid serials and maps its answer", async () => {
+  const probe = vi.fn<CapabilityProbe>(async () => ({
+    ok: true,
+    output: JSON.stringify({
+      devices: { [TABLET.id]: "adb", HIDONLY: "no_adb", PLAIN: "usb" },
+    }),
+  }));
+  const target = {
+    execution: { mode: "local", dataDir: "/nonexistent" } as const,
+    os: "darwin",
+    probe,
+  };
+  const attached = androidDeviceProvider.attached;
+  if (!attached) throw new Error("missing attached");
+  const ask = (...ids: string[]) =>
+    attached(
+      target,
+      ids.map((id) => ({ type: TYPE, id })),
+    );
+  expect(await ask(TABLET.id, "HIDONLY", "PLAIN", "GONE")).toEqual(
+    new Map([
+      [TABLET.id, true],
+      ["HIDONLY", false],
+      ["PLAIN", true],
+      ["GONE", false],
+    ]),
+  );
+  expect(probe.mock.calls[0]?.[2]).toEqual([
+    ...ANDROID_DEVICE_USB_COMMAND,
+    JSON.stringify([TABLET.id, "HIDONLY", "PLAIN", "GONE"]),
+  ]);
+  probe.mockResolvedValueOnce({ ok: false, output: "" });
+  expect(await ask(TABLET.id)).toBeUndefined();
+  probe.mockResolvedValueOnce({ ok: true, output: "junk" });
+  expect(await ask(TABLET.id)).toBeUndefined();
+  probe.mockResolvedValueOnce({ ok: true, output: '{"devices":[]}' });
+  expect(await ask(TABLET.id)).toBeUndefined();
+  probe.mockClear();
+  // Invalid serials and other types are never passed on.
+  expect(await ask("bad serial; rm")).toBeUndefined();
+  expect(
+    await attached(target, [{ type: "android.emulator", id: "emulator-5554" }]),
+  ).toBeUndefined();
+  expect(probe).not.toHaveBeenCalled();
+});
+
+/**
+ * Runs the real USB script with its registry redirected: Linux reads `root`
+ * instead of /sys/bus/usb/devices; macOS gets `plist` as ioreg's output.
+ */
+function runUsbScript(
+  serials: readonly string[],
+  registry: { root: string } | { plist: unknown },
+) {
+  const prelude =
+    "root" in registry
+      ? `import builtins,os,sys
+_R=${JSON.stringify(registry.root)};_B='/sys/bus/usb/devices'
+_m=lambda p: _R+p[len(_B):] if isinstance(p,str) and p.startswith(_B) else p
+_l=os.listdir;_o=builtins.open
+os.listdir=lambda p='.':_l(_m(p));builtins.open=lambda p,*a,**k:_o(_m(p),*a,**k)
+sys.platform='linux'
+`
+      : `import json,plistlib,subprocess,sys
+P=plistlib.dumps(json.loads(${JSON.stringify(JSON.stringify(registry.plist))}))
+class Done: stdout=P
+def run(cmd,**k):
+ assert cmd==['/usr/sbin/ioreg','-a','-r','-c','IOUSBHostDevice','-l'],cmd
+ return Done()
+subprocess.run=run
+sys.platform='darwin'
+`;
+  return new Promise<{ code: number | null; out: string }>(
+    (resolve, reject) => {
+      const child = spawn(
+        "python3",
+        [
+          "-I",
+          "-B",
+          "-c",
+          `${prelude}exec(${JSON.stringify(ANDROID_DEVICE_USB_SCRIPT)})`,
+          JSON.stringify(serials),
+        ],
+        { stdio: ["ignore", "pipe", "ignore"] },
+      );
+      let out = "";
+      child.stdout.on("data", (b: Buffer) => {
+        out += b.toString();
+      });
+      child.once("error", reject);
+      child.once("close", (code) => resolve({ code, out }));
+    },
+  );
+}
+
+test("C-951: the real USB script reads Linux sysfs: the serial with its adb interface, only HID, or not there", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cg-usb-sysfs-"));
+  try {
+    const put = async (dir: string, files: Record<string, string>) => {
+      await mkdir(join(root, dir), { recursive: true });
+      for (const [name, value] of Object.entries(files))
+        await writeFile(join(root, dir, name), `${value}\n`);
+    };
+    const iface = (c: string, s: string, p: string) => ({
+      bInterfaceClass: c,
+      bInterfaceSubClass: s,
+      bInterfaceProtocol: p,
+    });
+    await put("usb1", { serial: "0000:00:14.0" });
+    await put("1-1", { serial: "15636358020010C" });
+    await put("1-1:1.0", iface("ff", "42", "01"));
+    await put("1-1:1.1", iface("06", "01", "01"));
+    await put("1-2", { serial: "HIDONLY" });
+    await put("1-2:1.0", iface("03", "00", "00"));
+    await put("1-3", { serial: "BARE" });
+    const { code, out } = await runUsbScript(
+      ["15636358020010C", "HIDONLY", "BARE", "GONE"],
+      { root },
+    );
+    expect(code).toBe(0);
+    expect(JSON.parse(out)).toEqual({
+      devices: { "15636358020010C": "adb", HIDONLY: "no_adb", BARE: "usb" },
+    });
+    // No registry to read: no answer (non-zero exit).
+    expect(
+      (await runUsbScript(["X"], { root: join(root, "missing") })).code,
+    ).not.toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 20_000);
+
+test("C-951: the real USB script reads macOS ioreg: a device behind a hub, its interfaces but not a nested device's", async () => {
+  const adb = {
+    IOObjectClass: "IOUSBHostInterface",
+    bInterfaceNumber: 1,
+    bInterfaceClass: 255,
+    bInterfaceSubClass: 66,
+    bInterfaceProtocol: 1,
+  };
+  const hid = {
+    IOObjectClass: "IOUSBHostInterface",
+    bInterfaceNumber: 0,
+    bInterfaceClass: 3,
+    bInterfaceSubClass: 0,
+    bInterfaceProtocol: 0,
+  };
+  const device = (serial: string, children: unknown[]) => ({
+    IOObjectClass: "IOUSBHostDevice",
+    idProduct: 1,
+    idVendor: 2,
+    "USB Serial Number": serial,
+    IORegistryEntryChildren: children,
+  });
+  const plist = [
+    {
+      IOObjectClass: "IOUSBHostDevice",
+      idProduct: 9,
+      idVendor: 9,
+      "USB Product Name": "Hub",
+      IORegistryEntryChildren: [
+        { IOObjectClass: "AppleUSBHostCompositeDevice" },
+        device("15636358020010C", [
+          { IOObjectClass: "AppleUSBHostCompositeDevice" },
+          hid,
+          adb,
+        ]),
+        // Only HID; its nested device's adb interface is not its own.
+        device("HIDONLY", [hid, device("NESTED", [adb])]),
+      ],
+    },
+    {
+      IOObjectClass: "IOUSBHostDevice",
+      idProduct: 3,
+      idVendor: 4,
+      kUSBSerialNumberString: "BARE",
+    },
+  ];
+  const { code, out } = await runUsbScript(
+    ["15636358020010C", "HIDONLY", "NESTED", "BARE", "GONE"],
+    { plist },
+  );
+  expect(code).toBe(0);
+  expect(JSON.parse(out)).toEqual({
+    devices: {
+      "15636358020010C": "adb",
+      HIDONLY: "no_adb",
+      NESTED: "adb",
+      BARE: "usb",
+    },
+  });
 }, 20_000);

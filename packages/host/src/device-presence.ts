@@ -17,10 +17,15 @@ import {
   type Store,
 } from "@cardigan/store";
 import { syncDeviceActions } from "./device-enablement.js";
-import { heldDevices } from "./device-leases.js";
+import {
+  heldDevices,
+  lastDeviceReleases,
+  unconfirmedDevices,
+} from "./device-leases.js";
 import {
   DEVICE_PROVIDERS,
   type HostDeviceProvider,
+  type HostDeviceTarget,
 } from "./device-providers.js";
 import { DeviceRegistry } from "./device-registry.js";
 import {
@@ -51,6 +56,12 @@ import { observationFingerprint } from "./worker-helper-release.js";
  * nothing is checked.
  */
 export const DEVICE_PRESENCE_INTERVAL_MS = 60 * 1000;
+/**
+ * C-951: how often the presence loop looks for devices waiting to be
+ * confirmed after their lease ended (a database read; a check runs only for
+ * such a device).
+ */
+export const DEVICE_PRESENCE_RECHECK_MS = 5 * 1000;
 /** Devices checked per provider, project and machine in one round (by id). */
 export const DEVICE_PRESENCE_MAX_PER_ROUND = 4;
 
@@ -148,13 +159,57 @@ export async function refreshDevicePresence(
   )
     return NONE;
   const probe = options.probe ?? probeMachineCapability;
+  const host = {
+    execution: target.execution,
+    os: target.machine.os,
+    probe,
+    ...(options.signal ? { signal: options.signal } : {}),
+  };
   const answers = new Map<string, Map<string, DeviceObservation | "missing">>();
+  /** C-951: devices found missing (not kept as in use if held by now). */
+  const absent = new Map<string, Set<string>>();
   let checked = 0;
   for (const { provider, devices } of due) {
     if (!provider.os.includes(target.machine.os)) continue;
     const found = new Map<string, DeviceObservation | "missing">();
+    const previous = (health.devices ?? []).filter(
+      (d) => d.type === provider.type,
+    );
+    const held = heldDevices(store, machine, provider.type);
+    // Not confirmed since their last lease ended: asked first (C-951).
+    const unconfirmed = unconfirmedDevices(
+      store,
+      machine,
+      provider.type,
+      health,
+      held,
+    );
+    const order = [
+      ...devices.filter((id) => unconfirmed.has(id)),
+      ...devices.filter((id) => !unconfirmed.has(id)),
+    ];
+    // C-951: devices a Run holds are checked only in the USB registry, which
+    // never touches the device or the Run's adb server.
+    const holding = order.filter((id) => held.has(id));
+    if (holding.length) {
+      options.signal?.throwIfAborted();
+      checked += holding.length;
+      const usb = await attachedDevices(provider, host, holding);
+      for (const id of holding) {
+        const on = usb?.get(id);
+        if (on === false) found.set(id, "missing");
+        else if (on === true)
+          found.set(id, {
+            type: provider.type,
+            id,
+            state: "in_use",
+            ...knownModel(previous, registry, machine, provider.type, id),
+          });
+      }
+    }
     let asked = 0;
-    for (const id of devices) {
+    for (const id of order) {
+      if (held.has(id)) continue;
       if (asked >= DEVICE_PRESENCE_MAX_PER_ROUND) break;
       options.signal?.throwIfAborted();
       // Read right before each check: a device leased meanwhile is not touched.
@@ -162,22 +217,29 @@ export async function refreshDevicePresence(
       asked += 1;
       let answer: DeviceObservation | "missing" | undefined;
       try {
-        answer = await provider.presence?.(
-          {
-            execution: target.execution,
-            os: target.machine.os,
-            probe,
-            ...(options.signal ? { signal: options.signal } : {}),
-          },
-          { type: provider.type, id },
-        );
+        answer = await provider.presence?.(host, { type: provider.type, id });
       } catch {
         answer = undefined;
+      }
+      // C-951: without an adb answer (for example an adb without
+      // --one-device) the USB registry still tells a device that is gone; a
+      // device waiting for confirmation after its lease and still on USB
+      // with its adb interface is available again as last seen.
+      if (answer === undefined) {
+        const on = (await attachedDevices(provider, host, [id]))?.get(id);
+        const before = previous.find((d) => d.id === id);
+        if (on === false) answer = "missing";
+        else if (on === true && unconfirmed.has(id) && before)
+          answer = { ...before, state: "available" };
       }
       if (answer !== undefined) found.set(id, answer);
     }
     checked += asked;
     if (found.size) answers.set(provider.type, found);
+    // A device found missing is not kept as in use even if a lease was
+    // handed out on the old listing meanwhile.
+    const gone = [...found].filter(([, a]) => a === "missing");
+    if (gone.length) absent.set(provider.type, new Set(gone.map(([id]) => id)));
   }
   if (!answers.size) return { ...NONE, checked };
   let changed = false;
@@ -212,6 +274,7 @@ export async function refreshDevicePresence(
           ],
           previous,
           heldDevices(store, machine, type),
+          absent.get(type),
         );
         if (JSON.stringify(listed) !== JSON.stringify(previous)) changed = true;
         devices = [...devices, ...listed];
@@ -263,4 +326,68 @@ export async function refreshDevicePresence(
       // A failed to-do write never invalidates the recorded presence.
     }
   return { checked, recorded, changed: recorded && changed };
+}
+
+/** C-951: the USB registry's answer for these devices; undefined: none. */
+export async function attachedDevices(
+  provider: HostDeviceProvider,
+  target: HostDeviceTarget,
+  ids: readonly string[],
+): Promise<ReadonlyMap<string, boolean> | undefined> {
+  if (!provider.attached || !ids.length) return undefined;
+  try {
+    return await provider.attached(
+      target,
+      ids.map((id) => ({ type: provider.type, id })),
+    );
+  } catch {
+    return undefined;
+  }
+}
+
+/** What is known of a device's model and version (listing, then registry). */
+export function knownModel(
+  previous: readonly DeviceObservation[],
+  registry: DeviceRegistry,
+  machine: string,
+  type: string,
+  id: string,
+): Pick<DeviceObservation, "model" | "version"> {
+  const before = previous.find((d) => d.type === type && d.id === id);
+  const reg = registry.get(machine, type, id);
+  const model = before?.model ?? reg?.model;
+  const version = before?.version ?? reg?.version;
+  return {
+    ...(model ? { model } : {}),
+    ...(version ? { version } : {}),
+  };
+}
+
+/**
+ * C-951: a key when some device enabled for the project on this machine is
+ * listed but not confirmed since its last lease ended (no live lease holds
+ * it): the presence loop checks such a machine within seconds instead of at
+ * its next round. The key changes with every release, so a device whose
+ * check gives no answer is not asked again until the regular round.
+ */
+export function devicePresenceDue(
+  store: Store,
+  project: string,
+  machine: string,
+  now: string,
+  providers: readonly HostDeviceProvider[] = DEVICE_PROVIDERS,
+): string | undefined {
+  const health = readMachineObservations(store, project, machine, now).health;
+  if (!health?.available || !health.devices) return undefined;
+  const registry = new DeviceRegistry(store);
+  const due: string[] = [];
+  for (const provider of providers) {
+    if (!provider.presence) continue;
+    const released = lastDeviceReleases(store, machine, provider.type);
+    for (const id of unconfirmedDevices(store, machine, provider.type, health))
+      if (deviceEnabledFor(registry.get(machine, provider.type, id), project))
+        due.push(`${provider.type}:${id}@${released.get(id) ?? ""}`);
+  }
+  if (!due.length) return undefined;
+  return JSON.stringify([health.evidence_ref, due.sort()]);
 }
