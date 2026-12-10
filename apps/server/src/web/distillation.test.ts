@@ -144,6 +144,35 @@ test("C-958 owner routes: one open request per card; confirmation and memory tak
       ["C-21", 1],
       ["C-22", 1],
     ]);
+    // C-959: the 待拍板 tab lists and counts them; other tabs do not.
+    const section = async (name: string) =>
+      (
+        (await call(f.port, `${root}/needs-you?section=${name}`, { cookie }))
+          .json as {
+          distillation_confirmations: { image_attachments: unknown[] }[];
+        }
+      ).distillation_confirmations;
+    const decisionsTab = (
+      await call(f.port, `${root}/needs-you?section=decisions`, { cookie })
+    ).json as {
+      decisions: unknown[];
+      story_proposals: unknown[];
+    };
+    expect(await section("decisions")).toHaveLength(2);
+    expect((await section("decisions"))[0]?.image_attachments).toEqual([]);
+    expect(await section("merges")).toEqual([]);
+    const counts = (await call(f.port, `${root}/needs-you/counts`, { cookie }))
+      .json as {
+      total_pending: number;
+      tabs: { decisions: { count: number; attention: number } };
+      distillation_confirmations: number;
+    };
+    expect(counts.distillation_confirmations).toBe(2);
+    expect(
+      counts.tabs.decisions.count -
+        decisionsTab.decisions.length -
+        decisionsTab.story_proposals.length,
+    ).toBe(2);
 
     // Not effective before the owner confirms.
     expect(getMemory(f.store, project_id, "ui/submit")?.entry.status).toBe(

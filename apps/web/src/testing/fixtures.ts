@@ -163,6 +163,8 @@ export function fakeClient(
   return {
     setMergeSolo: async () => {},
     linkDesignImplementation: async () => {},
+    requestDistillation: async () => {},
+    decideDistillation: async () => {},
     mergeBatch: async () => ({
       batch: {
         id: "MB-1",

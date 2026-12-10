@@ -35,6 +35,7 @@ import { memoryConfirmations } from "./memory.js";
 import { readNeedsState } from "./needs-state.js";
 import { needsVersionInputs } from "./needs-version.js";
 import {
+  decisionAttachmentViews,
   type ExecutionContexts,
   InvalidQuery,
   needsYou,
@@ -341,19 +342,39 @@ async function readOp(
         );
         return distillation ? { ...item, distillation } : item;
       });
-      const distillations = distillationsAwaitingOwner(state.cards);
-      if (op.counts)
+      // C-959: drafts are owner decisions; the 待拍板 tab lists and counts
+      // them (only that tab's section carries them), with their images.
+      const distillations = distillationsAwaitingOwner(state.cards).map(
+        (item) => ({
+          ...item,
+          image_attachments: decisionAttachmentViews(state, {
+            attachment_ids: item.draft.images,
+          }),
+        }),
+      );
+      if (op.counts) {
+        const counts = needsYouCounts(
+          state,
+          op.now,
+          op.mergeGateStatus,
+          op.runtimeUnknownGraceMs,
+        );
+        const extra = distillations.length;
         return json({
           project_id: op.project,
-          ...needsYouCounts(
-            state,
-            op.now,
-            op.mergeGateStatus,
-            op.runtimeUnknownGraceMs,
-          ),
+          ...counts,
+          total_pending: counts.total_pending + extra,
+          tabs: {
+            ...counts.tabs,
+            decisions: {
+              count: counts.tabs.decisions.count + extra,
+              attention: counts.tabs.decisions.attention + extra,
+            },
+          },
           memory_confirmations: memory.length,
           distillation_confirmations: distillations.length,
         });
+      }
       const facts = await hostFacts(state, op.project, "needs", host);
       return json({
         project_id: op.project,
@@ -374,7 +395,10 @@ async function readOp(
           (_project, machine) => facts[machine.id]?.tools,
         ),
         memory_confirmations: memory,
-        distillation_confirmations: distillations,
+        distillation_confirmations:
+          op.section === undefined || op.section === "decisions"
+            ? distillations
+            : [],
       });
     }
     case "notices":

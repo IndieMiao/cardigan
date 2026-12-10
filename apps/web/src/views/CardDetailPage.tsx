@@ -44,6 +44,10 @@ import {
   useDesignLink,
 } from "../components/DesignOutcome.js";
 import {
+  DistillAction,
+  DistillationProgress,
+} from "../components/Distillation.js";
+import {
   EmptyState,
   IdTag,
   LongContent,
@@ -727,6 +731,7 @@ function CardContent({
         ["section.comment-box", ["textarea:not(:disabled)"]],
       ],
       comment: [["section.comment-box", ["textarea:not(:disabled)"]]],
+      distillation: [["section[aria-label='提炼成规范']", []]],
     };
     const list = candidates[revealing.target];
     for (const [index, [region, controls]] of list.entries()) {
@@ -838,35 +843,45 @@ function CardContent({
               onSaved={reload}
               formContainer={primaryPanels}
               primaryActions={
-                card.status === "done" &&
-                (card.resolution ?? "done") === "done" &&
-                templateIdentity(card, detail.template).experiment ? (
-                  <AdoptExperimentButton
-                    detail={detail}
-                    client={client}
-                    projectId={projectId}
-                    disabled={!!activeAction}
-                    onCreated={(created) => {
-                      reload();
-                      window.location.hash = routeHash({
-                        kind: "card",
-                        projectId,
-                        cardId: created,
-                      });
-                    }}
-                  />
-                ) : (
-                  designNeedsImplementation(card) && (
-                    <DesignImplementationButton
+                <>
+                  {card.status === "done" &&
+                  (card.resolution ?? "done") === "done" &&
+                  templateIdentity(card, detail.template).experiment ? (
+                    <AdoptExperimentButton
                       detail={detail}
                       client={client}
                       projectId={projectId}
                       disabled={!!activeAction}
-                      link={designLink}
-                      onCreated={reload}
+                      onCreated={(created) => {
+                        reload();
+                        window.location.hash = routeHash({
+                          kind: "card",
+                          projectId,
+                          cardId: created,
+                        });
+                      }}
                     />
-                  )
-                )
+                  ) : (
+                    designNeedsImplementation(card) && (
+                      <DesignImplementationButton
+                        detail={detail}
+                        client={client}
+                        projectId={projectId}
+                        disabled={!!activeAction}
+                        link={designLink}
+                        onCreated={reload}
+                      />
+                    )
+                  )}
+                  <DistillAction
+                    card={card}
+                    client={client}
+                    projectId={projectId}
+                    disabled={!!activeAction}
+                    onSaved={reload}
+                    onReveal={() => revealTarget("distillation")}
+                  />
+                </>
               }
             />
           }
@@ -1031,6 +1046,7 @@ function CardContent({
                 />
               </>
             )}
+            <DistillationProgress card={card} projectId={projectId} />
             <CardDependencies
               card={card}
               projectId={projectId}

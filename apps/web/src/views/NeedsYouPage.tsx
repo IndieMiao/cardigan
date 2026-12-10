@@ -94,6 +94,7 @@ import { SelectControl } from "../components/ui/select-control.js";
 import { Skeleton } from "../components/ui/skeleton.js";
 import { Textarea } from "../components/ui/textarea.js";
 import { decisionTitle, delegableCategories } from "../decision-labels.js";
+import type { MemoryClient } from "../memory-api.js";
 import { PLAIN_SUMMARY_COPY } from "../plain-summary-copy.js";
 import { PRE_MERGE_COPY } from "../pre-merge-copy.js";
 import { routeHash } from "../route.js";
@@ -101,6 +102,7 @@ import { statusLabel } from "../status.js";
 import { SUGGESTION_COPY } from "../suggestion-copy.js";
 import { useResource } from "../useResource.js";
 import { MergeEvidence, PreMergeCheckList } from "./MergeEvidence.js";
+import { DistillationRow } from "./NeedsDistillation.js";
 import { useAction } from "./useAction.js";
 
 /** C-768: optional verifiers still open on a merge confirmation. */
@@ -119,7 +121,13 @@ const isMergeConfirmation = (q: NeedsDecision) =>
   q.trigger === "merge_confirmation";
 const isPausedReview = (q: NeedsDecision) =>
   q.trigger === "review_limit" && q.status === "provisional";
-type Props = { client: CardiganClient; projectId: string; revision?: number };
+type Props = {
+  client: CardiganClient;
+  projectId: string;
+  revision?: number;
+  /** C-959: memory writes of 改了再确认; the project's HTTP API by default. */
+  memory?: MemoryClient;
+};
 function cardTitle(q: NeedsDecision, id = q.card_id) {
   return q.related_cards.find((card) => card.id === id)?.title;
 }
@@ -2251,19 +2259,25 @@ export function NeedsYouPanel(props: Props & { resource?: NeedsResource }) {
     <NeedsLoader {...props} />
   );
 }
-function NeedsLoader({ client, projectId, revision = 0 }: Props) {
+function NeedsLoader({ client, projectId, revision = 0, memory }: Props) {
   const load = useCallback(
     () => client.needsYou(projectId),
     [client, projectId],
   );
   const resource = useResource(load, revision);
   return (
-    <NeedsContent client={client} projectId={projectId} resource={resource} />
+    <NeedsContent
+      client={client}
+      projectId={projectId}
+      resource={resource}
+      {...(memory ? { memory } : {})}
+    />
   );
 }
 function NeedsContent({
   client,
   projectId,
+  memory,
   resource,
   embedded = false,
 }: Props & { resource: NeedsResource; embedded?: boolean }) {
@@ -2323,9 +2337,11 @@ function NeedsContent({
   const host = handled("host");
   const proposals = data?.story_proposals ?? [];
   const toClose = data?.cards_to_close ?? [];
+  const distillations = data?.distillation_confirmations ?? [];
   const total = data
     ? data.decisions.length +
       proposals.length +
+      distillations.length +
       mine.length +
       toClose.length +
       data.incidents.length +
@@ -2505,6 +2521,30 @@ function NeedsContent({
                   key={`${item.card_id}@${item.version}`}
                   item={item}
                   {...props}
+                />
+              ))}
+            </NeedsList>
+          )}
+          {!!distillations.length && (
+            <NeedsList
+              label="确认提炼"
+              title={`确认提炼（${distillations.length}）`}
+            >
+              {distillations.map((item) => (
+                <DistillationRow
+                  key={`${item.card_id}#${item.number}`}
+                  item={item}
+                  client={client}
+                  projectId={projectId}
+                  memory={memory}
+                  cardRef={
+                    <RowCard
+                      projectId={projectId}
+                      id={item.card_id}
+                      label={item.card_title}
+                    />
+                  }
+                  done={reload}
                 />
               ))}
             </NeedsList>
