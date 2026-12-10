@@ -33,10 +33,12 @@ import {
   contextObservationCurrent,
   contextUsageLevel,
   currentMergeConfirmations,
+  type DesignFollowupStatus,
   decisionActionView,
   decisionPossiblyStale,
   deriveCardStatus,
   deriveReviewMatrix,
+  designFollowupStatus,
   effectivePreMergeChecks,
   eventById,
   eventsOfType,
@@ -47,6 +49,7 @@ import {
   humanMergeBlockers,
   INDEPENDENT_REVIEW_DELEGATION_MAX,
   INLINE_IMAGE_MIME_TYPES,
+  isDesignCard,
   isMergePrerequisite,
   isOfficeDigestStream,
   latestCardTemplate,
@@ -344,6 +347,8 @@ function webRunAuthorView(state: CommandState, run_id: string) {
 type WebAuthorView = ReturnType<typeof webAuthorView>;
 type WebCardView = Omit<CardView, "next_owners"> & {
   readonly checking?: CardChecking;
+  /** C-955: design cards only; where the design's result goes, as it reads now. */
+  readonly design_followup?: DesignFollowupStatus;
   readonly next_owners: readonly (CardView["next_owners"][number] &
     WebAuthorView)[];
 };
@@ -356,8 +361,15 @@ export function cardViews(
   precheckEvents?: readonly Event[],
 ): WebCardView[] {
   const checkingOf = cardCheckingIndex(state, mergeState, precheckEvents);
+  const itemsOf = new Map<string, WorkItem[]>();
+  for (const item of state.work_items) {
+    const list = itemsOf.get(item.card_id);
+    if (list) list.push(item);
+    else itemsOf.set(item.card_id, [item]);
+  }
   return unwrap(projectSnapshot(state, human(state.project_id))).data.cards.map(
     (card) => {
+      const template = cardTemplate(card, state.card_templates);
       const stage = mergeState
         ? mergeStage(mergeState, card)
         : card.merge_stage;
@@ -367,6 +379,9 @@ export function cardViews(
         ...fields,
         ...(stage ? { merge_stage: stage } : {}),
         ...(checking ? { checking } : {}),
+        ...(template && isDesignCard(template, itemsOf.get(card.id) ?? [])
+          ? { design_followup: designFollowupStatus(card) }
+          : {}),
         ...(card.depends_on_cards?.length ||
         dependencyState.cards.some((c) => c.depends_on_cards?.includes(card.id))
           ? { dependency: cardDependencyView(dependencyState, card) }

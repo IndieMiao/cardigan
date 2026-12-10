@@ -162,6 +162,7 @@ export function fakeClient(
 ): CardiganClient {
   return {
     setMergeSolo: async () => {},
+    linkDesignImplementation: async () => {},
     mergeBatch: async () => ({
       batch: {
         id: "MB-1",

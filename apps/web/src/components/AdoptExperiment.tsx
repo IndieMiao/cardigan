@@ -6,7 +6,8 @@ import { CreateCardDialog, type CreateCardDraft } from "./CreateCardButton.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { Button } from "./ui/button.js";
 
-type ExperimentRecords = Pick<
+/** The records a prefilled draft reads from this card. */
+export type DraftRecords = Pick<
   CardDetail,
   "card" | "work_items" | "deliveries" | "attachments"
 >;
@@ -18,7 +19,7 @@ const linkLabel = (text: string) => text.replace(/[[\]\\]/gu, "\\$&");
  * the PM accepted), the system's patch attachment and a link back.
  */
 export function experimentAdoptionDraft(
-  { card, work_items, deliveries, attachments }: ExperimentRecords,
+  { card, work_items, deliveries, attachments }: DraftRecords,
   projectId: string,
 ): CreateCardDraft {
   const producers = new Set(
@@ -54,17 +55,41 @@ export function experimentAdoptionDraft(
 }
 
 /** C-947: “按实验开需求” on a finished experiment card. */
-export function AdoptExperimentButton({
+export function AdoptExperimentButton(props: {
+  detail: CardDetail;
+  client: CardiganClient;
+  projectId: string;
+  disabled?: boolean;
+  onCreated: (cardId: string) => void;
+}) {
+  return (
+    <DraftCardButton
+      {...props}
+      label="按实验开需求"
+      makeDraft={experimentAdoptionDraft}
+    />
+  );
+}
+
+/**
+ * C-947 / C-955: a card action that opens the new-card dialog prefilled from
+ * this card's records (read first when the page holds only the overview).
+ */
+export function DraftCardButton({
+  label,
+  makeDraft,
   detail,
   client,
   projectId,
   disabled = false,
   onCreated,
 }: {
+  label: string;
+  makeDraft: (records: DraftRecords, projectId: string) => CreateCardDraft;
   detail: CardDetail;
   client: CardiganClient;
   projectId: string;
-  disabled?: boolean;
+  disabled?: boolean | undefined;
   onCreated: (cardId: string) => void;
 }) {
   const [draft, setDraft] = useState<CreateCardDraft>();
@@ -96,7 +121,7 @@ export function AdoptExperimentButton({
                     ...(await client.cardPanel(projectId, cardId, "timeline")),
                   }
                 : detail;
-            setDraft(experimentAdoptionDraft(records, projectId));
+            setDraft(makeDraft(records, projectId));
             setOpen(true);
           } catch (cause) {
             setError(describeError(cause));
@@ -106,7 +131,7 @@ export function AdoptExperimentButton({
           }
         }}
       >
-        按实验开需求
+        {label}
       </Button>
       <RequestFeedback interactive pending={pending} error={error} />
       {draft && (
