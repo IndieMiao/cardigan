@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+  type Assignment,
   type Employee,
+  type EmployeeActivity,
   type EmployeeEffect,
   type EventId,
   employeeNameKey,
@@ -8,10 +10,12 @@ import {
   type GlobalEvent,
   type GlobalIdAllocator,
   type GlobalRepositories,
+  type ProjectId,
 } from "@cardigan/domain";
 import type { SnapshotTransaction } from "./command-snapshots.js";
 import { createMemberRepository } from "./members.js";
 import { ReadOnlyTransactionError } from "./read-only.js";
+import { snapshotTables } from "./snapshot-migration.js";
 import { prepare } from "./statements.js";
 import { newUlid } from "./ulid.js";
 
@@ -69,26 +73,7 @@ export function createGlobalRepositories(
         snapshots
           ? snapshots.global(
               ["employees", "assignment_activity", "assignments"],
-              () =>
-                prepare(
-                  db,
-                  `SELECT e.id AS employee_id, MAX(a.last_assigned_at) AS last_assigned_at,
-          COALESCE(SUM(a.unfinished_runs), 0) AS unfinished_runs,
-          COUNT(CASE WHEN json_extract(owned.doc, '$.status') = 'active' THEN 1 END) AS active_assignments,
-          COALESCE(MAX(a.external_standing), 0) AS has_external_standing_assignment
-          FROM employees e LEFT JOIN assignment_activity a ON a.employee_id = e.id
-          LEFT JOIN assignments owned ON owned.project_id = a.project_id AND owned.id = a.assignment_id
-          GROUP BY e.id`,
-                )
-                  .all()
-                  .map((row) => ({
-                    employee_id: row.employee_id as Employee["id"],
-                    last_assigned_at: row.last_assigned_at as string | null,
-                    unfinished_runs: Number(row.unfinished_runs),
-                    active_assignments: Number(row.active_assignments),
-                    has_external_standing_assignment:
-                      Number(row.has_external_standing_assignment) === 1,
-                  })),
+              () => cachedAssignmentActivity(db, snapshots),
             )
           : prepare(
               db,
@@ -168,6 +153,62 @@ export function createGlobalRepositories(
       },
     },
   };
+}
+
+const activityRow = (row: Record<string, unknown>): EmployeeActivity => ({
+  employee_id: row.employee_id as Employee["id"],
+  last_assigned_at: row.last_assigned_at as string | null,
+  unfinished_runs: Number(row.unfinished_runs),
+  active_assignments: Number(row.active_assignments),
+  has_external_standing_assignment:
+    Number(row.has_external_standing_assignment) === 1,
+});
+
+/**
+ * C-966: the employee summary from the cached assignment lists. Counting
+ * active assignments by `json_extract` over every assignment document of
+ * every project (the uncached query below) made this one statement most of a
+ * rebuild in production, and any project's assignment write reruns it. The
+ * active ones are now taken from each project's cached, already decoded
+ * assignment list (only changed rows are decoded again); the other columns
+ * stay SQL's over `assignment_activity`, which holds no documents.
+ */
+function cachedAssignmentActivity(
+  db: DatabaseSync,
+  snapshots: SnapshotTransaction,
+): EmployeeActivity[] {
+  // `assignment_activity.employee_id` is `json_extract(doc, '$.employee_id')`
+  // of the same row (kept by trigger in the same transaction); only a string
+  // can equal an employee id.
+  const active = new Map<string, number>();
+  for (const row of prepare(
+    db,
+    "SELECT DISTINCT project_id FROM assignments",
+  ).all())
+    for (const assignment of snapshots.list<Assignment>(
+      "assignments",
+      snapshotTables.assignments ?? ["id"],
+      String(row.project_id) as ProjectId,
+    )) {
+      const employee: unknown = assignment.employee_id;
+      if (assignment.status === "active" && typeof employee === "string")
+        active.set(employee, (active.get(employee) ?? 0) + 1);
+    }
+  return prepare(
+    db,
+    `SELECT e.id AS employee_id, MAX(a.last_assigned_at) AS last_assigned_at,
+      COALESCE(SUM(a.unfinished_runs), 0) AS unfinished_runs,
+      COALESCE(MAX(a.external_standing), 0) AS has_external_standing_assignment
+    FROM employees e LEFT JOIN assignment_activity a ON a.employee_id = e.id
+    GROUP BY e.id`,
+  )
+    .all()
+    .map((row) =>
+      activityRow({
+        ...row,
+        active_assignments: active.get(String(row.employee_id)) ?? 0,
+      }),
+    );
 }
 
 /** Allocations share the employee/event write transaction; no project argument exists. */

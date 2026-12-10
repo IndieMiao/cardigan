@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type {
   Actor,
+  Assignment,
   Attachment,
   Author,
   CardId,
@@ -346,6 +347,41 @@ function webRunAuthorView(state: CommandState, run_id: string) {
 }
 
 type WebAuthorView = ReturnType<typeof webAuthorView>;
+/**
+ * C-966: one `webAuthorView` per author for a list of card views. A board's
+ * cards share their people, and each view looks the assignment and employee
+ * up by scanning the state's lists. The views are only serialized.
+ */
+const listAuthorViews = new WeakMap<
+  CommandState,
+  {
+    readonly assignments: ReadonlyMap<string, Assignment>;
+    readonly views: Map<Author, WebAuthorView>;
+  }
+>();
+function listAuthorView(state: CommandState, author: Author): WebAuthorView {
+  let memo = listAuthorViews.get(state);
+  if (!memo) {
+    // The first assignment with each id, as `find` returns it.
+    const assignments = new Map<string, Assignment>();
+    for (const a of state.assignments)
+      if (!assignments.has(a.id)) assignments.set(a.id, a);
+    memo = { assignments, views: new Map() };
+    listAuthorViews.set(state, memo);
+  }
+  let view = memo.views.get(author);
+  if (!view) {
+    const assignment = author.startsWith("assignment:")
+      ? memo.assignments.get(author.slice(11))
+      : undefined;
+    view = webAuthorView(
+      { ...state, assignments: assignment ? [assignment] : [] },
+      author,
+    );
+    memo.views.set(author, view);
+  }
+  return view;
+}
 type WebCardView = Omit<CardView, "next_owners"> & {
   readonly checking?: CardChecking;
   /** C-955: design cards only; where the design's result goes, as it reads now. */
@@ -395,7 +431,7 @@ export function cardViews(
         : {}),
       next_owners: card.next_owners.map((owner) => ({
         ...owner,
-        ...webAuthorView(
+        ...listAuthorView(
           state,
           owner.kind === "assignment"
             ? (`assignment:${owner.ref}` as Author)
@@ -478,12 +514,33 @@ export function cardListViews(
         (assignment) =>
           [
             assignment.employee_id ?? assignment.id,
-            webAuthorView(state, `assignment:${assignment.id}`),
+            listAuthorView(state, `assignment:${assignment.id}`),
           ] as const,
       ),
     ).values(),
   ];
   const cardPrechecks = precheckIndex(state);
+  // C-966: each assignment's Runs (in state order) and its work item (the
+  // first with that id), so presence reads only them, not every Run.
+  const runsOf = new Map<string, Run[]>();
+  for (const run of state.runs) {
+    const list = runsOf.get(run.assignment_id);
+    if (list) list.push(run);
+    else runsOf.set(run.assignment_id, [run]);
+  }
+  const itemById = new Map<string, WorkItem>();
+  for (const item of state.work_items)
+    if (!itemById.has(item.id)) itemById.set(item.id, item);
+  const own = (assignment: Assignment) => {
+    const item =
+      assignment.work_item_id === undefined
+        ? undefined
+        : itemById.get(assignment.work_item_id);
+    return {
+      runs: runsOf.get(assignment.id) ?? [],
+      work_items: item ? [item] : [],
+    };
+  };
   // C-531: the same people as `owners`, each with what they are doing for
   // this card, merged over all of their assignments on it.
   const participants = (cardId: string, items: readonly WorkItem[]) => {
@@ -494,13 +551,14 @@ export function cardListViews(
     for (const assignment of live(items)) {
       const key = assignment.employee_id ?? assignment.id;
       const person = people.get(key) ?? {
-        view: webAuthorView(state, `assignment:${assignment.id}`),
+        view: listAuthorView(state, `assignment:${assignment.id}`),
         presences: [],
       };
+      const owned = own(assignment);
       person.presences.push(
-        assignmentPresence(state, assignment, cardPrechecks(cardId)),
+        assignmentPresence(owned, assignment, cardPrechecks(cardId)),
       );
-      const since = runningSince(state, assignment);
+      const since = runningSince(owned, assignment);
       if (
         since !== undefined &&
         (person.since === undefined || since < person.since)

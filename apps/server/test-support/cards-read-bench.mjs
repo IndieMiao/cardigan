@@ -27,6 +27,13 @@
  * decision follow-up events, a run for every delivery and review, run
  * documents and human actions as large as production's (see the block
  * below). Run it with `LC_ALL=zh_CN.UTF-8`: production's collator is zh-CN.
+ * C-966: `--global` adds what every project's board shares in production
+ * (C-966#4): assignment documents as large as production's (3790 characters
+ * on average, 5166 in all) and a second project shaped like the other one
+ * there (P1: 2844 assignments, 14735 runs), and before each read rewrites one
+ * of that project's assignments, as an Agent's MCP activity does; every
+ * project's command state version and the employee summary follow all
+ * projects' assignments.
  * `--analyze` gives the planner production's statistics (`PRAGMA optimize`,
  * as db-optimize.ts does); `--churn all` also rewrites one row of every
  * cached collection before each read.
@@ -61,6 +68,7 @@ const { values } = parseArgs({
     delta: { type: "boolean" },
     analyze: { type: "boolean" },
     churn: { type: "string" },
+    global: { type: "boolean" },
   },
 });
 if (!values.db || !values.work)
@@ -589,6 +597,31 @@ if (values["merge-queue"])
   );
 // C-964: production's background process runs `PRAGMA optimize` after every
 // deployment and daily (db-optimize.ts), so its planner has statistics.
+const OTHER = "bench-other";
+if (values.global) {
+  const unwrap = (result) => {
+    if (!result.ok) throw new Error(result.error.message);
+  };
+  unwrap(writer.createProject({ id: OTHER, name: "Bench other project" }));
+  // Production's assignment documents carry their launch and tool snapshot.
+  const padding = "x".repeat(3500);
+  db.exec("BEGIN");
+  db.prepare(
+    "UPDATE assignments SET doc = json_set(doc, '$.bench_snapshot', ?) WHERE project_id = ?",
+  ).run(padding, project);
+  db.prepare(
+    `INSERT INTO assignments (project_id, id, machine_id, mcp_token_id, doc, last_mcp_activity_at)
+    SELECT ?, id, machine_id, 'bench-other-' || mcp_token_id, json_set(doc, '$.project_id', ?), last_mcp_activity_at
+    FROM assignments WHERE project_id = ? ORDER BY rowid LIMIT 2844`,
+  ).run(OTHER, OTHER, project);
+  db.prepare(
+    `INSERT INTO runs (project_id, id, assignment_id, trigger_event_id, doc)
+    SELECT ?, id, assignment_id, trigger_event_id, doc FROM runs
+    WHERE project_id = ? AND assignment_id IN (SELECT id FROM assignments WHERE project_id = ?)
+    ORDER BY rowid LIMIT 14735`,
+  ).run(OTHER, project, OTHER);
+  db.exec("COMMIT");
+}
 if (values.analyze)
   db.exec("PRAGMA analysis_limit = 1000; PRAGMA optimize = 0x10002");
 // Production's Store bumps these versions on every write; the bench writes
@@ -671,8 +704,19 @@ for (let i = 0; i < reads; i++) {
     db.prepare(
       `UPDATE ${table} SET doc = doc WHERE rowid = (SELECT max(rowid) FROM ${table} WHERE project_id = ?)`,
     ).run(project);
+  // C-966: an Agent of the other project was active (its assignment's MCP
+  // activity time moves; nothing else about it changes).
+  if (values.global)
+    db.prepare(
+      "UPDATE assignments SET doc = json_set(doc, '$.bench_seen_at', ?) WHERE project_id = ? AND rowid = (SELECT max(rowid) FROM assignments WHERE project_id = ?)",
+    ).run(new Date().toISOString(), OTHER, OTHER);
   const result = await runWorkbenchRead(reader, op(since));
-  samples.push(result.timings);
+  // C-966: the read's whole run time, as the request log's total less the
+  // queue wait: command state plus everything else.
+  samples.push({
+    ...result.timings,
+    read_total: (result.timings.read_state ?? 0) + result.timings.read_query,
+  });
   if (values.delta) {
     const body = JSON.parse(result.body);
     if (i > 0 && body.delta !== true) throw new Error("delta not served");
@@ -713,6 +757,7 @@ console.log(
       history: Boolean(values.history),
       query: values.query ?? "",
       delta: Boolean(values.delta),
+      global: Boolean(values.global),
     },
     counts: Object.fromEntries(
       [

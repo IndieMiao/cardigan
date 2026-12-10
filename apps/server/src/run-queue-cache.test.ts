@@ -260,3 +260,62 @@ test("C-230: every project is included and ordered across projects", () => {
   expect(queue[0]).toMatchObject({ project_id: other, run_id: run.id });
   expect(queue.map((r) => r.ahead)).toEqual([0, 1, 2, 3, 4, 5]);
 });
+
+test("C-966: a project without a Run waiting for capacity is not loaded, and joins the queue once it has one", () => {
+  const other = "idle-project" as ProjectId;
+  f.store.createProject({ id: other, name: "Idle" });
+  f.store.uow.run((tx) => {
+    for (const role of tx.roles.list(f.project)) tx.roles.put(other, role);
+  });
+  const source = owners[0] as (typeof owners)[number];
+  f.store.uow.run((tx) => {
+    tx.cards.put(other, { ...source.card, project_id: other, priority: 2 });
+    const item = tx.work_items.get(f.project, source.item.id);
+    if (!item) throw new Error("Missing item");
+    tx.work_items.put(other, { ...item, project_id: other });
+    tx.assignments.put(other, { ...source.assignment, project_id: other });
+  });
+  // Which projects' event history (command state) the queue read loads.
+  const loaded = () =>
+    f.store.uow.read((tx) => {
+      const seen = new Set<string>();
+      const listStreams = tx.events.listStreams;
+      const spied = {
+        ...tx,
+        events: {
+          ...tx.events,
+          ...(listStreams
+            ? {
+                listStreams: (project: ProjectId) => {
+                  seen.add(project);
+                  return listStreams(project);
+                },
+              }
+            : {}),
+        },
+      } as ReadRepositories;
+      expect(readRunQueue(f.store, spied)).toEqual(legacyQueue(f.store, tx));
+      return seen;
+    });
+  expectOracle("idle project");
+  expect(loaded().has(other)).toBe(false);
+  expect(loaded().has(f.project)).toBe(true);
+
+  f.advance(1000);
+  const run = waiting(source.assignment, other);
+  expect(expectOracle("now waiting")[0]).toMatchObject({
+    project_id: other,
+    run_id: run.id,
+  });
+  expect(loaded().has(other)).toBe(true);
+
+  // Its only waiting Run leaves the queue: the project is skipped again.
+  f.store.uow.run((tx) => {
+    const { queue_reason: _reason, ...rest } = run;
+    tx.runs.put(other, rest);
+  });
+  expect(
+    expectOracle("no longer waiting").some((r) => r.project_id === other),
+  ).toBe(false);
+  expect(loaded().has(other)).toBe(false);
+});
