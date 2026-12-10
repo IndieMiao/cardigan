@@ -147,11 +147,6 @@ const unique = <T extends { readonly id: string }>(
   values: readonly T[],
 ): T[] => [...new Map(values.map((v) => [v.id, v])).values()];
 
-/**
- * The card events a scoped state keeps (`events.type` is never NULL). SQL
- * LIKE ignores case and `_` matches any one character, so `run_%` is "starts
- * with run, at least four characters" (it also drops e.g. `runtime_*`).
- */
 /** Compile-time constants: the event types the decoded log leaves out. */
 const NON_RESIDENT = [...NON_RESIDENT_EVENT_TYPES]
   .map((type) => {
@@ -160,6 +155,11 @@ const NON_RESIDENT = [...NON_RESIDENT_EVENT_TYPES]
     return `'${type}'`;
   })
   .join(", ");
+/**
+ * The card events a scoped state keeps (`events.type` is never NULL). SQL
+ * LIKE ignores case and `_` matches any one character, so `run_%` is "starts
+ * with run, at least four characters" (it also drops e.g. `runtime_*`).
+ */
 const SCOPED_EVENT_TYPES = `type NOT IN ('comment_posted', 'comment_added') AND type NOT LIKE 'run_%' AND type NOT LIKE 'bell_%'`;
 const likePrefix = (type: string, prefix: string) =>
   type.length > prefix.length &&
