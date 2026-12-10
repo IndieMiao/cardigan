@@ -160,7 +160,7 @@ try {
               name: box(name),
               when: box(when),
               whenFont: font(when),
-              whenText: when?.innerText,
+              whenText: when?.textContent,
               timeTitle: time?.title ?? null,
               mark: mark
                 ? {
