@@ -35,7 +35,7 @@ import {
 /**
  * C-958 commands. The owner asks (`requestDistillation`) and decides
  * (`decideDistillation`); PM Office drafts and records the design check with
- * `post_comment.distillation` (`applyDistillationComment`). Memory itself is
+ * `post_comment.distillation` (`distillationCommentChange`). Memory itself is
  * outside CommandState: the host reads the named proposals through
  * `ports.memory_revisions` and, after the owner confirms, settles them in the
  * same transaction from the revision ids this command returns.
