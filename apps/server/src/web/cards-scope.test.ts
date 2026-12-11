@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Event, ProjectId as Project, Run } from "@cardigan/domain";
+import type { Event, ProjectId as Project } from "@cardigan/domain";
 import {
   type EventStreams,
   newUlid,
@@ -190,24 +190,6 @@ beforeAll(async () => {
       ...raised,
       source: { kind: "decision", decision_id: source.id },
     } as never);
-  });
-  // C-973: unfinished runs whose trigger event ids are not ASCII. UTF-16
-  // code units put U+1F600 (a surrogate pair) before U+FF5E; SQLite's BINARY
-  // collation (UTF-8 bytes) puts it after, so these keep the SQL order.
-  store.uow.run((tx) => {
-    const scope = scopedCardState(store, tx, project, [card(44)]);
-    const run = scope.runs[0];
-    if (!run) throw new Error("fixture runs moved");
-    for (const [id, trigger] of [
-      ["R-99998", "\u{1f600}"],
-      ["R-99999", "\uff5e"],
-    ])
-      tx.runs.put(project, {
-        ...run,
-        id,
-        trigger_event_id: trigger,
-        status: "queued",
-      } as Run);
   });
 });
 afterAll(async () => {
@@ -616,19 +598,6 @@ test("C-973 cached cards keep the stored document, without the decoding default"
       .all(project, JSON.stringify(state.cards.map((c) => c.id)));
     expect(raw.length).toBe(state.cards.length);
     for (const r of raw) expect(stored(String(r.id))).toBe(String(r.doc));
-  });
-});
-
-test("C-973 a run that is not ASCII-keyed keeps the SQL order", () => {
-  store.uow.read((tx) => {
-    const sql = scopedCardState(store, tx, project, [card(44)]);
-    const cached = scopedCardState(store, tx, project, [card(44)], {
-      cardEventsFromLog: true,
-      cachedEntities: true,
-    });
-    const ids = sql.runs.map((r) => r.id as string);
-    expect(ids.indexOf("R-99999")).toBe(ids.indexOf("R-99998") - 1);
-    expect(cached.runs.map((r) => r.id)).toEqual(sql.runs.map((r) => r.id));
   });
 });
 

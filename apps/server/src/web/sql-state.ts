@@ -425,13 +425,6 @@ const FINISHED_RUNS: ReadonlySet<string> = new Set([
  * assignments in SQL (~25 ms for a production board). The order is still
  * SQL's `ORDER BY assignment_id, trigger_event_id`, which is unique per
  * project. `undefined` if a run is missing from the cache.
- *
- * C-973: SQL now only says which of them exist (the primary key alone, no
- * row reads), and they are put in that order here: the two columns are
- * written from the run's own fields (repositories.ts), and for ASCII text
- * comparing UTF-16 code units orders as SQLite's BINARY collation does.
- * Anything else is ordered by SQL as before (~14 ms for a board's 3.8k runs
- * here, mostly reading each row to sort it).
  */
 function cachedRuns(
   store: Store,
@@ -449,34 +442,13 @@ function cachedRuns(
     for (const run of byAssignment.get(assignment) ?? [])
       if (typeof run.status === "string" && !FINISHED_RUNS.has(run.status))
         wanted.add(run.id);
-  const args = [project, JSON.stringify([...wanted])];
-  const rows = cachedRows(
-    store,
-    list,
-    `SELECT id FROM runs WHERE project_id = ? AND ${inIds("id")}`,
-    args,
-  );
-  if (!rows) return undefined;
-  if (rows.every((r) => ascii(r.assignment_id) && ascii(r.trigger_event_id)))
-    return rows.sort(
-      (a, b) =>
-        binary(a.assignment_id, b.assignment_id) ||
-        binary(a.trigger_event_id, b.trigger_event_id),
-    );
   return cachedRows(
     store,
     list,
     `SELECT id FROM runs WHERE rowid IN (SELECT rowid FROM runs WHERE project_id = ? AND ${inIds("id")}) ORDER BY assignment_id, trigger_event_id`,
-    args,
+    [project, JSON.stringify([...wanted])],
   );
 }
-function ascii(text: unknown): text is string {
-  if (typeof text !== "string") return false;
-  for (let i = 0; i < text.length; i++)
-    if (text.charCodeAt(i) > 0x7f) return false;
-  return true;
-}
-const binary = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Domain presentation still receives all dependencies of the selected cards. */
 export function scopedCardState(
