@@ -117,6 +117,8 @@ const systemNoticeEvents = new Map([
   ["standing_pm_stall_handoff_delivered", "常驻 PM 停滞升级已转主机运维"],
   ["office_wait_started", "等待 PM Office"],
   ["office_wait_overdue", "PM Office 等待超时"],
+  // C-968: a registered skill pack failed verification and was not installed.
+  ["skill_pack_rejected", "技能包核验不通过，未装"],
   // C-600: a rebuilt session still had no native Card tools.
   ["mcp_session_failed", "会话 MCP 初始化失败"],
   // C-678: a session-ending host action waits for an attached human.

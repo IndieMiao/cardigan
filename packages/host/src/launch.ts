@@ -144,6 +144,7 @@ import {
   RuntimeTargetError,
   RuntimeTargets,
 } from "./runtime-targets.js";
+import { launchSkillPacks, recordSkillPackProblems } from "./skill-packs.js";
 import { stopRunRuntime } from "./stop-run.js";
 import { settleTestReviewLimits } from "./test-review-limits.js";
 import { testReviewRunContext } from "./test-review-prompt.js";
@@ -1241,6 +1242,28 @@ async function launch(
       assignment.machine_id,
       workItem?.requirements,
     );
+    // C-968: skill packs of the required capabilities, verified on the Run's
+    // machine; a pack that fails verification is left out and reported.
+    const skillPacks = await launchSkillPacks({
+      configDir: host.configDir,
+      execution,
+      machine_id: assignment.machine_id,
+      requirements: workItem?.requirements,
+    });
+    requireTarget();
+    for (const problem of skillPacks.problems) host.report?.(problem.notice);
+    try {
+      recordSkillPackProblems(host.store, {
+        project,
+        card_id: card?.id,
+        run_id: input.run.id,
+        assignment_id: assignment.id,
+        problems: skillPacks.problems,
+        now: clock.now(),
+      });
+    } catch {
+      // The notice is advisory; the host report above already carries it.
+    }
     // C-881: pinned project memory for this role; advisory, never fails a launch.
     let projectMemory: MemoryLaunchBriefing | undefined;
     try {
@@ -1310,6 +1333,7 @@ async function launch(
         ? {}
         : { capability_notes: capabilityNotes }),
       ...(projectMemory === undefined ? {} : { project_memory: projectMemory }),
+      ...(skillPacks.packs.length ? { skill_packs: skillPacks.packs } : {}),
       ...(execution.mode === "agent-ssh" && execution.env
         ? { worker_env: execution.env }
         : {}),
