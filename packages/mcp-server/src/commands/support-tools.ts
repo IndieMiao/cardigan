@@ -34,6 +34,7 @@ import {
   MAX_ATTACHMENT_BASE64,
   MAX_ATTACHMENT_BYTES,
 } from "../attachments.js";
+import { checkAudioContent } from "../audio-format.js";
 import type { AssignmentActor } from "../auth.js";
 import type { McpBackend } from "../backend.js";
 import { ToolError } from "../errors.js";
@@ -180,7 +181,7 @@ export function supportTools(options: SupportToolOptions = {}) {
     ),
     defineTool({
       name: "upload_attachment",
-      description: `Upload a base64 attachment (${formatAttachmentLimit(MAX_ATTACHMENT_BYTES)}), or omit file and provide artifact_size and sha256 to request a one-use raw artifact upload (2 GiB) on the configured MCP endpoint. Videos (video/mp4, video/quicktime, video/webm, video/x-m4v) with artifact_size and sha256 get a resumable chunked upload and become ordinary attachments; their content must match the type. The stored sha256 is computed by the server, so a stored attachment needs no read-back download.`,
+      description: `Upload a base64 attachment (${formatAttachmentLimit(MAX_ATTACHMENT_BYTES)}), or omit file and provide artifact_size and sha256 to request a one-use raw artifact upload (2 GiB) on the configured MCP endpoint. Videos (video/mp4, video/quicktime, video/webm, video/x-m4v) with artifact_size and sha256 get a resumable chunked upload and become ordinary attachments; their content must match the type. Audio (audio/wav, audio/ogg, audio/mpeg) goes as an ordinary base64 file and its content must match the type too. The stored sha256 is computed by the server, so a stored attachment needs no read-back download.`,
       input: z.object({
         idempotency_key,
         card_id: id("card"),
@@ -232,6 +233,17 @@ export function supportTools(options: SupportToolOptions = {}) {
           .describe(
             "Videos only: what you measured (e.g. ffprobe on your worker); shown to readers.",
           ),
+        audio: z
+          .object({
+            duration_seconds: z.number().min(0).optional(),
+            sample_rate: z.number().int().positive().optional(),
+            channels: z.number().int().positive().optional(),
+          })
+          .strict()
+          .optional()
+          .describe(
+            "Audio (wav, ogg, mp3) only: duration, sample rate and channels you measured (e.g. ffprobe on your worker); shown to readers.",
+          ),
       }),
       handler: (
         { idempotency_key, artifact_size, file, ...target },
@@ -265,6 +277,7 @@ export function supportTools(options: SupportToolOptions = {}) {
           async (_state, _actor, p) => {
             const { content, digest } = decodeAttachment(p.file, p.sha256);
             checkVideoContent(p.mime, content);
+            checkAudioContent(p.mime, content);
             return unwrap(
               await prepareAttachment(digest, content, attachments),
             );

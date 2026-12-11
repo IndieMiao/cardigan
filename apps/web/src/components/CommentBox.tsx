@@ -1,4 +1,4 @@
-import { File as FileIcon, FileText, Film, Image } from "lucide-react";
+import { File as FileIcon, FileText, Film, Image, Music } from "lucide-react";
 import {
   type KeyboardEvent,
   type Ref,
@@ -1319,8 +1319,10 @@ function AttachmentKindIcon({ kind }: { kind: AttachmentRefTarget["kind"] }) {
       ? Image
       : kind === "video"
         ? Film
-        : kind === "file"
-          ? FileIcon
-          : FileText;
+        : kind === "audio"
+          ? Music
+          : kind === "file"
+            ? FileIcon
+            : FileText;
   return <Icon className="ui-file-chip-icon" aria-hidden="true" />;
 }

@@ -1,5 +1,11 @@
 import type { CardiganClient, UploadAttachmentInput } from "./api.js";
-import { isVideoType, toBase64, uploadFilename } from "./attachment-refs.js";
+import {
+  isAudioType,
+  isVideoType,
+  toBase64,
+  uploadFilename,
+} from "./attachment-refs.js";
+import { measureAudio } from "./audio-probe.js";
 import { type MeasuredVideo, measureVideo } from "./video-probe.js";
 
 /** A chosen file on its way to the attachment endpoint. */
@@ -23,7 +29,8 @@ export type UploadProgress = Partial<
 /**
  * One chosen file sent to `POST /cards/:card/attachments` (C-615, C-683):
  * a video is measured and its cover drawn once, then sent in chunks (a retry
- * resumes it); any other file goes inline. The comment box and the decision
+ * resumes it); an audio file (C-967) is measured and goes inline like any
+ * other file. The comment box and the decision
  * and human action forms (C-900) share it; only where it attaches differs.
  */
 export async function uploadChosenFile(
@@ -41,6 +48,10 @@ export async function uploadChosenFile(
     ? (pending.measured ?? (await measureVideo(pending.file, pending.mime)))
     : undefined;
   if (measured && !pending.measured) update({ measured });
+  // C-967: an audio file's duration, sample rate and channels.
+  const audio = isAudioType(pending.mime)
+    ? await measureAudio(pending.file, pending.mime)
+    : undefined;
   const uploadId =
     video && client.uploadVideo
       ? await client.uploadVideo(projectId, pending.file, pending.mime, {
@@ -60,6 +71,7 @@ export async function uploadChosenFile(
         ? { video: measured.video }
         : {}),
       ...(measured?.poster ? { poster: measured.poster } : {}),
+      ...(audio && Object.keys(audio).length ? { audio } : {}),
       ...(filename ? { original_filename: filename } : {}),
       ...(target.note?.trim() ? { note: target.note } : {}),
       mime: pending.mime,

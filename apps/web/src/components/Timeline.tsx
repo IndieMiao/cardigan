@@ -19,6 +19,7 @@ import { AttachmentCaption, attachmentName } from "./AttachmentCaption.js";
 import { AttachmentList, splitSuperseded } from "./AttachmentGrid.js";
 import { AttachmentPreview, isBitmap } from "./AttachmentPreview.js";
 import { AttachmentRefBody } from "./AttachmentRefBody.js";
+import { AudioPreview, isAudio } from "./AudioPreview.js";
 import { EmptyState, LongContent, Time } from "./Foundation.js";
 import { timelineOwnEntryClassName } from "./layout/TimelineHeadLayout.js";
 import { mergeBlockerMessage } from "./MergeBlockers.js";
@@ -376,6 +377,8 @@ export function Timeline({
                           />
                         ) : isVideo(a) ? (
                           <VideoPreview attachment={a} compact />
+                        ) : isAudio(a) ? (
+                          <AudioPreview attachment={a} compact />
                         ) : (
                           <a href={a.download_path} download>
                             下载 {attachmentName(a)}

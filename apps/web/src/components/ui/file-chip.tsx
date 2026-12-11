@@ -1,4 +1,11 @@
-import { File as FileIcon, FileText, Film, Image, X } from "lucide-react";
+import {
+  File as FileIcon,
+  FileText,
+  Film,
+  Image,
+  Music,
+  X,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
 /**
@@ -30,7 +37,7 @@ export function FileChip({
   name: string;
   /** Already formatted, e.g. `1.2 MiB`. */
   size: string;
-  kind: "image" | "video" | "pdf" | "text" | "file";
+  kind: "image" | "video" | "audio" | "pdf" | "text" | "file";
   onRemove: () => void;
   removeDisabled?: boolean;
   /** Extra controls, e.g. a note field. */
@@ -60,7 +67,7 @@ export function FileKindIcon({
   kind,
   className,
 }: {
-  kind: "image" | "video" | "pdf" | "text" | "file";
+  kind: "image" | "video" | "audio" | "pdf" | "text" | "file";
   className?: string | undefined;
 }) {
   const Icon =
@@ -68,9 +75,11 @@ export function FileKindIcon({
       ? Image
       : kind === "video"
         ? Film
-        : kind === "file"
-          ? FileIcon
-          : FileText;
+        : kind === "audio"
+          ? Music
+          : kind === "file"
+            ? FileIcon
+            : FileText;
   return <Icon className={className} aria-hidden="true" />;
 }
 

@@ -3,6 +3,7 @@ import type {
   Actor,
   Assignment,
   Attachment,
+  AudioMetadata,
   Author,
   CardId,
   CardTemplateIcon,
@@ -86,6 +87,7 @@ import {
 } from "@cardigan/domain";
 import { type ProjectMergeGate, previewPorts } from "@cardigan/host";
 import {
+  isAudioMime,
   isVideoMime,
   loadCommandState,
   type RecordReadTiming,
@@ -724,6 +726,8 @@ export interface AttachmentView extends WebAuthorView {
   /** C-683: videos only — what the uploader measured, and its cover frame. */
   readonly video?: VideoMetadata;
   readonly poster_path?: string;
+  /** C-967: audio only — what the uploader measured (may be empty). */
+  readonly audio?: AudioMetadata;
 }
 
 /** MIME types safe enough for `<img src>` (§3.2); SVG and HTML are not. */
@@ -797,6 +801,9 @@ function attachmentViewMapper(state: CommandState) {
       thumbnail_path: inline ? `${download_path}/thumbnail` : null,
       preview_path: inline ? `${download_path}/preview` : null,
       ...videoView(attachment, download_path),
+      ...(!attachment.streamed_artifact && isAudioMime(attachment.mime)
+        ? { audio: attachment.audio ?? {} }
+        : {}),
     };
   };
 }

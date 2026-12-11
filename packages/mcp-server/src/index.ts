@@ -43,6 +43,13 @@ export {
   publishAttachmentFile,
 } from "./attachments.js";
 export {
+  AUDIO_EXTENSIONS,
+  AUDIO_SNIFF_BYTES,
+  checkAudioContent,
+  isAudioMime,
+  sniffAudio,
+} from "./audio-format.js";
+export {
   authenticate,
   bearerToken,
   type Identity,

@@ -3,6 +3,7 @@ import type { AttachmentView } from "../api.js";
 import { attachmentRefKind, formatBytes } from "../attachment-refs.js";
 import { attachmentName } from "./AttachmentCaption.js";
 import { AttachmentPreview, isBitmap } from "./AttachmentPreview.js";
+import { AudioPreview, isAudio } from "./AudioPreview.js";
 import { EmployeeIdentity } from "./EmployeeIdentity.js";
 import { fullTime, StatusTag, Time } from "./Foundation.js";
 import {
@@ -29,7 +30,8 @@ export function splitSuperseded(attachments: readonly AttachmentView[]): {
   };
 }
 
-const hasPreview = (a: AttachmentView) => isBitmap(a) || isVideo(a);
+const hasPreview = (a: AttachmentView) =>
+  isBitmap(a) || isVideo(a) || isAudio(a);
 
 function uploadedTime(a: AttachmentView): number | undefined {
   const time = a.uploaded_at ? Date.parse(a.uploaded_at) : Number.NaN;
@@ -110,6 +112,8 @@ function AttachmentCard({
           <AttachmentPreview attachment={a} images={images} />
         ) : isVideo(a) ? (
           <VideoPreview attachment={a} />
+        ) : isAudio(a) ? (
+          <AudioPreview attachment={a} />
         ) : (
           <AttachmentFileMark
             icon={<FileKindIcon kind={kind === "image" ? "file" : kind} />}

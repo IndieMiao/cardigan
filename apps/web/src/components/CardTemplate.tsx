@@ -12,11 +12,13 @@ import {
   type FileProblem,
   fileLabel,
   formatBytes,
+  isAudioType,
   isVideoType,
   toBase64,
   UPLOAD_ACCEPT,
   uploadFilename,
 } from "../attachment-refs.js";
+import { measureAudio } from "../audio-probe.js";
 import { useResource } from "../useResource.js";
 import { type MeasuredVideo, measureVideo } from "../video-probe.js";
 import { uploadPercent } from "./CommentBox.js";
@@ -256,6 +258,10 @@ export function CardTemplate({
         ? (file.measured ?? (await measureVideo(file.file, file.mime)))
         : undefined;
       if (measured && !file.measured) update({ measured });
+      // C-967: an audio file's duration, sample rate and channels.
+      const audio = isAudioType(file.mime)
+        ? await measureAudio(file.file, file.mime)
+        : undefined;
       const uploadId =
         isVideoType(file.mime) && client.uploadVideo
           ? await client.uploadVideo(projectId, file.file, file.mime, {
@@ -275,6 +281,7 @@ export function CardTemplate({
             ? { video: measured.video }
             : {}),
           ...(measured?.poster ? { poster: measured.poster } : {}),
+          ...(audio && Object.keys(audio).length ? { audio } : {}),
           ...(filename ? { original_filename: filename } : {}),
           mime: file.mime,
           kind: "evidence",
