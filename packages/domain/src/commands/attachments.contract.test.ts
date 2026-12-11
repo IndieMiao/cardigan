@@ -1,6 +1,8 @@
 import { expect, test } from "vitest";
 import {
+  AUDIO_EXTENSIONS,
   artifactUploadRun,
+  isAudioMimeType,
   isVideoMimeType,
   MAX_VIDEO_POSTER_BYTES,
   prepareAttachment,
@@ -317,6 +319,83 @@ test("C-683: a video record keeps the uploader's measurements and the stored pos
   ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
   expect(isVideoMimeType("video/x-m4v")).toBe(true);
   expect(isVideoMimeType("video/x-msvideo")).toBe(false);
+});
+
+test("C-967: an audio record keeps the uploader's duration, sample rate and channels; other types refuse them", async () => {
+  const io = ports();
+  const posted = value(
+    postComment(
+      fixture(),
+      actor(),
+      { card_id: id("card", 1), body: "Audio" },
+      io,
+    ),
+  );
+  if (!posted.data) throw new Error("Missing comment");
+  const state = apply(fixture(), posted);
+  const store = {
+    put: async (sha256: string) => ({ storage_path: `attachments/${sha256}` }),
+    get: async () => undefined,
+  };
+  const receipt = value(
+    await prepareAttachment("f".repeat(64), new Uint8Array(10), store),
+  );
+  const poster = value(
+    await prepareAttachment("d".repeat(64), new Uint8Array(2048), store),
+  );
+  const target = {
+    card_id: id("card", 1),
+    mime: "audio/ogg",
+    kind: "evidence" as const,
+    attach_to: { kind: "timeline_entry" as const, id: posted.data.id },
+  };
+  const audio = { duration_seconds: 2.34567, sample_rate: 48000, channels: 2 };
+  const recorded = value(
+    uploadAttachment(state, actor(), { ...target, audio }, receipt, io),
+  ).data;
+  expect(recorded?.audio).toEqual({ ...audio, duration_seconds: 2.346 });
+  expect(recorded).not.toHaveProperty("video");
+  // Only the fields given; none at all leaves no audio field (CLI uploads).
+  expect(
+    value(
+      uploadAttachment(
+        state,
+        actor(),
+        { ...target, audio: { channels: 1 } },
+        receipt,
+        io,
+      ),
+    ).data?.audio,
+  ).toEqual({ channels: 1 });
+  expect(
+    value(uploadAttachment(state, actor(), target, receipt, io)).data,
+  ).not.toHaveProperty("audio");
+  for (const [params, cover] of [
+    [{ ...target, mime: "image/png", audio }, undefined],
+    [{ ...target, mime: "video/webm", audio }, undefined],
+    [{ ...target, video: { duration_seconds: 1 } }, undefined],
+    [{ ...target }, poster],
+    [{ ...target, audio: { ...audio, sample_rate: 44100.5 } }, undefined],
+    [{ ...target, audio: { ...audio, sample_rate: 0 } }, undefined],
+    [{ ...target, audio: { ...audio, channels: 0 } }, undefined],
+    [{ ...target, audio: { ...audio, channels: 65 } }, undefined],
+    [{ ...target, audio: { ...audio, duration_seconds: -1 } }, undefined],
+    [
+      { ...target, audio: { ...audio, duration_seconds: Number.NaN } },
+      undefined,
+    ],
+  ] as const) {
+    expect(
+      uploadAttachment(state, actor(), params, receipt, io, cover),
+    ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
+  }
+  expect(AUDIO_EXTENSIONS).toEqual({
+    "audio/wav": "wav",
+    "audio/ogg": "ogg",
+    "audio/mpeg": "mp3",
+  });
+  expect(isAudioMimeType("Audio/MPEG; charset=binary")).toBe(true);
+  expect(isAudioMimeType("audio/flac")).toBe(false);
 });
 
 test.each([

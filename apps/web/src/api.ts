@@ -1,4 +1,5 @@
 import type { CardHold, DispatchOrder, ReviewImpact } from "@cardigan/domain";
+import type { AudioMeasurements } from "./audio-probe.js";
 import { needsAges } from "./needs-age.js";
 import type { RunPresence } from "./run-presence.js";
 import { clearSharedReads, sharePendingRead } from "./shared-read.js";
@@ -740,6 +741,8 @@ export interface AttachmentView extends AuthorView {
   /** C-683: videos only — what the uploader measured, and its cover frame. */
   readonly video?: VideoMeasurements;
   readonly poster_path?: string;
+  /** C-967: audio only — what the uploader measured (may be empty). */
+  readonly audio?: AudioMeasurements;
 }
 
 /** C-683: a resumable upload, as the server reports it. */
@@ -865,6 +868,8 @@ export interface UploadAttachmentInput {
   /** C-683: what the browser measured, and its cover frame (base64 JPEG). */
   readonly video?: VideoMeasurements;
   readonly poster?: string;
+  /** C-967: what the browser measured about an audio file. */
+  readonly audio?: AudioMeasurements;
   readonly original_filename?: string;
   readonly note?: string;
   readonly mime: string;
@@ -5170,6 +5175,11 @@ function webErrorMessage(message: string): string {
       .replace(
         /^File content is not (\w+) video; .*$/u,
         "文件内容与扩展名不符，不是 $1 视频",
+      )
+      // C-967: the same check for audio.
+      .replace(
+        /^File content is not (\w+) audio; .*$/u,
+        "文件内容与扩展名不符，不是 $1 音频",
       )
   );
 }

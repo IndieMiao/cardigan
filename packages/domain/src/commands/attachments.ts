@@ -7,6 +7,7 @@ import {
 import type {
   Actor,
   Attachment,
+  AudioMetadata,
   VideoInfo,
   VideoMetadata,
 } from "../entities.js";
@@ -141,6 +142,8 @@ export type AttachmentTarget = Pick<
   > & {
     /** C-683: what the uploader measured; video types only. */
     readonly video?: VideoMetadata;
+    /** C-967: what the uploader measured; audio types only. */
+    readonly audio?: AudioMetadata;
   };
 /** C-683: the video types attachments accept. */
 export const VIDEO_MIME_TYPES: readonly string[] = [
@@ -200,6 +203,56 @@ function videoMetadata(p: AttachmentTarget): VideoMetadata | undefined {
   c("video_codec");
   c("audio_codec");
   return Object.keys(out).length ? (out as VideoMetadata) : undefined;
+}
+/**
+ * C-967: the audio types attachments accept, with the extension a download
+ * is named by. One table for the server and the Workbench.
+ */
+export const AUDIO_EXTENSIONS: Readonly<Record<string, string>> = {
+  "audio/wav": "wav",
+  "audio/ogg": "ogg",
+  "audio/mpeg": "mp3",
+};
+export const isAudioMimeType = (mime: string) =>
+  Object.hasOwn(
+    AUDIO_EXTENSIONS,
+    (mime.split(";")[0] ?? "").trim().toLowerCase(),
+  );
+const MAX_AUDIO_SAMPLE_RATE = 768_000;
+const MAX_AUDIO_CHANNELS = 64;
+/** Validated audio metadata with only the fields given; undefined when none. */
+function audioMetadata(p: AttachmentTarget): AudioMetadata | undefined {
+  const v = p.audio;
+  if (v === undefined) return undefined;
+  ensure(
+    isAudioMimeType(p.mime),
+    "validation_failed",
+    "audio metadata applies to audio attachments only",
+  );
+  ensure(
+    typeof v === "object" && v !== null,
+    "validation_failed",
+    "audio must be an object",
+  );
+  const out: Record<string, number> = {};
+  const n = (key: keyof AudioMetadata, max: number, integer: boolean) => {
+    const value = v[key];
+    if (value === undefined) return;
+    ensure(
+      typeof value === "number" &&
+        Number.isFinite(value) &&
+        value >= 0 &&
+        value <= max &&
+        (!integer || (Number.isInteger(value) && value > 0)),
+      "validation_failed",
+      `audio.${key} is out of range`,
+    );
+    out[key] = integer ? value : Math.round(value * 1000) / 1000;
+  };
+  n("duration_seconds", MAX_VIDEO_SECONDS, false);
+  n("sample_rate", MAX_AUDIO_SAMPLE_RATE, true);
+  n("channels", MAX_AUDIO_CHANNELS, true);
+  return Object.keys(out).length ? (out as AudioMetadata) : undefined;
 }
 /**
  * The card a target belongs to. C-899: a decision or human action target is
@@ -328,7 +381,12 @@ function validateTarget(d: CommandDraft, p: AttachmentTarget) {
       "This ref_slot of the entry is already filled",
     );
   }
-  return { original_filename, note, video: videoMetadata(p) };
+  return {
+    original_filename,
+    note,
+    video: videoMetadata(p),
+    audio: audioMetadata(p),
+  };
 }
 /**
  * C-612: an artifact stored on a release-chain approval is a chain step. It is
@@ -429,7 +487,12 @@ export function uploadAttachment(
   poster?: StoredAttachment,
 ) {
   return command(state, actor, "upload_attachment", ports, (d) => {
-    const { original_filename, note, video: measured } = validateTarget(d, p);
+    const {
+      original_filename,
+      note,
+      video: measured,
+      audio,
+    } = validateTarget(d, p);
     if (poster !== undefined) {
       ensure(
         poster?.[stored],
@@ -496,6 +559,7 @@ export function uploadAttachment(
       ...(p.supersedes ? { supersedes: p.supersedes } : {}),
       ...(p.ref_slot === undefined ? {} : { ref_slot: p.ref_slot }),
       ...(video ? { video } : {}),
+      ...(audio ? { audio } : {}),
       ...(receipt.android_abis
         ? { android_abis: [...receipt.android_abis] }
         : {}),

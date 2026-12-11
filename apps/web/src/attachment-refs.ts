@@ -1,4 +1,8 @@
-import { replaceAttachmentRefs } from "@cardigan/domain";
+import {
+  AUDIO_EXTENSIONS,
+  isAudioMimeType,
+  replaceAttachmentRefs,
+} from "@cardigan/domain";
 import type { AttachmentView } from "./api.js";
 
 /**
@@ -34,12 +38,16 @@ export const UPLOAD_TYPES: Readonly<Record<string, string>> = {
   "video/quicktime": "mov",
   "video/webm": "webm",
   "video/x-m4v": "m4v",
+  // C-967: one table with the server's (domain `AUDIO_EXTENSIONS`).
+  ...AUDIO_EXTENSIONS,
 };
 /** Video types, sent with `CardiganClient.uploadVideo` (C-683). */
 export const isVideoType = (mime: string) =>
   /^video\/(mp4|quicktime|webm|x-m4v)$/u.test(
     mime.toLowerCase().split(";")[0]?.trim() ?? "",
   );
+/** C-967: wav, ogg and mp3; within the ordinary attachment limit. */
+export const isAudioType = isAudioMimeType;
 /** The server's default video limit (`CARDIGAN_VIDEO_MAX_MIB`). */
 export const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
 /** Other spellings of an extension, as `attachmentMimeForExtension`. */
@@ -104,7 +112,7 @@ export function uploadProblem(
 ): string | undefined {
   const mime = uploadMime(file);
   if (mime === undefined)
-    return "不支持这种类型，可以上传图片、视频（mp4、mov、webm、m4v）、PDF、txt/log、md、json、html、zip";
+    return "不支持这种类型，可以上传图片、视频（mp4、mov、webm、m4v）、音频（wav、ogg、mp3）、PDF、txt/log、md、json、html、zip";
   const limit = isVideoType(mime) ? videoMaxBytes : maxBytes;
   if (limit !== null && file.size > limit) return `超过 ${formatMiB(limit)}`;
   // The server's `original_filename` rules (domain `displayText`).
@@ -181,8 +189,14 @@ export function formatBytes(bytes: number): string {
       : `${(bytes / 1048576).toFixed(1)} MiB`;
 }
 
-/** How a reference opens: an image previews, video/pdf/text open in a tab. */
-export type AttachmentRefKind = "image" | "video" | "pdf" | "text" | "file";
+/** How a reference opens: an image previews, video/audio/pdf/text open in a tab. */
+export type AttachmentRefKind =
+  | "image"
+  | "video"
+  | "audio"
+  | "pdf"
+  | "text"
+  | "file";
 
 export function attachmentRefKind(
   mime: string,
@@ -192,6 +206,8 @@ export function attachmentRefKind(
   if (inline && /^image\/(png|jpeg|gif|webp|avif)$/u.test(type)) return "image";
   // C-683: the browser's own player opens it in a tab.
   if (isVideoType(type)) return "video";
+  // C-967: likewise the browser's own audio player.
+  if (isAudioType(type)) return "audio";
   if (type === "application/pdf") return "pdf";
   if (["text/plain", "text/markdown", "application/json"].includes(type))
     return "text";

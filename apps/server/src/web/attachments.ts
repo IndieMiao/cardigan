@@ -3,6 +3,7 @@ import type { AttachmentId, ProjectId } from "@cardigan/domain";
 import {
   ATTACHMENT_EXTENSIONS,
   fileAttachmentStore,
+  isAudioMime,
   isVideoMime,
   offsiteFor,
   openAttachmentFile,
@@ -81,9 +82,10 @@ export async function serveAttachment(
     );
     return true;
   }
-  if (isVideoMime(attachment.mime)) {
-    // C-683: a video streams from disk, with ranges for seeking; the page
-    // plays it in a <video> element, so it is served inline.
+  if (isVideoMime(attachment.mime) || isAudioMime(attachment.mime)) {
+    // C-683, C-967: a video or audio file streams from disk, with ranges for
+    // seeking; the page plays it in a <video> or <audio> element, so it is
+    // served inline.
     const mime = attachment.mime.toLowerCase();
     const file = await openAttachmentFile(
       context.dataDir,
@@ -99,7 +101,7 @@ export async function serveAttachment(
       "Content-Disposition": `inline; filename="${downloadName(attachment.id, mime)}"`,
       "Cache-Control": "private, no-store",
       // A tab opening it loads the file into the browser's player; a video
-      // type under nosniff never runs as a page.
+      // or audio type under nosniff never runs as a page.
       "Content-Security-Policy": "default-src 'none'; media-src 'self'",
     });
     return true;

@@ -1872,6 +1872,16 @@ export interface VideoInfo extends VideoMetadata {
   readonly poster_size?: number;
 }
 /**
+ * C-967: what the uploader measured about an audio file (the Workbench's
+ * browser, or an Agent); the host never decodes it. Every field is optional.
+ */
+export interface AudioMetadata {
+  readonly duration_seconds?: number;
+  /** Samples per second, e.g. 44100. */
+  readonly sample_rate?: number;
+  readonly channels?: number;
+}
+/**
  * Where an attachment hangs. C-899: a human may upload a file to a pending
  * decision or open human action first, then name it when answering.
  */
@@ -1884,6 +1894,8 @@ interface AttachmentFields {
   readonly streamed_artifact?: StreamedArtifact;
   /** C-683: video attachments only. */
   readonly video?: VideoInfo;
+  /** C-967: audio attachments only. */
+  readonly audio?: AudioMetadata;
   /**
    * C-925: an Android package (APK) only: the native ABIs of its
    * `lib/<abi>/` entries, read by the host at upload; empty when it has no

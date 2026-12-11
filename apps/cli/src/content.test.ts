@@ -17,6 +17,10 @@ import {
 import { routeEvent } from "@cardigan/router";
 import { Store } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import {
+  mp3Bytes,
+  wavBytes,
+} from "../../../packages/mcp-server/test-support/audio-fixtures.js";
 import { videoBytes } from "../../../packages/mcp-server/test-support/video-fixtures.js";
 import { humanActor, runCommand } from "./host.js";
 import { main } from "./index.js";
@@ -557,4 +561,30 @@ test("C-683: videos stream into storage with progress; wrong content and the vid
     expect(errors.join("\n")).toContain(message);
     expect(snapshot()).toEqual(before);
   }
+});
+
+test("C-967: wav, ogg and mp3 attach as ordinary files; content that is not the extension's format is refused", async () => {
+  const wav = wavBytes(0.1, 22050, 1);
+  expect(
+    await run(["attachment", "add", "C-1", "--file", file("命中.WAV", wav)]),
+  ).toBe(0);
+  const [attachment] = snapshot().attachments;
+  expect(attachment).toMatchObject({
+    mime: "audio/wav",
+    size: wav.length,
+    original_filename: "命中.WAV",
+  });
+  const before = snapshot();
+  expect(
+    await run([
+      "comment",
+      "add",
+      "C-1",
+      "--text=x",
+      "--file",
+      file("fake.ogg", mp3Bytes()),
+    ]),
+  ).toBe(2);
+  expect(errors.join("\n")).toContain("文件内容与扩展名不符，不是 ogg 音频");
+  expect(snapshot()).toEqual(before);
 });

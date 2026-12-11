@@ -342,6 +342,15 @@ const attachment = z.object({
     .strict()
     .optional(),
   poster: z.string().max(base64Length(MAX_VIDEO_POSTER_BYTES)).optional(),
+  // C-967: what the browser measured about an audio file.
+  audio: z
+    .object({
+      duration_seconds: z.number().min(0).optional(),
+      sample_rate: z.number().int().positive().optional(),
+      channels: z.number().int().positive().optional(),
+    })
+    .strict()
+    .optional(),
   mime: text,
   original_filename: z.string().optional(),
   note: z.string().optional(),
@@ -1817,10 +1826,13 @@ export async function serveWrite(
           "payload_too_large",
           attachmentTooLargeMessage(),
         );
-      const { file, upload_id, sha256, poster, video, ...rest } = defined(
-        parsed(attachment, body),
-      );
-      const p = { ...rest, ...(video ? { video: defined(video) } : {}) };
+      const { file, upload_id, sha256, poster, video, audio, ...rest } =
+        defined(parsed(attachment, body));
+      const p = {
+        ...rest,
+        ...(video ? { video: defined(video) } : {}),
+        ...(audio ? { audio: defined(audio) } : {}),
+      };
       if ((file === undefined) === (upload_id === undefined))
         throw new HttpRejection(
           400,

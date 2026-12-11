@@ -267,12 +267,24 @@ export async function runContentCommand(
         prepared.push({
           mime,
           original_filename: basename(path),
+          // C-967: an audio file's first bytes must show the claimed format.
           receipt: await prepareAttachmentFile(
             content.toString("base64"),
             dataDir,
+            undefined,
+            mime,
           ),
         });
       } catch (error) {
+        // C-967: an audio file whose content is not its extension's format.
+        if (
+          error instanceof ToolError &&
+          /^File content is not \w+ audio;/u.test(error.message)
+        )
+          throw new CliError(
+            `文件内容与扩展名不符，不是 ${extname(path).slice(1)} 音频：${path}`,
+            EXIT.usage,
+          );
         if (error instanceof ToolError)
           must({ ok: false, error: error.toDomainError() }, "上传附件");
         throw error;

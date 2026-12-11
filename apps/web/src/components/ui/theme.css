@@ -1354,4 +1354,43 @@
     line-height: var(--ui-leading);
     white-space: nowrap;
   }
+  /* C-967: an audio file played in place — music mark and duration above
+     the browser's own player, filling the space it is given. */
+  .ui-audio-player {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: center;
+    gap: var(--ui-space-2);
+    width: 100%;
+    min-width: 0;
+    padding: var(--ui-space-2);
+  }
+  .ui-audio-player-head {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--ui-space-1);
+    color: var(--text-muted);
+    font-size: var(--ui-text-sm);
+    line-height: var(--ui-leading);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ui-audio-player-icon {
+    width: calc(var(--ui-icon) * 1.5);
+    height: calc(var(--ui-icon) * 1.5);
+  }
+  .ui-audio-player > audio {
+    width: 100%;
+    min-width: 0;
+    height: var(--ui-control-regular);
+  }
+  /* A system line: the player alone, one control tall. */
+  .ui-audio-player[data-compact] {
+    display: inline-flex;
+    width: calc(var(--ui-attachment-tile) * 1.5);
+    padding: 0;
+    vertical-align: middle;
+  }
 }

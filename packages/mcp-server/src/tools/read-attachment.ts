@@ -1,4 +1,5 @@
 import {
+  type Attachment,
   type AttachmentId,
   type AttachmentStore,
   referenceReadScope,
@@ -16,6 +17,7 @@ import {
 } from "../attachment-preview.js";
 import { hashAttachmentFile } from "../attachment-stream.js";
 import { openAttachmentFile, sha256 } from "../attachments.js";
+import { AUDIO_SNIFF_BYTES, isAudioMime, sniffAudio } from "../audio-format.js";
 import { ToolError } from "../errors.js";
 import {
   isVideoMime,
@@ -305,6 +307,28 @@ async function readVideo(
   };
 }
 
+/**
+ * C-967: what the uploader recorded about an audio file (duration, sample
+ * rate, channels) and the format its first bytes show. The host never
+ * decodes audio; a field the uploader did not record is null.
+ */
+function audioFacts(
+  a: Pick<Attachment, "audio">,
+  content: Uint8Array,
+): {
+  readonly format: string | null;
+  readonly duration_seconds: number | null;
+  readonly sample_rate: number | null;
+  readonly channels: number | null;
+} {
+  return {
+    format: sniffAudio(content.subarray(0, AUDIO_SNIFF_BYTES)) ?? null,
+    duration_seconds: a.audio?.duration_seconds ?? null,
+    sample_rate: a.audio?.sample_rate ?? null,
+    channels: a.audio?.channels ?? null,
+  };
+}
+
 export function readAttachmentTool(
   attachments: Pick<AttachmentStore, "get">,
   inlineBytes?: number,
@@ -314,7 +338,7 @@ export function readAttachmentTool(
   return defineTool({
     name: "read_attachment",
     description:
-      "Read verified attachment metadata. Binary files and text above the host inline threshold (default 64 KiB) omit content and include authenticated download instructions. Small UTF-8 text retains base64 file. Explicit byte offset/limit pages UTF-8 text (max 65536 bytes); follow next_offset. For a streamed artifact supply verify_sha256 to rehash stored bytes. A video returns the duration, resolution and codecs its uploader measured and how to take frames on your own worker (never on the host). Metadata alone is not evidence review.",
+      "Read verified attachment metadata. Binary files and text above the host inline threshold (default 64 KiB) omit content and include authenticated download instructions. Small UTF-8 text retains base64 file. Explicit byte offset/limit pages UTF-8 text (max 65536 bytes); follow next_offset. For a streamed artifact supply verify_sha256 to rehash stored bytes. A video returns the duration, resolution and codecs its uploader measured and how to take frames on your own worker (never on the host); audio (wav, ogg, mp3) returns the duration, sample rate and channels its uploader recorded. Metadata alone is not evidence review.",
     input: z.object({
       attachment_id: z.string().min(1),
       verify_sha256: z
@@ -398,6 +422,9 @@ export function readAttachmentTool(
         ...(verify_sha256 ? { verified: true } : {}),
         ...provenance,
         ...attachmentPreview(attachment, content, threshold, { offset, limit }),
+        ...(isAudioMime(attachment.mime)
+          ? { audio: audioFacts(attachment, content) }
+          : {}),
       };
     },
   });

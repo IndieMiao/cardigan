@@ -12,6 +12,7 @@ import {
   MAX_STORED_ATTACHMENT_BYTES,
   resolveAttachmentLimits,
 } from "./attachment-limits.js";
+import { AUDIO_EXTENSIONS, checkAudioContent } from "./audio-format.js";
 import { ToolError } from "./errors.js";
 import { offsiteFor } from "./offsite/offsite.js";
 import { checkVideoContent, VIDEO_EXTENSIONS } from "./video-format.js";
@@ -54,6 +55,8 @@ export const ATTACHMENT_EXTENSIONS: Readonly<Record<string, string>> = {
   "application/zip": "zip",
   // C-683: videos (own limit, chunked or streamed uploads).
   ...VIDEO_EXTENSIONS,
+  // C-967: wav, ogg and mp3, within the ordinary attachment limit.
+  ...AUDIO_EXTENSIONS,
 };
 
 export function attachmentMimeForExtension(
@@ -79,8 +82,12 @@ export async function prepareAttachmentFile(
   mime?: string,
 ) {
   const { content, digest } = decodeAttachment(file, expected);
-  // C-683: a video's first bytes must show the claimed container.
-  if (mime !== undefined) checkVideoContent(mime, content);
+  // C-683, C-967: a video's or audio file's first bytes must show the
+  // claimed format.
+  if (mime !== undefined) {
+    checkVideoContent(mime, content);
+    checkAudioContent(mime, content);
+  }
   const result = await prepareAttachment(
     digest,
     content,
