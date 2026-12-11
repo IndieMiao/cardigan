@@ -11,6 +11,8 @@ test.each([
   "worker_disk_space_low",
   // C-390: host maintenance began, timed out, ended or needs recovery.
   "host_maintenance_notice",
+  // C-968: a registered skill pack failed verification and was not installed.
+  "skill_pack_rejected",
 ])("%s is a host-only, nonblocking notice with durable read state", (type) => {
   const state = fixture(),
     io = ports();

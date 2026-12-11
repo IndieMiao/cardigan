@@ -11,6 +11,7 @@ import {
   TOKEN_ENV_VAR,
 } from "../assignment-types.js";
 import { DEFAULT_MCP_BRIDGE_PYTHON } from "../mcp-bridge.js";
+import { skillPackArgs } from "../skill-packs.js";
 import { readClaudeContext } from "./claude-context.js";
 import { claudeStatusLineSetting, relayHostname } from "./claude-statusline.js";
 import { CLAUDE_TRUST_SCRIPT } from "./claude-trust.js";
@@ -130,6 +131,9 @@ export const claudeCode: HarnessAdapter = {
       )}\n`,
       mode: 0o600,
     });
+    // C-968: verified skill packs load as session-only plugins. Unlike
+    // `--add-dir`, `--plugin-dir` asks no trust question and is single-valued.
+    harnessArgs.push(...skillPackArgs(input.skill_packs));
     harnessArgs.push(
       "--strict-mcp-config",
       "--mcp-config",

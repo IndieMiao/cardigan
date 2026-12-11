@@ -168,5 +168,13 @@ export {
   type LaunchSettings,
   profileLaunchSettings,
 } from "./settings.js";
+export {
+  type LaunchSkillPack,
+  SKILL_PACK_NAME,
+  SKILL_PACK_VERSION,
+  skillPackArgs,
+  skillPacksPrompt,
+  validSkillPacks,
+} from "./skill-packs.js";
 export { testReviewPrompt } from "./test-review.js";
 export { parseWorkerEnvironment } from "./worker-environment.js";

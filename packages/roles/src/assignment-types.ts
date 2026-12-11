@@ -2,6 +2,7 @@ import type { Employee, Harness, MemoryLaunchBriefing } from "@cardigan/domain";
 import type { CapabilityNoteInput } from "./capability-notes.js";
 import type { CompiledFile } from "./launch-types.js";
 import type { LaunchConfig } from "./schema-definition.js";
+import type { LaunchSkillPack } from "./skill-packs.js";
 export const RUN_RESOURCE_RULE =
   '开发服务、浏览器及临时命令中的任务私用进程必须经 /usr/bin/python3 -IB -c "$CARDIGAN_RUN_COMMAND" R-n --private -- 命令 参数 启动（R-n 取当前门铃，不沿用上次编号）。Vite 项目可用同一入口 R-n --private-vite 已分配端口立即启动，或显式改用 --private-vite-on-demand 已分配端口，首次连接才启动。后者仅在从未接入时可自动释放监听，不自动停止已启动的 Vite。其它长驻服务或浏览器由实际持有私用控制连接的启动器监听 CARDIGAN_PRIVATE_LIFETIME_FD 收尾。临时文件写入该命令的 $TMPDIR；删除临时文件时写明确的绝对路径，或用 `find <目录> -mindepth 1 -delete` 清空目录，不要用带通配符的 rm（如 `rm -f 目录/*`），Claude Code 会为它弹出确认框，会话停住没人回答。不要把共享服务当作私用任务登记；未登记或不能证明独占的进程只审计，不自动停止。';
 export const MCP_SERVER_NAME = "card";
@@ -177,6 +178,11 @@ export interface CompileAssignmentInput {
    * and quoted at the end of the Core Prompt; omitted or empty adds nothing.
    */
   readonly capability_notes?: readonly CapabilityNoteInput[];
+  /**
+   * C-968: skill packs the host verified on the Run's machine for the
+   * capabilities this work item requires. Omitted or empty adds nothing.
+   */
+  readonly skill_packs?: readonly LaunchSkillPack[];
   /**
    * C-881: the project's memory for this role: pinned summaries and the
    * entry count. Quoted after the role rules; omitted adds nothing.

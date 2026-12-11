@@ -39,6 +39,7 @@ import type {
   LaunchProfileDefinition,
 } from "./schema.js";
 import { resolveProfile } from "./schema.js";
+import { skillPacksPrompt } from "./skill-packs.js";
 import { testWorkerLimit } from "./test-worker-limit.js";
 import { parseWorkerEnvironment } from "./worker-environment.js";
 
@@ -199,6 +200,8 @@ export function compileAssignmentLaunch(
   }
 
   const harness = base.harness;
+  // C-968: after the capability notes, likewise outside `corePrompt`.
+  const skillPackRule = skillPacksPrompt(input.skill_packs, harness);
 
   const toolNames = input.role.allowed_tools.map(
     (tool) => `mcp__${serverName}__${tool}`,
@@ -448,7 +451,12 @@ export function compileAssignmentLaunch(
       {
         path: coreFile,
         content: withTrailingNewline(
-          corePrompt + projectRule + resourceRule + memoryRule + capabilityRule,
+          corePrompt +
+            projectRule +
+            resourceRule +
+            memoryRule +
+            capabilityRule +
+            skillPackRule,
         ),
         mode: 0o600,
       },
