@@ -9,9 +9,11 @@ import {
   type WorkItem,
 } from "@cardigan/domain";
 import {
+  type EventStreams,
   NON_RESIDENT_EVENT_TYPES,
   type ReadRepositories,
   type Store,
+  storedEntity,
 } from "@cardigan/store";
 
 type Collection =
@@ -228,6 +230,46 @@ function itemsByCard(
   return groups;
 }
 
+type Linking = { readonly ready_when?: { kind: string; card_id?: string } };
+const linkIndexes = new WeakMap<
+  readonly object[],
+  {
+    byCard: ReadonlyMap<string, readonly object[]>;
+    byItem: ReadonlyMap<string, readonly object[]>;
+  }
+>();
+/** Decisions or human actions by the cards and work items they touch. */
+function linksOf<T extends object>(
+  list: readonly T[],
+  cardsOf: (row: T) => readonly (string | null | undefined)[],
+  itemsOf: (row: T) => readonly string[] | undefined,
+): {
+  byCard: ReadonlyMap<string, readonly T[]>;
+  byItem: ReadonlyMap<string, readonly T[]>;
+} {
+  let index = linkIndexes.get(list);
+  if (!index) {
+    const byCard = new Map<string, T[]>();
+    const byItem = new Map<string, T[]>();
+    const add = (map: Map<string, T[]>, key: string, row: T) => {
+      const rows = map.get(key);
+      if (!rows) map.set(key, [row]);
+      else if (rows.at(-1) !== row) rows.push(row);
+    };
+    for (const row of list) {
+      for (const card of cardsOf(row))
+        if (typeof card === "string") add(byCard, card, row);
+      for (const item of itemsOf(row) ?? []) add(byItem, item, row);
+    }
+    index = { byCard, byItem };
+    linkIndexes.set(list, index);
+  }
+  return index as {
+    byCard: ReadonlyMap<string, readonly T[]>;
+    byItem: ReadonlyMap<string, readonly T[]>;
+  };
+}
+
 /**
  * C-960: the ids `scopedCardState` is finally called with when asked for
  * `ids`, following its rounds over the transaction's cached collections:
@@ -236,6 +278,13 @@ function itemsByCard(
  * and work item links point at, until no card is missing. The final call
  * then finds nothing missing and loads once; were this ever to stop short,
  * that call would still pull the rest in itself, only more slowly.
+ *
+ * C-973: the same rounds, but each one only follows the cards and work
+ * items it adds (through per-list indexes of the decisions and human actions
+ * that touch them) instead of filtering every decision and human action
+ * again for the whole set: a board took 27 rounds (~25 ms) here. Each round
+ * requests the same set of cards as before; `scopedCardState` reads those
+ * cards by id, so only the set matters (SQL returns them in id order).
  */
 export function scopeCardIds(
   tx: ReadRepositories,
@@ -245,69 +294,84 @@ export function scopeCardIds(
   const cards = byId(tx.cards.list(project));
   const decisions = tx.decisions.list(project);
   const decisionById = byId(decisions);
+  const decisionLinks = linksOf(
+    decisions,
+    (q) => [q.card_id, ...(q.affected_cards ?? [])],
+    (q) => q.affected_work_items,
+  );
   const items = tx.work_items.list(project);
   const itemById = byId(items);
   const cardItems = itemsByCard(items);
-  const actions = tx.human_actions.list(project);
+  const actionLinks = linksOf(
+    tx.human_actions.list(project),
+    (h) => [h.card_id],
+    (h) => h.blocked_work_items,
+  );
+  // The round's sets, grown as cards and work items join them.
+  const found = new Set<string>();
+  const cardSet = new Set<string>();
+  const itemSet = new Set<string>();
+  const linked = new Set<object>();
+  // Existing cards the links point at that are not in `cardSet` yet.
+  const missing = new Set<string>();
+  const point = (card: string | null | undefined) => {
+    if (typeof card === "string" && cards.has(card) && !cardSet.has(card))
+      missing.add(card);
+  };
+  const pointItem = (id: string) => point(itemById.get(id)?.card_id);
+  const ready = (row: Linking) => {
+    if (row.ready_when && row.ready_when.kind !== "manual")
+      point(row.ready_when.card_id);
+  };
+  const decision = (q: (typeof decisions)[number]) => {
+    if (linked.has(q)) return;
+    linked.add(q);
+    for (const id of q.affected_work_items ?? []) pointItem(id);
+    for (const card of q.affected_cards ?? []) point(card);
+    ready(q as Linking);
+  };
+  const action = (h: ReturnType<typeof tx.human_actions.list>[number]) => {
+    if (linked.has(h)) return;
+    linked.add(h);
+    for (const id of h.blocked_work_items ?? []) pointItem(id);
+    ready(h as Linking);
+  };
+  const item = (w: WorkItem) => {
+    if (itemSet.has(w.id)) return;
+    itemSet.add(w.id);
+    for (const id of w.depends_on ?? []) pointItem(id);
+    for (const q of decisionLinks.byItem.get(w.id) ?? []) decision(q);
+    for (const h of actionLinks.byItem.get(w.id) ?? []) action(h);
+  };
+  const card = (id: string) => {
+    if (cardSet.has(id) || !cards.has(id)) return;
+    cardSet.add(id);
+    missing.delete(id);
+    for (const w of cardItems.get(id) ?? []) item(w);
+    for (const q of decisionLinks.byCard.get(id) ?? []) decision(q);
+    for (const h of actionLinks.byCard.get(id) ?? []) action(h);
+  };
+  const request = (id: string) => {
+    const c = cards.get(id);
+    if (!c || found.has(id)) return;
+    found.add(id);
+    card(id);
+    for (const related of c.related_cards) card(related);
+    if (c.parent_card_id) card(c.parent_card_id);
+    const source =
+      c.source.kind === "decision"
+        ? decisionById.get(c.source.decision_id)
+        : undefined;
+    if (source) {
+      decision(source);
+      if (source.card_id) card(source.card_id);
+    }
+  };
   let requested = ids;
   for (;;) {
-    const found = requested.flatMap((id) => {
-      const card = cards.get(id);
-      return card ? [card] : [];
-    });
-    const sources = found.flatMap((c) => {
-      const q =
-        c.source.kind === "decision"
-          ? decisionById.get(c.source.decision_id)
-          : undefined;
-      return q ? [q] : [];
-    });
-    const cardSet = new Set(found.map((c) => c.id as string));
-    for (const id of [
-      ...found.flatMap((c) =>
-        c.parent_card_id
-          ? [...c.related_cards, c.parent_card_id]
-          : c.related_cards,
-      ),
-      ...sources.flatMap((q) => (q.card_id ? [q.card_id] : [])),
-    ])
-      if (cards.has(id)) cardSet.add(id);
-    const own = [...cardSet].flatMap((id) => cardItems.get(id) ?? []);
-    const itemSet = new Set(own.map((w) => w.id as string));
-    const linked = [
-      ...sources,
-      ...decisions.filter(
-        (q) =>
-          (q.card_id != null && cardSet.has(q.card_id)) ||
-          (q.affected_cards ?? []).some((id) => cardSet.has(id)) ||
-          (q.affected_work_items ?? []).some((id) => itemSet.has(id)),
-      ),
-    ];
-    const waits = actions.filter(
-      (h) =>
-        (h.card_id != null && cardSet.has(h.card_id)) ||
-        (h.blocked_work_items ?? []).some((id) => itemSet.has(id)),
-    );
-    const pointed = [
-      ...linked.flatMap((q) => q.affected_work_items),
-      ...own.flatMap((w) => w.depends_on),
-      ...waits.flatMap((h) => h.blocked_work_items),
-    ].flatMap((id) => {
-      const item = itemById.get(id);
-      return item ? [item] : [];
-    });
-    const missing = [
-      ...linked.flatMap((q) => q.affected_cards),
-      ...own.map((w) => w.card_id),
-      ...pointed.map((w) => w.card_id),
-      ...[...linked, ...waits].flatMap((item) =>
-        item.ready_when && item.ready_when.kind !== "manual"
-          ? [item.ready_when.card_id]
-          : [],
-      ),
-    ].filter((id) => !cardSet.has(id) && cards.has(id));
-    if (!missing.length) return requested;
-    requested = [...new Set([...cardSet, ...missing])];
+    for (const id of requested) request(id);
+    if (!missing.size) return requested;
+    requested = [...cardSet, ...missing];
   }
 }
 
@@ -361,6 +425,13 @@ const FINISHED_RUNS: ReadonlySet<string> = new Set([
  * assignments in SQL (~25 ms for a production board). The order is still
  * SQL's `ORDER BY assignment_id, trigger_event_id`, which is unique per
  * project. `undefined` if a run is missing from the cache.
+ *
+ * C-973: SQL now only says which of them exist (the primary key alone, no
+ * row reads), and they are put in that order here: the two columns are
+ * written from the run's own fields (repositories.ts), and for ASCII text
+ * comparing UTF-16 code units orders as SQLite's BINARY collation does.
+ * Anything else is ordered by SQL as before (~14 ms for a board's 3.8k runs
+ * here, mostly reading each row to sort it).
  */
 function cachedRuns(
   store: Store,
@@ -378,13 +449,34 @@ function cachedRuns(
     for (const run of byAssignment.get(assignment) ?? [])
       if (typeof run.status === "string" && !FINISHED_RUNS.has(run.status))
         wanted.add(run.id);
+  const args = [project, JSON.stringify([...wanted])];
+  const rows = cachedRows(
+    store,
+    list,
+    `SELECT id FROM runs WHERE project_id = ? AND ${inIds("id")}`,
+    args,
+  );
+  if (!rows) return undefined;
+  if (rows.every((r) => ascii(r.assignment_id) && ascii(r.trigger_event_id)))
+    return rows.sort(
+      (a, b) =>
+        binary(a.assignment_id, b.assignment_id) ||
+        binary(a.trigger_event_id, b.trigger_event_id),
+    );
   return cachedRows(
     store,
     list,
     `SELECT id FROM runs WHERE rowid IN (SELECT rowid FROM runs WHERE project_id = ? AND ${inIds("id")}) ORDER BY assignment_id, trigger_event_id`,
-    [project, JSON.stringify([...wanted])],
+    args,
   );
 }
+function ascii(text: unknown): text is string {
+  if (typeof text !== "string") return false;
+  for (let i = 0; i < text.length; i++)
+    if (text.charCodeAt(i) > 0x7f) return false;
+  return true;
+}
+const binary = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Domain presentation still receives all dependencies of the selected cards. */
 export function scopedCardState(
@@ -417,9 +509,7 @@ function loadScopedCardState(
   ) => readDocs(store, project, table, where, args);
   // C-964: with cached entities, the same work item rows in the same order
   // without reading and parsing their documents again (813 per production
-  // board read). Not cards: the cached card carries the decoding default
-  // `flow_version: 1` (decode-entity.ts) where its document has none, and
-  // card views pass the stored card through.
+  // board read).
   const workItems = (where: string, args: readonly SQLInputValue[]) =>
     (options.cachedEntities
       ? cachedRows(
@@ -429,7 +519,20 @@ function loadScopedCardState(
           [project, ...args],
         )
       : undefined) ?? query("work_items", where, args);
-  let cards = query("cards", inIds("id"), [JSON.stringify(ids)]);
+  // C-973: cards too (447 rows, ~1.2 MB of JSON per production board read).
+  // Card views pass the stored card through, so a cached card that got the
+  // decoding default `flow_version: 1` (decode-entity.ts) is taken as its
+  // document parses, without that default.
+  const cardRows = (ids: readonly string[]) =>
+    (options.cachedEntities
+      ? cachedRows(
+          store,
+          tx.cards.list(project),
+          `SELECT id FROM cards WHERE project_id = ? AND (${inIds("id")})`,
+          [project, JSON.stringify(ids)],
+        )?.map(storedEntity)
+      : undefined) ?? query("cards", inIds("id"), [JSON.stringify(ids)]);
+  let cards = cardRows(ids);
   const sourceIds = cards.flatMap((c) =>
     c.source.kind === "decision" ? [c.source.decision_id] : [],
   );
@@ -443,10 +546,7 @@ function loadScopedCardState(
         : c.related_cards,
     )
     .concat(sourceDecisions.flatMap((q) => (q.card_id ? [q.card_id] : [])));
-  cards = unique([
-    ...cards,
-    ...query("cards", inIds("id"), [JSON.stringify(related)]),
-  ]);
+  cards = unique([...cards, ...cardRows(related)]);
   const cardIds = JSON.stringify(cards.map((c) => c.id));
   const cardSet = new Set(cards.map((c) => c.id));
   let work_items = workItems(inIds("card_id"), [cardIds]);
@@ -495,9 +595,11 @@ function loadScopedCardState(
         : [],
     ),
   ];
-  const missing = dependencies.filter((id) => !cards.some((c) => c.id === id));
+  // C-973: by the set, not a scan of every card per dependency (~13 ms for
+  // a board's 1.5k work items and 500 cards).
+  const missing = dependencies.filter((id) => !cardSet.has(id));
   if (missing.length) {
-    const existing = query("cards", inIds("id"), [JSON.stringify(missing)]);
+    const existing = cardRows(missing);
     if (existing.length)
       return loadScopedCardState(
         store,
@@ -631,11 +733,6 @@ function loadScopedCardState(
   const streams = options.cardEventsFromLog
     ? tx.events.listStreams?.(project)
     : undefined;
-  const cardEvents = streams
-    ? cards.flatMap((card) =>
-        streams.after(card.id, 0).filter((e) => scopedEventType(e.type)),
-      )
-    : [];
   // C-964: the selected cards' own streams come from the log, so the SQL
   // selectors below only need the rows on other streams (and the rows the
   // log never keeps). Production's board read parsed ~6,200 rows (4 MB) of
@@ -677,8 +774,12 @@ function loadScopedCardState(
   // (`run_*`, which `scopedEventType` drops) can repeat them: only those
   // few need de-duplicating.
   const events = streams
-    ? cardEvents.concat(unique([...selected, ...starts]))
-    : unique([...unique(selected), ...starts]);
+    ? logScopedEvents(
+        streams,
+        cards.map((c) => c.id),
+        unique([...selected, ...starts]),
+      )
+    : byCardThenSeq(unique([...unique(selected), ...starts]));
   return {
     ...emptyState(tx, project),
     cards,
@@ -690,7 +791,7 @@ function loadScopedCardState(
     human_actions,
     runs,
     attachments,
-    events: byCardThenSeq(events),
+    events,
   };
 }
 
@@ -722,6 +823,72 @@ export function byCardThenSeq(events: Event[]): Event[] {
       (a, b) => a.seq - b.seq,
     ))
       sorted.push(event);
+  return sorted;
+}
+
+/** A card's kept log events, seq ascending, per immutable stream array. */
+const keptStreams = new WeakMap<readonly Event[], readonly Event[]>();
+function keptStream(streams: EventStreams, card: string): readonly Event[] {
+  const stream = streams.get(card);
+  if (!stream) return [];
+  let kept = keptStreams.get(stream);
+  if (!kept) {
+    // `after(card, 0)`: seq > 0.
+    const own = stream.filter((e) => e.seq > 0 && scopedEventType(e.type));
+    let ascending = true;
+    for (let i = 1; i < own.length && ascending; i++)
+      ascending = (own[i - 1] as Event).seq < (own[i] as Event).seq;
+    kept = ascending ? own : own.sort((a, b) => a.seq - b.seq);
+    keptStreams.set(stream, kept);
+  }
+  return kept;
+}
+
+/**
+ * C-973: `byCardThenSeq` of the cards' own kept events from the log
+ * (`after(card, 0)`, scoped types, card by card) followed by `extra`, without
+ * copying, filtering and regrouping every event on each read: a card's
+ * stream array is the same object until the card gets a new event, so its
+ * kept events are filtered once per change (a board's ~100k events took
+ * ~30 ms here). A card's group is its kept events (seq ascending already),
+ * plus the extra rows on that card, ordered by seq as before.
+ */
+export function logScopedEvents(
+  streams: EventStreams,
+  cards: readonly string[],
+  extra: readonly Event[],
+): Event[] {
+  const groups = new Map<string, readonly Event[]>();
+  for (const card of cards) {
+    const own = keptStream(streams, card);
+    if (own.length && !groups.has(card)) groups.set(card, own);
+  }
+  const mixed = new Map<string, Event[]>();
+  for (const event of extra) {
+    const key = event.card_id ?? "";
+    let group = mixed.get(key);
+    if (!group) {
+      group = [...(groups.get(key) ?? [])];
+      mixed.set(key, group);
+      groups.set(key, group);
+    }
+    group.push(event);
+  }
+  const keys = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+  for (let i = 1; i < keys.length; i++)
+    if ((keys[i - 1] as string).localeCompare(keys[i] as string) === 0)
+      return byCardThenSeq([
+        ...[...new Set(cards)].flatMap((card) => keptStream(streams, card)),
+        ...extra,
+      ]);
+  const sorted: Event[] = [];
+  for (const key of keys) {
+    const group = groups.get(key) as readonly Event[];
+    const ordered = mixed.has(key)
+      ? (group as Event[]).sort((a, b) => a.seq - b.seq)
+      : group;
+    for (const event of ordered) sorted.push(event);
+  }
   return sorted;
 }
 

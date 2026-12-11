@@ -5,6 +5,7 @@ import {
   upgradeCardFlow,
 } from "@cardigan/domain";
 import { expect, test } from "vitest";
+import { storedEntity } from "./decode-entity.js";
 import type { ReadRepositories } from "./repositories.js";
 import { Store } from "./store.js";
 import { card, project_id, withTempStore, workItem } from "./test-support.js";
@@ -174,5 +175,47 @@ test("fresh write transactions reject a competing check and commit audit once af
     } finally {
       other.close();
     }
+  });
+});
+
+test("C-973 a cached card comes back as its document parses, default left out", () => {
+  withTempStore((store) => {
+    store.createProject({ id: project_id });
+    const ids = ["C-1", "C-2", "C-3", "C-4"] as const;
+    store.uow.run((tx) => {
+      // Legacy (no version), explicit 2, explicit 1, and a stored null.
+      tx.cards.put(project_id, card({ id: ids[0] as never }));
+      tx.cards.put(project_id, card({ id: ids[1] as never, flow_version: 2 }));
+      tx.cards.put(project_id, card({ id: ids[2] as never, flow_version: 1 }));
+      tx.cards.put(project_id, card({ id: ids[3] as never }));
+    });
+    store.database
+      .prepare(
+        "UPDATE cards SET doc = json_set(doc, '$.flow_version', json('null')) WHERE project_id = ? AND id = ?",
+      )
+      .run(project_id, ids[3]);
+    const docs = new Map(
+      store.database
+        .prepare("SELECT id, doc FROM cards WHERE project_id = ?")
+        .all(project_id)
+        .map((r) => [String(r.id), String(r.doc)]),
+    );
+    store.uow.read((tx) => {
+      const cached = tx.cards.list(project_id);
+      expect(cached.map((c) => c.flow_version)).toEqual([1, 2, 1, 1]);
+      for (const c of cached) {
+        const stored = storedEntity(c);
+        // Same keys, same order, same values as the stored document.
+        expect(JSON.stringify(stored)).toBe(
+          JSON.stringify(JSON.parse(docs.get(c.id) as string)),
+        );
+        // Only the defaulted cards differ from the cached object.
+        expect(stored === c).toBe(c.id === ids[1] || c.id === ids[2]);
+        expect(storedEntity(c)).toBe(stored);
+      }
+      // Anything else passes through.
+      const item = { id: "W-1" };
+      expect(storedEntity(item)).toBe(item);
+    });
   });
 });
