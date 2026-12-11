@@ -11,6 +11,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, describeError, type UploadAttachmentInput } from "../api.js";
@@ -35,6 +36,16 @@ vi.mock("../audio-probe.js", async (importOriginal) => ({
     channels: 2,
   })),
 }));
+
+// C-971: the progress slider measures its thumb.
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
 
 afterEach(() => {
   cleanup();
@@ -144,27 +155,30 @@ test("C-967: the attachment tiles play audio in place with its duration, never a
     '[data-ui="attachment-tile"]',
   ) as HTMLElement;
   expect(tile.dataset.kind).toBe("media");
-  const player = screen.getByLabelText("播放 命中.wav") as HTMLAudioElement;
-  expect(player.tagName).toBe("AUDIO");
+  // C-971: own controls; the element underneath has none.
+  expect(screen.getByRole("button", { name: "播放 命中.wav" })).toBeTruthy();
+  const player = tile.querySelector("audio") as HTMLAudioElement;
   expect(player.getAttribute("src")).toBe(
     "/api/projects/p-1/attachments/attachment-21",
   );
-  expect(player.hasAttribute("controls")).toBe(true);
+  expect(player.hasAttribute("controls")).toBe(false);
   expect(player.hasAttribute("autoplay")).toBe(false);
   expect(player.getAttribute("preload")).toBe("metadata");
-  expect(tile.querySelector(".ui-audio-player-duration")?.textContent).toBe(
-    "3.4 秒",
+  expect(tile.querySelector(".ui-audio-player-time")?.textContent).toBe(
+    "0.0 / 3.4 秒",
   );
 });
 
 test("C-967: without a recorded duration the tile shows the player's own once read", () => {
   render(<AttachmentList attachments={[sound({ audio: {} })]} />);
-  expect(document.querySelector(".ui-audio-player-duration")).toBeNull();
-  const player = screen.getByLabelText("播放 命中.wav") as HTMLAudioElement;
+  expect(document.querySelector(".ui-audio-player-time")?.textContent).toBe(
+    "0.0 秒",
+  );
+  const player = document.querySelector("audio") as HTMLAudioElement;
   Object.defineProperty(player, "duration", { value: 65.2 });
   fireEvent.loadedMetadata(player);
-  expect(document.querySelector(".ui-audio-player-duration")?.textContent).toBe(
-    "1:05",
+  expect(document.querySelector(".ui-audio-player-time")?.textContent).toBe(
+    "0:00 / 1:05",
   );
 });
 
@@ -185,7 +199,9 @@ test("C-967: a decision's audio attachment plays in place too; other files are u
   );
   const list = screen.getByRole("list", { name: "拍板附件" });
   expect(list.querySelectorAll("audio")).toHaveLength(1);
-  expect(screen.getByLabelText("播放 命中.wav").tagName).toBe("AUDIO");
+  expect(
+    within(list).getByRole("button", { name: "播放 命中.wav" }),
+  ).toBeTruthy();
   expect(list.textContent).toContain("PDF");
 });
 
