@@ -2,7 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event, ProjectId as Project } from "@cardigan/domain";
-import { newUlid, type ReadRepositories, Store } from "@cardigan/store";
+import {
+  type EventStreams,
+  newUlid,
+  type ReadRepositories,
+  Store,
+} from "@cardigan/store";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import {
   FIXTURE_PROJECT,
@@ -20,8 +25,10 @@ import { cardListViews } from "./read.js";
 import {
   byCardThenSeq,
   inIds,
+  logScopedEvents,
   scopeCardIds,
   scopedCardState,
+  scopedEventType,
 } from "./sql-state.js";
 
 // C-960: an unfiltered board pulls its cards' linked cards into its scope,
@@ -144,6 +151,46 @@ beforeAll(async () => {
       append(undefined, "fixture_decision_noted", { decision_id: q.id });
     }
   });
+  // C-973: stored cards as old as production's: no flow_version (the cached
+  // card gets the decoding default 1) and a stored null.
+  store.database
+    .prepare(
+      `UPDATE cards SET doc = CASE id WHEN ? THEN json_remove(doc, '$.flow_version') ELSE json_set(doc, '$.flow_version', json('null')) END WHERE project_id = ? AND ${inIds("id")}`,
+    )
+    .run(card(44), project, JSON.stringify([card(44), card(47), card(9)]));
+  store.database
+    .prepare(
+      `UPDATE cards SET doc = json_remove(doc, '$.flow_version') WHERE project_id = ? AND ${inIds("id")}`,
+    )
+    .run(project, JSON.stringify([card(9), card(30), card(35)]));
+  // C-973: a card raised from a project-level decision that points at a
+  // far card (only that source decision leads there).
+  store.uow.run((tx) => {
+    const source = tx.decisions
+      .list(project)
+      .find((q) => q.card_id === card(13));
+    const raised = tx.cards.get(project, card(46) as never);
+    if (!source || !raised) throw new Error("fixture decisions moved");
+    // A card nothing else links to.
+    const far = tx.cards.get(project, card(2) as never);
+    if (!far) throw new Error("fixture cards moved");
+    const { parent_card_id: _parent, ...unlinked } = far;
+    tx.cards.put(project, {
+      ...unlinked,
+      id: card(900),
+      related_cards: [],
+      source: { kind: "manual" },
+    } as never);
+    const { card_id: _onCard, ...projectLevel } = source;
+    tx.decisions.put(project, {
+      ...projectLevel,
+      affected_cards: [card(900) as never],
+    } as never);
+    tx.cards.put(project, {
+      ...raised,
+      source: { kind: "decision", decision_id: source.id },
+    } as never);
+  });
 });
 afterAll(async () => {
   store?.close();
@@ -232,6 +279,7 @@ test("C-960 a cached collection missing a row falls back to SQL", () => {
       cardEventsFromLog: true,
     });
     for (const table of [
+      "cards",
       "deliveries",
       "reviews",
       "runs",
@@ -408,4 +456,244 @@ test("C-964 cards that collate equal fall back to the pairwise sort", () => {
   const expected = [...input].sort(cardThenSeq).map((e) => e.id);
   expect(expected).toEqual([`${twin}:1`, "C-1:1", "C-1:2"]);
   expect(byCardThenSeq([...input]).map((e) => e.id)).toEqual(expected);
+});
+
+// C-973: the C-960 rounds as they were, each one over the whole set.
+function roundScan(
+  tx: ReadRepositories,
+  ids: readonly string[],
+): readonly string[] {
+  const cards = new Map(tx.cards.list(project).map((c) => [c.id, c]));
+  const decisions = tx.decisions.list(project);
+  const decisionById = new Map(decisions.map((q) => [q.id, q]));
+  const items = tx.work_items.list(project);
+  const itemById = new Map(items.map((w) => [w.id, w]));
+  const actions = tx.human_actions.list(project);
+  let requested = ids;
+  for (;;) {
+    const found = requested.flatMap((id) => {
+      const c = cards.get(id as never);
+      return c ? [c] : [];
+    });
+    const sources = found.flatMap((c) => {
+      const q =
+        c.source.kind === "decision"
+          ? decisionById.get(c.source.decision_id)
+          : undefined;
+      return q ? [q] : [];
+    });
+    const cardSet = new Set(found.map((c) => c.id as string));
+    for (const id of [
+      ...found.flatMap((c) =>
+        c.parent_card_id
+          ? [...c.related_cards, c.parent_card_id]
+          : c.related_cards,
+      ),
+      ...sources.flatMap((q) => (q.card_id ? [q.card_id] : [])),
+    ])
+      if (cards.has(id as never)) cardSet.add(id);
+    const own = items.filter((w) => cardSet.has(w.card_id));
+    const itemSet = new Set(own.map((w) => w.id as string));
+    const linked = [
+      ...sources,
+      ...decisions.filter(
+        (q) =>
+          (q.card_id != null && cardSet.has(q.card_id)) ||
+          (q.affected_cards ?? []).some((id) => cardSet.has(id)) ||
+          (q.affected_work_items ?? []).some((id) => itemSet.has(id)),
+      ),
+    ];
+    const waits = actions.filter(
+      (h) =>
+        (h.card_id != null && cardSet.has(h.card_id)) ||
+        (h.blocked_work_items ?? []).some((id) => itemSet.has(id)),
+    );
+    const pointed = [
+      ...linked.flatMap((q) => q.affected_work_items ?? []),
+      ...own.flatMap((w) => w.depends_on),
+      ...waits.flatMap((h) => h.blocked_work_items ?? []),
+    ].flatMap((id) => {
+      const item = itemById.get(id);
+      return item ? [item] : [];
+    });
+    const missing = [
+      ...linked.flatMap((q) => q.affected_cards ?? []),
+      ...pointed.map((w) => w.card_id),
+      ...[...linked, ...waits].flatMap((item) =>
+        item.ready_when && item.ready_when.kind !== "manual"
+          ? [item.ready_when.card_id]
+          : [],
+      ),
+    ].filter((id) => !cardSet.has(id) && cards.has(id as never));
+    if (!missing.length) return requested;
+    requested = [...new Set([...cardSet, ...missing])];
+  }
+}
+
+test("C-973 scope card ids ask for the cards the round-by-round scan asked for", () => {
+  const all = allIds();
+  const sets = [
+    ...idSets(),
+    ...all.map((id) => [id]),
+    // Pairs and runs of cards from across the project.
+    ...all.map((id, i) => [id, all[(i * 7 + 3) % all.length] as string]),
+    ...[0, 5, 11].map((k) => all.filter((_id, i) => i % 13 === k)),
+  ];
+  // The source decision's far card is only reached through it.
+  store.uow.read((tx) =>
+    expect(scopeCardIds(tx, project, [card(46)])).toContain(card(900)),
+  );
+  store.uow.read((tx) => {
+    let widened = 0;
+    for (const ids of sets) {
+      const expected = roundScan(tx, ids);
+      const actual = scopeCardIds(tx, project, ids);
+      // Only the set matters: the scope reads those cards by id.
+      expect([...new Set(actual)].sort()).toEqual(
+        [...new Set(expected)].sort(),
+      );
+      if (expected === ids) expect(actual).toBe(ids);
+      else widened++;
+    }
+    expect(widened).toBeGreaterThan(10);
+  });
+});
+
+test("C-973 cards the scope reads by id come back in id order whatever the order asked", () => {
+  const ids = [card(47), card(9), card(44), card(30), card(35)];
+  const read = (order: readonly string[]) =>
+    store.uow.read((tx) =>
+      JSON.stringify(
+        scopedCardState(store, tx, project, order, {
+          cardEventsFromLog: true,
+          cachedEntities: true,
+        }),
+      ),
+    );
+  const expected = read(ids);
+  expect(read([...ids].reverse())).toBe(expected);
+  expect(read([ids[2], ids[0], ids[4], ids[1], ids[3]] as string[])).toBe(
+    expected,
+  );
+});
+
+test("C-973 cached cards keep the stored document, without the decoding default", () => {
+  store.uow.read((tx) => {
+    const cached = new Map(tx.cards.list(project).map((c) => [c.id, c]));
+    // The cache defaulted these; the stored documents have none or null.
+    for (const id of [card(44), card(47), card(9)])
+      expect(cached.get(id as never)?.flow_version).toBe(1);
+    const state = scopedCardState(store, tx, project, [card(44), card(47)], {
+      cardEventsFromLog: true,
+      cachedEntities: true,
+    });
+    const stored = (id: string) =>
+      JSON.stringify(state.cards.find((c) => c.id === id));
+    expect(stored(card(44))).not.toContain('"flow_version"');
+    expect(stored(card(47))).toContain('"flow_version":null');
+    const raw = store.database
+      .prepare(
+        `SELECT id, doc FROM cards WHERE project_id = ? AND ${inIds("id")}`,
+      )
+      .all(project, JSON.stringify(state.cards.map((c) => c.id)));
+    expect(raw.length).toBe(state.cards.length);
+    for (const r of raw) expect(stored(String(r.id))).toBe(String(r.doc));
+  });
+});
+
+const keptFromLog = (
+  streams: EventStreams,
+  cards: readonly string[],
+  extra: readonly Event[],
+) =>
+  byCardThenSeq([
+    ...cards.flatMap((c) =>
+      streams.after(c, 0).filter((e) => scopedEventType(e.type)),
+    ),
+    ...extra,
+  ]);
+
+test("C-973 log events grouped once per stream are the old flat sort", () => {
+  const extraOf = (cards: readonly string[]) =>
+    store.database
+      .prepare(
+        "SELECT doc FROM events WHERE project_id = ? AND (type = 'cross_card_read' OR card_id IS NULL) ORDER BY rowid DESC LIMIT 40",
+      )
+      .all(project)
+      .map((r) => JSON.parse(String(r.doc)) as Event)
+      .filter((e) => e.card_id === undefined || cards.includes(e.card_id));
+  for (const ids of idSets()) {
+    const cards = store.uow.read((tx) =>
+      scopeCardIds(tx, project, ids).filter((id) => id !== "C-999"),
+    );
+    const extra = extraOf(cards);
+    const check = () =>
+      store.uow.read((tx) => {
+        const streams = tx.events.listStreams?.(project);
+        if (!streams) throw new Error("no decoded log");
+        const actual = logScopedEvents(streams, cards, extra);
+        expect(actual.map((e) => e.id)).toEqual(
+          keptFromLog(streams, cards, extra).map((e) => e.id),
+        );
+        return actual;
+      });
+    const first = check();
+    // Unchanged streams answer from the kept arrays, same events again.
+    const again = check();
+    expect(again).toEqual(first);
+    expect(again.every((e, i) => e === first[i])).toBe(true);
+  }
+  // A new event on a card's stream is in the next read.
+  const target = card(44);
+  store.uow.run((tx) =>
+    tx.events.append(project, {
+      id: newUlid(Date.now(), new Uint8Array(10).fill(7)),
+      card_id: target as never,
+      seq: tx.ids.nextEventSequence(project, target as never),
+      type: "fixture_observed",
+      actor: { kind: "system", project_id: project },
+      payload: {},
+      created_at: new Date().toISOString(),
+    } as Event),
+  );
+  store.uow.read((tx) => {
+    const streams = tx.events.listStreams?.(project);
+    if (!streams) throw new Error("no decoded log");
+    const actual = logScopedEvents(streams, [target], []);
+    expect(actual.at(-1)?.type).toBe("fixture_observed");
+    expect(actual.map((e) => e.id)).toEqual(
+      keptFromLog(streams, [target], []).map((e) => e.id),
+    );
+  });
+});
+
+test("C-973 log events of cards that collate equal fall back to the flat sort", () => {
+  const twin = "C-\u200b1";
+  const kept = (card_id: string | undefined, seq: number) =>
+    ({ ...event(card_id, seq), type: "fixture_observed" }) as Event;
+  const own = new Map<string, Event[]>([
+    ["C-1", [kept("C-1", 1), kept("C-1", 3)]],
+    [twin, [kept(twin, 2)]],
+  ]);
+  const streams = {
+    get: (card: string) => own.get(card),
+    after: (card: string, since: number) =>
+      (own.get(card) ?? []).filter((e) => e.seq > since),
+  } as unknown as EventStreams;
+  const extra = [kept("C-1", 2), kept(undefined, 1)];
+  const expected = keptFromLog(streams, ["C-1", twin], extra).map((e) => e.id);
+  expect(expected).toEqual([
+    "undefined:1",
+    "C-1:1",
+    `${twin}:2`,
+    "C-1:2",
+    "C-1:3",
+  ]);
+  expect(
+    logScopedEvents(streams, ["C-1", twin], extra).map((e) => e.id),
+  ).toEqual(expected);
+  // Without the twin, the extra row joins its card's group in seq order.
+  expect(logScopedEvents(streams, ["C-1"], extra).map((e) => e.id)).toEqual(
+    keptFromLog(streams, ["C-1"], extra).map((e) => e.id),
+  );
 });

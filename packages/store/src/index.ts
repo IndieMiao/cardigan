@@ -9,6 +9,7 @@ export {
   NON_RESIDENT_EVENT_TYPES,
 } from "./command-events.js";
 export { readContextSamples, writeContextSamples } from "./context-samples.js";
+export { storedEntity } from "./decode-entity.js";
 export {
   type BeginBellAttempt,
   type BellAttempt,
