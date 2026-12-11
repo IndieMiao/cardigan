@@ -133,9 +133,10 @@ export function formatAudioDuration(seconds: number): string {
 
 /**
  * C-971: the played time against the total on the total's scale:
- * `0.3 / 0.6 秒`, `0:05 / 0:12`, `0:00:05 / 1:02:05`. `spoken` writes the
- * unit on both sides for a screen reader (`0.3 秒 / 0.6 秒`). Without a
- * total, the played time alone.
+ * `0.3 / 0.6 秒`, `0:05 / 0:12`, `0:00:05 / 1:02:05`. Played time counts
+ * whole tenths or seconds (it reads the total only at the end). `spoken`
+ * writes the unit on both sides for a screen reader (`0.3 秒 / 0.6 秒`).
+ * Without a total, the played time alone.
  */
 export function formatAudioProgress(
   current: number,
@@ -144,16 +145,23 @@ export function formatAudioProgress(
 ): string {
   if (total === undefined) return formatAudioDuration(current);
   const whole = formatAudioDuration(total);
-  const played = Math.min(Math.max(0, current), Math.max(0, total));
-  if (whole.endsWith(" 秒"))
-    return `${tenths(played)}${spoken ? " 秒" : ""} / ${whole}`;
-  return `${clock(played, whole.split(":").length > 2)} / ${whole}`;
+  const end = Math.max(0, total);
+  const played = Math.min(Math.max(0, current), end);
+  const atEnd = played >= end;
+  if (whole.endsWith(" 秒")) {
+    const shown = atEnd ? tenths(end) : tenths(played, Math.floor);
+    return `${shown}${spoken ? " 秒" : ""} / ${whole}`;
+  }
+  const hours = whole.split(":").length > 2;
+  return `${atEnd ? clock(end, hours) : clock(played, hours, Math.floor)} / ${whole}`;
 }
 
-const tenths = (value: number) => (Math.round(value * 10) / 10).toFixed(1);
+// The small epsilon keeps 0.3 (stored as 0.29999…) at 0.3 when floored.
+const tenths = (value: number, round = Math.round) =>
+  (round(value * 10 + 1e-6) / 10).toFixed(1);
 
-function clock(value: number, hours: boolean): string {
-  const total = Math.round(value);
+function clock(value: number, hours: boolean, round = Math.round): string {
+  const total = round(value + 1e-6);
   const h = Math.floor(total / 3600),
     m = Math.floor((total % 3600) / 60),
     s = total % 60;

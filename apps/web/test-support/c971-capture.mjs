@@ -582,7 +582,8 @@ try {
     await shot("playing-1440-light.png");
 
     await click(await point(HIT, "button"));
-    await waitFor(HIT, (s) => !s.paused || s.ended);
+    await waitFor(HIT, (s) => s.button.startsWith("暂停") || s.ended);
+    await waitFor(LOOP, (s) => s.paused && s.button.startsWith("播放"));
     const [, loopPaused] = await step(
       "click play on the 0.6 s hit while the loop plays",
       HIT,
@@ -642,8 +643,9 @@ try {
           role: n.role.value,
           name,
           value: n.value?.value,
-          valuetext: n.properties?.find((p) => p.name === "valuetext")?.value
-            ?.value,
+          properties: Object.fromEntries(
+            (n.properties ?? []).map((p) => [p.name, p.value?.value]),
+          ),
         });
     }
     console.log(JSON.stringify(accessibility));

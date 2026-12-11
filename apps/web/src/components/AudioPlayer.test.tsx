@@ -192,9 +192,14 @@ test("C-971: a timeline system line uses the same controls at a fixed width", ()
 });
 
 test("C-971: the played time is written on the total's scale", () => {
-  expect(formatAudioProgress(0.27, 0.6)).toBe("0.3 / 0.6 秒");
-  expect(formatAudioProgress(0.27, 0.6, true)).toBe("0.3 秒 / 0.6 秒");
-  expect(formatAudioProgress(5, 12)).toBe("0:05 / 0:12");
+  expect(formatAudioProgress(0.27, 0.6)).toBe("0.2 / 0.6 秒");
+  expect(formatAudioProgress(0.1 + 0.2, 0.6, true)).toBe("0.3 秒 / 0.6 秒");
+  expect(formatAudioProgress(0.59, 0.6)).toBe("0.5 / 0.6 秒");
+  // At the end it reads the total, also when that rounds up.
+  expect(formatAudioProgress(0.5999, 0.5999)).toBe("0.6 / 0.6 秒");
+  expect(formatAudioProgress(0.54, 12.0027)).toBe("0:00 / 0:12");
+  expect(formatAudioProgress(5.9, 12)).toBe("0:05 / 0:12");
+  expect(formatAudioProgress(12.0027, 12.0027)).toBe("0:12 / 0:12");
   expect(formatAudioProgress(5, 3725)).toBe("0:00:05 / 1:02:05");
   expect(formatAudioProgress(99, 12)).toBe("0:12 / 0:12");
   expect(formatAudioProgress(1.5, undefined)).toBe("1.5 秒");
