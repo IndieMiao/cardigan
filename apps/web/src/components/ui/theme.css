@@ -69,6 +69,10 @@
     --ui-markdown-label: 5em;
     /* C-504: a thin meter track under its value text. */
     --ui-meter: 3px;
+    /* C-971: progress slider (audio player): track, thumb, narrowest track. */
+    --ui-slider-track: 4px;
+    --ui-slider-thumb: 12px;
+    --ui-slider-min: 48px;
     /* C-695: leading line of a panel that waits on you (“下一步”). */
     --ui-attention-line: 3px;
     /* C-962: the signed-in person's own timeline comment: 1px border plus
@@ -1356,41 +1360,68 @@
   }
   /* C-967: an audio file played in place — music mark and duration above
      the browser's own player, filling the space it is given. */
+  /* C-971: one row — play/pause, the progress slider taking the rest, and
+     “current / total”. */
+  /* The ghost button's own inset spaces it from the edge and the track, so
+     the row keeps 4px there and gives the track the rest. */
   .ui-audio-player {
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    justify-content: center;
-    gap: var(--ui-space-2);
+    align-items: center;
+    gap: var(--ui-space-1);
     width: 100%;
     min-width: 0;
-    padding: var(--ui-space-2);
+    padding: 0 var(--ui-space-1);
   }
-  .ui-audio-player-head {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--ui-space-1);
+  .ui-audio-player > .ui-button {
+    flex: none;
+  }
+  .ui-audio-player-progress {
+    flex: 1 1 auto;
+  }
+  .ui-audio-player-time {
+    flex: none;
+    padding-left: var(--ui-space-1);
     color: var(--text-muted);
     font-size: var(--ui-text-sm);
     line-height: var(--ui-leading);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .ui-audio-player-icon {
-    width: calc(var(--ui-icon) * 1.5);
-    height: calc(var(--ui-icon) * 1.5);
-  }
-  .ui-audio-player > audio {
-    width: 100%;
-    min-width: 0;
-    height: var(--ui-control-regular);
-  }
-  /* A system line: the player alone, one control tall. */
+  /* A system line: the same row at a fixed width, one control tall. */
   .ui-audio-player[data-compact] {
     display: inline-flex;
     width: calc(var(--ui-attachment-tile) * 1.5);
     padding: 0;
     vertical-align: middle;
+  }
+  .ui-slider {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: var(--ui-slider-min);
+    height: var(--ui-control);
+    touch-action: none;
+    user-select: none;
+    cursor: pointer;
+  }
+  .ui-slider-track {
+    position: relative;
+    flex: 1 1 auto;
+    height: var(--ui-slider-track);
+    border-radius: var(--ui-pill-radius);
+    background: var(--border);
+    overflow: hidden;
+  }
+  .ui-slider-range {
+    position: absolute;
+    height: 100%;
+    background: var(--text);
+  }
+  .ui-slider-thumb {
+    display: block;
+    width: var(--ui-slider-thumb);
+    height: var(--ui-slider-thumb);
+    border-radius: var(--ui-pill-radius);
+    background: var(--text);
   }
 }

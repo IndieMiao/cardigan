@@ -12,6 +12,8 @@ export {
   Inbox as InboxIcon,
   ListFilter as FilterIcon,
   Moon as RunModeRestIcon,
+  Pause as PauseIcon,
+  Play as PlayIcon,
   Scan as FitIcon,
   TriangleAlert as AlertIcon,
   X as CloseIcon,
