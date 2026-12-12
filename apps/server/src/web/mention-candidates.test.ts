@@ -169,6 +169,29 @@ test("C-514 mention candidates only offer employees of this project (C-495)", as
   ).toEqual(["E-1", "E-2", "E-3", "E-4", "E-7"]);
 });
 
+test("C-977 the on-duty PM Office is offered even when its employee lists other projects", async () => {
+  seed();
+  h.store.uow.run((tx) => {
+    tx.employees.put(employee(3, { projects: ["p-other" as ProjectId] }));
+    tx.employees.put(employee(5, { projects: ["p-other" as ProjectId] }));
+  });
+  const cookie = await h.login("mention-test-password");
+  const ids = async () =>
+    (
+      (await call(h.port, path, { cookie })).json as {
+        employees: { id: string }[];
+      }
+    ).employees.map((e) => e.id);
+  // A standing PM that is not the Office follows the project list.
+  expect(await ids()).toEqual(["E-1", "E-2", "E-4"]);
+  h.store.uow.run((tx) => {
+    const pm = tx.assignments.get(project, id("assignment", 4));
+    if (pm?.scope !== "standing") throw new Error("Missing standing PM");
+    tx.assignments.put(project, { ...pm, standing_mode: "office" });
+  });
+  expect(await ids()).toEqual(["E-1", "E-2", "E-3", "E-4"]);
+});
+
 test("C-514 mention candidates need a session, a known card and GET; the log route hides identifiers", async () => {
   seed();
   expect((await call(h.port, path)).status).toBe(401);

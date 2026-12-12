@@ -138,6 +138,7 @@ export type RuleId =
   | "6.5/single assignment for the employee"
   | "6.5/no assignment for the employee"
   | "6.5/several assignments for the employee"
+  | "6.5/standing office for the employee"
   // §7.2 escalations
   | "7.2/work conflict or priority contention"
   | "7.2/delivery rejected twice"

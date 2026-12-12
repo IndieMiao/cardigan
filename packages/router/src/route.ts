@@ -46,6 +46,7 @@ import {
   needsYouItemReady,
   type OfficePreMergeMoment,
   officeAlertRecipient,
+  officeForEmployeeMention,
   officeOnDuty,
   officePendingPreMergeChecks,
   officePreMergePromptText,
@@ -661,6 +662,31 @@ function routeMentions(
         );
       } else {
         const only = candidates[0];
+        // C-977: naming the standing PM Office employee, who has no other
+        // Assignment on this card, rings the Office like its `@A-n` would.
+        const office =
+          only === undefined
+            ? officeForEmployeeMention(
+                mention,
+                card_id ?? input.event.card_id,
+                {
+                  employees: input.snapshot.employees,
+                  assignments: input.snapshot.assignments,
+                  work_items: input.snapshot.work_items,
+                },
+              )
+            : undefined;
+        if (office !== undefined) {
+          note(
+            input,
+            draft,
+            recipient.assignment(office.id),
+            "comment",
+            "6.5/standing office for the employee",
+            `@${employee.name} mentioned on ${subject(input)}`,
+          );
+          continue;
+        }
         note(
           input,
           draft,

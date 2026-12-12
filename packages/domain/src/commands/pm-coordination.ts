@@ -1,5 +1,6 @@
 import type { Actor, Event, TimelineEntry } from "../entities.js";
 import { eventsOfType } from "../event-index.js";
+import { officeForEmployeeMention } from "../mentions.js";
 import { needsYouItemReady } from "../readiness.js";
 import { type CommandPorts, type CommandState, command } from "./core.js";
 import { decisionImplementationRecorded } from "./decision-followup.js";
@@ -96,12 +97,21 @@ export function maintainPmCoordination(
     );
     const waits = new Map<string, Set<string>>();
     const actionWaits = new Map<string, Event[]>();
+    const startedOffices = new Map<string, string>();
     for (const e of [
       ...systemEvents("office_wait_started"),
       ...systemEvents("office_wait_overdue"),
       ...systemEvents("office_wait_closed"),
     ]) {
       const actionId = fields(e).source_action_id;
+      const entryId = fields(e).source_entry_id;
+      const officeId = fields(e).office_assignment_id;
+      if (
+        e.type === "office_wait_started" &&
+        typeof entryId === "string" &&
+        typeof officeId === "string"
+      )
+        startedOffices.set(entryId, officeId);
       if (e.type === "office_wait_started" && typeof actionId === "string") {
         const starts = actionWaits.get(actionId) ?? [];
         starts.push(e);
@@ -158,17 +168,44 @@ export function maintainPmCoordination(
       );
     }
     for (const entry of state.timeline) {
+      const fromHuman = entry.author === "human";
       if (
         entry.created_at < start.created_at ||
         entry.type !== "comment" ||
-        !opsAuthors.has(entry.author)
+        !(fromHuman || opsAuthors.has(entry.author))
       )
         continue;
-      const office = offices.find((a) =>
+      const prior = waits.get(entry.id) ?? new Set<string>();
+      if (prior.has("office_wait_closed")) continue;
+      const byId = offices.find((a) =>
         entry.mentions.some((mention) => mention.replace(/^@/u, "") === a.id),
       );
-      // A request must say what Office should do; acknowledgements/ordinary mentions do not start waits.
-      if (!office || !/请|需要|麻烦/u.test(entry.body)) continue;
+      const legacy = !fromHuman && byId !== undefined;
+      // C-977 rules (the owner's comments, Office named by employee) only
+      // open waits for comments still inside one wait window, so turning
+      // them on never floods Needs You with old, long-settled comments.
+      if (
+        !legacy &&
+        !prior.has("office_wait_started") &&
+        Date.parse(d.now) - Date.parse(entry.created_at) > OFFICE_WAIT_MS
+      )
+        continue;
+      // Naming the Office employee (`@萧何·森`) counts like its `@A-n`
+      // unless that employee works on this card under another Assignment.
+      // A started wait keeps its Office even if that later changes.
+      const officeId =
+        startedOffices.get(entry.id) ??
+        byId?.id ??
+        entry.mentions
+          .map((mention) =>
+            officeForEmployeeMention(mention, entry.card_id, state),
+          )
+          .find((a) => a !== undefined)?.id;
+      // An Ops request must say what Office should do; acknowledgements and
+      // ordinary mentions do not start waits. The owner naming Office is a
+      // request in itself.
+      if (!officeId || (!fromHuman && !/请|需要|麻烦/u.test(entry.body)))
+        continue;
       const card = cards.get(entry.card_id);
       const replies = (repliesBySource.get(entry.id) ?? []).filter(
         (t) => t.card_id === entry.card_id && t.event_seq > entry.event_seq,
@@ -178,15 +215,14 @@ export function maintainPmCoordination(
         ["done", "cancelled"].includes(card?.status ?? "") ||
         replies.some(
           (t) =>
-            t.author === "human" ||
+            // The owner adding to their own request does not answer it.
+            (t.author === "human" && !fromHuman) ||
             officeAuthors.has(t.author) ||
             (t.author === entry.author && t.supersedes === entry.id),
         );
-      const prior = waits.get(entry.id) ?? new Set<string>();
-      if (prior.has("office_wait_closed")) continue;
       const payload = {
         source_entry_id: entry.id,
-        office_assignment_id: office.id,
+        office_assignment_id: officeId,
         since: entry.created_at,
         notice: `等待 PM Office 处理：${entry.body}\n来源：${entry.id}`,
       };

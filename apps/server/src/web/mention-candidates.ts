@@ -3,6 +3,7 @@ import {
   type CardId,
   type EmployeeId,
   employeeInProject,
+  isOfficeOnDuty,
   type ProjectId,
 } from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
@@ -58,13 +59,20 @@ export function readMentionCandidates(
         assignment.status === "active"
       )
         add(assignment.id);
+    // C-977: the on-duty Office is always offered; `@<name>` reaches it.
+    const offices = new Set(
+      [...assignments.values()]
+        .filter(isOfficeOnDuty)
+        .map((assignment) => assignment.employee_id),
+    );
     return {
       employees: tx.employees
         .list()
         .filter(
           (employee) =>
             employee.status === "active" &&
-            employeeInProject(employee, project_id),
+            (employeeInProject(employee, project_id) ||
+              offices.has(employee.id)),
         )
         .map((employee) => ({
           id: employee.id,
