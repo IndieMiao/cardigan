@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { TimelineEntryView } from "../api.js";
+import { useQualifiedId } from "../full-id.js";
 import { EmployeeIdentity } from "./EmployeeIdentity.js";
 import { Time } from "./Foundation.js";
 import { IdentityRow } from "./IdentityRow.js";
@@ -8,6 +9,9 @@ import {
   TimelineHead,
   timelineHeadActorClassName,
 } from "./layout/TimelineHeadLayout.js";
+import { TimelineMarker } from "./layout/TimelineMarkerLayout.js";
+import { RequestFeedback } from "./RequestFeedback.js";
+import { Tooltip } from "./Tooltip.js";
 
 const paths: Record<string, string> = {
   comment: "M4 4h16v12H9l-5 4V4Z M8 8h8 M8 12h5",
@@ -18,6 +22,14 @@ const paths: Record<string, string> = {
   attachment: "m8 12 6-6a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l9-9 M6 14l8-8",
   system: "M5 7h14 M5 12h14 M5 17h14 M8 4v6 M16 9v6 M8 14v6",
 };
+/** C-975: how long “已复制” / the failure stays up after a click. */
+export const COPY_FEEDBACK_MS = { copied: 2000, failed: 8000 } as const;
+
+/**
+ * The entry's type icon. C-975: it is also a button that copies the entry's
+ * full number (`CDG-C-970#3`, with the project code) for pasting into a
+ * comment in any project.
+ */
 export function TimelineIcon({ entry }: { entry: TimelineEntryView }) {
   const type =
     entry.event_type === "attachment_uploaded"
@@ -25,24 +37,52 @@ export function TimelineIcon({ entry }: { entry: TimelineEntryView }) {
       : entry.type.startsWith("decision_")
         ? "decision"
         : entry.type;
+  const ref = useQualifiedId(entry.id);
+  // Mounted on the first click only: a long timeline keeps no idle live regions.
+  const [feedback, setFeedback] = useState<{
+    readonly message?: string;
+    readonly error?: string;
+  }>();
+  const timer = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const show = (next: { message?: string; error?: string }, ms: number) => {
+    window.clearTimeout(timer.current);
+    setFeedback(next);
+    timer.current = window.setTimeout(() => setFeedback({}), ms);
+  };
   return (
-    <span
-      className="timeline-icon"
-      data-icon={paths[type] ? type : "system"}
-      aria-hidden="true"
-    >
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d={paths[type] ?? paths.system} />
-      </svg>
-    </span>
+    <>
+      <Tooltip content={`复制引用 ${ref}`} selectable>
+        <TimelineMarker
+          data-icon={paths[type] ? type : "system"}
+          aria-label={`复制引用 ${ref}`}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(ref);
+              show({ message: "已复制" }, COPY_FEEDBACK_MS.copied);
+            } catch {
+              show(
+                { error: "复制失败，请从提示中选取完整编号" },
+                COPY_FEEDBACK_MS.failed,
+              );
+            }
+          }}
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d={paths[type] ?? paths.system} />
+          </svg>
+        </TimelineMarker>
+      </Tooltip>
+      {feedback && <RequestFeedback {...feedback} />}
+    </>
   );
 }
 export function TimelineActor({

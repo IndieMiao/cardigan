@@ -1,0 +1,15 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  /* C-975: the legacy button padding and font would move the glyph; the
+     circle, border and colours stay those of `.timeline-icon`. */
+  .marker {
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  .marker:hover {
+    border-color: var(--ui-border-hover);
+    background: var(--surface-muted);
+    color: var(--text);
+  }
+}

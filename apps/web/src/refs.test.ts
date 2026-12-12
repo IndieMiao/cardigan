@@ -156,3 +156,30 @@ test("C-674: a full number links into its own project; the short number stays lo
     linkifyReferences("SEN-C-34", [{ kind: "card", id: "C-34" }], "cardigan"),
   ).toBe("SEN-C-34");
 });
+
+test("C-975: a copied full timeline number pasted in a comment links to that entry in its project", () => {
+  const foreign = {
+    kind: "timeline_entry",
+    id: "SEN-C-697#76",
+    local_id: "C-697#76",
+    card_id: "C-697",
+    project_id: "sensen",
+  } as const;
+  const own = {
+    kind: "timeline_entry",
+    id: "CDG-C-970#3",
+    local_id: "C-970#3",
+    card_id: "C-970",
+    project_id: "cardigan",
+  } as const;
+  expect(
+    linkifyReferences(
+      "见 SEN-C-697#76 和 CDG-C-970#3",
+      [foreign, own],
+      "cardigan",
+      "C-975",
+    ),
+  ).toBe(
+    "见 [SEN-C-697#76 时间线条目](#/p/sensen/cards/C-697?at=entry-C-697%2376) 和 [CDG-C-970#3 时间线条目](#/p/cardigan/cards/C-970?at=entry-C-970%233)",
+  );
+});

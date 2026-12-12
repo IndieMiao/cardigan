@@ -147,3 +147,71 @@ test("C-675: /api/refs/resolve finds a full number's card, decision or human act
     await f.close();
   }
 });
+
+test("C-975: a copied full timeline number (this or another project's) resolves to its entry", async () => {
+  const f = await webHarness({ password: "qualified-refs-test-password" });
+  try {
+    seedWebProject(f.store, f.dataDir);
+    expect(f.store.createProject({ id: "sensen-godot", code: "SEN" }).ok).toBe(
+      true,
+    );
+    const code = f.store.projectCode(project_id);
+    let local = "";
+    f.store.uow.run((tx) => {
+      const card = tx.cards.get(project_id, "C-1" as never);
+      if (!card) throw new Error("missing fixture");
+      tx.cards.put("sensen-godot", {
+        ...card,
+        id: "C-697" as never,
+        project_id: "sensen-godot" as never,
+      });
+      const entries = tx.timeline
+        .list(project_id)
+        .filter((e) => e.card_id === "C-1");
+      const [entry, target] = entries;
+      if (!entry || !target) throw new Error("missing fixture entries");
+      local = target.id;
+      tx.timeline.put("sensen-godot", {
+        ...target,
+        id: "C-697#76" as never,
+        card_id: "C-697" as never,
+      });
+      tx.timeline.put(project_id, {
+        ...entry,
+        body: `见 SEN-C-697#76、SEN-C-697#99 和 ${code}-${target.id}`,
+      });
+    });
+    const detail = readCardDetail(f.store, project_id, "C-1" as never);
+    if (!detail) throw new Error("missing card");
+    const references = detail.timeline.find((e) =>
+      e.body.startsWith("见 SEN-C-697#76"),
+    )?.references;
+    expect(references).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "timeline_entry",
+          id: "SEN-C-697#76",
+          local_id: "C-697#76",
+          exists: true,
+          project_id: "sensen-godot",
+          card_id: "C-697",
+        }),
+        expect.objectContaining({
+          kind: "timeline_entry",
+          id: "SEN-C-697#99",
+          exists: false,
+        }),
+        expect.objectContaining({
+          kind: "timeline_entry",
+          id: `${code}-${local}`,
+          local_id: local,
+          exists: true,
+          project_id,
+          card_id: "C-1",
+        }),
+      ]),
+    );
+  } finally {
+    await f.close();
+  }
+});
