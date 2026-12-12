@@ -21,6 +21,7 @@ import {
   refreshRequiredVerifiers,
   refreshTestReviewLimits,
   refreshWorkWaits,
+  remindDeclaredWaits,
   remindSystemWaits,
   resumeWorkWaits,
   retryPreparationAfterDeployment,
@@ -106,6 +107,8 @@ export function runSystemRules(
     frameworkWaitReminderMs,
     storySummaryHandoffMs,
     workDependencyStallMs,
+    declaredWaitStallMs,
+    branchBaselines,
   }: {
     mergeGateEnabled?: (project: ProjectId) => boolean;
     baselineConflictMaxResumes?: number;
@@ -113,6 +116,10 @@ export function runSystemRules(
     frameworkWaitReminderMs?: number;
     storySummaryHandoffMs?: number;
     workDependencyStallMs?: number;
+    /** C-978: how long a merged prerequisite declared only in a comment may sit unanswered. */
+    declaredWaitStallMs?: number;
+    /** C-978: tips of the card baseline branches other than the project's. */
+    branchBaselines?: readonly { branch: string; sha: string }[];
   } = {},
 ) {
   rotateIdleDeployedRoles(store, project, loadState);
@@ -145,6 +152,9 @@ export function runSystemRules(
         actor,
         {
           ...(baseline ? { baseline } : {}),
+          ...(branchBaselines?.length
+            ? { branch_baselines: branchBaselines }
+            : {}),
           ...(authorPrecheckFailureLimit !== undefined
             ? { precheck_failure_limit: authorPrecheckFailureLimit }
             : {}),
@@ -292,6 +302,9 @@ export function runSystemRules(
     // C-851: wait cycles and long dependency waits; one notice per cycle/assignment.
     (current, ports) =>
       refreshWorkWaits(current, actor, ports, workDependencyStallMs),
+    // C-978: a prerequisite declared only in a comment merged; nobody moved.
+    (current, ports) =>
+      remindDeclaredWaits(current, actor, ports, declaredWaitStallMs),
   ]);
 }
 

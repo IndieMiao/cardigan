@@ -337,10 +337,14 @@ export function supportTools(options: SupportToolOptions = {}) {
               kind: z.literal("resource_available"),
               target_id: z.string().min(1).max(64),
             }),
+            z.object({
+              kind: z.literal("card_merged"),
+              target_id: z.string().min(1).max(100),
+            }),
           ])
           .optional()
           .describe(
-            "Wake this producer once the host baseline differs from its registered baseline, the specified full SHA is deployed successfully, or (resource_available) in a new Run that holds the named resource this work item requires. Delivered or accepted producers may wait for the baseline or a resource without changing state. Omit for normal finish.",
+            "Wake this producer once the host baseline of its card's own branch differs from its registered baseline, the specified full SHA is deployed successfully, the named same-project card is merged (card_merged), or (resource_available) in a new Run that holds the named resource this work item requires. Delivered or accepted producers may wait for the baseline, a card's merge or a resource without changing state. Omit for normal finish.",
           ),
       }),
       handler: ({ idempotency_key, ...params }, context) =>

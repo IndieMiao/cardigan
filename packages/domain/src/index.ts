@@ -31,6 +31,7 @@ export * from "./commands/decision-followup.js";
 export * from "./commands/decision-siblings.js";
 export * from "./commands/decision-suggestion.js";
 export * from "./commands/decision-withdrawal.js";
+export * from "./commands/declared-waits.js";
 export * from "./commands/delegation.js";
 export * from "./commands/delivery.js";
 export * from "./commands/delivery-rejection.js";

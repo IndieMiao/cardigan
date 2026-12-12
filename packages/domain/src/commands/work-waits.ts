@@ -331,16 +331,44 @@ export function platformBlockerResolved(
   return satisfied(d, blocker);
 }
 
+/** One observed baseline branch tip. */
+export type ObservedBaseline = { branch: string; sha: string };
+
+/**
+ * C-978: the baselines the host observed this pass. `baseline` is the
+ * project's registered branch; `branches` adds the other card baselines
+ * (C-589) in use, so a card on `integration/x` is compared with its own tip.
+ */
+export type ObservedBaselines = {
+  readonly baseline?: ObservedBaseline | undefined;
+  readonly branches?: readonly ObservedBaseline[] | undefined;
+};
+
+/** The observed tip of this item's own card baseline, if any. */
+export function cardBaselineOf(
+  d: CommandDraft,
+  item: WorkItem,
+  observed: ObservedBaselines | undefined,
+): ObservedBaseline | undefined {
+  if (!observed) return undefined;
+  const branch = d.card(item.card_id).base_branch;
+  // A card without its own branch uses the project's registered baseline.
+  if (branch === undefined) return observed.baseline;
+  return [
+    ...(observed.baseline ? [observed.baseline] : []),
+    ...(observed.branches ?? []),
+  ].find((b) => b.branch === branch);
+}
+
 function satisfied(
   d: CommandDraft,
   c: RunWait["condition"],
-  baseline?: { branch: string; sha: string },
+  observed?: ObservedBaselines,
   item?: WorkItem,
 ): string | undefined {
   if (c.kind === "baseline_updated") {
+    const baseline = item && cardBaselineOf(d, item, observed);
     return baseline &&
-      item &&
-      d.card(item.card_id).base_branch === baseline.branch &&
       /^[a-f0-9]{40}$/u.test(baseline.sha) &&
       baseline.sha !== c.target_id
       ? baseline.sha
@@ -577,6 +605,8 @@ export function resumeWorkWaits(
   actor: Actor,
   p: {
     baseline?: { branch: string; sha: string };
+    /** C-978: tips of the other card baseline branches with waits. */
+    branch_baselines?: readonly { branch: string; sha: string }[];
     conflict_max_resumes?: number;
     precheck_failure_limit?: number;
     /** C-874: reminder age of a wait that will not resume by itself. */
@@ -603,6 +633,10 @@ export function resumeWorkWaits(
       "validation_failed",
       "冲突自动同步上限须为正整数",
     );
+    const observed: ObservedBaselines = {
+      baseline: p.baseline,
+      branches: p.branch_baselines,
+    };
     const resumed: string[] = [];
     const waitingOwners = new Set(
       d
@@ -628,7 +662,7 @@ export function resumeWorkWaits(
         .find((a) => a.id === item.assignment_id);
       if (!owner) {
         const c = item.reported_blocker?.resume_when;
-        const evidence = c && satisfied(d, c, p.baseline, item);
+        const evidence = c && satisfied(d, c, observed, item);
         if (evidence) deferResume(d, item, "没有负责人", evidence);
         continue;
       }
@@ -666,7 +700,7 @@ export function resumeWorkWaits(
         ? authorWait.event.type === "precheck_finished"
           ? authorWait.event.id
           : undefined
-        : satisfied(d, condition, p.baseline, item);
+        : satisfied(d, condition, observed, item);
       const active = runs
         .filter((r) => !["completed", "failed", "cancelled"].includes(r.status))
         .toSorted((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))[0];
@@ -842,7 +876,7 @@ export function resumeWorkWaits(
     resumed.push(
       ...resumeStandbyWaits(
         d,
-        (c, item) => satisfied(d, c, p.baseline, item),
+        (c, item) => satisfied(d, c, observed, item),
         reminderMs,
       ),
     );
@@ -947,4 +981,45 @@ function notifyEvidenceUnblocked(d: CommandDraft) {
       { kind: "system", project_id: d.state.project_id },
     );
   }
+}
+
+/**
+ * C-978: the card baseline branches (`undefined` = the project's registered
+ * one) of every item whose wait is decided by a baseline observation: a
+ * pending candidate conflict, a blocker or standby wait for
+ * `baseline_updated`, or an unresumed Run wait for it. The host reads only
+ * these tips before `resumeWorkWaits`.
+ */
+export function baselineWaitBranches(
+  state: CommandState,
+  project: string = state.project_id,
+): Set<string | undefined> {
+  const cards = new Map(state.cards.map((c) => [c.id, c]));
+  const items = new Map(state.work_items.map((w) => [w.id, w]));
+  const branches = new Set<string | undefined>();
+  const add = (item: WorkItem | undefined) => {
+    if (item) branches.add(cards.get(item.card_id)?.base_branch);
+  };
+  for (const w of state.work_items) {
+    if (
+      w.reported_blocker?.resume_when?.kind === "baseline_updated" ||
+      // C-789: a delivered/accepted producer waiting without a state change.
+      w.standby_wait?.condition?.kind === "baseline_updated" ||
+      (["in_progress", "blocked", "waiting_decision"].includes(w.status) &&
+        pendingPrecheckConflict(state.events, w, project))
+    )
+      add(w);
+  }
+  for (const r of state.runs) {
+    if (
+      r.wait_for?.condition.kind !== "baseline_updated" ||
+      r.wait_for.resumed_by
+    )
+      continue;
+    const owner = state.assignments.find((a) => a.id === r.assignment_id);
+    add(
+      owner?.scope === "work_item" ? items.get(owner.work_item_id) : undefined,
+    );
+  }
+  return branches;
 }

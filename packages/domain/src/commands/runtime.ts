@@ -117,7 +117,7 @@ export function finishRun(
       ensure(
         !standby || STANDBY_CONDITION_KINDS.has(p.wait_for.kind),
         "validation_failed",
-        "已交付或已验收的工作项只能等待基线（baseline_updated）或资源名额（resource_available）",
+        "已交付或已验收的工作项只能等待基线（baseline_updated）、某卡合入（card_merged）或资源名额（resource_available）",
       );
       if (p.wait_for.kind === "resource_available") {
         validateResumeCondition(d, item, p.wait_for);
@@ -141,9 +141,10 @@ export function finishRun(
       } else {
         validateResumeCondition(d, item, p.wait_for);
         ensure(
-          p.wait_for.kind === "deployment_ready",
+          p.wait_for.kind === "deployment_ready" ||
+            p.wait_for.kind === "card_merged",
           "validation_failed",
-          "执行结束仅支持等待基线、部署或资源名额",
+          "执行结束仅支持等待基线、部署、某卡合入或资源名额",
         );
         wait = { condition: p.wait_for };
       }

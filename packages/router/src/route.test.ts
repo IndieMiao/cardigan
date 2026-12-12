@@ -1723,6 +1723,8 @@ test("C-370 dependency events notify PM; ready early work also notifies its actu
     // C-851
     "work_wait_cycle_detected",
     "work_dependency_stalled",
+    // C-978
+    "declared_wait_stalled",
   ])
     expect(
       recipients(

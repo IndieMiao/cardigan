@@ -15,6 +15,8 @@ export type ResumeCondition = {
 export type RunWaitRequest =
   | { readonly kind: "baseline_updated" }
   | { readonly kind: "deployment_ready"; readonly target_id: string }
+  /** C-978: a same-project card; resumes once it is merged (done). */
+  | { readonly kind: "card_merged"; readonly target_id: string }
   | { readonly kind: "resource_available"; readonly target_id: string };
 export type RunWait = {
   readonly condition: ResumeCondition;

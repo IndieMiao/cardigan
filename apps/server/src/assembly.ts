@@ -1,4 +1,5 @@
 import type { Clock, ProjectId } from "@cardigan/domain";
+import { centralBranch } from "@cardigan/git-service";
 import { RuntimeTargets } from "@cardigan/host";
 import type { LaunchConfig } from "@cardigan/roles";
 import { type Store, standingResolver } from "@cardigan/store";
@@ -202,6 +203,12 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
         branch: binding.base_branch,
         sha: await options.git.baseline(binding),
       };
+    },
+    // C-978: a card on its own baseline branch (C-589) waits on that tip.
+    branchBaselineForWait: async (project, branch) => {
+      const binding = options.git?.projectOf(project);
+      if (!binding || !options.git?.baseline) return undefined;
+      return options.git.baseline(centralBranch(binding, branch));
     },
     ...(options.hostOpsTick ? { hostOpsTick: options.hostOpsTick } : {}),
     ...(options.upstreamOutage
