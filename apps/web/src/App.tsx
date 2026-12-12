@@ -25,7 +25,7 @@ import {
   CurrentMemberProvider,
   useSignedInMemberId,
 } from "./current-member.js";
-import { FullIdProvider } from "./full-id.js";
+import { FullIdProvider, ProjectCodeProvider } from "./full-id.js";
 import {
   ActivityPage,
   CardDetailPage,
@@ -441,117 +441,119 @@ function Workbench({
             />
           )}
           {selected && (
-            <CapacityProvider
-              key={selected.id}
-              client={client}
-              projectId={selected.id}
-              revision={live.revision + live.capacityRevision}
-              canEdit
-            >
-              <PageLoader key={`${selected?.id}/${route?.kind}`}>
-                {selected && route?.kind === "help" && (
-                  <HelpPage projectId={selected.id} />
-                )}
-                {selected && route?.kind === "memory" && (
-                  <MemoryPage projectId={selected.id} />
-                )}
-                {selected && route?.kind === "shared-files" && (
-                  <SharedFilesPage projectId={selected.id} />
-                )}
-                {selected && route?.kind === "decision-history" && (
-                  <DecisionHistoryPage
-                    client={client}
-                    projectId={selected.id}
-                    revision={live.revision}
-                  />
-                )}
-                {selected && route?.kind === "settings" && (
-                  <SettingsPage
-                    key={selected.id}
-                    client={client}
-                    projectId={selected.id}
-                    revision={live.revision}
-                    machineRevision={live.revision + live.capacityRevision}
-                  />
-                )}
-                {selected && route?.kind === "activity" && (
-                  <ActivityPage
-                    key={selected.id}
-                    client={client}
-                    projectId={selected.id}
-                    revision={live.revision}
-                  />
-                )}
-                {selected && route?.kind === "release-notes" && (
-                  <ReleaseNotesPage
-                    key={selected.id}
-                    client={client}
-                    projectId={selected.id}
-                    revision={live.revision}
-                  />
-                )}
-                {selected && route?.kind === "snapshot" && (
-                  <SnapshotPage
-                    key={selected.id}
-                    client={client}
-                    projectId={selected.id}
-                    revision={live.revision}
-                  />
-                )}
-                {selected && route?.kind === "execution" && (
-                  <ExecutionPage
-                    key={selected.id}
-                    client={client}
-                    projectId={selected.id}
-                    revision={live.revision}
-                    contextRevision={live.contextRevision}
-                  />
-                )}
-                {selected !== undefined && route?.kind === "needs-you" && (
-                  <FullIdProvider code={selected.code}>
-                    <NeedsYouPage
-                      counts={needs}
+            <ProjectCodeProvider code={selected.code}>
+              <CapacityProvider
+                key={selected.id}
+                client={client}
+                projectId={selected.id}
+                revision={live.revision + live.capacityRevision}
+                canEdit
+              >
+                <PageLoader key={`${selected?.id}/${route?.kind}`}>
+                  {selected && route?.kind === "help" && (
+                    <HelpPage projectId={selected.id} />
+                  )}
+                  {selected && route?.kind === "memory" && (
+                    <MemoryPage projectId={selected.id} />
+                  )}
+                  {selected && route?.kind === "shared-files" && (
+                    <SharedFilesPage projectId={selected.id} />
+                  )}
+                  {selected && route?.kind === "decision-history" && (
+                    <DecisionHistoryPage
+                      client={client}
+                      projectId={selected.id}
+                      revision={live.revision}
+                    />
+                  )}
+                  {selected && route?.kind === "settings" && (
+                    <SettingsPage
                       key={selected.id}
                       client={client}
                       projectId={selected.id}
                       revision={live.revision}
-                      invalidation={live.needsKey}
+                      machineRevision={live.revision + live.capacityRevision}
                     />
-                  </FullIdProvider>
-                )}
-                {selected !== undefined && route?.kind === "merge-batch" && (
-                  <MergeBatchPage
-                    client={client}
-                    projectId={selected.id}
-                    batchId={route.batchId}
-                    revision={live.revision}
-                  />
-                )}
-                {selected !== undefined && route?.kind === "card" && (
-                  <CardDetailPage
-                    key={`${selected.id}/${route.cardId}`}
-                    client={client}
-                    projectId={selected.id}
-                    cardRevision={live.cardRevision}
-                    cardId={route.cardId}
-                    {...(route.anchor === undefined
-                      ? {}
-                      : { anchor: route.anchor })}
-                  />
-                )}
-                {selected !== undefined && route?.kind === "cards" && (
-                  <CardListPage
-                    client={client}
-                    key={selected.id}
-                    projectId={selected.id}
-                    revision={live.revision}
-                    changedCards={live.changedCards}
-                    changedCardsSince={live.changedCardsSince}
-                    cardRevision={live.cardRevision}
-                  />
-                )}
-              </PageLoader>
-            </CapacityProvider>
+                  )}
+                  {selected && route?.kind === "activity" && (
+                    <ActivityPage
+                      key={selected.id}
+                      client={client}
+                      projectId={selected.id}
+                      revision={live.revision}
+                    />
+                  )}
+                  {selected && route?.kind === "release-notes" && (
+                    <ReleaseNotesPage
+                      key={selected.id}
+                      client={client}
+                      projectId={selected.id}
+                      revision={live.revision}
+                    />
+                  )}
+                  {selected && route?.kind === "snapshot" && (
+                    <SnapshotPage
+                      key={selected.id}
+                      client={client}
+                      projectId={selected.id}
+                      revision={live.revision}
+                    />
+                  )}
+                  {selected && route?.kind === "execution" && (
+                    <ExecutionPage
+                      key={selected.id}
+                      client={client}
+                      projectId={selected.id}
+                      revision={live.revision}
+                      contextRevision={live.contextRevision}
+                    />
+                  )}
+                  {selected !== undefined && route?.kind === "needs-you" && (
+                    <FullIdProvider code={selected.code}>
+                      <NeedsYouPage
+                        counts={needs}
+                        key={selected.id}
+                        client={client}
+                        projectId={selected.id}
+                        revision={live.revision}
+                        invalidation={live.needsKey}
+                      />
+                    </FullIdProvider>
+                  )}
+                  {selected !== undefined && route?.kind === "merge-batch" && (
+                    <MergeBatchPage
+                      client={client}
+                      projectId={selected.id}
+                      batchId={route.batchId}
+                      revision={live.revision}
+                    />
+                  )}
+                  {selected !== undefined && route?.kind === "card" && (
+                    <CardDetailPage
+                      key={`${selected.id}/${route.cardId}`}
+                      client={client}
+                      projectId={selected.id}
+                      cardRevision={live.cardRevision}
+                      cardId={route.cardId}
+                      {...(route.anchor === undefined
+                        ? {}
+                        : { anchor: route.anchor })}
+                    />
+                  )}
+                  {selected !== undefined && route?.kind === "cards" && (
+                    <CardListPage
+                      client={client}
+                      key={selected.id}
+                      projectId={selected.id}
+                      revision={live.revision}
+                      changedCards={live.changedCards}
+                      changedCardsSince={live.changedCardsSince}
+                      cardRevision={live.cardRevision}
+                    />
+                  )}
+                </PageLoader>
+              </CapacityProvider>
+            </ProjectCodeProvider>
           )}
         </AppContent>
       </AppShell>
