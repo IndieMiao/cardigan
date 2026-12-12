@@ -1478,7 +1478,7 @@ test("C-844 a Run without an emulator gets an AVD directory without AVDs and no 
   );
 });
 
-test("C-813 ANDROID_SERIAL for emulator only, USB device only, and both; slot Runs without a device on a device machine get ADB_USB=0", () => {
+test("C-813 ANDROID_SERIAL for emulator only, USB device only, and both; C-974: every Run on a slot machine gets ADB_USB=0", () => {
   const input = {
     assignment: { assignment_id: "A-1", run_id: "R-1", project_id: "demo" },
     role: roleFor("codex", "codex-agent", "coder"),
@@ -1493,7 +1493,7 @@ test("C-813 ANDROID_SERIAL for emulator only, USB device only, and both; slot Ru
   const serial = "WGC6R21609003324";
   const emulator = compileAssignmentLaunch({
     ...input,
-    adb_slot: { slot: 0, adb_port: 15100, emulator_port: 5600, usb_off: true },
+    adb_slot: { slot: 0, adb_port: 15100, emulator_port: 5600 },
   });
   expect(emulator.env).toMatchObject({
     ANDROID_ADB_SERVER_PORT: "15100",
@@ -1515,8 +1515,10 @@ test("C-813 ANDROID_SERIAL for emulator only, USB device only, and both; slot Ru
     ANDROID_SERIAL: serial,
     CARDIGAN_DEVICE_SERIAL: serial,
   });
-  // The holder's own server must be free to claim USB.
-  expect(device.env.ADB_USB).toBeUndefined();
+  // C-974: the holder starts its server for the one device explicitly
+  // (ADB_USB=1 adb --one-device, its device rule); anything else it starts
+  // by accident never claims USB.
+  expect(device.env.ADB_USB).toBe("0");
   expect(surface(device)).toContain("DEVICE-RULE");
   expect(surface(device)).not.toContain("用户 USB 真机");
   const both = compileAssignmentLaunch({
@@ -1536,7 +1538,7 @@ test("C-813 ANDROID_SERIAL for emulator only, USB device only, and both; slot Ru
     CARDIGAN_EMULATOR_SERIAL: "emulator-5604",
     CARDIGAN_DEVICE_SERIAL: serial,
   });
-  expect(both.env.ADB_USB).toBeUndefined();
+  expect(both.env.ADB_USB).toBe("0");
   expect(surface(both)).toContain("-port $CARDIGAN_EMULATOR_PORT");
   expect(surface(both)).toContain("BOTH-RULE");
   // A provider can only name the device, never other variables.
@@ -1547,13 +1549,20 @@ test("C-813 ANDROID_SERIAL for emulator only, USB device only, and both; slot Ru
       device_session: { env: { PATH: "/tmp" }, rules: [] },
     }),
   ).toThrow("Invalid device session environment");
-  // Machines without devices keep the worker's ADB_USB and the C-679 env.
+  // C-974: the worker binding's ADB_USB never overrides it, slot or not.
   expect(
     compileAssignmentLaunch({
       ...input,
       adb_slot: { slot: 2, adb_port: 15102 },
     }).env.ADB_USB,
-  ).toBe("1");
+  ).toBe("0");
+  const none = compileAssignmentLaunch({ ...input, adb_slot: null });
+  expect(none.env).toMatchObject({
+    ADB_USB: "0",
+    ADB_SERVER_SOCKET: "localfilesystem:/dev/null",
+  });
+  // Machines that do not manage adb keep the worker's ADB_USB.
+  expect(compileAssignmentLaunch(input).env.ADB_USB).toBe("1");
 });
 
 test("C-497 role and environment expose only this admission; no assigned device never selects user USB", () => {

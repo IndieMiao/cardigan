@@ -193,17 +193,24 @@ export function normalizeDeviceInitResult(
  * initialization's own server could not see it.
  */
 export interface DeviceHolder {
+  /** Its adb server port; 0 when unknown. */
   readonly port: number;
   /**
    * `slot`: a Run's own adb server (C-679); `legacy`: a configured fixed port
-   * from before adb slots; `other`: no server the system knows of.
+   * from before adb slots; `agent` (C-974): a server an Agent account started
+   * outside its slot, which the system sweep stops; `other`: no server the
+   * system knows of.
    */
-  readonly kind: "slot" | "legacy" | "other";
-  /** Sessions owning (`slot`) or possibly owning (`legacy`) the server. */
+  readonly kind: "slot" | "legacy" | "agent" | "other";
+  /** Sessions owning (`slot`, `agent`) or possibly owning (`legacy`) the server. */
   readonly sessions: readonly string[];
+  /** C-974: the holding process and the account it runs as, when known. */
+  readonly pid?: number;
+  readonly account?: string;
 }
 
 const HOLDER_SESSION = /^[\p{L}\p{N}._:/-]{1,80}$/u;
+const HOLDER_ACCOUNT = /^[A-Za-z0-9._-]{1,64}$/u;
 
 /** The plain reason when another adb server holds the device. */
 export function deviceHeldReason(holder: DeviceHolder): string {
@@ -211,17 +218,40 @@ export function deviceHeldReason(holder: DeviceHolder): string {
     Number.isSafeInteger(holder.port) && holder.port > 0 && holder.port < 65536
       ? holder.port
       : 0;
+  const pid =
+    holder.pid !== undefined &&
+    Number.isSafeInteger(holder.pid) &&
+    holder.pid > 0 &&
+    holder.pid < 2 ** 31
+      ? holder.pid
+      : undefined;
+  const account =
+    holder.account !== undefined && HOLDER_ACCOUNT.test(holder.account)
+      ? holder.account
+      : undefined;
   const all = holder.sessions.filter((s) => HOLDER_SESSION.test(s));
   const sessions =
     all.slice(0, 5).join("、") +
     (all.length > 5 ? ` 等 ${all.length} 个会话` : "");
+  const process = [
+    ...(pid === undefined ? [] : [`PID ${pid}`]),
+    ...(account === undefined ? [] : [`账号 ${account}`]),
+  ].join("，");
+  const server = `${port || !process ? `端口 ${port} 上的` : ""}${holder.kind === "legacy" ? "旧 " : " "}adb 服务${process ? `（${process}）` : ""}`;
   switch (holder.kind) {
     case "slot":
-      return `设备被端口 ${port} 上的 adb 服务占用${sessions ? `，属于会话 ${sessions}` : ""}：等这个 Run 结束、系统关掉它的 adb 服务后重试`;
+      return `设备被${server}占用${sessions ? `，属于会话 ${sessions}` : ""}：等这个 Run 结束、系统关掉它的 adb 服务后重试`;
     case "legacy":
-      return `设备被端口 ${port} 上的旧 adb 服务占用，${sessions ? `可能属于启动时没有槽位配置的旧会话 ${sessions}` : "不属于系统登记的会话"}：系统巡检会让它放开 USB 设备，几分钟后重试`;
-    default:
-      return `设备被端口 ${port} 上的 adb 服务占用，不属于系统登记的会话：在机器上执行 adb -P ${port} kill-server 后重试`;
+      return `设备被${server}占用，${sessions ? `可能属于启动时没有槽位配置的旧会话 ${sessions}` : "不属于系统登记的会话"}：系统巡检会让它放开 USB 设备，几分钟后重试`;
+    case "agent":
+      return `设备被${server}占用，${sessions ? `属于会话 ${sessions}` : "会话不明"}：它不是 Run 的槽位服务，系统巡检会停掉它，几分钟后重试`;
+    default: {
+      const stop = [
+        ...(port ? [`执行 adb -P ${port} kill-server`] : []),
+        ...(pid === undefined ? [] : [`结束 PID ${pid}`]),
+      ];
+      return `设备被${server}占用，${sessions ? `属于会话 ${sessions}` : "不属于系统登记的会话"}：在机器上${stop.length ? `${stop.join(" 或")} ` : "停掉它"}后重试`;
+    }
   }
 }
 

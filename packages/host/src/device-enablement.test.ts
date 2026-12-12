@@ -237,6 +237,7 @@ test("C-833: a device another adb server holds fails naming that server's port a
   request("enable", ["a"]);
   listing = result({ devices: [] });
   let held: number | null = 5137;
+  let owner: unknown = null;
   const base = probe.getMockImplementation();
   const asked: string[][] = [];
   probe.mockImplementation(
@@ -246,7 +247,7 @@ test("C-833: a device another adb server holds fails naming that server's port a
         command[4] === ANDROID_DEVICE_HOLDER_SCRIPT
       ) {
         asked.push(command.slice(5));
-        return result({ port: held });
+        return result({ port: held, owner });
       }
       return base?.(e, os, command);
     },
@@ -277,9 +278,36 @@ test("C-833: a device another adb server holds fails naming that server's port a
   expect(registry().get("local", TYPE, SERIAL)?.failure).toBe(
     "设备被端口 5037 上的 adb 服务占用，不属于系统登记的会话：在机器上执行 adb -P 5037 kill-server 后重试",
   );
+  // C-974: the USB registry names the process: its PID and account join
+  // the known server's reason.
+  request("enable");
+  held = 5137;
+  owner = [4242, "cg_sensen", true, 5137, "A-634.R-9"];
+  await check("a", { adbHolders });
+  expect(registry().get("local", TYPE, SERIAL)?.failure).toBe(
+    "设备被端口 5137 上的旧 adb 服务（PID 4242，账号 cg_sensen）占用，可能属于启动时没有槽位配置的旧会话 SEN-A-634、SEN-A-602：系统巡检会让它放开 USB 设备，几分钟后重试",
+  );
+  // A server on no known port (an Agent's `adb -P 5601 …`): port, PID and
+  // account from the registry. On the control host's own account the sweep
+  // stops nothing, so it is not called an Agent's.
+  request("enable");
+  held = null;
+  owner = [4242, "cg_sensen", true, 5601, "A-634.R-9"];
+  await check("a", { adbHolders });
+  expect(registry().get("local", TYPE, SERIAL)?.failure).toBe(
+    "设备被端口 5601 上的 adb 服务（PID 4242，账号 cg_sensen）占用，不属于系统登记的会话：在机器上执行 adb -P 5601 kill-server 或结束 PID 4242 后重试",
+  );
+  // Another account's server whose port is unknown: the process only.
+  request("enable");
+  owner = [77, "owner", false, null, null];
+  await check("a", { adbHolders });
+  expect(registry().get("local", TYPE, SERIAL)?.failure).toBe(
+    "设备被 adb 服务（PID 77，账号 owner）占用，不属于系统登记的会话：在机器上结束 PID 77 后重试",
+  );
   // Nobody holds it: the plain reason stays.
   request("enable");
   held = null;
+  owner = null;
   await check("a", { adbHolders });
   expect(registry().get("local", TYPE, SERIAL)?.failure).toContain(
     "没有看到这台设备",

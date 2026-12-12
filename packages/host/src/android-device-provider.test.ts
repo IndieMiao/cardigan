@@ -474,10 +474,28 @@ test("C-833: the real holder script names the adb server port that lists the dev
         child.once("close", () => resolve(JSON.parse(out)));
       });
     // A closed port in between is skipped.
-    expect(await run(TABLET.id, [1, ...ports])).toEqual({ port: ports[1] });
-    expect(await run("MISSING", ports)).toEqual({ port: null });
+    // No USB holder on this machine (C-974 owner): null.
+    expect(await run(TABLET.id, [1, ...ports])).toEqual({
+      port: ports[1],
+      owner: null,
+    });
+    expect(await run("MISSING", ports)).toEqual({ port: null, owner: null });
     expect(ANDROID_DEVICE_HOLDER_SCRIPT).not.toMatch(
-      /kill|start-server|subprocess|transport|shell:/,
+      /kill|start-server|transport|shell:|Popen/,
+    );
+    // C-974: the only commands it runs read the USB registry and processes.
+    const commands = [
+      ...ANDROID_DEVICE_HOLDER_SCRIPT.matchAll(
+        /subprocess\.run\(\[([^\]]*)\]/gu,
+      ),
+    ].map((m) => m[1]?.split(",")[0]);
+    expect(new Set(commands)).toEqual(
+      new Set([
+        "'/usr/sbin/ioreg'",
+        "'/bin/ps'",
+        "'/usr/sbin/lsof'",
+        "'/usr/sbin/netstat'",
+      ]),
     );
     // The provider passes the ports as argv and accepts only one of them.
     const probe = vi.fn<CapabilityProbe>(async () => ({
@@ -491,7 +509,7 @@ test("C-833: the real holder script names the adb server port that lists the dev
     };
     expect(
       await androidDeviceProvider.holder?.(target, TABLET, [15100, 5137]),
-    ).toBe(5137);
+    ).toEqual({ port: 5137 });
     expect(probe.mock.calls[0]?.[2]).toEqual([
       ...ANDROID_DEVICE_HOLDER_COMMAND,
       TABLET.id,
@@ -506,6 +524,35 @@ test("C-833: the real holder script names the adb server port that lists the dev
         { ...TABLET, id: "bad id" },
         [5137],
       ),
+    ).toBeUndefined();
+    // C-974: the process the USB registry names, validated field by field.
+    probe.mockResolvedValueOnce({
+      ok: true,
+      output: JSON.stringify({
+        port: null,
+        owner: [4242, "cg_sensen", true, 5601, "A-634.R-9"],
+      }),
+    });
+    expect(
+      await androidDeviceProvider.holder?.(target, TABLET, [15100]),
+    ).toEqual({
+      owner: {
+        pid: 4242,
+        account: "cg_sensen",
+        own: true,
+        port: 5601,
+        session: "A-634.R-9",
+      },
+    });
+    probe.mockResolvedValueOnce({
+      ok: true,
+      output: JSON.stringify({
+        port: null,
+        owner: [4242, "x; rm", true, null, null],
+      }),
+    });
+    expect(
+      await androidDeviceProvider.holder?.(target, TABLET, [15100]),
     ).toBeUndefined();
   } finally {
     for (const s of servers) s.kill("SIGKILL");

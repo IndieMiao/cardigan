@@ -347,6 +347,10 @@ export function compileAssignmentLaunch(
     // C-679: the Run's own adb server; static bindings never coexist with it.
     delete env.ADB_SERVER_SOCKET;
     delete env.ANDROID_SERIAL;
+    // C-974: no adb server a Run starts (any port, slot or not) claims USB
+    // on its own; the Run holding a device starts its server with
+    // `ADB_USB=1 adb --one-device <serial>` (its device rule says so).
+    env.ADB_USB = "0";
     if (input.adb_slot) {
       env.ANDROID_ADB_SERVER_PORT = String(input.adb_slot.adb_port);
       env.CARDIGAN_ADB_SLOT = String(input.adb_slot.slot);
@@ -354,7 +358,6 @@ export function compileAssignmentLaunch(
         env.CARDIGAN_EMULATOR_PORT = String(input.adb_slot.emulator_port);
         env.ANDROID_SERIAL = `emulator-${input.adb_slot.emulator_port}`;
       } else env.ANDROID_SERIAL = "cardigan-unassigned";
-      if (input.adb_slot.usb_off && !input.device_session) env.ADB_USB = "0";
     } else {
       env.ADB_SERVER_SOCKET = "localfilesystem:/dev/null";
       env.ANDROID_SERIAL = "cardigan-unassigned";
@@ -404,9 +407,8 @@ export function compileAssignmentLaunch(
     // share) the Run's own; the host warns about it separately.
     if (input.adb_slot !== undefined && key === "ANDROID_ADB_SERVER_PORT")
       continue;
-    // C-813: whether the Run's adb server may claim USB is the host's call.
-    if (key === "ADB_USB" && (input.device_session || input.adb_slot?.usb_off))
-      continue;
+    // C-813 / C-974: whether the Run's adb server may claim USB is the host's call.
+    if (key === "ADB_USB" && input.adb_slot !== undefined) continue;
     // C-844: a Run without an emulator gets no AVD directory.
     if (key === "ANDROID_AVD_HOME" && input.no_emulator) continue;
     if (

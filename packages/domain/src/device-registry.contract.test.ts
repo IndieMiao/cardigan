@@ -265,3 +265,51 @@ test("C-833: a held device names the adb server's port and its sessions; free te
     "设备被端口 0 上的 adb 服务占用：等这个 Run 结束、系统关掉它的 adb 服务后重试",
   );
 });
+
+test("C-974: a holder outside the slots names its port, PID, account and session; unknown parts are left out", () => {
+  expect(
+    deviceHeldReason({
+      port: 5601,
+      kind: "agent",
+      sessions: ["SEN-A-634"],
+      pid: 4242,
+      account: "cg_sensen",
+    }),
+  ).toBe(
+    "设备被端口 5601 上的 adb 服务（PID 4242，账号 cg_sensen）占用，属于会话 SEN-A-634：它不是 Run 的槽位服务，系统巡检会停掉它，几分钟后重试",
+  );
+  expect(
+    deviceHeldReason({
+      port: 5037,
+      kind: "other",
+      sessions: [],
+      pid: 77,
+      account: "owner",
+    }),
+  ).toBe(
+    "设备被端口 5037 上的 adb 服务（PID 77，账号 owner）占用，不属于系统登记的会话：在机器上执行 adb -P 5037 kill-server 或结束 PID 77 后重试",
+  );
+  // Port unknown (another account's server on macOS): only the process.
+  expect(
+    deviceHeldReason({ port: 0, kind: "other", sessions: [], pid: 77 }),
+  ).toBe(
+    "设备被 adb 服务（PID 77）占用，不属于系统登记的会话：在机器上结束 PID 77 后重试",
+  );
+  expect(
+    deviceHeldReason({ port: 0, kind: "agent", sessions: [], account: "cg_x" }),
+  ).toBe(
+    "设备被 adb 服务（账号 cg_x）占用，会话不明：它不是 Run 的槽位服务，系统巡检会停掉它，几分钟后重试",
+  );
+  // Odd values are dropped, never shown.
+  expect(
+    deviceHeldReason({
+      port: 5601,
+      kind: "other",
+      sessions: [],
+      pid: -3,
+      account: "a b;rm",
+    }),
+  ).toBe(
+    "设备被端口 5601 上的 adb 服务占用，不属于系统登记的会话：在机器上执行 adb -P 5601 kill-server 后重试",
+  );
+});
