@@ -755,5 +755,7 @@ test("C-834 a Run that holds a USB device launches with the device serial and it
     CARDIGAN_DEVICE_SERIAL: "TABLET01",
   });
   expect(env.CARDIGAN_EMULATOR_PORT).toBeUndefined();
-  expect(env.ADB_USB).toBeUndefined();
+  // C-974: even the device holder carries ADB_USB=0; its rule starts the
+  // server for the one device with ADB_USB=1 adb --one-device.
+  expect(env.ADB_USB).toBe("0");
 });
