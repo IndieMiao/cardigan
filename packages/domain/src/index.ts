@@ -192,6 +192,7 @@ export * from "./memory-drift.js";
 export * from "./memory-governance.js";
 export * from "./memory-layers.js";
 export * from "./memory-load.js";
+export { officeForEmployeeMention } from "./mentions.js";
 export * from "./merge-batch.js";
 export * from "./merge-override.js";
 export * from "./merge-stage.js";

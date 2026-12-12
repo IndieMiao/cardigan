@@ -1,5 +1,8 @@
 import { markdownLiteralRanges } from "./attachment-refs.js";
 import { type Employee, employeeNameKey } from "./employee.js";
+import type { Assignment, WorkItem } from "./entities.js";
+import type { CardId } from "./ids.js";
+import { isOfficeOnDuty } from "./office-changes.js";
 
 /**
  * C-751: the prose of a Markdown body that may name someone. Code (fenced,
@@ -103,4 +106,43 @@ export function commentMentions(
     if (!result.has(key)) result.set(key, mention);
   }
   return [...result.values()];
+}
+
+/**
+ * C-977: the standing PM Office a name mention reaches. `@萧何·森` names the
+ * employee; when that employee holds no active work-item Assignment on this
+ * card but is the project's on-duty Office, the mention means the Office, the
+ * same as writing its `@A-n`. Assignment/work item IDs are never names here.
+ */
+export function officeForEmployeeMention(
+  mention: string,
+  card_id: CardId | undefined,
+  snapshot: {
+    readonly employees?: readonly Employee[] | undefined;
+    readonly assignments: readonly Assignment[];
+    readonly work_items: readonly WorkItem[];
+  },
+): Assignment | undefined {
+  const text = mention.replace(/^@/u, "");
+  if (/^[AW]-\d+$/u.test(text)) return undefined;
+  const key = employeeNameKey(text);
+  const employee = snapshot.employees?.find(
+    (candidate) =>
+      candidate.status === "active" && employeeNameKey(candidate.name) === key,
+  );
+  if (employee === undefined) return undefined;
+  const mine = snapshot.assignments.filter(
+    (a) => a.employee_id === employee.id && a.status === "active",
+  );
+  if (
+    mine.some(
+      (a) =>
+        a.scope === "work_item" &&
+        snapshot.work_items.some(
+          (item) => item.id === a.work_item_id && item.card_id === card_id,
+        ),
+    )
+  )
+    return undefined;
+  return mine.find(isOfficeOnDuty);
 }

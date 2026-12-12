@@ -733,3 +733,94 @@ test("external host handoffs wait on Office and stop reminding after its linked 
   expect(f.tick().events.map((e) => e.type)).toEqual(["office_wait_closed"]);
   expect(f.tick().events).toHaveLength(0);
 });
+
+const officeEmployee: Employee = {
+  id: id("employee", 15),
+  name: "萧何·森",
+  title: "PM",
+  bio: "",
+  avatar: null,
+  role_id: "pm",
+  launch_profile_ref: null,
+  status: "active",
+  created_at: now,
+  updated_at: now,
+};
+/** C-977: the Office (A-5) is held by 萧何·森. */
+function officeByName() {
+  const f = setup();
+  f.state = {
+    ...f.state,
+    employees: [officeEmployee],
+    assignments: f.state.assignments.map((a) =>
+      a.id === f.office.id ? { ...a, employee_id: officeEmployee.id } : a,
+    ),
+  };
+  f.tick();
+  f.advance(1000);
+  return f;
+}
+const types = (f: ReturnType<typeof setup>) =>
+  f.tick().events.map((e) => e.type);
+
+test.each([
+  { label: "by name", body: "@萧何·森 检查一下" },
+  { label: "by Assignment ID", body: "@A-5 任务停滞了太久，检查" },
+])(
+  "C-977: the owner naming Office $label is a request without 请/需要/麻烦",
+  ({ body }) => {
+    const f = officeByName();
+    const request = f.comment(body, human);
+    expect(types(f)).toEqual(["office_wait_started"]);
+    expect(
+      f.state.events.find((e) => e.type === "office_wait_started")?.payload,
+    ).toMatchObject({
+      source_entry_id: request.id,
+      office_assignment_id: f.office.id,
+    });
+    // The owner adding to their own request does not answer it.
+    f.comment("补充：看 SEN-C-749", human, request.id);
+    expect(types(f)).toEqual([]);
+    f.advance(OFFICE_WAIT_MS + 1);
+    expect(types(f)).toEqual(["office_wait_overdue"]);
+    f.comment("已检查", actor(5, "pm"), request.id);
+    expect(types(f)).toEqual(["office_wait_closed"]);
+  },
+);
+
+test("C-977: Ops naming Office by name still needs a request word", () => {
+  const f = officeByName();
+  f.comment("@萧何·森 知会一下");
+  expect(types(f)).toEqual([]);
+  f.comment("请 @萧何·森 跟进");
+  expect(types(f)).toEqual(["office_wait_started"]);
+});
+
+test("C-977: an Office employee working on this card under another Assignment is not the Office", () => {
+  const f = officeByName();
+  f.state = {
+    ...f.state,
+    assignments: f.state.assignments.map((a) =>
+      a.id === id("assignment", 2)
+        ? { ...a, employee_id: officeEmployee.id }
+        : a,
+    ),
+  };
+  f.comment("@萧何·森 检查一下", human);
+  expect(types(f)).toEqual([]);
+});
+
+test("C-977: other Agents' comments and comments older than one wait window open no wait", () => {
+  const f = officeByName();
+  f.comment("请 @萧何·森 检查一下", actor(2, "reviewer"));
+  expect(types(f)).toEqual([]);
+  const old = officeByName();
+  old.comment("@萧何·森 检查一下", human);
+  old.advance(OFFICE_WAIT_MS + 1);
+  expect(types(old)).toEqual([]);
+  // Ops' explicit `@A-n` requests keep tracking regardless of age.
+  const ops = officeByName();
+  ops.comment("请 @A-5 核对");
+  ops.advance(OFFICE_WAIT_MS + 1);
+  expect(types(ops)).toEqual(["office_wait_started", "office_wait_overdue"]);
+});
