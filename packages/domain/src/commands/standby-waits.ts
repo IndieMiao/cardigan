@@ -19,8 +19,9 @@ import { waitOverdue } from "./wait-overdue.js";
  */
 export const STANDBY_REGISTERED = "work_item_standby_registered";
 export const STANDBY_CLEARED = "work_item_standby_cleared";
+/** C-978: `card_merged` lets a reviewed producer wait for a prerequisite card. */
 export const STANDBY_CONDITION_KINDS: ReadonlySet<ResumeCondition["kind"]> =
-  new Set(["baseline_updated", "resource_available"]);
+  new Set(["baseline_updated", "resource_available", "card_merged"]);
 
 /** A producer whose state a wait must not change. */
 export const standbyStatus = (item: WorkItem) =>
@@ -53,7 +54,7 @@ export function registerStandbyWait(
     ensure(
       STANDBY_CONDITION_KINDS.has(p.condition.kind),
       "validation_failed",
-      "已交付或已验收的工作项只能等待基线（baseline_updated）或资源名额（resource_available）；其它情况请报告阻塞交 PM",
+      "已交付或已验收的工作项只能等待基线（baseline_updated）、某卡合入（card_merged）或资源名额（resource_available）；其它情况请报告阻塞交 PM",
     );
     ensure(
       p.condition.kind !== "resource_available" ||
@@ -259,6 +260,21 @@ export function resumeStandbyWaits(
         );
       continue;
     }
+    // C-978: a cancelled prerequisite will never merge; PM decides once.
+    if (
+      condition.kind === "card_merged" &&
+      d.list("cards").find((c) => c.id === condition.target_id)?.status ===
+        "cancelled"
+    ) {
+      if (guard !== "已有未结束的 Run" && guard !== "Run 正在停止")
+        deferStandby(
+          d,
+          item,
+          wait,
+          `等待合入的 ${condition.target_id} 已取消，不会再合入`,
+        );
+      continue;
+    }
     if (guard) {
       // Durable obstacles need PM once; transient ones (own Run, stop in
       // progress, hold, role upgrade, host operation) just wait.
@@ -282,7 +298,9 @@ export function resumeStandbyWaits(
     const body =
       condition.kind === "resource_available"
         ? `${item.id} 等待资源 ${condition.target_id}：系统请求带名额的新 Run，名额空出前在派发队列等待；工作项状态保持 ${item.status}。`
-        : `${item.id} 等待条件已满足：${condition.kind} ${condition.target_id}；系统请求继续执行，工作项状态保持 ${item.status}。`;
+        : condition.kind === "card_merged"
+          ? `${item.id} 等待的 ${condition.target_id} 已合入；系统唤起 ${owner.id} 继续执行，工作项状态保持 ${item.status}。`
+          : `${item.id} 等待条件已满足：${condition.kind} ${condition.target_id}；系统请求继续执行，工作项状态保持 ${item.status}。`;
     d.emit(
       "work_item_resume_requested",
       item.card_id,

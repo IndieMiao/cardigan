@@ -2203,7 +2203,9 @@ export function routeEvent(input: RouteInput): RouteResult {
     case "card_dependencies_ready":
     // C-851: work-item wait cycles and dependency stalls go to PM Ops.
     case "work_wait_cycle_detected":
-    case "work_dependency_stalled": {
+    case "work_dependency_stalled":
+    // C-978: a wait declared only in a comment whose prerequisite merged.
+    case "declared_wait_stalled": {
       if (input.event.actor.kind !== "system") break;
       const message =
         payloadString(input.event.payload, "notice") ??

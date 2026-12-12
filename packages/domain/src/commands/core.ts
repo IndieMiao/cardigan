@@ -183,6 +183,7 @@ type CommandName =
   | "system_complete_card"
   | "refresh_card_dependencies"
   | "refresh_work_waits"
+  | "remind_declared_waits"
   | "settle_card_watches"
   | "system_confirm_merge"
   | "auto_confirm_merge"
@@ -378,6 +379,7 @@ export class CommandDraft {
       "system_complete_card",
       "refresh_card_dependencies",
       "refresh_work_waits",
+      "remind_declared_waits",
       "settle_card_watches",
       "system_confirm_merge",
       "auto_confirm_merge",

@@ -341,6 +341,61 @@ test.each(["explicit", "conflict", "blocked"])(
   },
 );
 
+test("C-978: a card on its own baseline branch waits on that branch's tip, not the project's", async () => {
+  const { target } = wait();
+  f.store.uow.run((tx) =>
+    tx.cards.put(f.project, {
+      ...tx.cards.get(f.project, target.card.id)!,
+      base_branch: "integration/dynamicfarm",
+    }),
+  );
+  const baselineForWait = vi.fn(async () => ({ branch: "main", sha: next }));
+  const branchBaselineForWait = vi.fn(
+    async (_project: unknown, _branch: string): Promise<string | undefined> =>
+      base,
+  );
+  const options: DispatcherOptions = {
+    store: f.store,
+    clock: f.clock,
+    baselineForWait,
+    branchBaselineForWait,
+    runtime: {
+      status: vi.fn(async () => ({
+        ok: true,
+        value: { process: "alive", agent: "idle", observed_seq: 1 },
+      })),
+      wake: vi.fn(async () => ({ ok: true, value: { sent: true } })),
+      release: async () => ({ ok: true, value: undefined }),
+      interrupt: async () => ({ ok: true, value: undefined }),
+    } as unknown as DispatcherOptions["runtime"],
+    snapshot: async () => ({ model: "fixture", agent_cli_version: "fixture" }),
+    startRun: vi.fn(),
+  };
+  const resumed = () =>
+    f
+      .state()
+      .events.filter(
+        (e) =>
+          e.type === "work_item_resume_requested" &&
+          e.card_id === target.card.id,
+      );
+  // The project's branch moved; the card's own branch did not.
+  await new Dispatcher(options).tick();
+  expect(branchBaselineForWait).toHaveBeenCalledWith(
+    f.project,
+    "integration/dynamicfarm",
+  );
+  expect(resumed()).toEqual([]);
+  branchBaselineForWait.mockResolvedValue(next);
+  await new Dispatcher(options).tick();
+  expect(resumed()).toHaveLength(1);
+  expect(resumed()[0]?.payload).toMatchObject({
+    work_item_id: target.item.id,
+    condition: { kind: "baseline_updated", target_id: base },
+    evidence: next,
+  });
+});
+
 const platform = "p-platform" as never;
 function platformDeployment(status: "stopping" | "deployed", ready: boolean) {
   f.store.uow.run((tx) =>

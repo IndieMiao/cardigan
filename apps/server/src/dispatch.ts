@@ -19,6 +19,7 @@ import {
   assignmentCardId,
   assignmentDependenciesAllowStart,
   assignmentMisfit,
+  baselineWaitBranches,
   canDispatchRun,
   cardDependencyDispatchOrder,
   compareDispatchOrder,
@@ -47,7 +48,6 @@ import {
   notificationCardHeld,
   obsoleteDispatchAttention,
   parkedPauseRepair,
-  pendingPrecheckConflict,
   pmNotificationState,
   preparationRetryWaiting,
   providerAdmission,
@@ -280,6 +280,13 @@ export interface DispatcherOptions {
   readonly baselineForWait?: (
     project: ProjectId,
   ) => Promise<{ branch: string; sha: string } | undefined>;
+  /** C-978: the central tip of one card baseline branch (C-589). */
+  readonly branchBaselineForWait?: (
+    project: ProjectId,
+    branch: string,
+  ) => Promise<string | undefined>;
+  /** C-978: see `runSystemRules`. */
+  readonly declaredWaitStallMs?: number;
   readonly mergeGateEnabled?: (project: ProjectId) => boolean;
   readonly frameworkWaitReminderMs?: number;
   readonly storySummaryHandoffMs?: number;
@@ -986,29 +993,29 @@ export class Dispatcher {
     // These boundaries hold no transaction; all consumers recheck revisions.
     await yieldToLoop();
     let waitBaseline: { branch: string; sha: string } | undefined;
+    const branchBaselines: { branch: string; sha: string }[] = [];
     const waitState = this.state(project);
-    if (
-      waitState.work_items.some((w) => {
-        if (!["in_progress", "blocked", "waiting_decision"].includes(w.status))
-          return false;
-        return !!pendingPrecheckConflict(waitState.events, w, project);
-      }) ||
-      waitState.work_items.some(
-        (w) =>
-          w.reported_blocker?.resume_when?.kind === "baseline_updated" ||
-          // C-789: a delivered/accepted producer waiting without a state change.
-          w.standby_wait?.condition?.kind === "baseline_updated",
-      ) ||
-      waitState.runs.some(
-        (r) =>
-          r.wait_for?.condition.kind === "baseline_updated" &&
-          !r.wait_for.resumed_by,
-      )
-    ) {
+    // C-978: the card baselines whose waits need a Git observation. A card on
+    // its own branch (C-589) is compared with that branch's tip, never with
+    // the project's registered one.
+    const waitBranches = baselineWaitBranches(waitState, project);
+    if (waitBranches.size) {
       try {
         waitBaseline = await this.options.baselineForWait?.(project);
       } catch {
         /* A failed Git observation never resolves a wait; retry next tick. */
+      }
+      for (const branch of waitBranches) {
+        if (branch === undefined || branch === waitBaseline?.branch) continue;
+        try {
+          const sha = await this.options.branchBaselineForWait?.(
+            project,
+            branch,
+          );
+          if (sha) branchBaselines.push({ branch, sha });
+        } catch {
+          /* Only this branch's waits wait for the next tick. */
+        }
       }
     }
     step("system_rules", () =>
@@ -1018,7 +1025,9 @@ export class Dispatcher {
         this.clock,
         this.loadState,
         waitBaseline,
-        this.options,
+        branchBaselines.length
+          ? { ...this.options, branchBaselines }
+          : this.options,
       ),
     );
     await yieldToLoop();
