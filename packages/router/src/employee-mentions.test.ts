@@ -201,3 +201,69 @@ test("employee names cannot override explicit Assignment IDs, and a sender never
     routeEvent({ event: ownEvent, snapshot: apply(s, own) }).notifications,
   ).toEqual([]);
 });
+
+/** C-977: 萧何·森 holds the project's standing PM Office (A-5). */
+function officeState(): CommandState {
+  const s = state();
+  const { work_item_id: _work, ...base } = assignment(5, "pm");
+  return {
+    ...s,
+    employees: [
+      employee,
+      { ...employee, id: id("employee", 15), name: "萧何·森", role_id: "pm" },
+    ],
+    assignments: [
+      ...s.assignments,
+      {
+        ...base,
+        scope: "standing",
+        standing_mode: "office",
+        employee_id: id("employee", 15),
+      },
+    ],
+  };
+}
+test.each([false, true])(
+  "C-977: naming the standing Office employee rings the Office like its @A-n (agent=%s)",
+  (agent) => {
+    const result = route(officeState(), "@萧何·森 检查一下", agent);
+    expect(result.notifications).toEqual([
+      expect.objectContaining({
+        recipient: { kind: "assignment", assignment_id: "A-5" },
+        rule: "6.5/standing office for the employee",
+      }),
+    ]);
+    expect(recipients(route(officeState(), "@A-5 检查一下", agent))).toEqual([
+      { kind: "assignment", assignment_id: "A-5" },
+    ]);
+  },
+);
+test("C-977: an Office employee with another Assignment on this card keeps that routing", () => {
+  const s = officeState();
+  const onCard = {
+    ...s,
+    assignments: s.assignments.map((a) =>
+      a.id === "A-2" ? { ...a, employee_id: id("employee", 15) } : a,
+    ),
+  };
+  expect(recipients(route(onCard, "@萧何·森 检查一下"))).toEqual([
+    { kind: "assignment", assignment_id: "A-2" },
+  ]);
+});
+test.each(["suspended", "released"] as const)(
+  "C-977: a %s Office is not on duty; the name goes to PM Ops",
+  (status) => {
+    const s = officeState();
+    const result = route(
+      {
+        ...s,
+        assignments: s.assignments.map((a) =>
+          a.id === "A-5" ? { ...a, status } : a,
+        ),
+      },
+      "@萧何·森 检查一下",
+    );
+    expect(recipients(result)).toEqual([{ kind: "pm_ops" }]);
+    expect(result.problems).toEqual([]);
+  },
+);
