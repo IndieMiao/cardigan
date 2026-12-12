@@ -5,7 +5,11 @@ import {
   MAX_DEVICES_PER_PROVIDER,
   normalizeDeviceInventory,
 } from "@cardigan/domain";
-import type { HostDeviceProvider } from "./device-provider-host.js";
+import type {
+  HolderOwner,
+  HostDeviceProvider,
+} from "./device-provider-host.js";
+import { USB_OWNER_PY } from "./usb-owner-script.js";
 
 /**
  * C-813: the first device provider: USB Android devices seen by adb.
@@ -263,8 +267,12 @@ export const ANDROID_DEVICE_INIT_COMMAND = [
  * C-833: which of the given loopback adb server ports lists the serial
  * (argv, never code). Only the adb host protocol's `host:devices` is sent:
  * nothing is started, stopped or claimed. Prints `{"port": <port>|null}`.
+ *
+ * C-974: also `owner`, the adb process the operating system's USB registry
+ * names as the device's exclusive holder (any port, any account):
+ * `[pid, account, own, port|null, session|null]`, or null.
  */
-export const ANDROID_DEVICE_HOLDER_SCRIPT = `import json,socket,sys
+export const ANDROID_DEVICE_HOLDER_SCRIPT = `import json,os,plistlib,pwd,re,socket,subprocess,sys
 serial=sys.argv[1]
 ports=[p for p in json.loads(sys.argv[2]) if isinstance(p,int)][:32]
 def recvn(c,n):
@@ -287,8 +295,19 @@ def listing(p):
   return ''
  finally:
   c.close()
+${USB_OWNER_PY}
 found=next((p for p in ports if any(l.split()[:1]==[serial] for l in listing(p).splitlines())),None)
-print(json.dumps(dict(port=found)),flush=True)
+owner=None
+try:
+ for pid,(name,_) in sorted((usb_owners({serial}) or {}).items()):
+  info=proc_info(pid)
+  if not info or not is_adb(name,info): continue
+  own=info['uid']==os.getuid()
+  owner=[pid,info['user'],own,server_port(pid,info),process_session(pid) if own else None]
+  break
+except Exception:
+ owner=None
+print(json.dumps(dict(port=found,owner=owner)),flush=True)
 `;
 
 export const ANDROID_DEVICE_HOLDER_COMMAND = [
@@ -409,7 +428,43 @@ export function parseAndroidDevices(output: string): unknown[] | undefined {
   });
 }
 
-const ONE_DEVICE = "adb --one-device $CARDIGAN_DEVICE_SERIAL start-server";
+/** C-974: validated `owner` of the holder script. */
+function holderOwner(value: unknown): HolderOwner | undefined {
+  if (!Array.isArray(value) || value.length !== 5) return undefined;
+  const [pid, account, own, port, session] = value as unknown[];
+  if (
+    typeof pid !== "number" ||
+    !Number.isSafeInteger(pid) ||
+    pid <= 0 ||
+    typeof account !== "string" ||
+    !/^[A-Za-z0-9._-]{1,64}$/u.test(account) ||
+    typeof own !== "boolean" ||
+    (port !== null &&
+      (typeof port !== "number" ||
+        !Number.isSafeInteger(port) ||
+        port <= 0 ||
+        port > 65535)) ||
+    (session !== null &&
+      (typeof session !== "string" ||
+        !/^A-[0-9]{1,12}(?:\.R-[0-9]{1,12})?$/u.test(session)))
+  )
+    return undefined;
+  return {
+    pid,
+    account,
+    own,
+    ...(port === null ? {} : { port: port as number }),
+    ...(session === null ? {} : { session: session as string }),
+  };
+}
+
+/**
+ * C-974: every Run on a machine with adb slots carries `ADB_USB=0`, so an adb
+ * server started by accident never claims USB; the Run holding a device
+ * starts its own server for that one device explicitly.
+ */
+const ONE_DEVICE =
+  "ADB_USB=1 adb --one-device $CARDIGAN_DEVICE_SERIAL start-server";
 
 export const androidDeviceProvider: HostDeviceProvider = {
   type: ANDROID_DEVICE_TYPE,
@@ -465,10 +520,21 @@ export const androidDeviceProvider: HostDeviceProvider = {
     );
     if (!result.ok) return undefined;
     try {
-      const port = (JSON.parse(result.output) as { port?: unknown }).port;
-      return typeof port === "number" && ports.includes(port)
-        ? port
-        : undefined;
+      const out = JSON.parse(result.output) as {
+        port?: unknown;
+        owner?: unknown;
+      };
+      const port =
+        typeof out.port === "number" && ports.includes(out.port)
+          ? out.port
+          : undefined;
+      const owner = holderOwner(out.owner);
+      return port === undefined && !owner
+        ? undefined
+        : {
+            ...(port === undefined ? {} : { port }),
+            ...(owner ? { owner } : {}),
+          };
     } catch {
       return undefined;
     }
@@ -550,7 +616,7 @@ export const androidDeviceProvider: HostDeviceProvider = {
   },
   sessionRule(_device, context) {
     return context.emulator_serial
-      ? `本次 Run 同时有模拟器和 USB 真机：ANDROID_SERIAL 和 $CARDIGAN_EMULATOR_SERIAL 指向模拟器，真机是 $CARDIGAN_DEVICE_SERIAL，操作真机必须写 adb -s $CARDIGAN_DEVICE_SERIAL。第一条 adb 命令前先执行 ${ONE_DEVICE}，只占用这一台真机；不要操作其它真机。Run 结束时系统关闭 adb 服务并释放真机。`
-      : `本次 Run 独占 USB 真机 $CARDIGAN_DEVICE_SERIAL（ANDROID_SERIAL 已指向它）。第一条 adb 命令前先执行 ${ONE_DEVICE}，只占用这一台；不要操作其它真机。Run 结束时系统关闭 adb 服务并释放真机。`;
+      ? `本次 Run 同时有模拟器和 USB 真机：ANDROID_SERIAL 和 $CARDIGAN_EMULATOR_SERIAL 指向模拟器，真机是 $CARDIGAN_DEVICE_SERIAL，操作真机必须写 adb -s $CARDIGAN_DEVICE_SERIAL。第一条 adb 命令前（以及每次重启 adb 服务后）先执行 ${ONE_DEVICE}，只占用这一台真机；环境默认 ADB_USB=0，不这样起的 adb 服务看不到真机。不要操作其它真机。Run 结束时系统关闭 adb 服务并释放真机。`
+      : `本次 Run 独占 USB 真机 $CARDIGAN_DEVICE_SERIAL（ANDROID_SERIAL 已指向它）。第一条 adb 命令前（以及每次重启 adb 服务后）先执行 ${ONE_DEVICE}，只占用这一台；环境默认 ADB_USB=0，不这样起的 adb 服务看不到真机。不要操作其它真机。Run 结束时系统关闭 adb 服务并释放真机。`;
   },
 };

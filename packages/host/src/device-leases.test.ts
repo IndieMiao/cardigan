@@ -216,7 +216,6 @@ test("emulator only, device only and both: separate quotas, one Run per device, 
       slot: 0,
       adb_port: 15100,
       emulator_port: 5600,
-      usb_off: true,
     },
   });
   expect(launch(l, device.run)).toEqual({
@@ -303,9 +302,10 @@ test("two Runs at once: the device appears only in the Run that holds it; the ot
   const held = launch(l, holder.run);
   const otherLaunch = launch(l, other.run);
   expect(held.device_session?.env.ANDROID_SERIAL).toBe(TABLET.id);
-  expect(held.adb_slot && held.adb_slot.usb_off).toBeUndefined();
   expect(otherLaunch.device_session).toBeUndefined();
-  expect(otherLaunch.adb_slot).toMatchObject({ usb_off: true });
+  // C-974: both carry a slot; roles gives every Run on the machine ADB_USB=0.
+  expect(held.adb_slot).toMatchObject({ slot: 0 });
+  expect(otherLaunch.adb_slot).toMatchObject({ slot: 1 });
   expect(JSON.stringify(otherLaunch)).not.toContain(TABLET.id);
   // A Run with no slot on this machine gets no adb server at all.
   expect(launch(l, godot.run)).toEqual({ adb_slot: null, no_emulator: {} });
@@ -541,4 +541,217 @@ test("C-943 (V-3737) an earlier Run does not keep a device only the later Run's 
     TABLET.id,
   ]);
   expect(hold("second", ["android.device"])).toBe(true);
+});
+
+// ---- C-974: adb servers outside the slots holding a device ---------------
+
+type Holder = NonNullable<
+  NonNullable<Awaited<ReturnType<AdbProbe>>>["holders"]
+>[number];
+function holderLeases(
+  cfg: Awaited<ReturnType<typeof config>>,
+  reply: () => { holders: Holder[]; stop?: boolean } | undefined,
+) {
+  const adb = vi.fn<AdbProbe>(async (c) => {
+    if (c.action !== "usb_holders")
+      return { target: "target-1", found: 0, left: 0 };
+    const r = reply();
+    return (
+      r && {
+        target: "target-1",
+        found: r.holders.length,
+        left: 0,
+        stop: r.stop ?? true,
+        holders: r.holders,
+      }
+    );
+  });
+  const probe = Object.assign(
+    vi.fn(async () => "target-1"),
+    { adb },
+  ) as unknown as ResourceProbe;
+  return { l: new MachineLeases(store, cfg, probe), adb };
+}
+const holderEvents = () =>
+  store
+    .getUpdates({ project_id: "first" })
+    .events.filter((e) => e.type === "machine_adb_usb_holder");
+const hostNotices = () =>
+  store.uow
+    .read((tx) => tx.human_actions.list("first"))
+    .filter((h) => h.triage === "host");
+const stray: Holder = {
+  pid: 4242,
+  started: "Sat Dec 12 02:18:00 2026",
+  account: "cg_sensen",
+  own: true,
+  port: 5601,
+  ppid: 1,
+  session: "A-1.R-1",
+  serials: [TABLET.id],
+  stopped: true,
+};
+
+test("C-974: the sweep has this account's stray adb server holding an enabled device stopped, records it and tells host ops", async () => {
+  needs(1, ["godot"]);
+  const { l, adb } = holderLeases(await config(), () => ({
+    holders: [stray],
+  }));
+  observe([TABLET]);
+  await l.adb.reconcile("first", () => at);
+  const calls = adb.mock.calls
+    .map(([c]) => c)
+    .filter((c) => c.action === "usb_holders");
+  expect(calls).toEqual([
+    expect.objectContaining({
+      project: "first",
+      machine: "local",
+      serials: [TABLET.id],
+      leased: [],
+      stop: true,
+      min_age: 60,
+      // Every slot port (and legacy ports) is never touched.
+      adb_ports: [15100, 15101, 15102, 15103],
+      emulator_ports: [],
+    }),
+  ]);
+  const [event] = holderEvents();
+  expect(event?.payload).toEqual({
+    machine: "local",
+    action: "stopped",
+    pid: 4242,
+    port: 5601,
+    account: "cg_sensen",
+    own: true,
+    devices: TABLET.id,
+    ppid: 1,
+    session: "FIR-A-1",
+    run_id: "R-1",
+  });
+  const [notice] = hostNotices();
+  expect(notice?.instructions).toContain(
+    "端口 5601 上的 adb 服务（PID 4242，账号 cg_sensen，会话 FIR-A-1）不是 Run 的槽位服务，却独占了真机 WGC6R21609003324",
+  );
+  expect(notice?.instructions).toContain("已按 PID 停掉它");
+  // Stopped: nothing holds the device any more.
+  expect(l.adb.usbHolder("local", TABLET.id)).toBeUndefined();
+  // Next check only after the sweep interval (per project and machine).
+  await l.adb.reconcile("first", () => later(60_000));
+  await l.adb.reconcile("first", () => later(11 * 60_000));
+  expect(
+    adb.mock.calls.filter(([c]) => c.action === "usb_holders"),
+  ).toHaveLength(2);
+  // The other project registering the machine checks with its own account.
+  await l.adb.reconcile("second", () => later(11 * 60_000));
+  expect(
+    adb.mock.calls.filter(
+      ([c]) => c.action === "usb_holders" && c.project === "second",
+    ),
+  ).toHaveLength(1);
+});
+
+test("C-974: another account's holder is only reported once; leases waiting on the device name its port, PID and account", async () => {
+  const foreign: Holder = {
+    pid: 77,
+    started: "Sat Dec 12 02:18:00 2026",
+    account: "owner",
+    own: false,
+    port: 5037,
+    serials: [TABLET.id],
+    stopped: false,
+  };
+  let reply: { holders: Holder[] } | undefined = { holders: [foreign] };
+  const { l, adb } = holderLeases(await config(), () => reply);
+  observe([TABLET]);
+  await l.adb.reconcile("first", () => at);
+  expect(holderEvents().map((e) => e.payload)).toEqual([
+    {
+      machine: "local",
+      action: "observed",
+      pid: 77,
+      port: 5037,
+      account: "owner",
+      own: false,
+      devices: TABLET.id,
+    },
+  ]);
+  expect(hostNotices()[0]?.instructions).toContain("系统不停它");
+  expect(l.adb.usbHolder("local", TABLET.id)).toEqual({
+    port: 5037,
+    kind: "other",
+    sessions: [],
+    pid: 77,
+    account: "owner",
+  });
+  // Still there at the next check: no second event or notice.
+  await l.adb.reconcile("first", () => later(11 * 60_000));
+  expect(holderEvents()).toHaveLength(1);
+  expect(hostNotices()).toHaveLength(1);
+  // The presence check cannot see the held device: the lease wait says why.
+  observe([], "first", later(11 * 60_000));
+  const blocked = await claim(l, 2, ["android.device"], later(11 * 60_000));
+  expect(blocked.blocked).toBe(
+    `安卓真机（${TABLET.id}）：设备被端口 5037 上的 adb 服务（PID 77，账号 owner）占用，不属于系统登记的会话：在机器上执行 adb -P 5037 kill-server 或结束 PID 77 后重试`,
+  );
+  // No answer: retried within a minute, the last holders are kept.
+  reply = undefined;
+  await l.adb.reconcile("first", () => later(22 * 60_000));
+  await l.adb.reconcile("first", () => later(22 * 60_000 + 31_000));
+  expect(
+    adb.mock.calls.filter(([c]) => c.action === "usb_holders"),
+  ).toHaveLength(4);
+  expect(l.adb.usbHolder("local", TABLET.id)).toMatchObject({ pid: 77 });
+  // Gone: the hint goes back to the plain absence.
+  reply = { holders: [] };
+  await l.adb.reconcile("first", () => later(33 * 60_000));
+  expect(l.adb.usbHolder("local", TABLET.id)).toBeUndefined();
+  const plain = await claim(l, 3, ["android.device"], later(33 * 60_000));
+  expect(plain.blocked).toContain("设备不在场");
+});
+
+test("C-974: a failed stop is reported once; the control host's own account is never stopped; no enabled device, no check", async () => {
+  const { l, adb } = holderLeases(await config(), () => ({
+    holders: [{ ...stray, session: undefined, stopped: false }],
+  }));
+  // Nothing enabled on the machine yet: nothing to look at.
+  await l.adb.reconcile("first", () => at);
+  expect(
+    adb.mock.calls.filter(([c]) => c.action === "usb_holders"),
+  ).toHaveLength(0);
+  observe([TABLET]);
+  await l.adb.reconcile("first", () => later(11 * 60_000));
+  expect(holderEvents()[0]?.payload).toMatchObject({ action: "stop_failed" });
+  expect(hostNotices()[0]?.instructions).toContain(
+    "请主机运维登录机器结束 PID 4242",
+  );
+  expect(l.adb.usbHolder("local", TABLET.id)).toMatchObject({
+    kind: "agent",
+    pid: 4242,
+  });
+  const local = holderLeases(await config(), () => ({
+    holders: [{ ...stray, pid: 99, session: undefined, stopped: false }],
+    stop: false,
+  }));
+  await local.l.adb.reconcile("first", () => later(22 * 60_000));
+  expect(holderEvents()[1]?.payload).toMatchObject({
+    action: "observed",
+    pid: 99,
+    own: true,
+  });
+  expect(hostNotices()[1]?.instructions).toContain("控制主机服务账号");
+  expect(local.l.adb.usbHolder("local", TABLET.id)).toMatchObject({
+    kind: "other",
+  });
+});
+
+test("C-974: a device a live lease holds is passed as leased (its holder may be the lease's own slot server)", async () => {
+  const { l, adb } = holderLeases(await config(), () => ({ holders: [] }));
+  observe([TABLET]);
+  const held = await claim(l, 1, ["android.device"]);
+  expect(held.access?.devices).toEqual([TABLET]);
+  await l.adb.reconcile("first", () => at);
+  expect(
+    adb.mock.calls.find(([c]) => c.action === "usb_holders")?.[0],
+  ).toMatchObject({ serials: [TABLET.id], leased: [TABLET.id] });
+  expect(holderEvents()).toEqual([]);
 });

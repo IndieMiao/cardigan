@@ -42,6 +42,9 @@ export class AdbSessionEnvironments {
     return JSON.stringify({
       slots: true,
       usb: [...this.usbTypes(machine)].sort(),
+      // C-974: every Run on the machine carries ADB_USB=0; sessions launched
+      // before that are replaced at their next wake.
+      adb_usb_off: "all",
     });
   }
   private table = false;

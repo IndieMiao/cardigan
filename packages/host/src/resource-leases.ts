@@ -24,6 +24,7 @@ import {
   EMULATOR_RESOURCE,
 } from "./adb-slots.js";
 import { DeviceLeases } from "./device-leases.js";
+import { DEVICE_PROVIDERS } from "./device-providers.js";
 import {
   CAPACITY_WAIT_REASON,
   type ResourceWaitKind,
@@ -163,6 +164,8 @@ export class MachineLeases {
             l.ends_at > now &&
             !l.deadline_recorded,
         ),
+      DEVICE_PROVIDERS,
+      (machine, id) => this.adb.usbHolder(machine, id),
     );
     this.orphans = new OrphanProcesses(store, probe.orphans);
     this.sessions = new AdbSessionEnvironments(store, config, (machine) =>

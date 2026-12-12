@@ -146,14 +146,13 @@ export interface CompileAssignmentInput {
   /**
    * C-679: this Run's own adb server port and, with the emulator, console
    * port. `null`: the machine hands out slots but this Run has none, so adb is
-   * disabled. Omitted: the machine does not manage adb ports.
+   * disabled. Omitted: the machine does not manage adb ports. C-974: either
+   * way on such a machine the Run carries `ADB_USB=0`.
    */
   readonly adb_slot?: {
     readonly slot: number;
     readonly adb_port: number;
     readonly emulator_port?: number;
-    /** C-813: the machine hands out USB devices; this Run holds none (`ADB_USB=0`). */
-    readonly usb_off?: true;
   } | null;
   /**
    * C-813: devices this Run holds exclusively: the providers' session

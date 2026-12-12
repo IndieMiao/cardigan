@@ -7,7 +7,8 @@
 USB 真机同一时刻只能被一个 adb 服务占用。Cardigan 的做法：
 
 - 真机只交给持有它的 Run **自己的** adb 服务（[C-679](plans/C-679.md) 的 adb 槽位，`ANDROID_ADB_SERVER_PORT`）。
-- 同一台机器上不持有真机的槽位 Run（只要模拟器、godot 等）启动时带 `ADB_USB=0`，它们的 adb 服务不会去抢 USB 设备。
+- 配了 `adb_slots` 的机器上，每个 Run（有没有槽位、持不持有真机都算）启动时都带 `ADB_USB=0`：误跑的 `adb -P <任意端口> …` 自动起的服务也不会去抢 USB 设备。持有真机的 Run 用 `ADB_USB=1 adb --one-device $CARDIGAN_DEVICE_SERIAL start-server` 显式起自己的服务，只占分到的那一台（[C-974](plans/C-974.md)）。
+- 巡检（`sweep_minutes`）读系统的 USB 设备表，发现不是槽位服务的 adb 服务独占了已启用的真机：项目 Agent 账号起的按 PID 停掉，其它账号（例如人自己的会话）起的只知会主机运维，都记事件（C-974）。
 - Run 结束后，系统关闭它的 adb 服务（释放 USB），之后才释放真机租约给下一个 Run。
 - 机器检查用一个临时 adb 服务（随机端口，查完即关）列设备，不碰任何已有的 adb 服务，也抢不走正被占用的设备。
 
@@ -96,9 +97,9 @@ Run 拿到设备时的环境：
 
 | 情况 | `ANDROID_SERIAL` | 其它 |
 |---|---|---|
-| 只有模拟器 | `emulator-<端口>` | `CARDIGAN_EMULATOR_PORT`（与以前相同）；机器配了真机时加 `ADB_USB=0` |
-| 只有真机 | 真机序列号 | `CARDIGAN_DEVICE_SERIAL` |
-| 两者都有 | 模拟器（`emulator-<端口>`） | `CARDIGAN_EMULATOR_SERIAL`、`CARDIGAN_DEVICE_SERIAL`；操作真机写 `adb -s $CARDIGAN_DEVICE_SERIAL` |
+| 只有模拟器 | `emulator-<端口>` | `CARDIGAN_EMULATOR_PORT`（与以前相同）；`ADB_USB=0` |
+| 只有真机 | 真机序列号 | `CARDIGAN_DEVICE_SERIAL`；`ADB_USB=0` |
+| 两者都有 | 模拟器（`emulator-<端口>`） | `CARDIGAN_EMULATOR_SERIAL`、`CARDIGAN_DEVICE_SERIAL`；操作真机写 `adb -s $CARDIGAN_DEVICE_SERIAL`；`ADB_USB=0` |
 
 模拟器序列号一律看 `ANDROID_SERIAL`；`CARDIGAN_EMULATOR_SERIAL` 只在“两者都有”时设置（与 `ANDROID_SERIAL` 相同），只有模拟器时没有这个变量。
 
@@ -124,7 +125,7 @@ Run 拿到设备时的环境：
 | 启动和关闭 | Run 用 `-port $CARDIGAN_EMULATOR_PORT` 启动，Run 结束时系统关闭 | 一直开着、插电不熄屏；不要重启、关机或改系统设置、锁屏、USB 授权 |
 | 访问主机 | `10.0.2.2` | 没有这个地址 |
 
-持有真机的 Run 第一条 adb 命令前先执行 `adb --one-device $CARDIGAN_DEVICE_SERIAL start-server`，只占用分到的那一台（同一机器接了多台真机时，不加这一步会把其它真机也占住）。角色提示里已写明。
+持有真机的 Run 第一条 adb 命令前（以及每次重启 adb 服务后）先执行 `ADB_USB=1 adb --one-device $CARDIGAN_DEVICE_SERIAL start-server`，只占用分到的那一台。环境默认 `ADB_USB=0`，不这样起的 adb 服务看不到真机。角色提示里已写明。
 
 ## 排障
 
@@ -133,3 +134,4 @@ Run 拿到设备时的环境：
 - 已启用的真机拔掉、掉授权或离线时，只有排队中的工作在等它，才会在 Needs You 出现提醒（在场检查后一两分钟内出现）。重新接好或授权后，下一次在场检查或机器检查会自动结项。
 - 真机在使用中被拔掉：本次 Run 的 adb 会找不到设备；在场检查和机器检查读系统的 USB 设备表（macOS `ioreg`、Linux sysfs，不碰 adb 服务）发现它不在了，就从列表中去掉。租约释放后，这台真机要等在场检查重新看到它（释放后几秒内检查）才会再发给下一个 Run；期间排队原因写“未确认设备在场”，确认不在时写“设备不在场”（[C-951](plans/C-951.md)）。
 - 容量页或 `cardigan machine show` 出现“未登记的模拟器”：项目账号下有不属于任何 Run 槽位的模拟器进程（通常是没拿到模拟器的 Run 自己起的）。机器的模拟器被别的项目预约关闭或超出名额时，巡检（`sweep_minutes`）按进程停掉它，并在认得出的 Run 的卡上说明；没拿到模拟器的 Run 启动环境里本来就没有可用的 AVD（[C-844](plans/C-844.md)）。
+- 真机租用排队原因或启用失败原因写着“设备被端口 X 上的 adb 服务（PID …，账号 …）占用”：机器上有不是槽位服务的 adb 服务独占了它。Agent 账号起的，巡检会停掉，几分钟后自动恢复；其它账号起的，按提示在机器上执行 `adb -P <端口> kill-server` 或结束那个 PID（[C-974](plans/C-974.md)）。

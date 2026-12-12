@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Assignment, CardId, Run } from "@cardigan/domain";
+import type { Assignment, CardId, DeviceHolder, Run } from "@cardigan/domain";
 import { runOccupiesSlot } from "@cardigan/domain";
 import {
   type ReadRepositories,
@@ -11,9 +11,12 @@ import type {
   AdbProbe,
   AdbProbeResult,
   EmulatorProcess,
+  UsbHolder,
 } from "./adb-slot-probe.js";
 import { DEVICE_PROVIDERS } from "./device-providers.js";
+import { DeviceRegistry } from "./device-registry.js";
 import type { MachinePolicy } from "./resource-policy.js";
+import { notifyWorkerMaintenance } from "./worker-maintenance.js";
 
 /**
  * C-679: per-Run adb server and emulator ports on one machine.
@@ -214,10 +217,29 @@ const STOP_TEXT: Record<EmulatorStopReason, string> = {
 };
 const RETRY_MS = 30_000,
   RETRY_MAX_MS = 10 * 60_000;
+/**
+ * C-974: a holder must be running this long before the sweep acts on it, so
+ * the host's own throw-away check and initialization servers (a few seconds)
+ * are never taken for one.
+ */
+export const USB_HOLDER_MIN_AGE_S = 60;
+/** C-974: registered devices a person chose to hand out (not just seen). */
+const CHOSEN = new Set(["enabled", "initializing", "failed"]);
+/** C-974: what the last sweep saw holding a device, for lease and enable hints. */
+interface HeldBy {
+  readonly holder: DeviceHolder;
+  readonly seen_at: string;
+}
 
 export class AdbSlots {
   private readonly swept = new Map<string, number>();
   private sweeping = new Set<string>();
+  /** C-974: last USB holder check per project and machine (ms). */
+  private readonly holderChecked = new Map<string, number>();
+  /** C-974: holders already reported (`machine:pid:start`), any project. */
+  private readonly holderReported = new Set<string>();
+  /** C-974: per machine, device serial to what holds it (latest check). */
+  private readonly heldBy = new Map<string, Map<string, HeldBy>>();
   constructor(
     private readonly store: Store,
     private readonly config: Config,
@@ -603,6 +625,177 @@ export class AdbSlots {
         this.sweeping.delete(machine);
       }
     }
+    // C-974: each project looks with its own account (it can stop only its
+    // own servers), so the check is due per project and machine.
+    const due = this.store.uow.read((tx) =>
+      tx.machines
+        .list(project)
+        .map((m) => m.id)
+        .filter((id) => {
+          const p = this.config.adbSlots(id);
+          const last = this.holderChecked.get(`${project}\n${id}`);
+          return (
+            p &&
+            usbDeviceTypes(p).length &&
+            (last === undefined || Date.parse(clock()) - last >= p.sweepMs)
+          );
+        }),
+    );
+    for (const machine of due) await this.usbHolders(project, machine, clock);
+  }
+  /**
+   * C-974: adb servers outside the slots (any port, any account) that hold
+   * an enabled USB device exclusively, for example one an Agent started with
+   * `adb -P <port> …` and no `ADB_USB=0`. Those of this project's account
+   * (an Agent account on a remote worker) are stopped by PID; another
+   * account's (a person's session) are only reported. Every stop, failed
+   * stop and foreign holder is an event and a host ops notice; what still
+   * holds a device is kept for lease and enable hints. Slot servers, legacy
+   * ports (C-833 restarts those), emulators and young processes are never
+   * touched.
+   */
+  private async usbHolders(
+    project: string,
+    machine: string,
+    clock: () => string,
+  ) {
+    const p = this.config.adbSlots(machine);
+    const probe = this.probe;
+    if (!p || !probe) return;
+    const key = `${project}\n${machine}`;
+    const types = usbDeviceTypes(p);
+    const plan = this.store.uow.read(() => {
+      const serials = new DeviceRegistry(this.store)
+        .list(machine)
+        .filter((r) => types.includes(r.type) && CHOSEN.has(r.status))
+        .map((r) => r.id);
+      // Devices a live lease holds (device-leases' table; read here so the
+      // two modules do not import each other).
+      const leased = this.store.database
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='machine_device_leases'",
+        )
+        .get()
+        ? (
+            this.store.database
+              .prepare(
+                "SELECT DISTINCT type, device FROM machine_device_leases WHERE machine=? AND released_at IS NULL",
+              )
+              .all(machine) as { type: string; device: string }[]
+          )
+            .filter((r) => types.includes(r.type))
+            .map((r) => r.device)
+        : [];
+      const ports = new Set([
+        ...Array.from({ length: p.count }, (_, i) => p.adbPortBase + i),
+        ...this.live(machine).map((r) => r.adb_port),
+        ...p.legacyAdbPorts,
+      ]);
+      return { serials: [...new Set(serials)].sort(), leased, ports };
+    });
+    if (!plan.serials.length) {
+      this.holderChecked.set(key, Date.parse(clock()));
+      this.heldBy.delete(machine);
+      return;
+    }
+    const result = await probe({
+      action: "usb_holders",
+      project,
+      machine,
+      generation: randomUUID(),
+      adb_ports: [...plan.ports].sort((a, b) => a - b),
+      emulator_ports: [],
+      serials: plan.serials,
+      leased: plan.leased,
+      stop: true,
+      min_age: USB_HOLDER_MIN_AGE_S,
+    });
+    if (!result?.holders) {
+      // No answer: try again in half a minute, not at the next interval.
+      this.holderChecked.set(key, Date.parse(clock()) - p.sweepMs + RETRY_MS);
+      return;
+    }
+    this.holderChecked.set(key, Date.parse(clock()));
+    const holders = result.holders;
+    const stop = !!result.stop;
+    this.store.uow.run((tx) => {
+      const at = clock();
+      const held = new Map<string, HeldBy>();
+      const seen = new Set<string>();
+      for (const h of holders) {
+        const id = `${machine}:${h.pid}:${h.started}`;
+        seen.add(id);
+        const session = h.own ? this.holderSession(tx, project, h) : undefined;
+        const holder: DeviceHolder = {
+          port: h.port ?? 0,
+          kind: h.own && stop ? "agent" : "other",
+          sessions: session ? [session.label] : [],
+          pid: h.pid,
+          account: h.account,
+        };
+        if (!h.stopped)
+          for (const serial of h.serials)
+            held.set(serial, { holder, seen_at: at });
+        const action = h.stopped
+          ? "stopped"
+          : h.own && stop
+            ? "stop_failed"
+            : "observed";
+        if (action !== "stopped" && this.holderReported.has(id)) continue;
+        this.holderReported.add(id);
+        // The project's own stream: the server's port and PID are what the
+        // host ops notice needs to find it.
+        this.event(tx, project, "machine_adb_usb_holder", at, {
+          machine,
+          action,
+          pid: h.pid,
+          ...(h.port === undefined ? {} : { port: h.port }),
+          account: h.account,
+          own: h.own,
+          devices: h.serials.join(","),
+          ...(h.ppid === undefined ? {} : { ppid: h.ppid }),
+          ...(session ? { session: session.label } : {}),
+          ...(session?.run ? { run_id: session.run } : {}),
+        });
+        notifyWorkerMaintenance(
+          tx,
+          project,
+          { now: () => at },
+          `adb-usb-holder:${machine}:${h.pid}:${h.started.replace(/[^0-9A-Za-z]+/gu, "-")}`,
+          usbHolderNotice(machine, h, session?.label, action),
+        );
+      }
+      for (const id of [...this.holderReported])
+        if (id.startsWith(`${machine}:`) && !seen.has(id))
+          this.holderReported.delete(id);
+      this.heldBy.set(machine, held);
+    });
+  }
+  /** The session an own holder names, when it is one of this project's Assignments. */
+  private holderSession(
+    tx: ReadRepositories,
+    project: string,
+    h: UsbHolder,
+  ): { label: string; run?: string } | undefined {
+    if (!h.session) return undefined;
+    const [assignment, run] = h.session.split(".");
+    if (
+      !assignment ||
+      !tx.assignments.get(project, assignment as Assignment["id"])
+    )
+      return undefined;
+    const code = this.store.projectCode(project);
+    return {
+      label: code ? `${code}-${assignment}` : `${project}/${assignment}`,
+      ...(run ? { run } : {}),
+    };
+  }
+  /**
+   * C-974: what the latest USB holder check saw holding this device (an adb
+   * server outside the slots still running), if anything.
+   */
+  usbHolder(machine: string, serial: string): DeviceHolder | undefined {
+    return this.heldBy.get(machine)?.get(serial)?.holder;
   }
   private async sweepMachine(
     project: string,
@@ -1065,6 +1258,27 @@ export class AdbSlots {
         ...(row.release_state ? { release_state: row.release_state } : {}),
       });
     return result;
+  }
+}
+
+/** C-974: the host ops notice for one holder outside the slots. */
+function usbHolderNotice(
+  machine: string,
+  h: UsbHolder,
+  session: string | undefined,
+  action: "stopped" | "stop_failed" | "observed",
+) {
+  const server = `${h.port === undefined ? "端口不明的" : `端口 ${h.port} 上的`} adb 服务（PID ${h.pid}，账号 ${h.account}${session ? `，会话 ${session}` : ""}）`;
+  const what = `机器 ${machine} 上${server}不是 Run 的槽位服务，却独占了真机 ${h.serials.join("、")}`;
+  switch (action) {
+    case "stopped":
+      return `${what}。它是 Agent 账号起的，系统巡检已按 PID 停掉它，真机在下一次在场检查后恢复可租用。请核对是哪个会话误起了 adb 服务（Run 环境默认 ADB_USB=0，不要用 -P 换端口另起服务）。`;
+    case "stop_failed":
+      return `${what}。它是 Agent 账号起的，系统巡检停不掉（进程仍在）。请主机运维登录机器结束 PID ${h.pid}，真机才能重新租用。`;
+    default:
+      return h.own
+        ? `${what}。它是控制主机服务账号起的，系统不在控制主机上停进程。请主机运维核对后结束 PID ${h.pid}，真机才能重新租用。`
+        : `${what}。它不是本项目 Agent 账号起的，系统不停它。请主机运维核对是谁的会话：其它项目的 Agent 账号起的，由那个项目的巡检停掉；人自己的会话起的，请对方${h.port === undefined ? "" : `执行 adb -P ${h.port} kill-server 或`}结束 PID ${h.pid}，真机才能重新租用。`;
   }
 }
 

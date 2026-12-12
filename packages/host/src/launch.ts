@@ -1946,10 +1946,6 @@ export function launchDevices(
       ? { emulator_serial: `emulator-${slot.emulator_port}` }
       : {}),
   });
-  const usbOff =
-    !!slot &&
-    !held.some((d) => policy?.resources.has(d.type)) &&
-    leases.devices.adbTypes(machine).length > 0;
   // C-844: only a Run holding an emulator may start one. On a slot machine
   // that is the slot's emulator port; elsewhere the claimed resource key.
   const emulator = policy
@@ -1961,11 +1957,8 @@ export function launchDevices(
             ?.resource_keys?.includes(EMULATOR_RESOURCE) ?? false,
       );
   return {
-    ...(slot === undefined
-      ? {}
-      : {
-          adb_slot: slot && usbOff ? { ...slot, usb_off: true as const } : slot,
-        }),
+    // C-974: on this machine every Run carries ADB_USB=0 (roles).
+    ...(slot === undefined ? {} : { adb_slot: slot }),
     ...(session ? { device_session: session } : {}),
     ...(emulator ? {} : { no_emulator: {} }),
   };

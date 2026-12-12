@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import {
   type Assignment,
   chooseDevice,
+  type DeviceHolder,
   type DeviceObservation,
   deviceEnabledFor,
+  deviceHeldReason,
   deviceMatches,
   deviceResourceName,
   isDeviceKey,
@@ -187,6 +189,11 @@ export class DeviceLeases {
     private readonly config: Config,
     private readonly reservedElsewhere: ReservedElsewhere = () => false,
     private readonly providers: readonly HostDeviceProvider[] = DEVICE_PROVIDERS,
+    /** C-974: what the sweep last saw holding a device outside the slots. */
+    private readonly heldBy: (
+      machine: string,
+      id: string,
+    ) => DeviceHolder | undefined = () => undefined,
   ) {}
   /** Providers these resource keys ask a device of. */
   required(keys: readonly string[]) {
@@ -305,8 +312,15 @@ export class DeviceLeases {
       const device = seen(id);
       return !device || !usableDevice(device);
     });
-    if (gone.length === matching.length)
+    if (gone.length === matching.length) {
+      // C-974: still on USB but held by an adb server outside the slots.
+      for (const id of gone) {
+        const holder = this.heldBy(machine, id);
+        if (holder)
+          return `${provider.label}（${id}）：${deviceHeldReason(holder)}`;
+      }
       return `${provider.label}：设备不在场（${gone.join("、")}），重新接好后自动恢复`;
+    }
     return undefined;
   }
   /** Observed devices of this type enabled for the project and not reserved by another. */

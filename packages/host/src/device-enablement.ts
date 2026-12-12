@@ -93,7 +93,18 @@ export async function observeProviderDevices(input: {
       );
       // C-833: another adb server may hold it; name that server and session.
       if (seen?.state !== "unauthorized") {
-        const holder = await deviceHolder(provider, target, reg, input.holders);
+        const holder = await deviceHolder(
+          provider,
+          target,
+          reg,
+          input.holders,
+          // The sweep stops strays only on remote workers (project accounts).
+          machine !== "local",
+          (assignment) => {
+            const code = store.projectCode(project);
+            return code ? `${code}-${assignment}` : `${project}/${assignment}`;
+          },
+        );
         if (holder) outcome = { ok: false, reason: deviceHeldReason(holder) };
       }
     }
@@ -111,16 +122,51 @@ async function deviceHolder(
   target: HostDeviceTarget,
   reg: DeviceRegistration,
   holders: (() => Promise<readonly DeviceHolder[]>) | undefined,
-) {
+  agentAccount: boolean,
+  label: (assignment: string) => string,
+): Promise<DeviceHolder | undefined> {
   if (!provider.holder || !holders) return undefined;
   try {
     const candidates = await holders();
-    const port = await provider.holder(
+    const found = await provider.holder(
       target,
       reg,
       candidates.map((h) => h.port),
     );
-    return candidates.find((h) => h.port === port);
+    if (!found) return undefined;
+    const owner = found.owner && {
+      ...found.owner,
+      own: found.owner.own && agentAccount,
+    };
+    // C-974: the process the USB registry names, on the port it serves.
+    const port = found.port ?? owner?.port;
+    const known = candidates.find((h) => h.port === port);
+    const process =
+      owner && (owner.port === undefined || owner.port === port)
+        ? { pid: owner.pid, account: owner.account }
+        : {};
+    const session = owner?.own && owner.session?.split(".")[0];
+    if (known)
+      return {
+        ...known,
+        // The default port is no server the system knows of; an Agent
+        // account's server on it is a stray the sweep stops.
+        ...(known.kind === "other" && owner?.own && process.pid
+          ? { kind: "agent" as const }
+          : {}),
+        ...(known.sessions.length || !session
+          ? {}
+          : { sessions: [label(session)] }),
+        ...process,
+      };
+    if (!owner) return undefined;
+    return {
+      port: owner.port ?? 0,
+      kind: owner.own ? "agent" : "other",
+      sessions: session ? [label(session)] : [],
+      pid: owner.pid,
+      account: owner.account,
+    };
   } catch {
     return undefined;
   }

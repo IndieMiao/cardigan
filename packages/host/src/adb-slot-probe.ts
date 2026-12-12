@@ -4,6 +4,7 @@ import {
   agentProcessCommand,
   type ExecutionConfig,
 } from "@cardigan/runtime-herdr";
+import { USB_OWNER_PY } from "./usb-owner-script.js";
 
 /**
  * C-679: host-owned cleanup for one adb slot, run on the actual worker as the
@@ -33,8 +34,18 @@ import {
  * server another account runs is only counted (`foreign`): its own project's
  * pass restarts it with that account's adb keys. `found` counts restarted
  * servers, `left` those still holding USB or not back.
+ *
+ * C-974 `usb_holders`: the adb servers (any port, any account) holding one
+ * of the enabled USB devices `serials` exclusively, read from the operating
+ * system's USB registry. Servers on `adb_ports` (the machine's slot and
+ * legacy ports) and processes younger than `min_age` seconds (the host's own
+ * throw-away check servers) are not reported; neither is a holder of a
+ * `leased` device whose port is unknown (it may be the lease holder's slot
+ * server). With `stop`, a server of this account is stopped by PID: SIGTERM,
+ * then, while the same process (start stamp) is still there, SIGKILL; the
+ * row says whether it is gone. Another account's servers are only reported.
  */
-export const ADB_SLOT_SCRIPT = `import json,os,pwd,re,shutil,signal,socket,subprocess,sys,time
+export const ADB_SLOT_SCRIPT = `import json,os,plistlib,pwd,re,shutil,signal,socket,subprocess,sys,time
 c=json.loads(sys.argv[1])
 adb=[p for p in c.get('adb_ports',[]) if isinstance(p,int)]
 emu=[p for p in c.get('emulator_ports',[]) if isinstance(p,int)]
@@ -180,6 +191,48 @@ def usb_off():
   r['reconnected']+=sum(1 for s in others if s in now)
   r['missing']+=sum(1 for s in others if s not in now)
  print(json.dumps(r),flush=True)
+${USB_OWNER_PY}
+def stop_pid(pid,start,deadline):
+ def same():
+  i=proc_info(pid)
+  return bool(i) and i['start']==start
+ if not same(): return True
+ for sig,wait in ((signal.SIGTERM,3.0),(signal.SIGKILL,1.0)):
+  try:
+   os.kill(pid,sig)
+  except ProcessLookupError:
+   return True
+  except OSError:
+   return False
+  end=min(deadline,time.monotonic()+wait)
+  while time.monotonic()<end:
+   if not same(): return True
+   time.sleep(0.2)
+  if not same(): return True
+  if time.monotonic()>=deadline: return False
+ return not same()
+def usb_holders():
+ deadline=time.monotonic()+8.0
+ want=set(s for s in c.get('serials',[]) if isinstance(s,str))
+ leased=set(s for s in c.get('leased',[]) if isinstance(s,str))
+ skip=set(adb)
+ min_age=c.get('min_age',60)
+ owners=usb_owners(want)
+ if owners is None: return
+ me=os.getuid(); rows=[]
+ for pid in sorted(owners)[:16]:
+  name,serials=owners[pid]
+  info=proc_info(pid)
+  if not info or not is_adb(name,info) or info['age']<min_age: continue
+  port=server_port(pid,info)
+  if port in skip: continue
+  if port is None and any(s in leased for s in serials): continue
+  own=info['uid']==me
+  session=process_session(pid) if own else None
+  gone=False
+  if own and c.get('stop') and deadline-time.monotonic()>1: gone=stop_pid(pid,info['start'],deadline)
+  rows.append([pid,info['start'],info['user'],own,port,info['ppid'],session,sorted(serials)[:8],gone])
+ print(json.dumps(dict(generation=c.get('generation'),found=len(rows),left=sum(1 for r in rows if r[3] and not r[8]),holders=rows)),flush=True)
 SESSION=re.compile(r'A-[0-9]{1,12}\\.R-[0-9]{1,12}')
 def emu_kind(a):
  n=os.path.basename(a)
@@ -357,6 +410,8 @@ def emulator_stop():
  print(json.dumps(dict(generation=c.get('generation'),found=len(hit),left=len(left))),flush=True)
 if c.get('action')=='usb_off':
  usb_off(); sys.exit(0)
+if c.get('action')=='usb_holders':
+ usb_holders(); sys.exit(0)
 if c.get('action') in ('emulators','emulator_stop'):
  (emulators if c['action']=='emulators' else emulator_stop)(); sys.exit(0)
 # C-848: the whole pass ends well inside the host's 10 s call limit, so what
@@ -409,7 +464,13 @@ export type AdbProbeContext = {
    * start stamp from that list, so a reused PID is never signalled) with
    * SIGTERM, then SIGKILL. `found`/`left` count the matched and the remaining.
    */
-  action: "check" | "release" | "usb_off" | "emulators" | "emulator_stop";
+  action:
+    | "check"
+    | "release"
+    | "usb_off"
+    | "usb_holders"
+    | "emulators"
+    | "emulator_stop";
   project: string;
   machine: string;
   generation?: string;
@@ -423,6 +484,29 @@ export type AdbProbeContext = {
   session?: string;
   /** C-848: Runs still running on the machine; their processes and ports are never touched. */
   keep_sessions?: readonly string[];
+  /** C-974 `usb_holders`: enabled USB devices to look at, and those a live lease holds. */
+  serials?: readonly string[];
+  leased?: readonly string[];
+  /** C-974 `usb_holders`: stop this account's holders (remote workers only). */
+  stop?: boolean;
+  /** C-974 `usb_holders`: ignore processes younger than this (seconds). */
+  min_age?: number;
+};
+/** C-974: an adb server outside the slots that holds enabled USB devices. */
+export type UsbHolder = {
+  readonly pid: number;
+  /** Process start stamp, so a reused PID is never taken for it. */
+  readonly started: string;
+  readonly account: string;
+  /** Started by the account the check runs as (the project's). */
+  readonly own: boolean;
+  readonly port?: number;
+  readonly ppid?: number;
+  /** `<Assignment>.<Run>` or `<Assignment>` it belongs to (own processes only). */
+  readonly session?: string;
+  readonly serials: readonly string[];
+  /** Stopped by this check (gone afterwards). */
+  readonly stopped: boolean;
 };
 /** C-848: a process of the slot the check or release found (at most 16). */
 export type SlotProcess = {
@@ -461,6 +545,9 @@ export type AdbProbeResult = {
   emulators?: readonly EmulatorProcess[];
   /** check / release: the slot's processes found. */
   processes?: readonly SlotProcess[];
+  /** usb_holders: the holders found, and whether this account's were stopped. */
+  holders?: readonly UsbHolder[];
+  stop?: boolean;
 };
 /** Undefined means the target or its answer could not be established. */
 export type AdbProbe = (
@@ -526,6 +613,49 @@ function slotProcesses(value: unknown): SlotProcess[] | undefined {
   }
   return rows;
 }
+const HOLDER_SESSION = /^A-[0-9]{1,12}(?:\.R-[0-9]{1,12})?$/u;
+const SERIAL = /^[A-Za-z0-9._:-]{1,64}$/u;
+function usbHolders(value: unknown): UsbHolder[] | undefined {
+  if (!Array.isArray(value) || value.length > 16) return undefined;
+  const rows: UsbHolder[] = [];
+  for (const v of value) {
+    if (!Array.isArray(v) || v.length !== 9) return undefined;
+    const [id, started, account, own, p, parent, session, serials, stopped] =
+      v as unknown[];
+    if (
+      pid(id) === undefined ||
+      typeof started !== "string" ||
+      !/^[A-Za-z0-9: ]{1,40}$/u.test(started) ||
+      typeof account !== "string" ||
+      !/^[A-Za-z0-9._-]{1,64}$/u.test(account) ||
+      typeof own !== "boolean" ||
+      (p !== null && port(p) === undefined) ||
+      (parent !== null &&
+        (typeof parent !== "number" ||
+          !Number.isSafeInteger(parent) ||
+          parent < 0)) ||
+      (session !== null &&
+        (typeof session !== "string" || !HOLDER_SESSION.test(session))) ||
+      !Array.isArray(serials) ||
+      serials.length > 8 ||
+      serials.some((s) => typeof s !== "string" || !SERIAL.test(s)) ||
+      typeof stopped !== "boolean"
+    )
+      return undefined;
+    rows.push({
+      pid: id as number,
+      started,
+      account,
+      own,
+      ...(p === null ? {} : { port: p as number }),
+      ...(parent === null ? {} : { ppid: parent as number }),
+      ...(session === null ? {} : { session: session as string }),
+      serials: serials as string[],
+      stopped,
+    });
+  }
+  return rows;
+}
 function emulatorRows(value: unknown): EmulatorProcess[] | undefined {
   if (!Array.isArray(value) || value.length > 16) return undefined;
   const rows: EmulatorProcess[] = [];
@@ -573,12 +703,20 @@ export function adbTargetProbe(
     try {
       const resolved = await resolve(context, expectedTarget);
       if (!resolved) return undefined;
+      // C-974: holders are stopped only as a project account on a remote
+      // worker, never as the control host's own account.
+      const stop =
+        context.action === "usb_holders" &&
+        !!context.stop &&
+        resolved.config.mode === "agent-ssh";
       const stdout = await run(resolved.config, [
         "-I",
         "-B",
         "-c",
         ADB_SLOT_SCRIPT,
-        JSON.stringify(context),
+        JSON.stringify(
+          context.action === "usb_holders" ? { ...context, stop } : context,
+        ),
       ]);
       const row = JSON.parse(stdout.trim()) as Record<string, unknown>;
       const found = count(row.found),
@@ -601,6 +739,12 @@ export function adbTargetProbe(
           left,
           ...(processes.length ? { processes } : {}),
         };
+      }
+      if (context.action === "usb_holders") {
+        const holders = usbHolders(row.holders);
+        return holders
+          ? { target: resolved.target, found, left, holders, stop }
+          : undefined;
       }
       if (context.action !== "usb_off")
         return { target: resolved.target, found, left };
