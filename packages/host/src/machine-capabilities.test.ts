@@ -875,6 +875,83 @@ test.each([
   },
 );
 
+// C-997: a stale worker-git.py on a machine without the restricted upgrade
+// entry stops dispatch; the task carries the command, and the first check that
+// finds the helper current dispatches again.
+test("a manual Git helper stop opens an upgrade task with its command and clears once current", async () => {
+  const store = Store.open({ dataDir: temp() });
+  try {
+    store.createProject({ id: "a" });
+    const machine = store.uow.run((tx) => {
+      const local = tx.machines.get("a", "local");
+      if (!local) throw new Error("fixture machine missing");
+      const remote = {
+        ...local,
+        id: "remote",
+        label: "Remote",
+        herdr_machine: "remote",
+      };
+      tx.machines.put("a", remote);
+      return remote;
+    });
+    const terminal = {
+      target: machine.id,
+      login: "admin",
+      command: "fixture",
+      expected_output: "OK",
+      on_failure: "stop",
+    };
+    const stop = manualHelperMismatch(gitHelperMismatch(["worker-git.py"]));
+    let blockers: string[] = [stop];
+    const options = {
+      store,
+      project: "a",
+      machine: machine.id,
+      stageUpgrade: vi.fn().mockResolvedValue(terminal),
+      target: () => ({
+        machine,
+        execution: {
+          mode: "agent-ssh" as const,
+          dataDir: "/fixture",
+          agentRoot: "/fixture/worker",
+          machine: machine.id,
+          gid: 123,
+          identityFile: "/test/identity",
+          knownHostsFile: "/test/hosts",
+          target: {
+            project_id: "a",
+            machine_id: machine.id,
+            session: "fixture",
+            generation: "1",
+            fingerprint: "pinned",
+          },
+        },
+      }),
+      check: async () => ({ blockers, launch_enabled: false }),
+    };
+    expect((await refreshMachineObservations(options)).health).toMatchObject({
+      status: "failed",
+      blockers: [stop],
+      available: false,
+    });
+    const [action] = store.uow.read((tx) => tx.human_actions.list("a"));
+    expect(action).toMatchObject({ status: "open", terminal });
+    expect(action?.instructions).toContain(stop);
+    expect(action?.instructions).toContain("系统已暂停向该机器派发新任务");
+    expect(action?.instructions).toContain("进行中的任务不打断");
+    expect(action?.instructions).toContain("自动恢复派发");
+    expect(action?.instructions).not.toContain("自动升级");
+    blockers = [];
+    expect((await refreshMachineObservations(options)).health).toMatchObject({
+      status: "passed",
+      blockers: [],
+      available: true,
+    });
+  } finally {
+    store.close();
+  }
+});
+
 test("only consecutive preparations on one binding cool it down; expiry or success re-admits it", () => {
   const store = Store.open({ dataDir: temp() });
   let ms = Date.now();
@@ -914,7 +991,11 @@ test("only consecutive preparations on one binding cool it down; expiry or succe
   }
 });
 
-import { workerHelperDigests } from "./worker-helper-release.js";
+import {
+  gitHelperMismatch,
+  manualHelperMismatch,
+  workerHelperDigests,
+} from "./worker-helper-release.js";
 import {
   workerCooldown,
   workerPreparationOutcome,

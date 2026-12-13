@@ -35,7 +35,11 @@ import {
   parseReadinessConfig,
   type ReadinessConfig,
 } from "./machine-readiness-config.js";
-import { digestMismatch } from "./worker-helper-release.js";
+import {
+  digestMismatch,
+  gitHelperMismatch,
+  manualHelperMismatch,
+} from "./worker-helper-release.js";
 
 const roots: string[] = [];
 const temp = () => {
@@ -376,6 +380,45 @@ test("helper, attachment tools, AVD, simulator and configuration findings stay w
     }),
   });
   expect(linux.mock.calls[0]?.[2]).toMatchObject({ simulators: [] });
+});
+
+// C-997: only a machine with the restricted upgrade entry is promised an
+// automatic upgrade; a Git helper drift is never called protocol compatible.
+test("helper drift text follows the upgrade route and the drifted file", async () => {
+  const store = fixtureStore();
+  const git = gitHelperMismatch(["worker-git.py"]);
+  const helper = async (health: { blockers?: string[]; warnings?: string[] }) =>
+    item(
+      (
+        await observe(store, runner({ readiness: healthy, throughput: fast }), {
+          health: { ...ok, ...health },
+        })
+      ).readiness,
+      "helper",
+    );
+  expect(await helper({ warnings: [digestMismatch] })).toEqual({
+    key: "helper",
+    status: "warning",
+    detail: `${digestMismatch}；协议兼容，继续派发并自动升级`,
+  });
+  expect(await helper({ warnings: [git] })).toEqual({
+    key: "helper",
+    status: "warning",
+    detail: `${git}；继续派发，启动前先尝试自动升级`,
+  });
+  const manual = await helper({
+    warnings: [manualHelperMismatch(digestMismatch)],
+  });
+  expect(manual).toMatchObject({ status: "warning" });
+  expect(manual?.detail).not.toContain("自动升级");
+  expect(manual?.detail).toContain("请按待办执行升级命令");
+  const stop = await helper({ blockers: [manualHelperMismatch(git)] });
+  expect(stop).toMatchObject({ status: "failed" });
+  expect(stop?.detail).not.toContain("自动升级");
+  expect(stop?.detail).not.toContain("协议兼容");
+  expect(stop?.detail).toContain("worker-git.py");
+  expect(stop?.detail).toContain("已暂停向该机器派发新任务");
+  expect(stop?.detail).toContain("进行中的任务不打断");
 });
 
 test("the control host's own account checks disk only", async () => {

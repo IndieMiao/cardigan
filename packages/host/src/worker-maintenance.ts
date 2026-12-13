@@ -6,7 +6,10 @@ import {
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
 import type { Store, StoreTransactionContext } from "@cardigan/store";
-import { workerHelperDigests } from "./worker-helper-release.js";
+import {
+  manualGitHelperMismatch,
+  workerHelperDigests,
+} from "./worker-helper-release.js";
 
 export function notifyWorkerMaintenance(
   tx: StoreTransactionContext,
@@ -66,7 +69,7 @@ export function notifyHelperMismatch(
     project,
     clock,
     manualUpgradeKey(machine),
-    `项目 ${project} 的机器 ${machine}：${reason}。${fields.terminal ? "暂存已就绪。请先暂停派发、确认无活跃任务，再登录目标机执行下方命令。" : "发行材料暂存失败，没有可执行命令。请主机运维核对 worker 连接；下次巡检会重试。"}\n${Object.entries(
+    `项目 ${project} 的机器 ${machine}：${reason}。${fields.terminal ? (manualGitHelperMismatch(reason) ? "系统已暂停向该机器派发新任务，进行中的任务不打断。暂存已就绪：确认无活跃任务后，登录目标机执行下方命令；下次检查确认一致后自动恢复派发。" : "暂存已就绪。请先暂停派发、确认无活跃任务，再登录目标机执行下方命令。") : "发行材料暂存失败，没有可执行命令。请主机运维核对 worker 连接；下次巡检会重试。"}\n${Object.entries(
       digests,
     )
       .map(([name, sha]) => `${sha}  ${name}`)

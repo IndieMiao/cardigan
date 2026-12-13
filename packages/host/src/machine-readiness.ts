@@ -19,7 +19,13 @@ import {
   loadReadinessConfig,
   type ReadinessConfig,
 } from "./machine-readiness-config.js";
-import { helperMismatch, softHelperMismatch } from "./worker-helper-release.js";
+import {
+  gitHelperDrift,
+  helperMismatch,
+  manualGitHelperMismatch,
+  manualUpgradeReason,
+  softHelperMismatch,
+} from "./worker-helper-release.js";
 import { notifyWorkerMaintenance } from "./worker-maintenance.js";
 
 type Worker = Extract<ExecutionConfig, { mode: "agent-ssh" }>;
@@ -515,13 +521,15 @@ export async function observeReadiness(
     const soft = health.warnings?.find(softHelperMismatch);
     items.push(
       hard
-        ? { key: "helper", status: "failed", detail: hard }
+        ? {
+            key: "helper",
+            status: "failed",
+            detail: manualGitHelperMismatch(hard)
+              ? `${hard}；已暂停向该机器派发新任务（都要拉取新提交），进行中的任务不打断；按待办执行升级命令，检查一致后恢复派发`
+              : hard,
+          }
         : soft
-          ? {
-              key: "helper",
-              status: "warning",
-              detail: `${soft}；协议兼容，继续派发并自动升级`,
-            }
+          ? { key: "helper", status: "warning", detail: softHelperText(soft) }
           : { key: "helper", status: "ok", detail: "与当前部署一致" },
     );
   }
@@ -589,6 +597,18 @@ export async function observeReadiness(
     },
     ...(repaired ? { repaired } : {}),
   };
+}
+
+/**
+ * C-997: only a machine with the restricted upgrade entry is promised an
+ * automatic upgrade, and only a non-Git helper drift is called compatible.
+ */
+function softHelperText(reason: string) {
+  if (manualUpgradeReason(reason))
+    return `${reason}；协议兼容，继续派发，请按待办执行升级命令`;
+  if (gitHelperDrift(reason))
+    return `${reason}；继续派发，启动前先尝试自动升级`;
+  return `${reason}；协议兼容，继续派发并自动升级`;
 }
 
 // Helper drift and attachment tools already have their own upgrade tasks (C-548/C-599).
