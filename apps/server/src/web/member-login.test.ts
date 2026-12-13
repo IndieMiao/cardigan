@@ -3,7 +3,12 @@
  * over HTTP, sessions that name their member, deactivation that signs out at
  * once, and the default-deny for members until project grants exist.
  */
-import { request as httpRequest } from "node:http";
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+} from "node:http";
+import type { AddressInfo } from "node:net";
 import type { MemberId } from "@cardigan/domain";
 import {
   deactivateMemberAccount,
@@ -14,6 +19,8 @@ import {
 import { afterEach, expect, test } from "vitest";
 import { call, type WebHarness, webHarness } from "../../test-support/web.js";
 import { MAX_LOGIN_FAILURES } from "./login-limiter.js";
+import { ownerSessionAuthorizer } from "./server.js";
+import { serveWrite } from "./write.js";
 
 const OWNER_PASSWORD = "owner password long enough";
 const PASSWORD = "member password long enough";
@@ -308,12 +315,17 @@ test("in local mode only the owner signs in; links and member sessions are refus
   });
   harnesses.push(local);
   expect((await me(local, alice.cookie)).status).toBe(401);
+  // The right password answers exactly like a wrong one (no password oracle).
   const login = await post(local, "/api/login", {
     login: "alice",
     password: PASSWORD,
   });
-  expect(login.status).toBe(403);
-  expect(login.json).toMatchObject({ error: { code: "members_disabled" } });
+  const wrong = await post(local, "/api/login", {
+    login: "alice",
+    password: "not the password at all",
+  });
+  expect(login.status).toBe(401);
+  expect(login.json).toEqual(wrong.json);
   other.store.close();
 });
 
@@ -363,4 +375,96 @@ test("an open stream ends once its session is revoked", async () => {
     req.end();
   });
   expect(await ended).toBe(200);
+});
+
+test("the read/write layer refuses a member session by itself, without the route gate", async () => {
+  const harness = await start();
+  harness.store.createProject({ id: "p" });
+  const alice = await join(harness, "alice");
+  const owner = cookieOf(
+    await post(harness, "/api/login", { password: OWNER_PASSWORD }),
+  );
+  const request = (cookie: string) =>
+    ({ headers: { cookie } }) as unknown as IncomingMessage;
+  const authorize = (cookie: string) =>
+    ownerSessionAuthorizer({
+      store: harness.store,
+      req: request(cookie),
+      allowMembers: true,
+    });
+  expect(authorize(owner)().member_id).toBe("M-1");
+  expect(authorize(alice.cookie)).toThrow(
+    expect.objectContaining({ status: 403, code: "owner_required" }),
+  );
+  // The real write entry, behind a bare server with no route gate at all.
+  const bare = createServer((req, res) => {
+    void serveWrite(
+      {
+        req,
+        res,
+        store: harness.store,
+        project_id: "p",
+        clock: { now: () => new Date().toISOString() },
+        dataDir: harness.dataDir,
+        authorize: ownerSessionAuthorizer({
+          store: harness.store,
+          req,
+          allowMembers: true,
+        }),
+      },
+      "/cards",
+    ).catch((error: { status?: number; code?: string }) => {
+      res.writeHead(error.status ?? 500, {
+        "content-type": "application/json",
+      });
+      res.end(JSON.stringify({ code: error.code }));
+    });
+  });
+  await new Promise<void>((done) => bare.listen(0, "127.0.0.1", done));
+  try {
+    const port = (bare.address() as AddressInfo).port;
+    const created = await call(port, "/api/projects/p/cards", {
+      method: "POST",
+      cookie: alice.cookie,
+      headers: {
+        "content-type": "application/json",
+        "idempotency-key": "bypass-1",
+      },
+      body: JSON.stringify({ template_id: "dev", title: "x", goal: "x" }),
+    });
+    expect(created.status).toBe(403);
+    expect(created.json).toEqual({ code: "owner_required" });
+    expect(
+      harness.store.database
+        .prepare("SELECT COUNT(*) AS n FROM cards WHERE project_id = 'p'")
+        .get()?.n,
+    ).toBe(0);
+  } finally {
+    await new Promise((done) => bare.close(done));
+  }
+});
+
+test("a renamed administrator keeps one failure counter with or without the name", async () => {
+  const harness = await start();
+  harness.store.uow.run((tx) => {
+    const owner = tx.members.get("M-1" as MemberId);
+    if (!owner) throw new Error("no owner");
+    tx.members.put({ ...owner, login: "boss" });
+  });
+  for (let n = 0; n < MAX_LOGIN_FAILURES; n++)
+    await post(harness, "/api/login", {
+      ...(n % 2 === 0 ? {} : { login: "boss" }),
+      password: "wrong password here",
+    });
+  expect(
+    (
+      await post(harness, "/api/login", {
+        login: "boss",
+        password: OWNER_PASSWORD,
+      })
+    ).status,
+  ).toBe(429);
+  expect(
+    (await post(harness, "/api/login", { password: OWNER_PASSWORD })).status,
+  ).toBe(429);
 });

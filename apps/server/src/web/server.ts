@@ -14,6 +14,7 @@ import type {
   ProjectId,
 } from "@cardigan/domain";
 import {
+  activeOwner,
   decisionDelegation,
   extractQualifiedReferences,
   highRiskPaths,
@@ -805,7 +806,7 @@ async function handleApi(context: RequestContext): Promise<void> {
       path.slice("/api/feishu-settings".length),
       req,
       res,
-      () => requireSession(context),
+      () => requireOwnerSession(context),
       owner,
     );
   }
@@ -822,7 +823,7 @@ async function handleApi(context: RequestContext): Promise<void> {
       path.slice("/api/launch-settings".length),
       req,
       res,
-      () => requireSession(context),
+      () => requireOwnerSession(context),
       owner,
     );
   }
@@ -842,7 +843,7 @@ async function handleApi(context: RequestContext): Promise<void> {
     )
       throw new HttpRejection(400, "invalid_action", "绑定操作无效");
     const output = context.store.uow.run(() => {
-      const live = requireSession(context);
+      const live = requireOwnerSession(context);
       if (!live.member_id)
         throw new HttpRejection(403, "owner_required", "请重新登录");
       try {
@@ -905,7 +906,7 @@ async function handleApi(context: RequestContext): Promise<void> {
       clock: context.clock,
       normalPatrolMs:
         context.hostOpsPatrolIntervalMs ?? DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
-      authorize: () => requireSession(context),
+      authorize: () => requireOwnerSession(context),
     });
 
   if (path === "/api/me") {
@@ -1009,29 +1010,32 @@ async function serveProjectRoute(
   session: WebSession,
 ): Promise<void> {
   const { req, res, url, clock, store } = context;
+  // C-986 (ADR 0013 §4.6): every project read and write acts as the human,
+  // so it needs the administrator until project grants exist (C-988).
+  requireOwnerSession(context);
   const now = clock.now();
 
   if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/"))
     return context.wizards.serve(req, res, project_id, rest, () =>
-      requireSession(context),
+      requireOwnerSession(context),
     );
 
   if (rest === "/memory" || rest.startsWith("/memory/"))
     return serveMemory(
-      { ...context, authorize: () => requireSession(context) },
+      { ...context, authorize: () => requireOwnerSession(context) },
       project_id,
       rest.slice("/memory".length),
     );
 
   if (rest === "/capability-guides")
     return serveCapabilityGuides(
-      { ...context, authorize: () => requireSession(context) },
+      { ...context, authorize: () => requireOwnerSession(context) },
       project_id,
     );
 
   if (rest === "/machines" || rest.startsWith("/machines/")) {
     return serveMachines(
-      { ...context, authorize: () => requireSession(context) },
+      { ...context, authorize: () => requireOwnerSession(context) },
       project_id,
       rest,
     );
@@ -1058,8 +1062,14 @@ async function serveProjectRoute(
       after,
       // C-986: a stream ends soon after its session is revoked (logout,
       // password change, deactivation), also from another process.
-      alive: () =>
-        token !== undefined && context.store.webSession(token) !== undefined,
+      alive: () => {
+        try {
+          requireOwnerSession(context);
+          return token !== undefined;
+        } catch {
+          return false;
+        }
+      },
       ...(context.stream?.sessionCheckMs === undefined
         ? {}
         : { aliveCheckMs: context.stream.sessionCheckMs }),
@@ -1081,7 +1091,7 @@ async function serveProjectRoute(
         url,
         project_id,
         dataDir: context.dataDir,
-        authorize: () => requireSession(context),
+        authorize: () => requireOwnerSession(context),
       },
       rest,
     )
@@ -1097,7 +1107,7 @@ async function serveProjectRoute(
         store,
         clock,
         project_id,
-        authorize: () => requireSession(context),
+        authorize: () => requireOwnerSession(context),
       },
       rest,
     )
@@ -1117,7 +1127,7 @@ async function serveProjectRoute(
     mergeGate: context.mergeGate?.forProject(project_id),
     runLimit: context.runLimit,
     runLimitMaximum: context.runLimitMaximum,
-    authorize: () => requireSession(context),
+    authorize: () => requireOwnerSession(context),
   };
   if (await serveAssignmentOps({ ...write, ops: context.assignmentOps }, rest))
     return;
@@ -1148,12 +1158,12 @@ async function serveProjectRoute(
         return true;
       },
       logHeader: () => header,
-      authorize: () => requireSession(context),
+      authorize: () => requireOwnerSession(context),
     });
   }
 
   if (rest.startsWith("/merge-batches/")) {
-    requireSession(context);
+    requireOwnerSession(context);
     const id = rest.slice("/merge-batches/".length);
     const batches = mergeBatches(projectState(store, project_id).events);
     const batch = batches.find(
@@ -1182,7 +1192,7 @@ async function serveProjectRoute(
             context.recordTiming,
           )
         ).value === true,
-      authorize: () => requireSession(context),
+      authorize: () => requireOwnerSession(context),
     });
   }
 
@@ -1462,7 +1472,7 @@ async function serveProjectRoute(
     return;
   }
   if (rest === "/needs-you/version") {
-    requireSession(context);
+    requireOwnerSession(context);
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
     const body = await context.versions.needs(
@@ -1487,7 +1497,7 @@ async function serveProjectRoute(
     return;
   }
   if (rest === "/needs-you" || rest === "/needs-you/counts") {
-    requireSession(context);
+    requireOwnerSession(context);
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
     const section = url.searchParams.get("section");
@@ -1725,26 +1735,33 @@ async function login(context: RequestContext): Promise<void> {
     (typeof name !== "string" || Array.from(name).length > 64)
   )
     throw new HttpRejection(400, "validation_failed", "login is invalid");
-  // No name means the administrator (ADR 0013 §4.1), so both share a count.
+  // No name means the administrator (ADR 0013 §4.1): count it under the
+  // administrator's actual login, so a renamed owner still has one counter.
   const normalized = (name ?? "").trim().toLowerCase();
-  const account = `login:${normalized === "" ? OWNER_DEFAULT_LOGIN : normalized}`;
+  const ownerLogin =
+    store.uow.read((tx) => activeOwner(tx.members.list())?.login) ??
+    OWNER_DEFAULT_LOGIN;
+  const account = `login:${normalized === "" ? ownerLogin : normalized}`;
   throttled(limiter, [account, GLOBAL_LOGIN_KEY]);
 
   const member_id = store.verifyWebLogin(name, password);
-  if (member_id === undefined) {
+  const member =
+    member_id === undefined
+      ? undefined
+      : store.uow.read((tx) => tx.members.get(member_id));
+  // In local mode a member's correct password fails exactly like a wrong one,
+  // so the answer never tells whether the password was right.
+  if (
+    member_id === undefined ||
+    member === undefined ||
+    (member.role !== "owner" && !context.allowMembers)
+  ) {
     failed(limiter, account, GLOBAL_LOGIN_KEY);
     // A fixed latency on failure: guessing over the loopback interface costs
     // time even before the lockout window starts.
     await delay(config.loginFailureDelayMs);
     throw new HttpRejection(401, "invalid_credentials", "invalid credentials");
   }
-  const member = store.uow.read((tx) => tx.members.get(member_id));
-  if (member?.role !== "owner" && !context.allowMembers)
-    throw new HttpRejection(
-      403,
-      "members_disabled",
-      "当前执行模式只允许管理员登录",
-    );
 
   limiter.recordSuccess(account);
   limiter.recordSuccess(GLOBAL_LOGIN_KEY);
@@ -1859,11 +1876,44 @@ function sessionToken(req: IncomingMessage): string | undefined {
  * An `Authorization: Bearer` header is deliberately ignored: MCP tokens must
  * not open the Workbench API (§3.2).
  */
+/** What the session checks read: the store, the request's cookie, the mode. */
+export interface SessionAuthContext {
+  readonly store: Store;
+  readonly req: IncomingMessage;
+  readonly allowMembers: boolean;
+}
+
+/**
+ * C-986: the second-layer check as a standalone `authorize` for the read and
+ * write layers (and their tests): passes only for the active administrator.
+ */
+export function ownerSessionAuthorizer(
+  context: SessionAuthContext,
+): () => WebSession {
+  return () => requireOwnerSession(context);
+}
+
+/**
+ * C-986 (ADR 0013 §4.6, second layer): every read, write and settings entry
+ * that acts as the human re-checks that the session belongs to the active
+ * administrator, independently of the route gate in `handleApi`. Write
+ * commands call it inside their write transaction (`write.ts` authorize), so a
+ * demotion or deactivation that commits first is seen.
+ */
+function requireOwnerSession(context: SessionAuthContext): WebSession {
+  const session = requireSession(context);
+  if (sessionMember(context, session).role !== "owner")
+    throw new HttpRejection(403, "owner_required", "仅管理员可以访问");
+  return session;
+}
+
 /** C-986: the session's member, re-read on every request (ADR 0013 §4.3). */
-function sessionMember(context: RequestContext, session: WebSession): Member {
-  const member = context.store.uow.read((tx) =>
-    tx.members.get(session.member_id),
-  );
+function sessionMember(
+  context: SessionAuthContext,
+  session: WebSession,
+): Member {
+  // Also called inside write transactions (write.ts authorize).
+  const member = context.store.sessionMember(session.member_id);
   if (member === undefined || member.status !== "active")
     unauthorized("session expired or revoked");
   if (member.role !== "owner" && !context.allowMembers)
@@ -1871,7 +1921,7 @@ function sessionMember(context: RequestContext, session: WebSession): Member {
   return member;
 }
 
-function requireSession(context: RequestContext): WebSession {
+function requireSession(context: SessionAuthContext): WebSession {
   const token = sessionToken(context.req);
   if (token === undefined) {
     unauthorized();

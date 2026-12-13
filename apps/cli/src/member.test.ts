@@ -125,15 +125,43 @@ test("member invite, reset and deactivate: links print once, sessions end at onc
   });
   const local = io({});
   const allowed = io({
-    CARDIGAN_ALLOW_LOCAL_MEMBERS: "1",
     CARDIGAN_WEB_PUBLIC_ORIGINS: "https://cardigan.example.ts.net",
   });
+  // The server's registration decides; no environment variable opens it.
+  const register = (mode: "local" | "agent-ssh") =>
+    writeFileSync(
+      join(dataDir, "runtime.json"),
+      JSON.stringify(
+        mode === "local"
+          ? { mode }
+          : {
+              mode,
+              machine: "cardigan-agent",
+              agentRoot: "/srv/agents",
+              gid: 1234,
+              identityFile: "/etc/cardigan/id",
+              knownHostsFile: "/etc/cardigan/known_hosts",
+            },
+      ),
+    );
   const run = (target: CliIo, ...args: string[]) =>
     main(["member", ...args], target);
   try {
     // No isolated runtime registered: no links.
     expect(await run(local, "invite", "--role", "member")).toBe(2);
     expect(errors.at(-1)).toContain("agent-ssh");
+    expect(
+      await run(
+        io({ CARDIGAN_ALLOW_LOCAL_MEMBERS: "1" }),
+        "invite",
+        "--role",
+        "member",
+      ),
+    ).toBe(2);
+    register("local");
+    expect(await run(local, "invite", "--role", "member")).toBe(2);
+    expect(errors.at(-1)).toContain("本机执行模式");
+    register("agent-ssh");
     expect(await run(allowed, "invite", "--role", "owner")).toBe(2);
     expect(await run(allowed, "invite")).toBe(2);
     expect(

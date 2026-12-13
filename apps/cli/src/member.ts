@@ -40,7 +40,7 @@ const USAGE = [
   "  invite --role <member|observer> [--hours <1-168>] [--origin https://<Workbench 地址>]",
   "  invitations [--all]",
   "  revoke-invite <INV-n>",
-  "  reset-password <M-n> [--hours <1-168>] [--origin https://<Workbench 地址>]",
+  "  reset-password <M-n> [--hours <1-48>] [--origin https://<Workbench 地址>]",
   "可用 --data-dir <目录> 指定数据库；update 的头像传空字符串可清空。",
   "角色：owner 管理员（恰好一个）、member 成员、observer 观察者。",
   "停用会立即注销该成员的全部会话；邀请和重设链接只显示一次，默认 72 小时有效、只能用一次。",
@@ -179,13 +179,12 @@ function origin(value: string): string {
 /**
  * ADR 0013 §9.2: with the local execution mode Agents run as the host
  * account and could act as any member, so links are only issued when the
- * server registered an isolated runtime (or tests opt in explicitly).
+ * server registered an isolated runtime; no environment variable opens it.
  */
 async function requireIsolatedRuntime(
   io: CliIo,
   dataDir: string,
 ): Promise<void> {
-  if (io.env.CARDIGAN_ALLOW_LOCAL_MEMBERS === "1") return;
   let mode: string | undefined;
   try {
     mode = (await readRegisteredRuntime(dataDir))?.mode;

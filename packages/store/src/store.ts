@@ -14,6 +14,7 @@ import type {
   GlobalRepositories,
   IdAllocator,
   LocalInputKind,
+  Member,
   MemberId,
   NotificationStatus,
   ProjectId,
@@ -75,6 +76,7 @@ import {
   routerCursor,
 } from "./inbox.js";
 import { seedLocalMachine } from "./machines.js";
+import { createMemberRepository } from "./members.js";
 import {
   type AppliedMigration,
   defaultMigrationsDir,
@@ -2034,6 +2036,14 @@ export class Store {
    */
   memberAccounts<T>(operation: (db: DatabaseSync, now: () => string) => T): T {
     return this.#run(() => operation(this.#db, () => this.#clock.now()));
+  }
+
+  /**
+   * C-986: a member read straight from the connection, so session checks work
+   * both before a command and inside its write transaction (no nested UoW).
+   */
+  sessionMember(member_id: MemberId): Member | undefined {
+    return createMemberRepository(this.#db, "read").get(member_id);
   }
 
   /** Live session for a cookie value; `undefined` when unknown/expired/revoked. */

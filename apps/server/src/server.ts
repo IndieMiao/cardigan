@@ -951,10 +951,9 @@ async function assembleServer(
           dataDir: config.dataDir,
           config: webOptions.config,
           // C-986 (ADR 0013 §9.2): in local mode Agents share the host
-          // account, so only the administrator may sign in.
-          allowMembers:
-            execution.mode !== "local" ||
-            runtimeEnv.CARDIGAN_ALLOW_LOCAL_MEMBERS === "1",
+          // account, so only the administrator may sign in. Tests pass
+          // `allowMembers` to startWebServer directly; no environment opens it.
+          allowMembers: execution.mode !== "local",
           feishuSettingsPath: defaultExtMessagePath({ ...runtimeEnv }),
           ...(webOptions.launchSettings
             ? { launchSettings: webOptions.launchSettings }
