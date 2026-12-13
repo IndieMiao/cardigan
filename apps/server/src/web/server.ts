@@ -8,6 +8,8 @@ import type { AddressInfo } from "node:net";
 import type {
   CardId,
   Clock,
+  Member,
+  MemberId,
   NeedsYouSection,
   ProjectId,
 } from "@cardigan/domain";
@@ -22,6 +24,7 @@ import {
   mergeConfirmSnoozeDefaultMinutes,
   mergeConfirmSnoozeMaxMinutes,
   mergeConfirmStallAfterMinutes,
+  OWNER_DEFAULT_LOGIN,
   pmConfirmHumanDecidedMerges,
   pmConfirmRoleRuleImplementations,
   pmMergeConfirmation,
@@ -41,8 +44,12 @@ import {
 } from "@cardigan/mcp-server";
 import { resolveDataDirectory } from "@cardigan/runtime-herdr";
 import {
+  acceptMemberInvitation,
+  acceptMemberPasswordReset,
   feishuStatus,
   listRoleVersions,
+  MemberAccountError,
+  MIN_WEB_PASSWORD_LENGTH,
   manageFeishuBinding,
   type Store,
   type WebSession,
@@ -104,7 +111,7 @@ import {
   unauthorized,
 } from "./http.js";
 import { LaunchSettings } from "./launch-settings.js";
-import { LoginLimiter } from "./login-limiter.js";
+import { LoginLimiter, MAX_LOGIN_FAILURES } from "./login-limiter.js";
 import { MachineChecks } from "./machine-checks.js";
 import type { MachineHost } from "./machine-host.js";
 import { serveMachines } from "./machines.js";
@@ -219,6 +226,12 @@ export interface WebServerOptions {
   readonly log?: (event: Readonly<Record<string, unknown>>) => void;
   readonly clock?: Clock;
   readonly loginLimiter?: LoginLimiter;
+  /**
+   * C-986 (ADR 0013 §9.2): whether members other than the administrator may
+   * accept invitations and sign in. Off by default; production turns it on
+   * only outside the local execution mode.
+   */
+  readonly allowMembers?: boolean;
   /** Attachment blobs live beside the database (§9.3). */
   readonly dataDir?: string;
   /** C-638: this process on the health page; "web" also shows the background one. */
@@ -234,6 +247,8 @@ export interface WebServerOptions {
   readonly stream?: {
     readonly pollMs?: number;
     readonly heartbeatMs?: number;
+    /** C-986: how often an open stream re-checks its session. */
+    readonly sessionCheckMs?: number;
   };
   /**
    * How long in-flight requests may run after `close()` before their
@@ -302,6 +317,7 @@ interface RequestContext {
   readonly config: WebConfig;
   readonly clock: Clock;
   readonly limiter: LoginLimiter;
+  readonly allowMembers: boolean;
   readonly dataDir: string;
   readonly processRole: ProcessRole;
   readonly mergeGate: MergeGateConfiguration | undefined;
@@ -617,6 +633,7 @@ export async function startWebServer(
         config,
         clock,
         limiter,
+        allowMembers: options.allowMembers === true,
         dataDir,
         processRole: options.processRole ?? "server",
         mergeGate: options.mergeGate,
@@ -720,6 +737,17 @@ async function handleApi(context: RequestContext): Promise<void> {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
     return sessionStatus(context);
   }
+  // C-986: invitation and reset links; no session, rate limited.
+  if (
+    path === "/api/invitations/accept" ||
+    path === "/api/password-resets/accept"
+  ) {
+    if (req.method !== "POST") methodNotAllowed(["POST"]);
+    return acceptLink(
+      context,
+      path === "/api/invitations/accept" ? "invite" : "reset",
+    );
+  }
 
   // C-705: a new device has no account; it only gets a one-time pairing code.
   // C-706: the claimed device fetches its init script and reports the result.
@@ -745,6 +773,25 @@ async function handleApi(context: RequestContext): Promise<void> {
 
   // Everything below needs a session; an MCP Bearer token does not count.
   const session = requireSession(context);
+  const member = sessionMember(context, session);
+  // C-986: until project grants and command tiers exist (C-987/C-988), a
+  // member other than the administrator reaches nothing but their own
+  // identity — every route below treats any session as the administrator.
+  if (member.role !== "owner") {
+    if (path === "/api/projects") {
+      if (req.method !== "GET") methodNotAllowed(["GET"]);
+      sendJson(res, 200, { projects: [] });
+      return;
+    }
+    if (
+      path !== "/api/me" &&
+      path !== "/api/logout" &&
+      !path.startsWith("/api/avatars/")
+    )
+      throw PROJECT_ROUTE.test(path)
+        ? new HttpRejection(403, "project_forbidden", "无权访问该项目")
+        : new HttpRejection(403, "owner_required", "仅管理员可以访问");
+  }
 
   if (
     path === "/api/feishu-settings" ||
@@ -866,13 +913,10 @@ async function handleApi(context: RequestContext): Promise<void> {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
     sendJson(res, 200, {
       authenticated: true,
-      member: context.store.uow.read((tx) =>
-        webMemberView(
-          session.member_id
-            ? (tx.members.get(session.member_id) ?? null)
-            : null,
-        ),
-      ),
+      member: webMemberView(member),
+      // C-986: the global role and login; the page hides what it cannot use.
+      role: member.role,
+      login: member.login ?? null,
       created_at: session.created_at,
       expires_at: session.expires_at,
     });
@@ -1005,12 +1049,20 @@ async function serveProjectRoute(
         error instanceof Error ? error.message : "malformed cursors",
       );
     }
+    const token = sessionToken(req);
     await serveStream({
       store,
       project_id,
       req,
       res,
       after,
+      // C-986: a stream ends soon after its session is revoked (logout,
+      // password change, deactivation), also from another process.
+      alive: () =>
+        token !== undefined && context.store.webSession(token) !== undefined,
+      ...(context.stream?.sessionCheckMs === undefined
+        ? {}
+        : { aliveCheckMs: context.stream.sessionCheckMs }),
       hub: context.streamHub,
       ...(context.stream?.heartbeatMs === undefined
         ? {}
@@ -1579,8 +1631,16 @@ function serveRoleRead(
 /** Public: tells the login page whether a password exists and who you are. */
 function sessionStatus(context: RequestContext): void {
   const token = sessionToken(context.req);
-  const live =
+  const session =
     token === undefined ? undefined : context.store.webSession(token);
+  // C-986: the same member checks as every other request.
+  let live = session;
+  if (session !== undefined)
+    try {
+      sessionMember(context, session);
+    } catch {
+      live = undefined;
+    }
   sendJson(context.res, 200, {
     authenticated: live !== undefined,
     ...(live && token
@@ -1600,40 +1660,97 @@ function sessionStatus(context: RequestContext): void {
   });
 }
 
-async function login(context: RequestContext): Promise<void> {
-  const { req, res, store, config, limiter } = context;
-  const key = loginKey(req);
-  const waiting = limiter.retryAfterSeconds(key);
-  if (waiting !== undefined) {
+/**
+ * C-986 (ADR 0013 §4.4): every request reaches us from the loopback address
+ * (Tailscale Serve), so failures are counted per login name, with a looser
+ * global count on top as the overall brake. No forwarded header is trusted.
+ */
+const GLOBAL_LOGIN_KEY = "login:*";
+const GLOBAL_LINK_KEY = "link:*";
+const GLOBAL_FAILURE_FACTOR = 5;
+
+function throttled(limiter: LoginLimiter, keys: readonly string[]): void {
+  const waiting = Math.max(
+    ...keys.map((key) => limiter.retryAfterSeconds(key) ?? 0),
+  );
+  if (waiting > 0)
     throw new HttpRejection(
       429,
       "too_many_attempts",
-      "too many failed logins, wait before trying again",
+      "too many failed attempts, wait before trying again",
       { retry_after_seconds: waiting },
       { "Retry-After": String(waiting) },
     );
-  }
+}
 
+function failed(limiter: LoginLimiter, account: string, global: string): void {
+  limiter.recordFailure(account);
+  limiter.recordFailure(
+    global,
+    undefined,
+    MAX_LOGIN_FAILURES * GLOBAL_FAILURE_FACTOR,
+  );
+}
+
+async function login(context: RequestContext): Promise<void> {
+  const { req, store, config, limiter } = context;
   const body = await readJsonBody(req);
   const password = body.password;
   if (typeof password !== "string" || password.length === 0) {
     throw new HttpRejection(400, "validation_failed", "password is required");
   }
+  const name = body.login;
+  if (
+    name !== undefined &&
+    (typeof name !== "string" || Array.from(name).length > 64)
+  )
+    throw new HttpRejection(400, "validation_failed", "login is invalid");
+  // No name means the administrator (ADR 0013 §4.1), so both share a count.
+  const normalized = (name ?? "").trim().toLowerCase();
+  const account = `login:${normalized === "" ? OWNER_DEFAULT_LOGIN : normalized}`;
+  throttled(limiter, [account, GLOBAL_LOGIN_KEY]);
 
-  if (!store.verifyWebLogin(password)) {
-    limiter.recordFailure(key);
+  const member_id = store.verifyWebLogin(name, password);
+  if (member_id === undefined) {
+    failed(limiter, account, GLOBAL_LOGIN_KEY);
     // A fixed latency on failure: guessing over the loopback interface costs
     // time even before the lockout window starts.
     await delay(config.loginFailureDelayMs);
     throw new HttpRejection(401, "invalid_credentials", "invalid credentials");
   }
+  const member = store.uow.read((tx) => tx.members.get(member_id));
+  if (member?.role !== "owner" && !context.allowMembers)
+    throw new HttpRejection(
+      403,
+      "members_disabled",
+      "当前执行模式只允许管理员登录",
+    );
 
-  limiter.recordSuccess(key);
-  const issued = store.createWebSession({ ttlMs: config.sessionTtlMs });
+  limiter.recordSuccess(account);
+  limiter.recordSuccess(GLOBAL_LOGIN_KEY);
+  issueSession(context, member_id, { ok: true });
+}
+
+/**
+ * ADR 0013 §4.3: always a fresh random token; the session the request came
+ * with, if any, is revoked so a planted cookie cannot be promoted.
+ */
+function issueSession(
+  context: RequestContext,
+  member_id: MemberId,
+  body: Readonly<Record<string, unknown>>,
+): void {
+  const { req, res, store, config } = context;
+  const previous = sessionToken(req);
+  if (previous !== undefined) store.revokeWebSession(previous);
+  const issued = store.createWebSession({
+    member_id,
+    ttlMs: config.sessionTtlMs,
+  });
   sendJson(
     res,
     200,
-    { ok: true, expires_at: issued.session.expires_at },
+    { ...body, expires_at: issued.session.expires_at },
     {
       "Set-Cookie": sessionCookie(
         issued.token,
@@ -1644,8 +1761,65 @@ async function login(context: RequestContext): Promise<void> {
   );
 }
 
-function loginKey(req: IncomingMessage): string {
-  return req.socket.remoteAddress ?? "unknown";
+/**
+ * C-986 (ADR 0013 §4.2): accept an invitation or a password-reset link and
+ * sign in. Every unusable link — unknown, expired, used, revoked — answers
+ * the same 401 after the same delay; attempts share one global count.
+ */
+async function acceptLink(
+  context: RequestContext,
+  kind: "invite" | "reset",
+): Promise<void> {
+  const { req, store, config, limiter } = context;
+  if (!context.allowMembers)
+    throw new HttpRejection(
+      403,
+      "members_disabled",
+      "当前执行模式只允许管理员登录",
+    );
+  throttled(limiter, [GLOBAL_LINK_KEY]);
+  const body = await readJsonBody(req);
+  const text = (key: string, max: number): string => {
+    const value = body[key];
+    if (typeof value !== "string" || Array.from(value).length > max)
+      throw new HttpRejection(400, "validation_failed", `${key} is required`);
+    return value;
+  };
+  const token = text("token", 128);
+  const password = text("password", 1024);
+  let member_id: MemberId;
+  try {
+    member_id = store.memberAccounts((db, now) =>
+      kind === "invite"
+        ? acceptMemberInvitation(
+            db,
+            token,
+            { name: text("name", 64), login: text("login", 64), password },
+            now,
+          )
+        : acceptMemberPasswordReset(db, token, password, now),
+    );
+  } catch (error) {
+    if (error instanceof MemberAccountError && error.code === "unauthorized") {
+      limiter.recordFailure(
+        GLOBAL_LINK_KEY,
+        undefined,
+        MAX_LOGIN_FAILURES * GLOBAL_FAILURE_FACTOR,
+      );
+      await delay(config.loginFailureDelayMs);
+      throw new HttpRejection(401, "invalid_link", error.message);
+    }
+    if (error instanceof MemberAccountError)
+      throw new HttpRejection(400, "validation_failed", error.message);
+    if (error instanceof Error && /at least/.test(error.message))
+      throw new HttpRejection(
+        400,
+        "validation_failed",
+        `密码至少 ${MIN_WEB_PASSWORD_LENGTH} 位`,
+      );
+    throw error;
+  }
+  issueSession(context, member_id, { ok: true, member_id });
 }
 
 function delay(ms: number): Promise<void> {
@@ -1665,6 +1839,21 @@ function sessionToken(req: IncomingMessage): string | undefined {
  * An `Authorization: Bearer` header is deliberately ignored: MCP tokens must
  * not open the Workbench API (§3.2).
  */
+/** C-986: the session's member, re-read on every request (ADR 0013 §4.3). */
+function sessionMember(context: RequestContext, session: WebSession): Member {
+  const member =
+    session.member_id === null
+      ? undefined
+      : context.store.uow.read((tx) =>
+          tx.members.get(session.member_id as MemberId),
+        );
+  if (member === undefined || member.status !== "active")
+    unauthorized("session expired or revoked");
+  if (member.role !== "owner" && !context.allowMembers)
+    unauthorized("session expired or revoked");
+  return member;
+}
+
 function requireSession(context: RequestContext): WebSession {
   const token = sessionToken(context.req);
   if (token === undefined) {

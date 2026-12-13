@@ -58,10 +58,13 @@ export interface HarnessOptions {
   readonly env?: WebEnv;
   readonly overrides?: WebConfigOverrides;
   readonly password?: string;
+  /** C-986: let members other than the owner sign in. */
+  readonly allowMembers?: boolean;
   readonly staticFiles?: Readonly<Record<string, string>>;
   readonly stream?: {
     readonly pollMs?: number;
     readonly heartbeatMs?: number;
+    readonly sessionCheckMs?: number;
   };
 }
 
@@ -103,6 +106,7 @@ export async function webHarness(
     log: options.log ?? (() => undefined),
     store,
     dataDir,
+    ...(options.allowMembers ? { allowMembers: true } : {}),
     ...(options.mergeGate ? { mergeGate: options.mergeGate } : {}),
     ...(options.clock ? { clock: options.clock } : {}),
     ...(options.workbenchReads && options.diskStore

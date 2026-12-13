@@ -112,6 +112,8 @@ export interface ServerConfig {
 }
 
 export interface ServerEnv extends ExecutionEnv {
+  /** C-986: `1` lets members other than the owner sign in under local mode (tests only). */
+  readonly CARDIGAN_ALLOW_LOCAL_MEMBERS?: string | undefined;
   readonly CARDIGAN_ARTIFACT_PUBLICATION?: string | undefined;
   readonly CARDIGAN_MOBILE_SIGNING?: string | undefined;
   readonly CARDIGAN_ATTACHMENT_INLINE_BYTES?: string | undefined;

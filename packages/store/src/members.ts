@@ -28,8 +28,14 @@ export function createMemberRepository(
       if (mode === "read") throw new ReadOnlyTransactionError("members.put");
       prepare(
         db,
-        "INSERT INTO members (id, role, status, doc) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET role = excluded.role, status = excluded.status, doc = excluded.doc",
-      ).run(member.id, member.role, member.status, JSON.stringify(member));
+        "INSERT INTO members (id, role, status, login, doc) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET role = excluded.role, status = excluded.status, login = excluded.login, doc = excluded.doc",
+      ).run(
+        member.id,
+        member.role,
+        member.status,
+        member.login ?? null,
+        JSON.stringify(member),
+      );
     },
   };
 }

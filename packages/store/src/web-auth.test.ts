@@ -3,7 +3,7 @@
  * plan §14).
  *
  * The properties under test are the ones a compromise would need: the database
- * holds no usable secret, a password change invalidates every session, and
+ * holds no usable secret, a password change invalidates the member's sessions, and
  * logout/expiry are decided from stored rows rather than from the cookie.
  */
 
@@ -50,10 +50,16 @@ test("a password shorter than the minimum is refused", () => {
   }
 });
 
+function ownerId(store: Store) {
+  const owner = store.uow.read((tx) => tx.members.list())[0];
+  if (!owner) throw new Error("no owner");
+  return owner.id;
+}
+
 test("an unset password never verifies", () => {
   const store = memoryStore();
   try {
-    expect(store.verifyWebLogin(PASSWORD)).toBe(false);
+    expect(store.verifyWebLogin(undefined, PASSWORD)).toBeUndefined();
   } finally {
     store.close();
   }
@@ -63,7 +69,7 @@ test("a session resolves until it is revoked", () => {
   const store = memoryStore();
   try {
     store.setWebPassword(PASSWORD);
-    const issued = store.createWebSession();
+    const issued = store.createWebSession({ member_id: ownerId(store) });
     expect(store.webSession(issued.token)?.expires_at).toBe(
       new Date(
         Date.parse("2026-01-01T00:00:00.000Z") + DEFAULT_WEB_SESSION_TTL_MS,
@@ -78,20 +84,22 @@ test("a session resolves until it is revoked", () => {
   }
 });
 
-test("changing the password invalidates every session", () => {
+test("changing the owner's password invalidates every owner session", () => {
   const store = memoryStore();
   try {
     store.setWebPassword(PASSWORD);
-    const first = store.createWebSession();
-    const second = store.createWebSession();
+    const first = store.createWebSession({ member_id: ownerId(store) });
+    const second = store.createWebSession({ member_id: ownerId(store) });
     expect(store.countWebSessions()).toBe(2);
 
     store.setWebPassword("another long passphrase");
     expect(store.countWebSessions()).toBe(0);
     expect(store.webSession(first.token)).toBeUndefined();
     expect(store.webSession(second.token)).toBeUndefined();
-    expect(store.verifyWebLogin(PASSWORD)).toBe(false);
-    expect(store.verifyWebLogin("another long passphrase")).toBe(true);
+    expect(store.verifyWebLogin(undefined, PASSWORD)).toBeUndefined();
+    expect(store.verifyWebLogin(undefined, "another long passphrase")).toBe(
+      ownerId(store),
+    );
   } finally {
     store.close();
   }
@@ -102,7 +110,10 @@ test("an expired session answers undefined without being revoked", () => {
   const store = memoryStore({ now: () => now });
   try {
     store.setWebPassword(PASSWORD);
-    const issued = store.createWebSession({ ttlMs: 1_000 });
+    const issued = store.createWebSession({
+      member_id: ownerId(store),
+      ttlMs: 1_000,
+    });
     now = "2026-01-01T00:00:00.500Z";
     expect(store.webSession(issued.token)).toBeDefined();
     now = "2026-01-01T00:00:02.000Z";
@@ -116,7 +127,7 @@ test("the database stores only the sha256 of a session token", () => {
   const store = memoryStore();
   try {
     store.setWebPassword(PASSWORD);
-    const issued = store.createWebSession();
+    const issued = store.createWebSession({ member_id: ownerId(store) });
     const rows = store.database
       .prepare("SELECT id_hash FROM web_sessions")
       .all() as { id_hash: string }[];

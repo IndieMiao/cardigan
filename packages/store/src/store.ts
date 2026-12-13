@@ -14,6 +14,7 @@ import type {
   GlobalRepositories,
   IdAllocator,
   LocalInputKind,
+  MemberId,
   NotificationStatus,
   ProjectId,
   ReadMachinePlacement,
@@ -1988,8 +1989,8 @@ export class Store {
   }
 
   /**
-   * M5.1: the operator's Workbench password (§14). Setting it revokes every
-   * open web session, so a stolen cookie dies with the old password.
+   * M5.1: the administrator's Workbench password (§14). C-986: only the
+   * administrator's own sessions are revoked.
    */
   setWebPassword(password: string): WebCredential {
     return this.#run(() =>
@@ -2002,21 +2003,37 @@ export class Store {
     return webPasswordConfigured(this.#db);
   }
 
-  /** Constant-time login check; an unset password never matches. */
-  verifyWebLogin(password: string): boolean {
-    return verifyWebLogin(this.#db, password);
+  /**
+   * C-986: constant-time login check answering the member it signs in. No
+   * login name means the administrator.
+   */
+  verifyWebLogin(
+    login: string | undefined,
+    password: string,
+  ): MemberId | undefined {
+    return verifyWebLogin(this.#db, login, password);
   }
 
-  /** Create a login session; the plaintext token is returned once. */
-  createWebSession(
-    options: { readonly ttlMs?: number } = {},
-  ): IssuedWebSession {
+  /** Create a login session for an active member; the token is returned once. */
+  createWebSession(options: {
+    readonly member_id: MemberId;
+    readonly ttlMs?: number;
+  }): IssuedWebSession {
     return this.#run(() =>
       createWebSession(this.#db, {
+        member_id: options.member_id,
         now: () => this.#clock.now(),
         ...(options.ttlMs === undefined ? {} : { ttlMs: options.ttlMs }),
       }),
     );
+  }
+
+  /**
+   * C-986: run a member-account operation (`member-accounts.ts`) in one write
+   * transaction with this store's clock.
+   */
+  memberAccounts<T>(operation: (db: DatabaseSync, now: () => string) => T): T {
+    return this.#run(() => operation(this.#db, () => this.#clock.now()));
   }
 
   /** Live session for a cookie value; `undefined` when unknown/expired/revoked. */

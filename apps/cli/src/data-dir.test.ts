@@ -49,7 +49,9 @@ test("S10 default data lives in the user's home, independent of the working dire
   expect(existsSync(join(io.cwd, ".data"))).toBe(false);
   const store = Store.open({ dataDir: expected });
   try {
-    expect(store.verifyWebLogin("fixture password long enough")).toBe(true);
+    expect(
+      store.verifyWebLogin(undefined, "fixture password long enough"),
+    ).toBe("M-1");
   } finally {
     store.close();
   }

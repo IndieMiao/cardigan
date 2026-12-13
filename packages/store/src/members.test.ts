@@ -59,6 +59,7 @@ test("fresh and upgraded databases seed one global owner and lazily associate on
           id: "M-1",
           name: "所有者",
           role: "owner",
+          login: "owner",
           status: "active",
         });
         expect(
@@ -66,7 +67,9 @@ test("fresh and upgraded databases seed one global owner and lazily associate on
         ).toMatchObject([
           { type: "member_created", actor: { kind: "system" } },
         ]);
-        expect(store.createWebSession().session.member_id).toBe(owner.id);
+        expect(
+          store.createWebSession({ member_id: owner.id }).session.member_id,
+        ).toBe(owner.id);
         if (dataDir === legacy) {
           const row = () =>
             store.database

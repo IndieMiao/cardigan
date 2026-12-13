@@ -189,7 +189,18 @@ export interface StreamOptions {
    * open; the client reconnects to the next server with its cursors.
    */
   readonly signal?: AbortSignal;
+  /**
+   * C-986: whether the connection's session is still live; checked at most
+   * every `aliveCheckMs` on the poll. A revoked session (logout, password
+   * change, deactivation) ends the stream; the browser's reconnect then gets
+   * 401 and lands on the login page.
+   */
+  readonly alive?: () => boolean;
+  readonly aliveCheckMs?: number;
 }
+
+/** How often a stream re-checks its session (C-986). */
+export const SSE_SESSION_CHECK_MS = 2_000;
 
 export const SSE_SHUTDOWN_FRAME = "event: shutdown\ndata: {}\n\n";
 
@@ -266,8 +277,23 @@ export async function serveStream(options: StreamOptions): Promise<void> {
     if (!res.writableEnded) res.end();
   };
 
+  const aliveCheckMs = options.aliveCheckMs ?? SSE_SESSION_CHECK_MS;
+  let checkedAt = Date.now();
   const flush = (revisions: StreamRevisions | undefined): void => {
     if (closed || res.writableEnded) return;
+    if (options.alive && Date.now() - checkedAt >= aliveCheckMs) {
+      checkedAt = Date.now();
+      let live = false;
+      try {
+        live = options.alive();
+      } catch {
+        live = false;
+      }
+      if (!live) {
+        close();
+        return;
+      }
+    }
     sendRevisions(revisions);
     let batch: Event[];
     try {

@@ -1,3 +1,4 @@
+import type { MemberId } from "@cardigan/domain";
 /**
  * M5.1 Workbench listener: security checks, login and static files (plan
  * phase-1-m5 §3.1, §3.2; development plan §8, §14).
@@ -299,7 +300,10 @@ test("changing the password invalidates the live session immediately", async () 
 test("an expired session is refused", async () => {
   const harness = await webHarness({ password: PASSWORD });
   try {
-    const issued = harness.store.createWebSession({ ttlMs: 1 });
+    const issued = harness.store.createWebSession({
+      member_id: "M-1" as MemberId,
+      ttlMs: 1,
+    });
     await new Promise((done) => setTimeout(done, 5));
     const res = await call(harness.port, "/api/me", {
       cookie: `cardigan_session=${issued.token}`,

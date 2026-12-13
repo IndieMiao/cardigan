@@ -51,8 +51,8 @@ export async function m5Cross(
     override retryAfterSeconds(key: string) {
       return super.retryAfterSeconds(key, now);
     }
-    override recordFailure(key: string) {
-      return super.recordFailure(key, now);
+    override recordFailure(key: string, _at?: number, maxFailures?: number) {
+      return super.recordFailure(key, now, maxFailures);
     }
   })();
   const start = () =>

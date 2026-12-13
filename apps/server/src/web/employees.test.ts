@@ -422,13 +422,15 @@ test("Agent tokens, invalid owner membership, foreign origins and revoked sessio
   h.store.uow.run((tx) => {
     const member = tx.members.list()[0];
     if (!member) throw new Error("missing owner");
-    tx.members.put({ ...member, id: "M-2", status: "inactive" });
+    const { login: _login, ...rest } = member;
+    tx.members.put({ ...rest, id: "M-2", status: "inactive" });
   });
   h.store.database.exec("UPDATE web_sessions SET member_id = 'M-2'");
+  // C-986: a session of an inactive member is no session at all.
   expect(
     (await post(input, { headers: { "idempotency-key": "replay-auth" } }))
       .status,
-  ).toBe(403);
+  ).toBe(401);
   h.store.setWebPassword("changed-employee-password");
   expect(
     (await post(input, { headers: { "idempotency-key": "replay-auth" } }))

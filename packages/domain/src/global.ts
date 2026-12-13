@@ -6,7 +6,11 @@ export type GlobalActor =
   | Actor
   | { readonly kind: "human"; readonly member_id?: MemberId };
 export type GlobalEvent = Omit<Event, "card_id" | "actor"> & {
-  readonly actor: { readonly kind: "human" | "system" };
+  /** C-986: a human actor carries the acting member when one is known. */
+  readonly actor: {
+    readonly kind: "human" | "system";
+    readonly member_id?: MemberId;
+  };
 };
 export interface GlobalIdAllocator {
   nextEmployeeId(): EmployeeId;

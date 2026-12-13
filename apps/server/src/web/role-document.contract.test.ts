@@ -182,11 +182,13 @@ test("owner and actor are checked on preview, apply and cached replay", async ()
   h.store.uow.run((tx) => {
     const member = tx.members.list()[0];
     if (!member) throw new Error("missing fixture owner");
-    tx.members.put({ ...member, id: "M-2", status: "inactive" });
+    const { login: _login, ...rest } = member;
+    tx.members.put({ ...rest, id: "M-2", status: "inactive" });
   });
   h.store.database.exec("UPDATE web_sessions SET member_id='M-2'");
-  expect((await post("preview", { markdown })).status).toBe(403);
-  expect((await post("apply", body, "first")).status).toBe(403);
+  // C-986: a session of an inactive member is no session at all.
+  expect((await post("preview", { markdown })).status).toBe(401);
+  expect((await post("apply", body, "first")).status).toBe(401);
   for (const actor of [
     { kind: "assignment", project_id: project },
     { kind: "human", project_id: "elsewhere" },
