@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { extname, join, resolve, sep } from "node:path";
+import { extname, join, relative, resolve, sep } from "node:path";
 
 /**
  * Static files for the SPA (M5 plan §3.1: one listener serves `/api/*` and the
@@ -15,7 +15,16 @@ import { extname, join, resolve, sep } from "node:path";
  * A client that accepts gzip gets those bytes with `Content-Encoding: gzip`;
  * anyone else gets the original file. Both answers carry
  * `Vary: Accept-Encoding` so a shared cache keeps them apart.
+ *
+ * C-992: only the Vite build output under `/assets/` carries a content hash in
+ * its file name, so only those files are cached for a year as `immutable`.
+ * Everything else copied from `apps/web/public` (`/theme.js`, avatars,
+ * licenses, `pair-device.py`) and the shell keep their URL across builds and
+ * are sent with `no-cache`, so the browser revalidates before using a copy.
  */
+
+/** Top-level build directory whose files Vite names by content hash. */
+const FINGERPRINTED_DIR = "assets";
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -71,7 +80,7 @@ export async function serveStatic(
 
   const file = await existingFile(candidate);
   if (file !== undefined) {
-    await sendFile(req, res, file, true);
+    await sendFile(req, res, file, isFingerprinted(root, file));
     return { served: true };
   }
 
@@ -100,6 +109,16 @@ function decodePath(pathname: string): string | undefined {
     return undefined;
   }
   return decoded.endsWith("/") ? `${decoded}index.html` : decoded;
+}
+
+/** Whether `file` sits under the hashed build directory (not its shell). */
+function isFingerprinted(root: string, file: string): boolean {
+  const [top, ...rest] = relative(root, file).split(sep);
+  return (
+    top === FINGERPRINTED_DIR &&
+    rest.length > 0 &&
+    !file.endsWith(`${sep}index.html`)
+  );
 }
 
 async function existingFile(candidate: string): Promise<string | undefined> {
@@ -148,8 +167,9 @@ async function sendFile(
     "Content-Length": info.size,
     ...(gzip === undefined ? {} : { "Content-Encoding": "gzip" }),
     ...(negotiated ? { Vary: "Accept-Encoding" } : {}),
-    // Vite fingerprints everything under /assets; the shell must revalidate so
-    // a new build is picked up without a hard refresh.
+    // Vite fingerprints everything under /assets; every other file, the shell
+    // included, must revalidate so a new build is picked up without a hard
+    // refresh.
     "Cache-Control":
       immutable && !isShell
         ? "public, max-age=31536000, immutable"

@@ -136,6 +136,85 @@ describe("C-795 precompressed static assets", () => {
   });
 });
 
+describe("C-992 Cache-Control by path", () => {
+  const IMMUTABLE = "public, max-age=31536000, immutable";
+
+  test("only hashed build output under /assets/ is immutable; public files revalidate", async () => {
+    const harness = await webHarness({
+      staticFiles: {
+        "index.html": "<!doctype html><title>Cache</title>",
+        "assets/index-Bx7k2QaZ.js": SCRIPT,
+        "assets/index-D4f9LmNo.css": STYLE,
+        "assets/inter-latin-Cq1sT0pX.woff2": "font fixture",
+        "assets/nested/chunk-A1b2C3d4.js": "export {};",
+        "theme.js": "document.documentElement.dataset.theme = 'light';",
+        "avatars/v1/zhao-yun.webp": "avatar fixture",
+        "licenses/inter-OFL.txt": "SIL Open Font License",
+        "pair-device.py": "print('pair')\n",
+        "avatars/assets/look-alike.png": "not build output",
+        "assets-notes.txt": "not build output either",
+      },
+    });
+    try {
+      for (const path of [
+        "/assets/index-Bx7k2QaZ.js",
+        "/assets/index-D4f9LmNo.css",
+        "/assets/inter-latin-Cq1sT0pX.woff2",
+        "/assets/nested/chunk-A1b2C3d4.js",
+      ]) {
+        for (const method of ["GET", "HEAD"]) {
+          const res = await call(harness.port, path, { method });
+          expect(res.status, `${method} ${path}`).toBe(200);
+          expect(res.headers["cache-control"], `${method} ${path}`).toBe(
+            IMMUTABLE,
+          );
+        }
+      }
+      for (const path of [
+        "/theme.js",
+        "/avatars/v1/zhao-yun.webp",
+        "/licenses/inter-OFL.txt",
+        "/pair-device.py",
+        "/avatars/assets/look-alike.png",
+        "/assets-notes.txt",
+        "/",
+        "/index.html",
+        "/projects/p-1/cards/C-1",
+      ]) {
+        for (const method of ["GET", "HEAD"]) {
+          const res = await call(harness.port, path, { method });
+          expect(res.status, `${method} ${path}`).toBe(200);
+          expect(res.headers["cache-control"], `${method} ${path}`).toBe(
+            "no-cache",
+          );
+        }
+      }
+    } finally {
+      await harness.close();
+    }
+  });
+
+  test("an unhashed file keeps gzip negotiation while revalidating", async () => {
+    const theme = `(() => { ${"/* theme */ ".repeat(100)} })();\n`;
+    const harness = await webHarness({
+      staticFiles: { "index.html": "<!doctype html>", "theme.js": theme },
+    });
+    try {
+      writeFileSync(join(harness.staticDir, "theme.js.gz"), gzipSync(theme));
+      const res = await call(harness.port, "/theme.js", {
+        headers: { "accept-encoding": "gzip" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers["content-encoding"]).toBe("gzip");
+      expect(res.headers.vary).toBe("Accept-Encoding");
+      expect(res.headers["cache-control"]).toBe("no-cache");
+      expect(gunzipSync(res.bytes).toString("utf8")).toBe(theme);
+    } finally {
+      await harness.close();
+    }
+  });
+});
+
 test("acceptsGzip follows Accept-Encoding weights", () => {
   expect(acceptsGzip(undefined)).toBe(false);
   expect(acceptsGzip("")).toBe(false);
