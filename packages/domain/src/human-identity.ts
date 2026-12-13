@@ -80,6 +80,24 @@ export function humanActorError(actor: HumanActor): string | undefined {
   return undefined;
 }
 
+/**
+ * C-987 (ADR 0013 §5.2): the member behind a stored author, for copying it
+ * into a new record. A legacy bare `human` is the owner recorded at
+ * migration (else the current owner); it stays `human` only when neither is
+ * known.
+ */
+export function memberAuthorOf(
+  state: {
+    readonly members?: readonly Member[] | undefined;
+    readonly legacy_human_member_id?: MemberId | null | undefined;
+  },
+  author: Author,
+): Author {
+  if (author !== "human") return author;
+  const owner = state.legacy_human_member_id ?? activeOwner(state.members)?.id;
+  return owner === undefined ? author : humanAuthor(owner);
+}
+
 /** The administrator acting inside this project (ADR 0013 §3.1). */
 export function isAdminActor(actor: Actor): actor is HumanActor {
   return actor.kind === "human" && actor.project_role === "owner";

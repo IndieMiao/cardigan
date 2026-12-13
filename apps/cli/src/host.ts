@@ -15,6 +15,7 @@ import {
   type CommandPorts,
   type CommandState,
   type Member,
+  type MemberId,
   type ProjectId,
   type Result,
   type RoleReference,
@@ -76,6 +77,23 @@ export function operatorActor(
 
 export function hasToken(io: Pick<CliIo, "env" | "tokenFile">): boolean {
   return io.env.CARDIGAN_TOKEN !== undefined || io.tokenFile !== undefined;
+}
+
+/**
+ * C-987: the local operator for a global command, inside its transaction —
+ * the active administrator's member, recorded on the audit event.
+ */
+export function globalActorIn(tx: {
+  readonly members: { list(): readonly Member[] };
+}): {
+  readonly kind: "human";
+  readonly member_id?: MemberId;
+  readonly role: "owner";
+} {
+  const owner = activeOwner(tx.members.list());
+  return owner
+    ? { kind: "human", member_id: owner.id, role: "owner" }
+    : { kind: "human", role: "owner" };
 }
 
 /** Global member/employee commands have no project to authenticate against. */

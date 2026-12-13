@@ -35,7 +35,11 @@ import {
   isOperatorAction,
   isOperatorIdentity,
 } from "../human-action-executor.js";
-import { isAdminActor, isHumanDecider } from "../human-identity.js";
+import {
+  isAdminActor,
+  isHumanDecider,
+  memberAuthorOf,
+} from "../human-identity.js";
 import type {
   AssignmentId,
   AttachmentId,
@@ -740,7 +744,8 @@ function reviseDecision(
 ) {
   const old = d.get("decisions", p.revises);
   ensure(
-    old.raised_by === d.author,
+    // C-987: a question a person raised before members existed was the owner's.
+    memberAuthorOf(d.state, old.raised_by) === d.author,
     "unauthorized",
     "只有这条拍板的发起方可以更新它",
   );

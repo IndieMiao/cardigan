@@ -263,6 +263,10 @@ test("C-880 owner confirmations: Needs You lists them until the owner decides", 
     expect(getMemory(f.store(), project, "art.style")?.current?.summary).toBe(
       "赛璐璐",
     );
+    // C-987: the Workbench decision records the administrator's member.
+    expect(
+      getMemory(f.store(), project, "art.style")?.current?.decided_by,
+    ).toEqual({ kind: "human", member_id: "M-1" });
     expect((await f.call(path("/confirmations"))).json).toEqual({
       confirmations: [],
     });

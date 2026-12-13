@@ -109,7 +109,11 @@ function changed(
     id: ids.nextEventId(),
     seq: ids.nextEventSequence(),
     type: RUN_MODE_CHANGED_EVENT,
-    actor: { kind: actor },
+    // C-987: a person's switch names the member (the setting's updated_by).
+    actor:
+      actor === "human" && setting.updated_by
+        ? { kind: "human", member_id: setting.updated_by as MemberId }
+        : { kind: actor },
     created_at: setting.updated_at,
     payload: {
       member_id: setting.updated_by,

@@ -4,7 +4,11 @@ import {
   eventsForDecision,
   eventsOfType,
 } from "../event-index.js";
-import { adminAuthored, isHumanAuthor } from "../human-identity.js";
+import {
+  adminAuthored,
+  isHumanAuthor,
+  memberAuthorOf,
+} from "../human-identity.js";
 import type { AttachmentId, CardId, TimelineEntryId } from "../ids.js";
 import { type CommandDraft, ensure } from "./core.js";
 
@@ -319,7 +323,8 @@ function bindSourceEntry(
     );
   }
   return {
-    author: entry.author as OwnerEvidence["author"],
+    // C-987: a comment from before members existed is the migrated owner's.
+    author: memberAuthorOf(d.state, entry.author) as OwnerEvidence["author"],
     card_id: entry.card_id,
     timeline_entry_id: entry.id,
     quote: entry.body,

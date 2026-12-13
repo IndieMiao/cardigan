@@ -82,7 +82,8 @@ test("owner creates audited global employees; options include all characters and
   });
   expect(createdEvents()).toEqual([
     expect.objectContaining({
-      actor: { kind: "human" },
+      // C-987: the session's administrator is on the event.
+      actor: { kind: "human", member_id: "M-1" },
       payload: {
         employee: expect.objectContaining({
           name: "云长",

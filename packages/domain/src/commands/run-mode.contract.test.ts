@@ -119,7 +119,7 @@ test("each switch records who, from, to, restore time and patrol interval", () =
         id: "event-1",
         seq: 9,
         type: "run_mode_changed",
-        actor: { kind: "human" },
+        actor: { kind: "human", member_id: "M-1" },
         created_at: NOW,
         payload: {
           member_id: "M-1",

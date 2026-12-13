@@ -11,6 +11,7 @@ import {
   type EmployeeId,
   employeeInProject,
   employeeNameKey,
+  type GlobalActor,
   type Harness,
   manageCardTemplate,
   parseAvatarReference,
@@ -248,6 +249,8 @@ export function employeePlans(
   existing: readonly Employee[],
   profiles: Profiles,
   preview: CommandPorts,
+  /** C-987: the importing administrator, recorded on employee events. */
+  actor: GlobalActor,
 ) {
   const seen = new Set<string>();
   const employees = [...existing];
@@ -282,7 +285,7 @@ export function employeePlans(
     const others = employees.filter((e) => e !== current);
     const command = (ids: EmployeeCommandPorts["ids"]) =>
       must(
-        createEmployee(others, { kind: "human" }, input, {
+        createEmployee(others, actor, input, {
           ids,
           clock: preview.clock,
           launch_profiles: Object.keys(profiles),

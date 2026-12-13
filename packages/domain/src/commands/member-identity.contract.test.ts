@@ -786,6 +786,54 @@ describe("PM Office transcription (ADR 0013 §7.2)", () => {
     expect(f.state.decisions.find((x) => x.id === q.id)?.status).toBe("open");
   });
 
+  test("a comment from before members existed is the migrated owner's answer", () => {
+    const f = setup(false);
+    const q = f.ask();
+    const said = f.say(`${q.id} 选 split`, human, {
+      refs: [{ kind: "decision", id: q.id }],
+    });
+    f.state = {
+      ...f.state,
+      legacy_human_member_id: "M-1" as never,
+      timeline: f.state.timeline.map((e) =>
+        e.id === said.id ? { ...e, author: "human" as const } : e,
+      ),
+    };
+    const resolved = f.commit(f.transcribe(q, said.id)) as Decision;
+    expect(resolved.resolution).toMatchObject({
+      resolved_by: "human:M-1",
+      via_chain: ["human:M-1", "assignment:A-5"],
+    });
+  });
+
+  test("PM Ops cites a legacy owner comment as the administrator's record", () => {
+    const f = setup();
+    const q = f.ask("role:pm");
+    const said = f.say(`${q.id} 选 split`, human, {
+      refs: [{ kind: "decision", id: q.id }],
+    });
+    f.state = {
+      ...f.state,
+      timeline: f.state.timeline.map((e) =>
+        e.id === said.id ? { ...e, author: "human" as const } : e,
+      ),
+    };
+    const resolved = f.commit(
+      resolveDelegatedDecision(
+        f.state,
+        f.ops,
+        {
+          decision_id: q.id,
+          option: "split",
+          rationale: "所有者已在卡上选择",
+          owner_record: { timeline_entry_id: said.id },
+        },
+        io,
+      ),
+    ) as Decision;
+    expect(resolved.resolution?.owner_record?.author).toBe("human:M-1");
+  });
+
   test("a person never passes source_entry", () => {
     const f = setup(false);
     const q = f.ask();

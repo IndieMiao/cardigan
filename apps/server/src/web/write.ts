@@ -1770,6 +1770,7 @@ export async function serveWrite(
               note: `提炼 ${card_id} #${p.number}`,
             },
             now,
+            (c.authorize() as WebSession).member_id,
           );
         } catch (error) {
           if (error instanceof MemoryError)
