@@ -12,6 +12,13 @@
 export const MAX_LOGIN_FAILURES = 5;
 export const LOGIN_LOCKOUT_MS = 30_000;
 export const MAX_LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
+/**
+ * C-986: counters are keyed by login name, which a caller chooses freely; past
+ * this many keys the oldest counter is dropped so memory stays bounded.
+ */
+export const MAX_LOGIN_LIMITER_KEYS = 10_000;
+/** Keys ending in this suffix are global counters and are never dropped. */
+export const GLOBAL_LIMITER_KEY_SUFFIX = ":*";
 
 interface Entry {
   failures: number;
@@ -50,7 +57,24 @@ export class LoginLimiter {
       );
       entry.blockedUntil = now + window;
     }
+    this.#entries.delete(key);
     this.#entries.set(key, entry);
+    if (this.#entries.size > MAX_LOGIN_LIMITER_KEYS) {
+      // Drop the oldest counter that is not locking anyone out right now, so
+      // spraying names cannot release a locked one; all locked: the oldest.
+      let victim: string | undefined;
+      let oldest: string | undefined;
+      for (const [candidate, value] of this.#entries) {
+        if (candidate.endsWith(GLOBAL_LIMITER_KEY_SUFFIX)) continue;
+        oldest ??= candidate;
+        if (value.blockedUntil <= now) {
+          victim = candidate;
+          break;
+        }
+      }
+      victim ??= oldest;
+      if (victim !== undefined) this.#entries.delete(victim);
+    }
     return Math.max(0, entry.blockedUntil - now);
   }
 
