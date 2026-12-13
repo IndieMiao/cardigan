@@ -422,7 +422,7 @@ test.each(Array.from({ length: 16 }, (_, i) => i + 1))(
               label: "audit",
               status: "pending",
               updated_at: f.card.created_at,
-              updated_by: "human",
+              updated_by: "human:M-1",
             },
           ],
         });
@@ -449,7 +449,7 @@ test.each(Array.from({ length: 16 }, (_, i) => i + 1))(
                     reason: "wait",
                     needs: "human",
                     reported_at: f.card.created_at,
-                    reported_by: "human",
+                    reported_by: "human:M-1",
                   },
                 }
               : w,
@@ -1091,7 +1091,7 @@ test.each(["pm", "human"] as const)(
       seq: event.seq,
       at: event.created_at,
       type: "merge_changes_requested",
-      author: who === "pm" ? `assignment:${ops.id}` : "human",
+      author: who === "pm" ? `assignment:${ops.id}` : "human:M-1",
       payload: { decision_id: f.q.id, completion_id: f.completion.id, reason },
     });
     expect(JSON.stringify(s)).toBe(before);

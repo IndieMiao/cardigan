@@ -1,10 +1,11 @@
+import type { ProjectId } from "@cardigan/domain";
 import {
   changeDeployment,
   type DeploymentControlRequest,
 } from "@cardigan/host";
 import { Store } from "@cardigan/store";
 import { CliError, EXIT } from "./errors.js";
-import { hasToken, resolveDataDir } from "./host.js";
+import { hasToken, humanActor, resolveDataDir } from "./host.js";
 import type { CliIo } from "./io.js";
 
 export async function runDeployCommand(args: readonly string[], io: CliIo) {
@@ -38,7 +39,7 @@ export async function runDeployCommand(args: readonly string[], io: CliIo) {
     const result = await changeDeployment(
       store,
       dataDir,
-      { kind: "human", project_id: "cardigan" },
+      humanActor("cardigan" as ProjectId, store),
       request,
     );
     io.stdout(JSON.stringify(result ?? { action: "unpin", unchanged: true }));

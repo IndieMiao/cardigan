@@ -10,6 +10,7 @@ import type {
   EventId,
   HumanActionId,
   MachineId,
+  MemberId,
   MergeBatchId,
   ProjectId,
   ReviewId,
@@ -140,6 +141,27 @@ export interface RoleReference {
   /** Missing on legacy versions means active. Only the latest version gates new assignments. */
   readonly status?: "active" | "inactive";
 }
+/** C-987 (ADR 0013 §3.3): a person's effective role inside one project. */
+export type HumanProjectRole = "owner" | "member" | "observer";
+/** C-987: the entry a person acted through. */
+export type HumanVia = "web" | "cli" | "feishu";
+/**
+ * C-987 (ADR 0013 §3.3): a signed-in person. Built by authentication inside
+ * the command's write transaction (Web session, local CLI operator, Feishu
+ * binding), never from command parameters. Events written before C-987 store
+ * a human actor without `member_id`; they read as the pre-migration owner.
+ */
+export interface HumanActor {
+  readonly kind: "human";
+  readonly project_id: ProjectId;
+  readonly member_id: MemberId;
+  readonly project_role: HumanProjectRole;
+  readonly via: HumanVia;
+}
+export interface SystemActor {
+  readonly kind: "system";
+  readonly project_id: ProjectId;
+}
 // Constructed by authentication, not from command parameters.
 export type Actor =
   | ({
@@ -147,9 +169,24 @@ export type Actor =
       readonly project_id: ProjectId;
       readonly assignment_id: AssignmentId;
     } & RoleReference)
-  | { readonly kind: "human" | "system"; readonly project_id: ProjectId };
-export type Author = "human" | "system" | `assignment:${AssignmentId}`;
-export type Decider = "human" | "system" | `role:${RoleId}`;
+  | HumanActor
+  | SystemActor;
+/**
+ * C-987 (ADR 0013 §5.1): new human writes are `human:M-n`; the bare `human`
+ * only survives in records written before C-987 (ADR 0013 §5.2).
+ */
+export type HumanAuthor = `human:M-${number}`;
+export type Author =
+  | "human"
+  | HumanAuthor
+  | "system"
+  | `assignment:${AssignmentId}`;
+/**
+ * C-987 (ADR 0013 §5.3): `human` hands the item to whoever in the project may
+ * handle its kind; `human:M-n` names one member (who, or the administrator,
+ * handles it).
+ */
+export type Decider = "human" | HumanAuthor | "system" | `role:${RoleId}`;
 export type Reference =
   | { readonly kind: "card"; readonly id: CardId }
   | { readonly kind: "work_item"; readonly id: WorkItemId }
@@ -1391,6 +1428,11 @@ export interface DecisionResolution {
   readonly via_suggestion?: true;
   /** C-617 / Q-1198: the owner's answer cited as evidence for PM's decision. */
   readonly owner_record?: OwnerEvidence;
+  /**
+   * C-987 (ADR 0013 §7.2): PM Office recorded a person's answer from this
+   * comment; `resolved_by` is the comment's author.
+   */
+  readonly source_entry_id?: TimelineEntryId;
   /** C-899: same-card files the decider gave as the basis of this answer. */
   readonly attachments?: readonly AttachmentId[];
   readonly at: Timestamp;
@@ -1401,7 +1443,8 @@ export interface DecisionResolution {
  * deciding PM's; this record grants no authority.
  */
 export interface OwnerEvidence {
-  readonly author: "human";
+  /** C-987: the comment's author; `human` only on records before C-987. */
+  readonly author: "human" | HumanAuthor;
   readonly card_id: CardId;
   readonly timeline_entry_id: TimelineEntryId;
   /** The comment body, copied verbatim by the control plane. */

@@ -1,6 +1,7 @@
 import { authorView } from "../author-view.js";
 import type { Author, Decision, Event } from "../entities.js";
 import { cardEventsOfType } from "../event-index.js";
+import { actorAuthor } from "../human-identity.js";
 import type { CommandState } from "./core.js";
 
 export const SUGGESTION_REMINDER_WINDOW_MS = 5 * 60_000;
@@ -101,10 +102,7 @@ export function suggestionProgressView(state: CommandState, q: Decision) {
     count: events.length,
     token: suggestionProgressToken(state, q),
     entries: events.map((event) => {
-      const author: Author =
-        event.actor.kind === "assignment"
-          ? `assignment:${event.actor.assignment_id}`
-          : event.actor.kind;
+      const author: Author = actorAuthor(event.actor);
       const sensitive = state.cards.find(
         (c) => c.id === event.card_id,
       )?.sensitive;

@@ -287,7 +287,13 @@ test("a human stop keeps the terminal and the rejection for the human start", as
   f.apply(
     (s, actor, p) =>
       stopWorkItemAssignment(s, actor, { assignment_id: a.id }, p),
-    { kind: "human", project_id: f.project },
+    {
+      kind: "human" as const,
+      project_id: f.project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   );
   f.reject();
   await f.dispatcher.tick([f.project]);

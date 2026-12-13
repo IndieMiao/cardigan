@@ -348,6 +348,7 @@ function authorize(
     q?.resolution?.option === RELEASE_CHAIN_OPTION
       ? tx.events.listAfter(p, a.card_id, 0)
       : [],
+    tx.members?.list() ?? [],
   );
   if (problem) throw new PublicationError("approval", problem);
   // C-612: under a chain, only the signed APK the card's smoke step
@@ -480,6 +481,7 @@ async function runPublication(
                         "project_preferences_updated",
                       ])
                     : [],
+                  tx.members?.list() ?? [],
                 )
               : undefined;
           if (

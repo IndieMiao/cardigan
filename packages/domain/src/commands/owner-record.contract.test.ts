@@ -181,7 +181,7 @@ describe("owner record linking", () => {
       raw_quote: "所有者已在卡上明确选择拆卡",
       rationale: "所有者已在卡上明确选择拆卡",
       owner_record: {
-        author: "human",
+        author: "human:M-1",
         card_id: id("card", 1),
         timeline_entry_id: entry.id,
         quote: entry.body,
@@ -195,7 +195,7 @@ describe("owner record linking", () => {
       (e) => e.type === "decision_resolved",
     );
     expect(event?.payload).toMatchObject({
-      owner_record: { timeline_entry_id: entry.id, author: "human" },
+      owner_record: { timeline_entry_id: entry.id, author: "human:M-1" },
     });
     const body = f.state.timeline.findLast(
       (e) => e.type === "decision_resolved",
@@ -211,7 +211,7 @@ describe("owner record linking", () => {
     expect(
       decisionHistory(f.state, { decider: "human" }).map((h) => h.id),
     ).not.toContain(q.id);
-    expect(history?.resolution.owner_record?.author).toBe("human");
+    expect(history?.resolution.owner_record?.author).toBe("human:M-1");
     // One decision cannot be closed twice, even with the same record.
     expect(error(f.link(q.id, { timeline_entry_id: entry.id }))?.code).toBe(
       "stale_target",
@@ -245,7 +245,7 @@ describe("owner record linking", () => {
         mime: "image/png",
         size: 1,
         card_id: id("card", 1),
-        uploaded_by: "human",
+        uploaded_by: "human:M-1",
         storage_path: "x",
         attach_to: { kind: "timeline_entry", id: entry.id },
         kind: "evidence",
@@ -284,7 +284,7 @@ describe("owner record linking", () => {
     const byAgent = f.comment(`${q.id} 所有者说 split`, { by: f.pm });
     expect(
       error(f.link(q.id, { timeline_entry_id: byAgent.id }))?.message,
-    ).toContain("不认代理转述");
+    ).toContain("代理转述");
     const unbound = f.comment("split 吧");
     expect(
       error(f.link(q.id, { timeline_entry_id: unbound.id }))?.message,
@@ -342,7 +342,7 @@ describe("owner record linking", () => {
       card_id: id("card", 1),
       event_seq: 0,
       type: "comment",
-      author: "human",
+      author: "human:M-1",
       refs: [{ kind: "decision", id: q.id }],
       retracted: false,
       body: `${q.id} 选 split`,
@@ -375,7 +375,7 @@ describe("owner record linking", () => {
       card_id: id("card", 9),
       event_seq: 99,
       type: "comment",
-      author: "human",
+      author: "human:M-1",
       refs: [{ kind: "decision", id: q.id }],
       retracted: false,
       body: `${q.id} 选 split`,

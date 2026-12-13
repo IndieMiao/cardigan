@@ -372,7 +372,7 @@ test("merge return through HTTP rejects blank reasons and preserves the human ex
       option: "request_changes",
       raw_quote: reason,
       rationale: reason,
-      resolved_by: "human",
+      resolved_by: "human:M-1",
     },
   });
   expect(f.state().cards.find((c) => c.id === f.card.id)?.status).toBe(
@@ -525,7 +525,7 @@ test("U08 §3.7: comment preview, mention completion and pasted image post throu
       f
         .state()
         .timeline.some(
-          (e) => e.author === "human" && e.body.includes("Review this"),
+          (e) => e.author === "human:M-1" && e.body.includes("Review this"),
         ),
     ).toBe(true),
   );

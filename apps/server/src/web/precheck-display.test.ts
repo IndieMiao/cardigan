@@ -58,6 +58,9 @@ test("precheck display time comes from its last system event independently of ti
   record("precheck_finished", "2026-01-01T00:06:00.000Z", {
     kind: "human",
     project_id,
+    member_id: "M-1",
+    project_role: "owner",
+    via: "cli",
   });
   const response = await call(h.port, path("/cards/C-2?limit=1"), { cookie });
   expect(response.status).toBe(200);
@@ -76,7 +79,13 @@ test("precheck log requires a live human session and a same-project system prech
   await writeFile(join(directory, `${attempt}.log`), "passed fixture log");
   expect((await call(h.port, log)).status).toBe(401);
   expect((await call(h.port, log, { cookie })).status).toBe(404);
-  record("precheck_finished", NOW, { kind: "human", project_id });
+  record("precheck_finished", NOW, {
+    kind: "human" as const,
+    project_id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  });
   expect((await call(h.port, log, { cookie })).status).toBe(404);
   record("precheck_finished", NOW);
   const response = await call(h.port, log, { cookie });

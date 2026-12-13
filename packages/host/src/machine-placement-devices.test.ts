@@ -192,7 +192,13 @@ test("idle devices: enabled, listed, not held, not reserved elsewhere, less wait
   await new MachineLeases(store, limits, (() => {
     throw new Error("unused probe");
   }) as never).reserve(
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     `${TYPE}:${TABLET.id}`,
     at,

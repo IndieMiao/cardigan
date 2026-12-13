@@ -7,6 +7,7 @@ import type {
   PlainSummary,
 } from "../entities.js";
 import { appendEvents } from "../event-index.js";
+import { isHumanAuthor, isHumanDecider } from "../human-identity.js";
 import type { AssignmentId, CardId, EventId } from "../ids.js";
 import {
   type CommandDraft,
@@ -46,7 +47,7 @@ export const HELD_RESUME_PLAIN_SUMMARY: PlainSummary = {
 
 /** Plain description of who recorded a pause: "人", "系统" or the Assignment. */
 export function pauseAuthorLabel(by: string) {
-  if (by === "human") return "人";
+  if (isHumanAuthor(by)) return "人";
   if (by === "system") return "系统";
   return by.replace(/^assignment:/u, "");
 }
@@ -180,7 +181,7 @@ export function raiseHeldResumeInDraft(
     {
       type: "decision_request",
       decision_id: id,
-      body: `${a.id} 仍处于人工暂停（${describeHeldPause(pause)}），${p.reason === "pending_work" ? "待办排队已超过阈值" : "卡片已解除暂停"}；已请${decision.decider === "human" ? "人" : "项目经理"}在 ${id} 中一键恢复或保持暂停。`,
+      body: `${a.id} 仍处于人工暂停（${describeHeldPause(pause)}），${p.reason === "pending_work" ? "待办排队已超过阈值" : "卡片已解除暂停"}；已请${isHumanDecider(decision.decider) ? "人" : "项目经理"}在 ${id} 中一键恢复或保持暂停。`,
     },
   );
   return decision;

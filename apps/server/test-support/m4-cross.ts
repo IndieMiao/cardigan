@@ -302,7 +302,13 @@ export async function m4Cross(
     if (code !== 0) throw new Error(stderr);
     return output;
   }
-  const human: Actor = { kind: "human", project_id };
+  const human: Actor = {
+    kind: "human" as const,
+    project_id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const command = <T>(
     reduce: (
       s: CommandState,

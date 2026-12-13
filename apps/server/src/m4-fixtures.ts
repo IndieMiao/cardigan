@@ -22,6 +22,7 @@ import type {
   Decision,
   Delivery,
   DeliveryVerifier,
+  MemberId,
   ProjectId,
   Result,
   Review,
@@ -185,7 +186,13 @@ export function m4Fixture(
       }),
     );
 
-  const human: Actor = { kind: "human", project_id };
+  const human: Actor = {
+    kind: "human",
+    project_id,
+    member_id: "M-1" as MemberId,
+    project_role: "owner",
+    via: "cli",
+  };
   const apply = <T>(
     reduce: (
       state: CommandState,

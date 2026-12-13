@@ -1,5 +1,5 @@
 import type { SQLInputValue } from "node:sqlite";
-import type { ProjectId } from "@cardigan/domain";
+import { actorAuthor, type ProjectId } from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
 import { HttpRejection } from "./http.js";
 import { decodeCursor, encodeCursor, pageLimit } from "./pagination.js";
@@ -109,11 +109,8 @@ export function readActivity(
           JSON.stringify(page.map((e) => e.card_id)),
         ]),
       },
-      page.map((e) =>
-        e.actor.kind === "assignment"
-          ? `assignment:${e.actor.assignment_id}`
-          : e.actor.kind,
-      ),
+      // C-987: a person's event names the member (legacy events read `human`).
+      page.map((e) => actorAuthor(e.actor)),
     );
     const result = activity(
       state,

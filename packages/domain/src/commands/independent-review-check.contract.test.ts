@@ -367,7 +367,7 @@ test("ordinary reviewers cannot create or overwrite the independent projection",
   expect(effect.events.map((e) => e.type)).toEqual(["review_submitted"]);
   f.apply(effect);
   expect(f.checks()).toMatchObject([
-    { label, status: "pending", updated_by: "human" },
+    { label, status: "pending", updated_by: "human:M-1" },
   ]);
 });
 

@@ -129,7 +129,13 @@ test.each(["stop", "target", "pause", "finish"])(
         f.apply((s, _a, p) =>
           stopWorkItemAssignment(
             s,
-            { kind: "human", project_id: f.project },
+            {
+              kind: "human" as const,
+              project_id: f.project,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
             { assignment_id: run.assignment_id, reason: "human stop" },
             p,
           ),

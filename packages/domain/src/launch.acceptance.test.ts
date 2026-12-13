@@ -5,7 +5,7 @@
  * state built with `createCard` + `assign`.
  */
 import { describe, expect, test } from "vitest";
-import { machine } from "./commands/test-fixtures.js";
+import { machine, ownerActor } from "./commands/test-fixtures.js";
 import {
   type Actor,
   type Assignment,
@@ -131,7 +131,7 @@ const roles: readonly RoleReference[] = [
   },
 ];
 
-const human: Actor = { kind: "human", project_id };
+const human: Actor = ownerActor(project_id);
 
 function state(): CommandState {
   return {

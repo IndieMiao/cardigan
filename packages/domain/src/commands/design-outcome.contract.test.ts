@@ -28,6 +28,7 @@ import {
   card,
   fixture,
   human,
+  ownerActor,
   ports,
   run,
   value,
@@ -59,11 +60,7 @@ const director = actor(2, "design_director");
 const subject = { kind: "doc_version" as const, value: "design-v1" };
 const attention = (s: CommandState) =>
   systemRuleAttention(
-    new CommandDraft(
-      s,
-      { kind: "human", project_id: s.project_id },
-      "list_needs_you",
-    ),
+    new CommandDraft(s, ownerActor(s.project_id), "list_needs_you"),
     s.events.at(-1)?.created_at ?? "",
   ).map((a) => a.card_id);
 

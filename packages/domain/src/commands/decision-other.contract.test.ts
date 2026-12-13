@@ -119,7 +119,7 @@ test("C-682: an open agent decision closes with 其他; blank words are rejected
       option: DECISION_OTHER_OPTION,
       raw_quote: "把仓库转为公开",
       rationale: "把仓库转为公开",
-      resolved_by: "human",
+      resolved_by: "human:M-1",
     },
   });
   const event = resolved.events.find((e) => e.type === "decision_resolved");

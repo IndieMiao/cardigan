@@ -1,5 +1,6 @@
 import {
   DECISION_OTHER_OPTION,
+  isAdminActor,
   parseId,
   recordDecision,
 } from "@cardigan/domain";
@@ -51,7 +52,7 @@ export async function runDecisionCommand(
   try {
     const project_id = resolveProject(store, io, flags.get("--project"));
     const actor = resolveActor(io, project_id, store);
-    if (actor.kind !== "human")
+    if (!isAdminActor(actor))
       throw new CliError("“其他”只能由人亲自填写。", EXIT.usage);
     runCommand(store, {
       operation: "以“其他”回答拍板",

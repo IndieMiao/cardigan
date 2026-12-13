@@ -206,7 +206,13 @@ test("C-786: a raised security revision never waits", () => {
   // Not an audit from the system, or for another role: ignored.
   const forged = {
     ...upgrade(3, at(0), 5),
-    actor: { kind: "human", project_id: "fixture" },
+    actor: {
+      kind: "human" as const,
+      project_id: "fixture",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   } as Event;
   const other = {
     ...upgrade(3, at(0), 5),

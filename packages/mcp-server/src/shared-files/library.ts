@@ -89,9 +89,11 @@ function unavailable(error: unknown): never {
   throw error;
 }
 
+// C-987: two people are the same uploader only with the same member ID
+// (rows from before members existed have none and match each other).
 const sameUploader = (a: SharedFileActor, b: SharedFileActor) =>
   a.kind === "human"
-    ? b.kind === "human"
+    ? b.kind === "human" && (a.member_id ?? null) === (b.member_id ?? null)
     : b.kind === "assignment" &&
       a.project_id === b.project_id &&
       a.assignment_id === b.assignment_id;

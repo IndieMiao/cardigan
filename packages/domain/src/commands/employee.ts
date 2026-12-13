@@ -8,6 +8,7 @@ import {
   employeeTextError,
 } from "../employee.js";
 import type { Result } from "../errors.js";
+import { globalAdminError, globalEventActor } from "../global.js";
 import { type EmployeeId, parseId } from "../ids.js";
 import { transition } from "../transitions.js";
 import { attempt, ensure, unwrap } from "./core.js";
@@ -36,6 +37,12 @@ export type UpdateEmployeeInput = Partial<
 
 function human(actor: EmployeeActor): void {
   ensure(actor.kind === "human", "forbidden_tool", "只有人可以管理员工");
+  // C-987: only the administrator manages employees.
+  ensure(
+    globalAdminError(actor) === undefined,
+    "forbidden_tool",
+    "只有管理员可以管理员工",
+  );
 }
 
 function field(
@@ -116,6 +123,7 @@ function validate(
 function effect(
   employee: Employee,
   type: string,
+  actor: EmployeeActor,
   ports: EmployeeCommandPorts,
   audit: Record<string, string> = {},
 ): EmployeeEffect {
@@ -127,7 +135,7 @@ function effect(
         id: ports.ids.nextEventId(),
         seq: ports.ids.nextEventSequence(),
         type,
-        actor: { kind: "human" },
+        actor: globalEventActor(actor),
         payload: { employee: { ...employee }, ...audit },
         created_at: employee.updated_at,
       },
@@ -178,6 +186,7 @@ export function createEmployee(
         bio: employee.bio.trim(),
       },
       "employee_created",
+      actor,
       ports,
     );
   });
@@ -239,6 +248,7 @@ export function updateEmployee(
         bio: employee.bio.trim(),
       },
       transfer ? "employee_role_changed" : "employee_updated",
+      actor,
       ports,
       transfer
         ? {
@@ -275,6 +285,7 @@ function changeStatus(
     return effect(
       employee,
       action === "activate" ? "employee_activated" : "employee_deactivated",
+      actor,
       ports,
     );
   });

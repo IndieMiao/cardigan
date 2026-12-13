@@ -186,7 +186,13 @@ test("diagnostics and patrol reuse one project sample, including upstream diagno
     const effect = unwrap(
       createHostOpsAssignment(
         loadCommandState(tx, project),
-        { kind: "human", project_id: project },
+        {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         {},
         { ids: tx.ids, clock },
       ),
@@ -252,7 +258,13 @@ function intent(assignment: Assignment["id"], tool: HostOpsExecution["tool"]) {
       const queued = unwrap(
         queueRun(
           loadCommandState(tx, project),
-          { kind: "human", project_id: project },
+          {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           {
             assignment_id: assignment,
             model: "fixture",

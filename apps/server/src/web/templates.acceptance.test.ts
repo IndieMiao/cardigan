@@ -74,7 +74,13 @@ test("a persisted legacy project with empty capabilities creates dev cards and a
           },
           { mode: "add" },
         );
-      const human: Actor = { kind: "human", project_id: project };
+      const human: Actor = {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      };
       const ports = {
         clock: { now: () => new Date().toISOString() },
         ids: tx.ids,
@@ -150,7 +156,13 @@ test.each([
     try {
       expect(store.createProject({ id: project }).ok).toBe(true);
       const clock = { now: () => new Date().toISOString() };
-      const human: Actor = { kind: "human", project_id: project };
+      const human: Actor = {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      };
       function apply<T>(
         reduce: (
           s: CommandState,

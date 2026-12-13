@@ -35,7 +35,13 @@ test("C-881 host launch injects the role's pinned memory into core.md and record
   const store = Store.open({ dataDir });
   const project = "memory-launch";
   const clock = { now: () => "2026-11-25T00:00:00.000Z" };
-  const actor = { kind: "human" as const, project_id: project };
+  const actor = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const role: Role = {
     role_id: "coder",
     version: 1,

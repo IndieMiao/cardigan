@@ -16,6 +16,7 @@ import {
   sameCardWatchRecipient,
 } from "../card-watch.js";
 import type { Actor, Card } from "../entities.js";
+import { isHumanAuthor } from "../human-identity.js";
 import { type CardId, type EventId, parseId } from "../ids.js";
 import {
   type CommandDraft,
@@ -196,7 +197,7 @@ export function cardWatchesDue(state: CommandState) {
 const registrar = (w: CardWatch) =>
   w.registered_by.startsWith("assignment:")
     ? w.registered_by.slice("assignment:".length)
-    : w.registered_by === "human"
+    : isHumanAuthor(w.registered_by)
       ? "人"
       : w.registered_by;
 

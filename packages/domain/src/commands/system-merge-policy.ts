@@ -2,6 +2,7 @@ import { autoRiskMergeReason, autoRiskPaths } from "../auto-risk.js";
 import { categoryDelegated } from "../decision-authorization.js";
 import type { Decision } from "../entities.js";
 import { eventsOfType } from "../event-index.js";
+import { adminEventActor } from "../human-identity.js";
 import {
   autoMergeOn,
   mergePathMatches,
@@ -25,7 +26,8 @@ export function systemMergeAuthority(state: CommandState): string | undefined {
         (e.payload as { preference?: string })?.preference === "auto_merge",
     );
     if (
-      audit?.actor.kind !== "human" ||
+      !audit ||
+      !adminEventActor(audit.actor) ||
       (audit.payload as { new_value?: unknown }).new_value !== "on"
     )
       return;
@@ -47,8 +49,10 @@ export function systemMergeAuthority(state: CommandState): string | undefined {
   const flow = audit("flow_version"),
     policy = audit("system_merge_shadow_policy");
   if (
-    flow?.actor.kind !== "human" ||
-    policy?.actor.kind !== "human" ||
+    !flow ||
+    !policy ||
+    !adminEventActor(flow.actor) ||
+    !adminEventActor(policy.actor) ||
     (flow.payload as { new_value?: unknown }).new_value !== p?.flow_version ||
     JSON.stringify(
       (
@@ -92,6 +96,7 @@ export function systemMergeHumanReason(
     card.id,
     preference,
     state.events,
+    state.members,
   );
   if (personal) return personal;
   const lite = autoMergeOn(

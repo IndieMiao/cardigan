@@ -49,7 +49,13 @@ export function m3Fixture(
   const store =
     shared ?? Store.open({ ...(dataDir ? { dataDir } : {}), clock });
   unwrap(store.createProject({ id, name: "Cross acceptance" }));
-  const human: Actor = { kind: "human", project_id: id };
+  const human: Actor = {
+    kind: "human" as const,
+    project_id: id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const state = () => store.uow.read((tx) => loadCommandState(tx, id));
   function apply<T>(
     command: (

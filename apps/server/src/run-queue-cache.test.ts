@@ -90,7 +90,13 @@ function waiting(a: Assignment, project: ProjectId = f.project): Run {
     const effect = unwrap(
       queueRun(
         loadCommandState(tx, project),
-        { kind: "human", project_id: project },
+        {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         { assignment_id: a.id, model: "m", agent_cli_version: "1" },
         { clock: f.clock, ids: tx.ids },
       ),
@@ -205,7 +211,13 @@ test("C-230: reads inside a write transaction see its own writes and events; rol
       const effect = unwrap(
         queueRun(
           loadCommandState(tx, f.project),
-          { kind: "human", project_id: f.project },
+          {
+            kind: "human" as const,
+            project_id: f.project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           {
             assignment_id: extra.assignment.id,
             model: "m",

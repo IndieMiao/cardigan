@@ -7,7 +7,15 @@ test("C-954: a design card's undecided or missing follow-up rings both PM Office
   const other = event(
     "design_outcome_undecided",
     { reason: "other", decision_id: "Q-7", raw_quote: "已经在详情拍板了" },
-    { actor: { kind: "human", project_id } },
+    {
+      actor: {
+        kind: "human" as const,
+        project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
+    },
   );
   const notes = routeEvent({ event: other, snapshot: state }).notifications;
   expect(notes.map((n) => n.recipient.kind).sort()).toEqual([

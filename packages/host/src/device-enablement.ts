@@ -1,4 +1,5 @@
 import {
+  activeOwner,
   type Clock,
   type DeviceHolder,
   type DeviceObservation,
@@ -8,6 +9,7 @@ import {
   deviceHeldReason,
   deviceResourceName,
   deviceUnavailableReason,
+  globalEventActor,
   normalizeDeviceInitResult,
   preselectedDeviceProject,
   reconcileDeviceAction,
@@ -481,7 +483,11 @@ export function requestDevice(
       seq: tx.global_ids.nextEventSequence(),
       created_at: clock.now(),
       type: "machine_device_requested",
-      actor: { kind: "human" },
+      // C-987: the host operator, i.e. the administrator.
+      actor: globalEventActor(
+        { kind: "human" },
+        activeOwner(tx.members.list())?.id,
+      ),
       payload: {
         machine_id: reg.machine,
         resource: deviceResourceName(reg.type, reg.id),

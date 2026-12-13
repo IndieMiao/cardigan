@@ -319,7 +319,13 @@ test.each(
       ),
     );
     expect(events).toHaveLength(1);
-    expect(events[0]?.actor).toEqual({ kind: "human", project_id });
+    expect(events[0]?.actor).toEqual({
+      kind: "human" as const,
+      project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "web" as const,
+    });
   },
 );
 
@@ -709,14 +715,14 @@ test("C-160: Needs You and card detail carry the card's pre-merge checks", async
         {
           label: "独立安全审核",
           status: "pending",
-          updated_by: "human",
+          updated_by: "human:M-1",
           updated_at: NOW,
         },
         {
           label: "截图核对",
           status: "failed",
           note: "颜色不对",
-          updated_by: "human",
+          updated_by: "human:M-1",
           updated_at: NOW,
         },
         ...(["a", "b"] as const).map((sha) => ({
@@ -729,7 +735,7 @@ test("C-160: Needs You and card detail carry the card's pre-merge checks", async
               subject: sha.repeat(40),
             },
           ],
-          updated_by: "human" as const,
+          updated_by: "human:M-1" as const,
           updated_at: NOW,
         })),
       ],
@@ -782,7 +788,7 @@ test("Q-440: API override requires a reason and audits fresh blockers in the wri
         {
           label: "截图核对",
           status: "pending",
-          updated_by: "human",
+          updated_by: "human:M-1",
           updated_at: NOW,
         },
       ],

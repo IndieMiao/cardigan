@@ -13,6 +13,7 @@ import type {
   HumanAction,
   ReadyCondition,
 } from "./entities.js";
+import { isHumanDecider } from "./human-identity.js";
 import type { CardId, DeliveryId } from "./ids.js";
 import { parseId } from "./ids.js";
 import type { CardStatus } from "./states.js";
@@ -304,7 +305,7 @@ export function readinessTriggeredBy<H extends HumanAction, Q extends Decision>(
     ),
     decisions: state.decisions.filter(
       (q) =>
-        q.decider === "human" &&
+        isHumanDecider(q.decider) &&
         ["open", "provisional", "snoozed"].includes(q.status) &&
         triggered(q),
     ),

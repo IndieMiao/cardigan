@@ -7,6 +7,7 @@ import type {
 } from "../entities.js";
 import type { Result } from "../errors.js";
 import { hostOpsPending } from "../host-ops.js";
+import { isAdminActor } from "../human-identity.js";
 import type { AssignmentId, CardId, RunId } from "../ids.js";
 import { transition } from "../transitions.js";
 import {
@@ -52,7 +53,7 @@ export function releaseAssignment(
       "A host operation is pending",
     );
     ensure(
-      a.scope === "work_item" || actor.kind === "human",
+      a.scope === "work_item" || isAdminActor(actor),
       "unauthorized",
       "Only the human can release standing assignments",
     );

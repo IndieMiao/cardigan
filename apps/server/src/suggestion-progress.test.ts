@@ -39,7 +39,13 @@ test("C-303: synthetic SQLite restart preserves baselines, cross-card evidence a
     expect(manifest.counts.cards).toBe(49);
     const dbPath = join(out, "cardigan.db");
     store = Store.open({ dbPath });
-    const human: Actor = { kind: "human", project_id: FIXTURE_PROJECT };
+    const human: Actor = {
+      kind: "human" as const,
+      project_id: FIXTURE_PROJECT,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    };
     let at = FIXTURE_NOW;
     const clock = { now: () => at };
     const command = <T>(

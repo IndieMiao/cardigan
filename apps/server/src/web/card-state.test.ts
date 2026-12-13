@@ -49,7 +49,13 @@ test("card reads equal the full snapshot, preserve cross-card links and upload d
         card_id: secondId,
         seq: 1000,
         type: "attachment_uploaded",
-        actor: { kind: "human", project_id },
+        actor: {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: { attachment_id: attachment.id },
         created_at: "2026-02-01T00:00:00.000Z",
       });
@@ -113,7 +119,13 @@ test("card reads equal the full snapshot, preserve cross-card links and upload d
         card_id: firstId,
         seq: 1001,
         type: "card_updated",
-        actor: { kind: "human", project_id },
+        actor: {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: {},
         created_at: "2027-01-01T00:00:00.000Z",
       });

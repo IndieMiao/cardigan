@@ -115,7 +115,13 @@ test.each(
           ...(named ? { employee_id: employee.id } : {}),
         };
         store.uow.run((tx) => tx.assignments.put(project, assignment));
-        const actor = { kind: "human" as const, project_id: project };
+        const actor = {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        };
         const run = applyCommand(store, {
           project,
           actor,

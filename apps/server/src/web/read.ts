@@ -24,6 +24,7 @@ import type {
   WorkItem,
 } from "@cardigan/domain";
 import {
+  actorAuthor,
   attachmentReferenceIdsIn,
   authorView,
   autoMergeSchedule,
@@ -52,6 +53,8 @@ import {
   INDEPENDENT_REVIEW_DELEGATION_MAX,
   INLINE_IMAGE_MIME_TYPES,
   isDesignCard,
+  isHumanAuthor,
+  isHumanDecider,
   isMergePrerequisite,
   isOfficeDigestStream,
   latestCardTemplate,
@@ -62,6 +65,7 @@ import {
   mergeStage,
   type NeedsYouSection,
   notices,
+  ownerViewActor,
   parseAvatarReference,
   projectCardViews,
   projectPreferences,
@@ -126,7 +130,8 @@ import {
 /**
  * The Workbench read model (M5 plan §4 M5.1: 只读接口).
  *
- * Everything here runs as the human (`{ kind: "human" }`) inside a read
+ * Everything here runs as the signed-in person (C-987: the administrator's
+ * view until C-988 adds project grants) inside a read
  * transaction and reuses the domain queries the MCP tools already use
  * (`projectSnapshot`, `listNeedsYou`, the same `loadCommandState` snapshot), so
  * the UI and the Agents can never disagree about a card's derived state.
@@ -151,7 +156,13 @@ export const DEFAULT_TIMELINE_LIMIT = PAGE_LIMITS.timeline.default;
 export const DEFAULT_ACTIVITY_LIMIT = PAGE_LIMITS.activity.default;
 export const MAX_ACTIVITY_LIMIT = PAGE_LIMITS.activity.max;
 
-const human = (project_id: ProjectId): Actor => ({ kind: "human", project_id });
+/**
+ * C-987: reads run as the administrator's view. Every route reaches here only
+ * after the second-layer owner check (C-986 gate); C-988 passes the session
+ * member and its project role instead.
+ */
+const human = (state: Pick<CommandState, "project_id" | "members">): Actor =>
+  ownerViewActor(state.project_id, state.members);
 
 function unwrap<T>(result: Result<T>): T {
   if (!result.ok)
@@ -270,8 +281,9 @@ export function webDecisionView(
     possibly_stale: decisionPossiblyStale(state, decision) ?? null,
     ...webAuthorView(state, decision.raised_by ?? "system"),
     attachments: decisionAttachmentViews(state, decision),
-    decider_view:
-      decision.decider === "human" ? webAuthorView(state, "human") : null,
+    decider_view: isHumanDecider(decision.decider)
+      ? webAuthorView(state, "human")
+      : null,
     ...(decision.resolution
       ? {
           resolution: {
@@ -326,7 +338,10 @@ export function webAuthorView(state: CommandState, author: Author) {
   return {
     ...view,
     author_display:
-      view.employee || view.member || author === "human" || author === "system"
+      view.employee ||
+      view.member ||
+      isHumanAuthor(author) ||
+      author === "system"
         ? view.author_display
         : (standingName ?? `未命名的 ${assignment?.role_id ?? "未知角色"}`),
     author,
@@ -410,7 +425,7 @@ export function cardViews(
     if (list) list.push(item);
     else itemsOf.set(item.card_id, [item]);
   }
-  const actor = human(state.project_id);
+  const actor = human(state);
   return (
     only
       ? unwrap(projectCardViews(state, actor, only)).data
@@ -1353,7 +1368,7 @@ export function cardDetail(
     template?.completion.mode === "human_mark_done"
       ? markCardDone(
           state,
-          human(state.project_id),
+          human(state),
           { card_id, result: "检查完成条件" },
           previewPorts(options.now ?? card.created_at),
         )
@@ -1550,12 +1565,7 @@ export function noticePage(state: CommandState, before?: string) {
         return {
           ...notice,
           source: noticeSource(notice, event),
-          ...webAuthorView(
-            state,
-            event?.actor.kind === "assignment"
-              ? `assignment:${event.actor.assignment_id}`
-              : (event?.actor.kind ?? "system"),
-          ),
+          ...webAuthorView(state, event ? actorAuthor(event.actor) : "system"),
         };
       },
     ),
@@ -1719,8 +1729,9 @@ function decisionActionWebView(
     ...(decision.snooze ? { snooze: decision.snooze } : {}),
     blocking: decision.blocking,
     decider: decision.decider,
-    decider_view:
-      decision.decider === "human" ? webAuthorView(state, "human") : null,
+    decider_view: isHumanDecider(decision.decider)
+      ? webAuthorView(state, "human")
+      : null,
     options: decision.options,
     recommended: decision.recommended,
     ...(decision.suggestion ? { suggestion: decision.suggestion } : {}),
@@ -1882,7 +1893,7 @@ export function needsYou(
           merge_gate_enabled: mergeGateStatus !== "disabled",
         },
       },
-      human(state.project_id),
+      human(state),
       { now: () => now },
       {
         ...(runtimeUnknownGraceMs === undefined
@@ -2105,7 +2116,7 @@ export function needsYouCounts(
           merge_gate_enabled: mergeGateStatus !== "disabled",
         },
       },
-      human(state.project_id),
+      human(state),
       { now: () => now },
       runtimeUnknownGraceMs === undefined ? {} : { runtimeUnknownGraceMs },
     ),
@@ -2616,12 +2627,7 @@ export function activity(
       seq: event.seq,
       type: event.type,
       actor: event.actor,
-      ...webAuthorView(
-        state,
-        event.actor.kind === "assignment"
-          ? `assignment:${event.actor.assignment_id}`
-          : event.actor.kind,
-      ),
+      ...webAuthorView(state, actorAuthor(event.actor)),
       role: actorRole(event),
       payload: event.payload,
       created_at: event.created_at,
@@ -2797,12 +2803,7 @@ export function roleHistory(
           actor: event?.actor.kind ?? null,
           ...(event === undefined
             ? { author_display: null }
-            : webAuthorView(
-                state,
-                event.actor.kind === "assignment"
-                  ? `assignment:${event.actor.assignment_id}`
-                  : event.actor.kind,
-              )),
+            : webAuthorView(state, actorAuthor(event.actor))),
         };
       })
       .reverse(),

@@ -536,7 +536,7 @@ test.each([true, false])(
     expect(shotCheck()?.status).toBe("pending");
     if (on) expect(shotCheck()?.note).toMatch(/已撤回$/u);
     // Off: the check was never projected, so withdrawal leaves it untouched.
-    else expect(shotCheck()?.updated_by).toBe("human");
+    else expect(shotCheck()?.updated_by).toBe("human:M-1");
   },
 );
 

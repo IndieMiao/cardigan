@@ -104,7 +104,7 @@ test("L02 an explicit old role version cannot overwrite history", () => {
 test("L03 invariant 12: a queued Run keeps its Assignment's role version after a registry update", () => {
   const original = add();
   registerTemplateRoles(store, project);
-  const actor = humanActor(project);
+  const actor = humanActor(project, store);
   const card = runCommand(store, {
     project_id: project,
     actor,

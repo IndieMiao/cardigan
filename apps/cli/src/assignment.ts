@@ -1,17 +1,16 @@
-import type {
-  Actor,
-  Assignment,
-  ProjectId,
-  RunId,
-  Runtime,
-  RuntimeRef,
-} from "@cardigan/domain";
 import {
+  type Actor,
+  type Assignment,
   abortDispatch,
   assign,
   EXTERNAL_ASSIGNMENT_START_ERROR,
+  isAdminActor,
+  type ProjectId,
   pauseStandingAssignment,
   queueRun,
+  type RunId,
+  type Runtime,
+  type RuntimeRef,
   releaseAssignment,
   standingModeOf,
 } from "@cardigan/domain";
@@ -74,6 +73,7 @@ import {
 } from "./errors.js";
 import {
   announceDataDir,
+  operatorActor,
   resolveActor,
   resolveCommandIdentity,
   resolveDataDir,
@@ -266,7 +266,7 @@ async function startUnlocked(
 ): Promise<StartedAssignment> {
   const { store, io, project_id } = options;
   const caller = resolveActor(io, project_id, store);
-  if (options.automatic && caller.kind !== "human")
+  if (options.automatic && !isAdminActor(caller))
     throw new CliError("自动启动仅限主机", EXIT.usage);
   const actor: Actor = options.automatic
     ? { kind: "system", project_id }
@@ -620,10 +620,10 @@ export async function stopAssignment(input: {
   /** C-620: the session this call was asked to stop was settled or replaced. */
   stale?: boolean;
 }> {
-  const actor = input.actor ?? {
-    kind: "human" as const,
-    project_id: input.project_id,
-  };
+  // The local operator unless a resolved actor was passed (C-987: the
+  // administrator's member).
+  const actor =
+    input.actor ?? operatorActor(input.project_id, input.store.ownerMember());
   const { assignment } = requireAssignment(
     input.store,
     input.project_id,

@@ -54,6 +54,7 @@ export function emptyState(
     card_templates: tx.card_templates.list(project_id),
     employees: tx.employees.list(),
     members: tx.members.list(),
+    legacy_human_member_id: tx.members.legacyHuman?.() ?? null,
     cards: [],
     work_items: [],
     assignments: [],

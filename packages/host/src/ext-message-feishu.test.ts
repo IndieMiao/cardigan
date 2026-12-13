@@ -259,7 +259,13 @@ test("real HTTP digest retries once per attempt and reprojects handled/sensitive
           card_id: "C-1",
           seq: tx.ids.nextEventSequence(project_id, "C-1"),
           type: "human_action_requested",
-          actor: { kind: "human", project_id },
+          actor: {
+            kind: "human" as const,
+            project_id,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           payload: { human_action_id: id },
           created_at: now,
         });

@@ -144,7 +144,13 @@ test.each(
   "a $mode-confirmed merge with $failure respects PM authorization when enabled=$enabled",
   async ({ mode, enabled, status, steps, timeoutOnly }) => {
     const f = mergeFixture("confirm");
-    const human = { kind: "human", project_id: f.state.project_id } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: f.state.project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     const system = { kind: "system", project_id: f.state.project_id } as const;
     if (mode === "sensitive")
       f.commit(
@@ -295,7 +301,13 @@ test.each(
 
 test("C-116: the automatically rerun timeout does not wake PM; the second failure does", async () => {
   const f = mergeFixture("confirm");
-  const human = { kind: "human", project_id: f.state.project_id } as const;
+  const human = {
+    kind: "human" as const,
+    project_id: f.state.project_id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  } as const;
   const system = { kind: "system", project_id: f.state.project_id } as const;
   f.commit(
     setProjectPreferences(
@@ -442,7 +454,13 @@ test("Q-659 human return routes a durable fix instruction to the original author
   const { product } = await f.accept();
   const review =
     f.state.reviews.find((r) => r.delivery_id === product.id) ?? missing();
-  const human = { kind: "human" as const, project_id: f.state.project_id };
+  const human = {
+    kind: "human" as const,
+    project_id: f.state.project_id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   f.commit(
     withdrawReview(
       f.state,

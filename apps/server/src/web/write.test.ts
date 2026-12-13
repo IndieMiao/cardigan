@@ -140,7 +140,7 @@ test("human comments preserve Markdown, mentions and resolved reference metadata
     body: {
       type: "comment",
       body,
-      author: "human",
+      author: "human:M-1",
       mentions: [`@${s.primary.owner.id}`],
     },
   });
@@ -177,7 +177,7 @@ test("human instruction commits one typed event and rejects a closed card withou
   };
   expect(await request(cardPath("instructions"), p)).toMatchObject({
     status: 200,
-    body: { author: "human", type: "instruction" },
+    body: { author: "human:M-1", type: "instruction" },
   });
   expect(
     s.state().events.filter((e) => e.type === "instruction_issued"),
@@ -230,7 +230,7 @@ test("Needs You decisions preserve a human quote, supply a default, and reject w
     body: {
       resolution: {
         via: "needs_you",
-        resolved_by: "human",
+        resolved_by: "human:M-1",
         raw_quote: "  选 go  ",
       },
     },
@@ -288,7 +288,7 @@ test("C-682: Needs You 其他 requires the owner's own words and never substitut
       resolution: {
         option: DECISION_OTHER_OPTION,
         raw_quote: "把仓库转为公开",
-        resolved_by: "human",
+        resolved_by: "human:M-1",
       },
     },
   });
@@ -429,7 +429,13 @@ test.each(
       !enabled,
     );
     // Without an active PM Ops the human still gets the C-46 return entry.
-    const human = { kind: "human", project_id: s.state().project_id } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: s.state().project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     const withoutOps = {
       ...s.state(),
       assignments: s
@@ -514,7 +520,7 @@ test.each(["request_information", "explain"])(
       status: 200,
       body: {
         type: "comment",
-        author: "human",
+        author: "human:M-1",
         mentions: [`@${target}`],
         refs: [{ kind: "decision", id: q.id }],
       },
@@ -563,7 +569,7 @@ test("attachment upload shares MCP storage, verifies digest and retains an unref
     status: 200,
     body: {
       sha256: digest,
-      uploaded_by: "human",
+      uploaded_by: "human:M-1",
       original_filename: "证据.txt",
       note: "测试结果",
       storage_path: `attachments/${digest}`,
@@ -1178,7 +1184,7 @@ test.each([undefined, "", "不再需要这个目标"])(
       expect(timeline).toContainEqual(
         expect.objectContaining({
           type: "comment",
-          author: "human",
+          author: "human:M-1",
           body: `取消卡片原因：${reason}`,
         }),
       );
@@ -1264,7 +1270,7 @@ test.each(["done", "cancelled"] as const)(
     expect(s.state().work_items).toEqual(work);
     expect(s.state().timeline.at(-1)).toMatchObject({
       body: "已被 C-98 取代",
-      author: "human",
+      author: "human:M-1",
     });
     const committed = snapshot();
     expect(await request(cardPath("supersede"), payload, headers)).toEqual(
@@ -1307,7 +1313,7 @@ test("Workbench body mentions use the shared parser for IDs, roles and employee 
   expect(response).toMatchObject({
     status: 200,
     body: {
-      author: "human",
+      author: "human:M-1",
       mentions: [
         `@${s.primary.owner.id}`,
         `@${s.primary.owner.work_item_id}`,
@@ -1649,7 +1655,7 @@ test.each([false, true])(
       state.runs.find((r) => r.review_limit_changes?.length),
     ).toMatchObject({
       review_limit_changes: [
-        { event_id: update?.id, max_review_rounds: 2, actor: "human" },
+        { event_id: update?.id, max_review_rounds: 2, actor: "human:M-1" },
       ],
     });
     expect(
@@ -1808,7 +1814,7 @@ test.each(["decision", "provisional", "human_action", "reported"] as const)(
           reported_blocker: {
             reason: "Need input",
             needs: "role",
-            reported_by: "human",
+            reported_by: "human:M-1",
             reported_at: new Date().toISOString(),
           },
         });
@@ -2296,7 +2302,7 @@ test("C-760 the owner switches a credential hold to a post-merge follow-up and b
     body: {
       blocks_merge: false,
       merge_blocking_changes: [
-        { by: "human", via: "direct", previous_blocks_merge: true },
+        { by: "human:M-1", via: "direct", previous_blocks_merge: true },
       ],
     },
   });

@@ -123,10 +123,16 @@ test.each([false, true])(
       : [`--text=${body}`];
     expect(await run(["comment", "add", "C-1", ...args])).toBe(0);
     const entry = snapshot().timeline.at(-1);
-    expect(entry).toMatchObject({ type: "comment", body, author: "human" });
+    expect(entry).toMatchObject({ type: "comment", body, author: "human:M-1" });
     expect(snapshot().events.at(-1)).toMatchObject({
       type: "comment_posted",
-      actor: humanActor(project),
+      actor: {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
     });
     expect(output).toEqual([`已发表评论 ${entry?.id}`]);
     expect(errors).toEqual([`数据目录：${dataDir}`]);
@@ -191,7 +197,7 @@ test("attaches multiple binary/text files to the new comment using shared verifi
     const attachment = state.attachments[i];
     const digest = createHash("sha256").update(content).digest("hex");
     expect(attachment).toMatchObject({
-      uploaded_by: "human",
+      uploaded_by: "human:M-1",
       kind: "evidence",
       sha256: digest,
       mime: i === 0 ? "image/png" : "text/markdown",
@@ -242,7 +248,7 @@ test("standalone evidence creates an anchor or uses the requested existing entry
   ).toBe(0);
   const first = snapshot();
   const comment = first.timeline.find((e) => e.type === "comment");
-  expect(comment).toMatchObject({ body: "上传附件", author: "human" });
+  expect(comment).toMatchObject({ body: "上传附件", author: "human:M-1" });
   expect(first.attachments[0]).toMatchObject({
     original_filename: "evidence.log",
     note: "日志说明",
@@ -289,7 +295,7 @@ test("artifact requires an existing decision and rolls back the generated anchor
   expect(snapshot()).toEqual(before);
   const decision = runCommand(store, {
     project_id: project,
-    actor: humanActor(project),
+    actor: humanActor(project, store),
     reduce: (s, a, p) =>
       requestDecision(
         s,

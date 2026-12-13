@@ -1,4 +1,4 @@
-import type { Actor, ToolName } from "@cardigan/domain";
+import { type Actor, isAdminActor, type ToolName } from "@cardigan/domain";
 import { CliError, EXIT } from "./errors.js";
 import type { CliIo } from "./io.js";
 
@@ -174,7 +174,7 @@ export function cliTool(command: string): ToolName | null {
 }
 
 export function requireCliTool(actor: Actor, command: string): void {
-  if (actor.kind === "human") return;
+  if (isAdminActor(actor)) return;
   const tool = cliTool(command);
   if (tool === null)
     throw new CliError("此命令仅限人类操作，Token 模式不可用。", EXIT.usage);

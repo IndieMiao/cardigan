@@ -5,6 +5,7 @@ import type {
   TimelineEntry,
   WorkItem,
 } from "../entities.js";
+import { isHumanDecider } from "../human-identity.js";
 import type { AssignmentId } from "../ids.js";
 import { pauseOwners, pendingPause } from "../review-pause.js";
 import { repairTarget } from "../shared-review-wake.js";
@@ -228,7 +229,7 @@ export function recordPauseComment(
       pauseNotice(
         d,
         q,
-        q.decider === "human" ? "human" : "pm_ops",
+        isHumanDecider(q.decider) ? "human" : "pm_ops",
         `${q.id} 方案 ${entry.reply_to} 已全部确认，请按原拍板权限结案并恢复返工。`,
         true,
       );

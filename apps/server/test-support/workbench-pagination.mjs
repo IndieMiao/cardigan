@@ -135,7 +135,13 @@ function seed(store) {
           card_id: card,
           seq,
           type: seq === 1 ? "decision_requested" : "comment_posted",
-          actor: { kind: "human", project_id: project },
+          actor: {
+            kind: "human",
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner",
+            via: "cli",
+          },
           payload: seq === 1 ? { decision_id: `Q-${c}` } : { body },
           created_at: time(n),
         });

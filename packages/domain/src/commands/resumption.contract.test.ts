@@ -1,12 +1,14 @@
 import { beforeEach, expect, test } from "vitest";
 import {
   beginIdleAssignmentRoleUpgrade,
+  type CardId,
   type CommandState,
   completeHumanAction,
   type DecisionId,
   finishIdleAssignmentRoleUpgrade,
   finishRun,
   listNeedsYou,
+  postComment,
   prepareDelivery,
   recordDecision,
   refreshHumanActionFollowUps,
@@ -77,9 +79,7 @@ const resolve = (state: CommandState, decision_id: DecisionId, option = "go") =>
   value(
     recordDecision(
       state,
-      state.decisions.find((q) => q.id === decision_id)?.pm_triage
-        ? human
-        : office,
+      human,
       { decision_id, option, rationale: "Confirmed", raw_quote: option },
       io,
     ),
@@ -1179,11 +1179,30 @@ test.each([human, office])(
   async (caller) => {
     let { state, decision } = await exhausted();
     state = apply(state, humanPause(state, decision.id));
+    // C-987: the Office transcribes only the person's own comment on the card.
+    const words =
+      caller.kind === "human"
+        ? undefined
+        : value(
+            postComment(
+              state,
+              human,
+              {
+                card_id: decision.card_id as CardId,
+                body: `${decision.id} 选 raise_limit`,
+                mentions: [],
+                refs: [{ kind: "decision", id: decision.id }],
+              },
+              io,
+            ),
+          );
+    if (words) state = apply(state, words);
     const params = {
       decision_id: decision.id,
       option: "raise_limit",
       rationale: "继续审核",
       raw_quote: "再加一轮",
+      ...(words?.data ? { source_entry: words.data.id } : {}),
     };
     const effect = value(recordDecision(state, caller, params, io));
     state = apply(state, effect);
@@ -1198,7 +1217,8 @@ test.each([human, office])(
     });
     expect(state.runs.filter((r) => r.status === "queued")).toHaveLength(1);
     expect(effect.data.resolution).toMatchObject({
-      raw_quote: "再加一轮",
+      raw_quote: words ? `${decision.id} 选 raise_limit` : "再加一轮",
+      resolved_by: "human:M-1",
       via: caller.kind === "human" ? "needs_you" : "pm_office_chat",
     });
     expect(recordDecision(state, caller, params, io).ok).toBe(false);

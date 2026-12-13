@@ -475,7 +475,13 @@ const addAction = (n: number, project: string = project_id) =>
       card_id: "C-1",
       seq: tx.ids.nextEventSequence(project, "C-1"),
       type: "human_action_requested",
-      actor: { kind: "human", project_id: project },
+      actor: {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       payload: { human_action_id: id },
       created_at: now,
     });
@@ -1872,7 +1878,13 @@ test.each([false, true])(
             "decision_id" in payload
               ? "decision_requested"
               : "human_action_requested",
-          actor: { kind: "human", project_id },
+          actor: {
+            kind: "human" as const,
+            project_id,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           created_at: now,
           payload,
         });
@@ -2040,7 +2052,13 @@ const addDecision = (n: number, project: string = project_id) =>
       card_id: "C-1",
       seq: tx.ids.nextEventSequence(project, "C-1"),
       type: "decision_requested",
-      actor: { kind: "human", project_id: project },
+      actor: {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       payload: { decision_id: id },
       created_at: now,
     });

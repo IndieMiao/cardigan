@@ -275,7 +275,13 @@ export function seedWebProject(
         type,
         actor:
           actor.kind === "human"
-            ? { kind: "human" as const, project_id }
+            ? {
+                kind: "human" as const,
+                project_id,
+                member_id: "M-1",
+                project_role: "owner" as const,
+                via: "cli" as const,
+              }
             : {
                 kind: "assignment" as const,
                 project_id,

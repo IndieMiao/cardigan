@@ -22,6 +22,7 @@ import {
   observedLocalExitCause,
   pendingHostOpsActions,
 } from "../host-ops.js";
+import { isAdminActor } from "../human-identity.js";
 import type { AssignmentId, EventId, RunId } from "../ids.js";
 import { MCP_SESSION_FAILURE } from "../mcp-session.js";
 import { preparationRetryWaiting } from "../preparation-retry.js";
@@ -335,7 +336,7 @@ export function queueRunInDraft(
   const assignment = target(
     d,
     p.assignment_id,
-    p.restart_session === true && d.actor.kind === "human",
+    p.restart_session === true && isAdminActor(d.actor),
   );
   ensure(
     assignmentDependenciesAllowStart(d.state, assignment),

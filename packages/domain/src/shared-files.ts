@@ -26,7 +26,12 @@ export const SHARED_FILE_TOOLS = [
 
 /** Who wrote a version, created a directory or removed something. */
 export type SharedFileActor =
-  | { readonly kind: "human"; readonly member_id: string | null }
+  | {
+      readonly kind: "human";
+      readonly member_id: string | null;
+      /** C-987: the member's global role when built from a session. */
+      readonly role?: "owner" | "member" | "observer";
+    }
   | {
       readonly kind: "assignment";
       readonly project_id: string;
@@ -199,7 +204,8 @@ export function sharedFilesAllows(
 
 /** Deleting is a default human category: Agents only add and update. */
 export function canDeleteShared(actor: SharedFileActor): boolean {
-  return actor.kind === "human";
+  // C-987: the library is administrator-only in the first phase.
+  return actor.kind === "human" && (actor.role ?? "owner") === "owner";
 }
 
 /** Validates a `shared_files_access` preference value. */

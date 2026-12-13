@@ -287,7 +287,13 @@ test("C-943 an earlier Run whose other resource is reserved by another project d
   f.store.createProject({ id: "priority" });
   const at = f.clock.now();
   await leases.reserve(
-    { kind: "human", project_id: "priority" },
+    {
+      kind: "human" as const,
+      project_id: "priority",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "android.device",
     at,

@@ -105,7 +105,7 @@ test("C-311: MCP proposes only; authenticated HTTP confirms atomically and Store
       },
     };
     for (const extra of [
-      { confirmed_by: "human" },
+      { confirmed_by: "human:M-1" },
       { merge_related: false },
       { via: "needs_you" },
     ]) {
@@ -177,7 +177,7 @@ test("C-311: MCP proposes only; authenticated HTTP confirms atomically and Store
       (
         await f.call(path, {
           method: "POST",
-          body: { ...body, confirmed_by: "human" },
+          body: { ...body, confirmed_by: "human:M-1" },
         })
       ).status,
     ).toBe(400);
@@ -216,7 +216,13 @@ test("C-311: MCP proposes only; authenticated HTTP confirms atomically and Store
       .events.filter((e) => e.type === "source_merge_unrelated_confirmed");
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
-      actor: { kind: "human", project_id: f.project.project_id },
+      actor: {
+        kind: "human" as const,
+        project_id: f.project.project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "web" as const,
+      },
       card_id: f.card.id,
       payload: {
         source_decision_id: source.id,

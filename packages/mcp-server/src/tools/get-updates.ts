@@ -1,5 +1,6 @@
 import {
   type AssignmentId,
+  actorAuthor,
   authorView,
   type CardId,
   type Event,
@@ -122,6 +123,7 @@ export function createGetUpdatesTool(options: GetUpdatesToolOptions = {}) {
         assignments: tx.assignments.list(project_id),
         employees: tx.employees?.list() ?? [],
         members: tx.members?.list() ?? [],
+        legacy_human_member_id: tx.members?.legacyHuman?.() ?? null,
       }));
       // C-615: a comment's `attachment-new-N` reads as the number it got. Only
       // cards with such a comment read their attachments.
@@ -165,12 +167,7 @@ export function createGetUpdatesTool(options: GetUpdatesToolOptions = {}) {
         latest_seq: updates.latest_seq,
         events: updates.events.flatMap(batchScope.event).map((event) => ({
           ...event,
-          ...authorView(
-            authors,
-            event.actor.kind === "assignment"
-              ? `assignment:${event.actor.assignment_id}`
-              : event.actor.kind,
-          ),
+          ...authorView(authors, actorAuthor(event.actor)),
         })),
         timeline: updates.timeline.map(batchScope.timeline).map((entry) => ({
           ...entry,

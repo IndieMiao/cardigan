@@ -14,6 +14,7 @@ import {
 } from "@cardigan/store";
 import { CliError, EXIT, formatCommandError } from "./errors.js";
 import {
+  humanActorIn,
   issueTokenForAssignment,
   printToken,
   roleInTransaction,
@@ -51,7 +52,7 @@ export function rotateStandingPmInStore(
     const at = systemClock.now();
     const result = rotateStandingPm(
       loadCommandState(tx, project_id),
-      options.actor ?? { kind: "human", project_id },
+      options.actor ?? humanActorIn(tx, project_id),
       {
         standing_mode,
         ...(options.external === undefined

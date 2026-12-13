@@ -122,7 +122,7 @@ test("U5b attachment times are upload facts and uploaders retain their role; rea
         inline: true,
       },
     );
-    const human = detail.attachments.find((a) => a.uploaded_by === "human");
+    const human = detail.attachments.find((a) => a.uploaded_by === "human:M-1");
     expect(human).toMatchObject({
       uploader_role: null,
       inline: false,

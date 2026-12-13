@@ -600,7 +600,13 @@ test.each(deploymentCases)(
         // Same writes as `cardigan role upgrade design_director --from-default`.
         const upgraded = upgradeRole(
           { project_id: project, roles: listRoleVersions(tx, project) },
-          { kind: "human", project_id: project },
+          {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           "design_director",
           previousDefault,
           { ids: tx.ids, clock: { now: () => "2026-11-19T00:00:00.000Z" } },

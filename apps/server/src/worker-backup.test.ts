@@ -75,7 +75,16 @@ test.each([
 test("another project, an Agent, a card-stream event or a malformed timestamp cannot supply backup evidence", () => {
   for (const invalid of [
     { ...success, actor: { kind: "system", project_id: "other-project" } },
-    { ...success, actor: { kind: "human", project_id } },
+    {
+      ...success,
+      actor: {
+        kind: "human" as const,
+        project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
+    },
     {
       ...success,
       actor: {

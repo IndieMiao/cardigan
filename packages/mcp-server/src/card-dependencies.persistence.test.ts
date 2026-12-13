@@ -122,7 +122,7 @@ test("two simultaneous opposing edge writes serialize under SQLite and cannot co
         parentPort.once('message', () => {
           try {
             const result = store.uow.run(tx => {
-              const result = updateCard(loadCommandState(tx, d.project), { kind: 'human', project_id: d.project }, { card_id: d.from, depends_on_cards: [d.to] }, { ids: tx.ids, clock: { now: () => d.now } });
+              const result = updateCard(loadCommandState(tx, d.project), { kind: 'human', project_id: d.project, member_id: 'M-1', project_role: 'owner', via: 'cli' }, { card_id: d.from, depends_on_cards: [d.to] }, { ids: tx.ids, clock: { now: () => d.now } });
               if (result.ok) persistEffect(tx, d.project, result.value);
               return result.ok ? { ok: true } : { ok: false, message: result.error.message };
             });

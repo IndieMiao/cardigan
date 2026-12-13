@@ -95,7 +95,7 @@ test("§3.5/§6.4: a human instruction rings the owning Assignment once and neve
   });
   expect(posted).toMatchObject({
     status: 200,
-    json: { type: "instruction", author: "human" },
+    json: { type: "instruction", author: "human:M-1" },
   });
   // Invariant 7: the event is committed before any bell can exist.
   const event = s
@@ -209,7 +209,7 @@ test("§3.6: 要求补充信息 and 让 PM 解释后果 wake the right Assignmen
       status: 200,
       json: {
         type: "comment",
-        author: "human",
+        author: "human:M-1",
         body: "  请说明影响 ",
         mentions: [`@${target}`],
         refs: [{ kind: "decision", id: q.id }],
@@ -274,7 +274,7 @@ test("§3.6: the merge confirmation resolved in Needs You is the `cardigan merge
       resolution: {
         option: "merge",
         via: "needs_you",
-        resolved_by: "human",
+        resolved_by: "human:M-1",
         raw_quote: "确认合并",
       },
     },

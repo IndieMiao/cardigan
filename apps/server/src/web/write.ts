@@ -115,6 +115,7 @@ import {
   readJsonBody,
   sendJson,
 } from "./http.js";
+import { sessionActor } from "./session-actor.js";
 import { uploadError, uploadOwner } from "./uploads.js";
 
 const text = z
@@ -469,7 +470,8 @@ function applyCommand<T>(
     p: CommandPorts,
   ) => Result<CommandEffect<T>>,
 ): T {
-  c.authorize();
+  // C-987: the session's member, re-read in this write transaction.
+  const actor = sessionActor(c, tx);
   const effect = must(
     reduce(
       loadCommandState(
@@ -488,7 +490,7 @@ function applyCommand<T>(
         // segments and the idempotent body) keep their whole history.
         { targets: [requestPath(c.req.url), c.idempotency?.request] },
       ),
-      { kind: "human", project_id: c.project_id },
+      actor,
       { clock: c.clock, ids: tx.ids },
     ),
   );
@@ -772,7 +774,7 @@ async function serveRoleWrite(c: WriteContext, rest: string): Promise<boolean> {
     }
   }
   const output = execute(context, (tx) => {
-    c.authorize();
+    const actor = sessionActor(c, tx);
     const effect = must(
       roleResult(
         command(
@@ -780,7 +782,7 @@ async function serveRoleWrite(c: WriteContext, rest: string): Promise<boolean> {
             project_id: c.project_id,
             roles: listRoleVersions(tx, c.project_id),
           },
-          { kind: "human", project_id: c.project_id },
+          actor,
           { clock: c.clock, ids: tx.ids },
           tx,
         ),
@@ -846,7 +848,7 @@ export async function serveWrite(
       );
     const context = {
       ...c,
-      actor: { kind: "human" as const, project_id: c.project_id },
+      actor: c.store.uow.read((tx) => sessionActor(c, tx)),
       launchConfig: c.roleLaunchConfig ?? (() => undefined),
       authorize: (
         tx: Pick<ReadRepositories, "members">,
@@ -999,11 +1001,10 @@ export async function serveWrite(
       "模板字段格式不正确，请检查表单。",
     ) as TemplateChange;
     if (rest.endsWith("/validate")) {
-      c.authorize();
       const result = c.store.uow.read((tx) =>
         manageCardTemplate(
           loadCommandState(tx, c.project_id),
-          { kind: "human", project_id: c.project_id },
+          sessionActor(c, tx),
           input,
           previewPorts(c.clock.now()),
         ),

@@ -1,5 +1,6 @@
 import type { Event } from "./entities.js";
 import { eventsOfType } from "./event-index.js";
+import { adminEventActor } from "./human-identity.js";
 import {
   type DelegationCategory,
   decisionDelegation,
@@ -35,7 +36,8 @@ export function categoryDelegated(
   if (defaultDecisionDelegation[category]) return true;
   const audit = categoryAuthorization(events, category);
   return (
-    audit?.actor.kind === "human" &&
+    audit !== undefined &&
+    adminEventActor(audit.actor) &&
     audit.actor.project_id === preferences?.id &&
     (audit.payload as { new_value?: Record<string, unknown> }).new_value?.[
       category

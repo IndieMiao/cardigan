@@ -1,5 +1,6 @@
 import type { WorkItem } from "../entities.js";
 import { hostOpsPending } from "../host-ops.js";
+import { isAdminActor } from "../human-identity.js";
 import type { WorkItemId } from "../ids.js";
 import { transition } from "../transitions.js";
 import { type CommandDraft, ensure, unwrap } from "./core.js";
@@ -35,7 +36,7 @@ export function cancelWorkItem(
   item: WorkItem,
   p: CancelWorkItemInput,
 ): WorkItem {
-  const human = d.actor.kind === "human";
+  const human = isAdminActor(d.actor);
   ensure(
     human || isPmOps(d),
     "forbidden_tool",

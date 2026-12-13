@@ -36,6 +36,7 @@ import {
   human,
   id,
   now,
+  ownerActor,
   role,
   subject,
   value,
@@ -134,7 +135,10 @@ test("invariant 5: restart preserves Assignment, worktree and Session and snapsh
 test.each(["human", "system"] as const)(
   "%s host can queue and abort before dispatch, then retry",
   (kind) => {
-    const host: Actor = { kind, project_id: f.state.project_id };
+    const host: Actor =
+      kind === "human"
+        ? ownerActor(f.state.project_id)
+        : { kind, project_id: f.state.project_id };
     const r = commit(
       queueRun(
         f.state,

@@ -224,7 +224,13 @@ test("C-731 standing PM Office and Ops read the current capability note and cann
   seedProject(store, { allowed_tools: STANDING_ROLE_TOOLS });
   setCapabilityGuide(
     store,
-    { kind: "human", project_id },
+    {
+      kind: "human" as const,
+      project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     project_id,
     { scope: "capability", key: "android.emulator" },
     "主说明：先读 README。",
@@ -232,7 +238,13 @@ test("C-731 standing PM Office and Ops read the current capability note and cann
   );
   setCapabilityGuide(
     store,
-    { kind: "human", project_id },
+    {
+      kind: "human" as const,
+      project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     project_id,
     { scope: "machine", key: "android.emulator", machine_id: "local" },
     "本机 SDK 在 ~/Sdk。",

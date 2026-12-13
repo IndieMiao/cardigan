@@ -1020,7 +1020,13 @@ test.each([false, true])(
           unwrap(
             releaseAssignment(
               loadCommandState(tx, worker.project),
-              { kind: "human", project_id: worker.project },
+              {
+                kind: "human" as const,
+                project_id: worker.project,
+                member_id: "M-1",
+                project_role: "owner" as const,
+                via: "cli" as const,
+              },
               { assignment_id: assignment.id, cancel_queued_run_id: run.id },
               {
                 ids: tx.ids,
@@ -1437,7 +1443,13 @@ function secondProject() {
       persistEffect(tx, project, effect);
       return effect.data;
     });
-  const actor = { kind: "human" as const, project_id: project };
+  const actor = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const card = apply((s, p) =>
     createCard(
       s,
@@ -4219,7 +4231,13 @@ test.each(["total", "resource"])(
           project: f.project,
           assignment_id: target.assignment.id,
           run,
-          actor: { kind: "human", project_id: f.project },
+          actor: {
+            kind: "human" as const,
+            project_id: f.project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           reuse_session: true,
         },
       ),
@@ -4303,7 +4321,13 @@ test("C-497 another project reservation blocks a live wake, hard deadline unbloc
   const at = f.clock.now(),
     end = new Date(Date.parse(at) + 60_000).toISOString();
   await leases.reserve(
-    { kind: "human", project_id: "priority" },
+    {
+      kind: "human" as const,
+      project_id: "priority",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "godot",
     at,
@@ -4353,7 +4377,13 @@ test("C-800 a Run held by another project's reservation shows the holder in diag
   const at = f.clock.now(),
     end = new Date(Date.parse(at) + 3_600_000).toISOString();
   const id = await leases.reserve(
-    { kind: "human", project_id: "priority" },
+    {
+      kind: "human" as const,
+      project_id: "priority",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "godot",
     at,
@@ -4409,7 +4439,13 @@ test("C-800 a Run held by another project's reservation shows the holder in diag
   expect(
     cancelMachineReservation(
       f.store,
-      { kind: "human", project_id: f.project },
+      {
+        kind: "human" as const,
+        project_id: f.project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       { reservation_id: id, reason: "所有者要求提前恢复" },
       () => f.clock.now(),
     ).released_runs,
@@ -4449,7 +4485,13 @@ test("C-721 a follow-up inspected for its own empty claim passes admission besid
   const leases = new MachineLeases(f.store, cfg, vi.fn());
   const at = f.clock.now();
   await leases.reserve(
-    { kind: "human", project_id: "priority" },
+    {
+      kind: "human" as const,
+      project_id: "priority",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "godot",
     at,

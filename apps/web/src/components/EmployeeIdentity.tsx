@@ -1,3 +1,4 @@
+import { isHumanAuthor } from "@cardigan/domain";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { AuthorView, NextOwnerItem } from "../api.js";
 import {
@@ -187,21 +188,27 @@ export function EmployeeIdentity({
     };
   }, [closeHover]);
   const profile = member ?? employee;
+  // C-987: records before members arrived read as the owner; a member's own
+  // record shows the member's title.
   const role = member
-    ? "所有者"
+    ? author === "human"
+      ? "所有者"
+      : member.title || "成员"
     : (employee?.role_id ?? author_role ?? "未知角色");
   const name =
     profile?.name ??
     author_display ??
     (author === "human"
       ? "所有者"
-      : author === "system"
-        ? "系统"
-        : `未命名的 ${role}`);
+      : isHumanAuthor(author)
+        ? "成员"
+        : author === "system"
+          ? "系统"
+          : `未命名的 ${role}`);
   const system = !profile && author === "system";
   const src = avatarPath(profile?.avatar);
   const initial = Array.from(
-    profile?.name ?? (author === "human" ? name : role),
+    profile?.name ?? (isHumanAuthor(author) ? name : role),
   )[0]?.toUpperCase();
   const color = profile ? colorIndex(profile.id) : "role";
   const status = presence ? runPresenceLabel(name, presence) : undefined;

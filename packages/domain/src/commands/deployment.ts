@@ -1,5 +1,6 @@
 import type { Actor, Event, HumanAction } from "../entities.js";
 import { eventsOfType } from "../event-index.js";
+import { adminEventActor, isAdminActor } from "../human-identity.js";
 import type { AssignmentId, CardId, HumanActionId, RunId } from "../ids.js";
 import { transition } from "../transitions.js";
 import {
@@ -80,7 +81,7 @@ export function currentDeploymentPin(events: readonly Event[]) {
   const event = events.findLast(
     (e) =>
       e.type === "host_deployment_controlled" &&
-      e.actor.kind === "human" &&
+      adminEventActor(e.actor) &&
       ["pin", "unpin"].includes((e.payload as DeploymentControl).action),
   );
   const input = event?.payload as DeploymentControl | undefined;
@@ -513,7 +514,7 @@ export function recordHelperUpgradeChecks(
     const action = d.get("human_actions", p.human_action_id);
     const upgrade = workerHelperAction(state, action);
     ensure(
-      actor.kind === "human" &&
+      isAdminActor(actor) &&
         action.requested_by === "system" &&
         !!upgrade &&
         upgrade.machine_id === p.machine_id &&

@@ -1,6 +1,11 @@
 import type { Clock } from "../clock.js";
 import type { Result } from "../errors.js";
-import type { GlobalActor, GlobalEvent, GlobalIdAllocator } from "../global.js";
+import {
+  type GlobalActor,
+  type GlobalEvent,
+  type GlobalIdAllocator,
+  globalAdminError,
+} from "../global.js";
 import type { MemberId } from "../ids.js";
 import { attempt, ensure } from "./core.js";
 
@@ -134,6 +139,12 @@ export function setRunMode(
 ): Result<RunModeEffect> {
   return attempt(() => {
     ensure(actor.kind === "human", "forbidden_tool", "只有人可以切换运行模式");
+    // C-987: only the administrator switches the run mode.
+    ensure(
+      globalAdminError(actor) === undefined,
+      "forbidden_tool",
+      "只有管理员可以切换运行模式",
+    );
     const mode = input.mode;
     ensure(
       isRunMode(mode),

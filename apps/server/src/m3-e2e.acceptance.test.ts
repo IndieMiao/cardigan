@@ -724,7 +724,13 @@ describe.skipIf(!available)("M3.5 router and dispatcher end to end", () => {
 
   test("several events for one Assignment merge into a single bell", async () => {
     const coder = assignmentOf("coder");
-    const human = { kind: "human", project_id: project_id as never } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: project_id as never,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     for (const body of ["one", "two", "three"])
       runCommand(store, {
         project_id: project_id as never,
@@ -756,7 +762,13 @@ describe.skipIf(!available)("M3.5 router and dispatcher end to end", () => {
   }, 60_000);
 
   test("PM Office gets a Needs You prompt and PM Ops gets the escalation", async () => {
-    const human = { kind: "human", project_id: project_id as never } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: project_id as never,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     runCommand(store, {
       project_id: project_id as never,
       actor: human,

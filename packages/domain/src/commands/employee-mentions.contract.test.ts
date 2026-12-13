@@ -76,7 +76,7 @@ test.each([human, actor()])(
     ]);
     expect(result.data?.body).toBe(body);
     expect(result.data?.author).toBe(
-      who.kind === "human" ? "human" : "assignment:A-1",
+      who.kind === "human" ? "human:M-1" : "assignment:A-1",
     );
     expect(result.changes).toEqual([]);
     expect(result.events).toHaveLength(1);

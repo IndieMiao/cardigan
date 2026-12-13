@@ -6,7 +6,7 @@ import {
   imageReferencesOnCard,
 } from "../image-generation.js";
 import { ROLE_TOOL_ALLOWLISTS } from "../role.js";
-import { actor, fixture, id, now } from "./test-fixtures.js";
+import { actor, fixture, id, now, ownerActor } from "./test-fixtures.js";
 
 const att = (n: number) => `AT-${n}` as Attachment["id"];
 const image = (
@@ -39,9 +39,7 @@ test("only the active producer of an open card may generate images", () => {
   });
   // Verifiers, humans and released owners are refused.
   expect(authorizeImageGeneration(s, actor(2, "reviewer")).ok).toBe(false);
-  expect(
-    authorizeImageGeneration(s, { kind: "human", project_id: s.project_id }).ok,
-  ).toBe(false);
+  expect(authorizeImageGeneration(s, ownerActor(s.project_id)).ok).toBe(false);
   const released = {
     ...s,
     assignments: s.assignments.map((a) =>

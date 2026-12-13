@@ -14,6 +14,7 @@ import {
   fixture,
   human,
   id,
+  ownerActor,
   ports,
   value,
 } from "./test-fixtures.js";
@@ -57,7 +58,7 @@ test.each(["done", "cancelled"] as const)(
     ]);
     expect(effect.timeline).toMatchObject([
       {
-        author: "human",
+        author: "human:M-1",
         body: "已被 C-2 取代",
         refs: [{ kind: "card", id: params.superseded_by }],
       },
@@ -178,12 +179,7 @@ test("invariant 11: missing source or a human from another project cannot supers
     ),
   ).toMatchObject({ ok: false, error: { code: "not_found" } });
   expect(
-    supersedeCard(
-      closed(),
-      { kind: "human", project_id: "another-project" },
-      params,
-      ports(),
-    ),
+    supersedeCard(closed(), ownerActor("another-project"), params, ports()),
   ).toMatchObject({ ok: false, error: { code: "unauthorized" } });
 });
 

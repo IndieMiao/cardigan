@@ -50,7 +50,13 @@ function makeCard(template_id = "general") {
     const effect = unwrap(
       createCard(
         loadCommandState(tx, project),
-        { kind: "human", project_id: project },
+        {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         {
           template_id,
           title: "Template test",

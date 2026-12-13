@@ -22,6 +22,7 @@ import {
   id,
   machine,
   now,
+  ownerActor,
   placement,
   ports,
   role,
@@ -91,9 +92,7 @@ test("machine registration is human-only, project-scoped and audited without gra
   const s = state();
   const params = { machine: remote, operation: "register" as const };
   expect(saveMachine(s, actor(4, "pm"), params, ports()).ok).toBe(false);
-  expect(
-    saveMachine(s, { kind: "human", project_id: "other" }, params, ports()).ok,
-  ).toBe(false);
+  expect(saveMachine(s, ownerActor("other"), params, ports()).ok).toBe(false);
   expect(
     saveMachine(
       s,
@@ -1012,7 +1011,7 @@ test("only a released pre-Run snapshot failure can reselect a different machine 
     machine_id: remote.id,
     recovery: {
       previous_assignment_id: first.data.id,
-      same_machine_confirmed_by: "human",
+      same_machine_confirmed_by: "human:M-1",
     },
   });
   expect(confirmed.timeline.at(-1)?.body).toContain("首发失败的原机器");

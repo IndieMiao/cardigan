@@ -34,6 +34,7 @@ export type StandbyWait = {
   /** Same shape as `Author` (kept here to avoid an entities cycle). */
   readonly registered_by:
     | "human"
+    | `human:M-${number}`
     | "system"
     | `assignment:${import("./ids.js").AssignmentId}`;
   readonly registered_at: string;

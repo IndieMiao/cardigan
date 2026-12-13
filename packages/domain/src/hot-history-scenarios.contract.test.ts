@@ -12,6 +12,7 @@ import {
   fixture,
   id,
   now,
+  ownerActor,
   ports,
   run,
   value,
@@ -245,12 +246,7 @@ describe.each(scopes)("%s scope", (scope, omitted, define) => {
     const { full, hot } = scenario(define);
     const action = full.human_actions[0] as HumanAction;
     const draft = (s: CommandState) =>
-      new CommandDraft(
-        s,
-        { kind: "human", project_id },
-        "list_needs_you",
-        ports(),
-      );
+      new CommandDraft(s, ownerActor(project_id), "list_needs_you", ports());
     expect(humanOnlyAction(draft(full), action)).toBe(true);
     expect(humanOnlyAction(draft(hot), action)).toBe(true);
   });

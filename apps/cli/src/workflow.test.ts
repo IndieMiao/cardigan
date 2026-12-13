@@ -12,6 +12,7 @@ import {
   type HumanAction,
   PM_MERGE_STALL_KIND,
   pauseStandingAssignment,
+  postComment,
   queueRun,
   recordDecision,
   requestDecision,
@@ -314,7 +315,13 @@ test("C-800 machine reservation list shows every project's holder metadata; canc
         .map((e) => [e.actor, e.payload]),
     ).toEqual([
       [
-        { kind: "human", project_id: "peer" },
+        {
+          kind: "human" as const,
+          project_id: "peer",
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         expect.objectContaining({
           reservation_id: "rsv-1",
           reason: "所有者要求提前恢复模拟器",
@@ -695,11 +702,23 @@ test("machine updates atomically share physical descriptions while preserving ea
       expect(events).toHaveLength(2);
       expect(events).toMatchObject([
         {
-          actor: { kind: "human", project_id: project },
+          actor: {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           payload: { machine: { label: "Shared Host" } },
         },
         {
-          actor: { kind: "human", project_id: project },
+          actor: {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           payload: { machine: { label: "Renamed Host" } },
         },
       ]);
@@ -1243,7 +1262,13 @@ test("human-action done completes the action and requires --text", async () => {
   try {
     action = runCommand(store, {
       project_id: "p-work" as never,
-      actor: { kind: "human", project_id: "p-work" as never },
+      actor: {
+        kind: "human" as const,
+        project_id: "p-work" as never,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         requestHumanAction(
           state,
@@ -1311,7 +1336,13 @@ test("C-890 human-action done --option completes with the quick result text", as
   try {
     action = runCommand(store, {
       project_id: "p-work" as never,
-      actor: { kind: "human", project_id: "p-work" as never },
+      actor: {
+        kind: "human" as const,
+        project_id: "p-work" as never,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         requestHumanAction(
           state,
@@ -1386,7 +1417,13 @@ test("C-742 张良's action needs --operator to complete; reassign hands it back
     try {
       return runCommand(store, {
         project_id: "p-work" as never,
-        actor: { kind: "human", project_id: "p-work" as never },
+        actor: {
+          kind: "human" as const,
+          project_id: "p-work" as never,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         reduce: (state, actor, ports) =>
           requestHumanAction(
             state,
@@ -1484,7 +1521,13 @@ test("C-760 human-action merge-blocking moves a hold to a follow-up and back", a
   try {
     action = runCommand(store, {
       project_id: "p-work" as never,
-      actor: { kind: "human", project_id: "p-work" as never },
+      actor: {
+        kind: "human" as const,
+        project_id: "p-work" as never,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         requestHumanAction(
           state,
@@ -1534,7 +1577,7 @@ test("C-760 human-action merge-blocking moves a hold to a follow-up and back", a
   expect(printed()).toContain(`已把 ${action.id} 改为合并后跟进`);
   expect(stored()).toMatchObject({
     blocks_merge: false,
-    merge_blocking_changes: [{ by: "human", reason: "账号合并后再配" }],
+    merge_blocking_changes: [{ by: "human:M-1", reason: "账号合并后再配" }],
   });
   expect(
     await move(
@@ -1666,7 +1709,13 @@ test("pm start skips a PM that already has an unfinished Run", async () => {
   try {
     runCommand(store, {
       project_id: "p-work" as never,
-      actor: { kind: "human", project_id: "p-work" as never },
+      actor: {
+        kind: "human" as const,
+        project_id: "p-work" as never,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         queueRun(
           state,
@@ -1747,7 +1796,13 @@ test("C-154: pm restart reopens one standing PM session without pausing it", asy
   try {
     runCommand(store, {
       project_id: "p-work" as never,
-      actor: { kind: "human", project_id: "p-work" as never },
+      actor: {
+        kind: "human" as const,
+        project_id: "p-work" as never,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         pauseStandingAssignment(
           state,
@@ -1790,7 +1845,13 @@ test("needs-you lists open human decisions and pending human actions", async () 
 
   const store = Store.open({ dataDir });
   try {
-    const human = { kind: "human", project_id: "p-work" as never } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: "p-work" as never,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     const office = store.uow.read((tx) =>
       tx.assignments
         .list("p-work" as never)
@@ -1881,7 +1942,25 @@ test("needs-you lists open human decisions and pending human actions", async () 
     expect(text).toContain("a photo");
     expect(text).toContain("Internal choice"); // No active PM Ops: human fallback.
 
-    // Answering the decision clears it from the view; only Office may record it.
+    // Answering the decision clears it from the view; only Office may record
+    // it, and only from the person's own comment on the card (C-987).
+    const said = runCommand(store, {
+      project_id: "p-work" as never,
+      actor: {
+        kind: "human",
+        project_id: "p-work" as never,
+        member_id: "M-1",
+        project_role: "owner",
+        via: "cli",
+      } as never,
+      reduce: (state, actor, ports) =>
+        postComment(
+          state,
+          actor,
+          { card_id: "C-1" as never, body: `${decision.id} 选 a` },
+          ports,
+        ),
+    });
     runCommand(store, {
       project_id: "p-work" as never,
       actor: {
@@ -1901,6 +1980,7 @@ test("needs-you lists open human decisions and pending human actions", async () 
             option: "a",
             rationale: "REST is simpler",
             raw_quote: "选 A",
+            ...(said ? { source_entry: said.id } : {}),
           },
           ports,
         ),
@@ -1927,7 +2007,13 @@ test("C-750: needs-you lists a finished card waiting for the owner to mark done"
   ]);
   const store = Store.open({ dataDir });
   try {
-    const human = { kind: "human", project_id: "p-work" as never } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: "p-work" as never,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     runCommand(store, {
       project_id: "p-work" as never,
       actor: human,
@@ -1994,7 +2080,13 @@ test("needs-you lists 知会 newest first and marks them read like the Workbench
 
   const store = Store.open({ dataDir });
   try {
-    const human = { kind: "human", project_id: "p-work" as never } as const;
+    const human = {
+      kind: "human" as const,
+      project_id: "p-work" as never,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     const ops = store.uow.read((tx) =>
       tx.assignments
         .list("p-work" as never)

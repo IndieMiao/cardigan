@@ -2,7 +2,15 @@ import { expect, test } from "vitest";
 import { card, event, project_id, snapshot } from "./fixtures.js";
 import { routeEvent } from "./route.js";
 
-const human = { actor: { kind: "human" as const, project_id } };
+const human = {
+  actor: {
+    kind: "human" as const,
+    project_id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  },
+};
 const office = {
   actor: {
     kind: "assignment" as const,

@@ -254,7 +254,13 @@ test("a human stop keeps the kept shell and its bell for the human start", async
   f.apply(
     (s, actor, p) =>
       stopWorkItemAssignment(s, actor, { assignment_id: a.id }, p),
-    { kind: "human", project_id: f.project },
+    {
+      kind: "human" as const,
+      project_id: f.project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   );
   f.comment();
   await host.upgradeIdleAssignmentRoles(f.store, f.project, f.runtime, f.clock);

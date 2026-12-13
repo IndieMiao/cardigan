@@ -657,7 +657,13 @@ test("invalid config never falls back, and verified noop still requires confirma
   const visible = () =>
     listNeedsYou(
       { ...f.state(), project_settings: { merge_gate_enabled: true } },
-      { kind: "human", project_id: f.project_id },
+      {
+        kind: "human" as const,
+        project_id: f.project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
     );
   const before = visible();
   expect(before.ok && before.value.data.decisions.map((q) => q.id)).toContain(
@@ -7335,7 +7341,13 @@ test("Q-1022: a late receipt belongs to the registered group and recovery epoch,
           ...oldReceipt,
           id: "resume" as Event["id"],
           card_id: member.card_id,
-          actor: { kind: "human", project_id: batch.project_id },
+          actor: {
+            kind: "human" as const,
+            project_id: batch.project_id,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           type: "merge_batch_member_resumed",
           payload: { completion_id: member.completion_id, batch_id: batch.id },
         },
@@ -7613,7 +7625,13 @@ test("V-2499: a late single-card receipt cannot charge another completion or cro
     const reset: Event = {
       ...receipt,
       type: "merge_check_requeued",
-      actor: { kind: "human", project_id: target.project_id },
+      actor: {
+        kind: "human" as const,
+        project_id: target.project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       payload: { completion_id: check.completion_id },
     };
     const after = [...events.filter((e) => e !== receipt), reset, receipt];

@@ -23,6 +23,7 @@ import {
   SESSION_ROTATION_SKIPPED,
   settleSessionRotation,
 } from "./session-rotation.js";
+import { ownerActor } from "./test-fixtures.js";
 
 /**
  * C-789 contract (§4.5 inv. 5, 6, 10): a stuck session is rerun only after
@@ -54,7 +55,7 @@ function humanComment() {
     seq,
     card_id: card,
     type: "comment_posted",
-    actor: { kind: "human", project_id: f.state.project_id },
+    actor: ownerActor(f.state.project_id),
     payload: { body: "Please also cover the empty case" },
     created_at: f.io.clock.now(),
   };

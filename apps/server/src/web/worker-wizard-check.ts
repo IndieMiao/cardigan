@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import type { MemberId } from "@cardigan/domain";
 import { type Clock, saveMachine } from "@cardigan/domain";
 import {
   type MachineCheckJournal,
@@ -20,6 +21,7 @@ import type {
 } from "@cardigan/store";
 import { machineAudit } from "./machine-checks.js";
 import type { WizardHost } from "./machine-host.js";
+import { ownerWebActor } from "./session-actor.js";
 import { emptyState } from "./sql-state.js";
 
 type Step = (typeof WORKER_STEPS)[number] | "configuration" | "capabilities";
@@ -78,6 +80,7 @@ export function isRegistered(store: Store, tx: ReadRepositories, draft: Draft) {
   return r.compatible && r.registered;
 }
 function registration(
+  member: MemberId,
   store: Store,
   tx: StoreTransactionContext,
   clock: Clock,
@@ -94,7 +97,7 @@ function registration(
     return r.compatible && r.registered;
   const result = saveMachine(
     emptyState(tx, project),
-    { kind: "human", project_id: project },
+    ownerWebActor(project, member),
     {
       operation: "register",
       machine: {
@@ -251,8 +254,9 @@ export function checkWizard(options: {
           ),
           registration: async (create) =>
             store.uow.run((tx) => {
-              authorize(tx);
+              const owner = authorize(tx);
               return registration(
+                owner as MemberId,
                 store,
                 tx,
                 clock,

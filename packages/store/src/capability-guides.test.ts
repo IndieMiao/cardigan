@@ -15,7 +15,13 @@ import {
 import { withTempStore } from "./test-support.js";
 
 const now = "2026-11-25T00:00:00.000Z";
-const human = { kind: "human", project_id: "a" } as const;
+const human = {
+  kind: "human" as const,
+  project_id: "a",
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+} as const;
 const system = { kind: "system", project_id: "a" } as const;
 const agent = {
   kind: "assignment",
@@ -80,7 +86,7 @@ test("humans and the host write three kinds of entry; reads merge per machine", 
       machine_id: null,
       usage_note: "新说明\n第二行",
       updated_at: "2026-11-25T01:00:00.000Z",
-      updated_by: "human",
+      updated_by: "human:M-1",
     });
     expect(listCapabilityGuides(store, "a")).toHaveLength(3);
     expect(listCapabilityGuides(store, "b")).toEqual([]);
@@ -142,7 +148,13 @@ test("Agent actors, other projects, credential-like notes and bad targets never 
       refusal(() =>
         setCapabilityGuide(
           store,
-          { kind: "human", project_id: "b" },
+          {
+            kind: "human" as const,
+            project_id: "b",
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           "a",
           target,
           "x",
@@ -154,7 +166,13 @@ test("Agent actors, other projects, credential-like notes and bad targets never 
       refusal(() =>
         setCapabilityGuide(
           store,
-          { kind: "human", project_id: "missing" },
+          {
+            kind: "human" as const,
+            project_id: "missing",
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           "missing",
           target,
           "x",

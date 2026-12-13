@@ -20,7 +20,13 @@ test.each(["resume-before-withdrawal-record", "lost-send-reply"] as const)(
   "direct start: %s",
   async (phase) => {
     const f = await fixture();
-    const human = { kind: "human" as const, project_id: f.project };
+    const human = {
+      kind: "human" as const,
+      project_id: f.project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    };
     const run = f.store.uow.run((tx) => {
       tx.machines.put(f.project, machine());
       tx.issueToken({

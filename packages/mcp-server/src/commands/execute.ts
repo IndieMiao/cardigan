@@ -380,6 +380,7 @@ function readCommandState(
     card_templates: tx.card_templates?.list(project_id) ?? [],
     employees: tx.employees?.list() ?? [],
     members: tx.members?.list() ?? [],
+    legacy_human_member_id: tx.members?.legacyHuman?.() ?? null,
     employee_activity: tx.employees?.assignmentActivity?.() ?? [],
     machines: tx.machines.list(project_id),
     ...entities,

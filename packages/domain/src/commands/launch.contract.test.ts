@@ -25,7 +25,14 @@ import {
   setup,
   system,
 } from "./launch/test-fixtures.js";
-import { apply, human, id, subject, value } from "./test-fixtures.js";
+import {
+  apply,
+  human,
+  id,
+  ownerActor,
+  subject,
+  value,
+} from "./test-fixtures.js";
 
 const reject = (r: Result<unknown>, code: string) =>
   expect(r).toMatchObject({ ok: false, error: { code } });
@@ -115,7 +122,10 @@ test("Role definitions preserve RoleReference compatibility; Runtime exposes its
 test.each(["human", "system"] as const)(
   "invariants 4, 12: %s queues and dispatches real todo work without activating it",
   (kind) => {
-    const host: Actor = { kind, project_id: f.state.project_id };
+    const host: Actor =
+      kind === "human"
+        ? ownerActor(f.state.project_id)
+        : { kind, project_id: f.state.project_id };
     const before = JSON.stringify(f.state);
     const queued = value(
       queueRun(

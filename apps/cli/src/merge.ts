@@ -1,19 +1,18 @@
-import type {
-  Card,
-  CardId,
-  Decision,
-  HumanActionId,
-  ProjectId,
-} from "@cardigan/domain";
 import {
   acceptMergePushHold,
+  type Card,
+  type CardId,
   type CommandState,
   canRecheckMerge,
+  type Decision,
   type EffectivePreMergeCheck,
   effectivePreMergeChecks,
+  type HumanActionId,
+  isAdminActor,
   mergeCheckBlockers,
   mergePlan,
   mergeWindowHold,
+  type ProjectId,
   parseId,
   prepareMergePlan,
   qualifyId,
@@ -178,7 +177,7 @@ async function finishUndispatched(
   const store = open(io, flags);
   try {
     const project = resolveProject(store, io, optional(flags, "project"));
-    if (resolveActor(io, project, store).kind !== "human")
+    if (!isAdminActor(resolveActor(io, project, store)))
       throw new CliError("派发收尾仅限人类操作。", EXIT.usage);
     const projects = store.listProjects();
     const dataDir = resolveDataDir(io, optional(flags, "data-dir"));
@@ -259,7 +258,7 @@ async function mergeRecoveryRecheck(
       optional(parsed.flags, "project"),
     );
     const actor = resolveActor(io, project, store);
-    if (actor.kind !== "human")
+    if (!isAdminActor(actor))
       throw new CliError("残留登记重查仅限人类操作。", EXIT.usage);
     try {
       recheckCheckRecovery(store, systemClock, actor, project, registration);
@@ -817,7 +816,7 @@ function mergeOrdering(
       optional(parsed.flags, "project"),
     );
     const actor = resolveActor(io, project_id, store);
-    if (actor.kind !== "human") throw new CliError("只允许人操作", EXIT.usage);
+    if (!isAdminActor(actor)) throw new CliError("只允许人操作", EXIT.usage);
     runCommand<unknown>(store, {
       operation: "调整合并顺序",
       target: id,

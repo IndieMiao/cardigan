@@ -56,6 +56,7 @@ import {
 } from "./http.js";
 import { machineAudit } from "./machine-checks.js";
 import type { WizardHost } from "./machine-host.js";
+import { ownerWebActor } from "./session-actor.js";
 import { emptyState } from "./sql-state.js";
 import {
   checkRegistryCompatibility,
@@ -514,7 +515,7 @@ export class WorkerWizards {
       )
         return;
       const result = setRunLimit(
-        { kind: "human", project_id: s.project },
+        ownerWebActor(s.project, s.member as MemberId),
         { machine_id: s.machine, limit: wanted.value },
         {
           machines: runCapacityMachines(this.store, tx),
@@ -730,7 +731,7 @@ export class WorkerWizards {
     if (m?.status !== "offline") return;
     const effect = saveMachine(
       { ...emptyState(tx, s.project), machines: [m] },
-      { kind: "human", project_id: s.project },
+      ownerWebActor(s.project, s.member as MemberId),
       { machine: { ...m, status: "online" }, operation: "update" },
       { clock: this.clock, ids: tx.ids },
     );

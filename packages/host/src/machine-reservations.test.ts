@@ -24,7 +24,13 @@ const start = "2032-02-01T00:00:00.000Z",
   mid = "2032-02-01T01:00:00.000Z",
   end = "2032-02-01T02:00:00.000Z",
   before = "2032-01-31T00:00:00.000Z";
-const holder = { kind: "human" as const, project_id: "first" };
+const holder = {
+  kind: "human" as const,
+  project_id: "first",
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 const SECRET = "holder-card-secret-title";
 let dir: string, store: Store;
 beforeEach(async () => {
@@ -187,7 +193,13 @@ test("C-800 only a human with a reason can cancel; the window closes, waits are 
     );
   });
   const cancel = (
-    actor = { kind: "human" as const, project_id: "second" },
+    actor = {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     why = "所有者要求提前恢复",
   ) =>
     cancelMachineReservation(
@@ -198,7 +210,7 @@ test("C-800 only a human with a reason can cancel; the window closes, waits are 
     );
   expect(() =>
     cancel({ kind: "system", project_id: "second" } as never),
-  ).toThrow("仅限人");
+  ).toThrow("仅限管理员");
   expect(() =>
     cancelMachineReservation(
       store,
@@ -214,12 +226,18 @@ test("C-800 only a human with a reason can cancel; the window closes, waits are 
       { reservation_id: id, reason: "x" },
       () => mid,
     ),
-  ).toThrow("仅限人");
+  ).toThrow("仅限管理员");
   expect(() => cancel(undefined, "  ")).toThrow("取消原因");
   expect(() =>
     cancelMachineReservation(
       store,
-      { kind: "human", project_id: "second" },
+      {
+        kind: "human" as const,
+        project_id: "second",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       { reservation_id: id, reason: "x", machine: "elsewhere" },
       () => mid,
     ),
@@ -242,7 +260,13 @@ test("C-800 only a human with a reason can cancel; the window closes, waits are 
     },
   ]);
   const [own] = events("first", "machine_resource_reservation_cancelled");
-  expect(own?.actor).toEqual({ kind: "human", project_id: "first" });
+  expect(own?.actor).toEqual({
+    kind: "human" as const,
+    project_id: "first",
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  });
   expect(own?.payload).toMatchObject({
     reservation_id: id,
     reason: "所有者要求提前恢复",
@@ -285,7 +309,13 @@ test("C-800 a cancelled future reservation frees its window and list filters by 
   ).toEqual([]);
   await expect(
     l.reserve(
-      { kind: "human", project_id: "second" },
+      {
+        kind: "human" as const,
+        project_id: "second",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       "local",
       "fixture",
       start,
@@ -295,12 +325,24 @@ test("C-800 a cancelled future reservation frees its window and list filters by 
   ).rejects.toThrow();
   cancelMachineReservation(
     store,
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     { reservation_id: id, reason: "改期", machine: "local" },
     () => before,
   );
   const next = await l.reserve(
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "fixture",
     start,

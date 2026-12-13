@@ -7,6 +7,7 @@ import type {
   WorkItem,
 } from "../entities.js";
 import { isMergePrerequisite } from "../human-action.js";
+import { adminAuthored, isAdminActor } from "../human-identity.js";
 import type { DecisionId, HumanActionId } from "../ids.js";
 import { isRoleActive } from "../role.js";
 import {
@@ -57,9 +58,11 @@ export function ownerMergeBlockingBasis(
 ): MergeBlockingBasis {
   const q = d.get("decisions", decision_id);
   ensure(
-    q.status === "resolved" && q.resolution?.resolved_by === "human",
+    q.status === "resolved" &&
+      q.resolution !== undefined &&
+      adminAuthored(d.state, q.resolution.resolved_by),
     "unauthorized",
-    `拍板 ${q.id} 不是人已作出的决定，不能作为依据`,
+    `拍板 ${q.id} 不是管理员已作出的决定，不能作为依据`,
   );
   const related = action.card_id
     ? q.card_id === action.card_id || q.affected_cards.includes(action.card_id)
@@ -263,7 +266,7 @@ export function setHumanActionMergeBlocking(
 ) {
   return command(state, actor, "triage_human_action", ports, (d) => {
     ensure(
-      actor.kind === "human" || (isPmOps(d) && isRoleActive(state.roles, "pm")),
+      isAdminActor(actor) || (isPmOps(d) && isRoleActive(state.roles, "pm")),
       "forbidden_tool",
       "只有人或后台项目经理能修改待办的合并前置",
     );
@@ -291,10 +294,7 @@ export function setHumanActionMergeBlocking(
         ? undefined
         : ownerMergeBlockingBasis(d, action, p.decision_id);
     ensure(
-      actor.kind === "human" ||
-        p.blocks_merge ||
-        !action.prerequisite ||
-        !!basis,
+      isAdminActor(actor) || p.blocks_merge || !action.prerequisite || !!basis,
       "unauthorized",
       "移除凭据或账号前置须由人操作，或引用人已作出的拍板（decision_id）",
     );

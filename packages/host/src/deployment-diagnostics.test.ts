@@ -42,7 +42,13 @@ test("host ops reads deployment evidence without mutation, cross-project access 
       const effect = unwrap(
         createHostOpsAssignment(
           loadCommandState(tx, project),
-          { kind: "human", project_id: project },
+          {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           {},
           { ids: tx.ids, clock },
         ),
@@ -217,7 +223,13 @@ test("C-743: diagnostics list each retention round with what it removed and free
           actor:
             kind === "system"
               ? { kind: "system", project_id: project }
-              : { kind: "human", project_id: project },
+              : {
+                  kind: "human" as const,
+                  project_id: project,
+                  member_id: "M-1",
+                  project_role: "owner" as const,
+                  via: "cli" as const,
+                },
           created_at: new Date().toISOString(),
           payload,
         }),

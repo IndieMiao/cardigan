@@ -13,7 +13,9 @@ import type { Result } from "../errors.js";
 import { appendEvents } from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
 import { isMergePrerequisite } from "../human-action.js";
+import { adminAuthored } from "../human-identity.js";
 import type { CardId } from "../ids.js";
+import type { Member } from "../member.js";
 import { cardMergeCandidates as candidates } from "../merge-candidates.js";
 import { autoMergePaused } from "../preferences.js";
 import { transition } from "../transitions.js";
@@ -84,9 +86,14 @@ function confirmsMerge(
   );
 }
 /** The human answered personally in Workbench or the local CLI. */
-function answeredByHuman(q: Decision) {
+/**
+ * C-987 (plan appendix C.1): the administrator answered personally (Workbench
+ * or local CLI); C-988 relaxes this to members for ordinary confirmations.
+ */
+function answeredByHuman(q: Decision, members: readonly Member[] = []) {
   return (
-    q.resolution?.resolved_by === "human" && q.resolution.via === "needs_you"
+    adminAuthored({ members }, q.resolution?.resolved_by) &&
+    q.resolution?.via === "needs_you"
   );
 }
 function confirmation(
@@ -231,6 +238,7 @@ function planFor(state: CommandState, card_id: CardId, confirmed: boolean) {
           card.id,
           state.project_preferences?.find((p) => p.id === state.project_id),
           state.events,
+          state.members,
         ) ||
         autoRiskMergeReason(state, card.id) ||
         roleRuleConfirmationRequired(state, card.id) ||
@@ -245,7 +253,7 @@ function planFor(state: CommandState, card_id: CardId, confirmed: boolean) {
       );
       if (
         (systemMergeEnabled(state, card) || q.decider === "system") &&
-        !answeredByHuman(q)
+        !answeredByHuman(q, state.members)
       ) {
         ensure(
           q.decider === "system" &&
@@ -279,7 +287,7 @@ function planFor(state: CommandState, card_id: CardId, confirmed: boolean) {
       // timeout answer cannot outlive a flag set before the merge lands.
       ensure(
         !card.sensitive ||
-          answeredByHuman(q) ||
+          answeredByHuman(q, state.members) ||
           categoryDelegated(
             state.project_preferences?.find((p) => p.id === state.project_id),
             state.events,
@@ -289,18 +297,18 @@ function planFor(state: CommandState, card_id: CardId, confirmed: boolean) {
         "敏感卡片的合并须由人亲自确认",
       );
       ensure(
-        answeredByHuman(q) || riskTagAutoMergeAllowed(state, q),
+        answeredByHuman(q, state.members) || riskTagAutoMergeAllowed(state, q),
         "illegal_transition",
         "风险标签卡已不满足独立复核条件，旧代理确认不能用于合并，须由人重新确认",
       );
       ensure(
-        answeredByHuman(q) || !mergeRequiresHuman(state, q),
+        answeredByHuman(q, state.members) || !mergeRequiresHuman(state, q),
         "illegal_transition",
         "拍板对应依据或合并授权已失效，须重新确认合并",
       );
       // Q-336 (a): re-checked at publication, so a PM or timeout answer
       // cannot outlive a screenshot projection reset or redelivery.
-      const screenshot = answeredByHuman(q)
+      const screenshot = answeredByHuman(q, state.members)
         ? undefined
         : screenshotCheckBlocker(state, card);
       ensure(
@@ -420,6 +428,7 @@ function requestConfirmation(
       card.id,
       d.list("project_preferences").find((p) => p.id === d.state.project_id),
       appendEvents(d.state.events, d.events),
+      d.state.members,
     );
   const draft: Decision = {
     id,
@@ -597,6 +606,7 @@ export function completionPassed(
       card.id,
       d.list("project_preferences").find((p) => p.id === d.state.project_id),
       appendEvents(d.state.events, d.events),
+      d.state.members,
     ) ||
     returnedHumanConfirmation(d, card) ||
     autoRiskMergeReason(
@@ -654,7 +664,7 @@ export function syncSensitiveMerge(d: CommandDraft, card: Card) {
       !q ||
       (q.status === "resolved" &&
         q.resolution?.option === "merge" &&
-        !answeredByHuman(q))
+        !answeredByHuman(q, d.state.members))
     )
       requestConfirmation(d, card, target.value);
     return;
@@ -724,7 +734,7 @@ export function syncRiskTagMerge(d: CommandDraft, card: Card) {
   } else if (
     q.status === "resolved" &&
     q.resolution?.option === "merge" &&
-    !answeredByHuman(q)
+    !answeredByHuman(q, d.state.members)
   ) {
     // Keep the old resolution/authority as history; never resurrect it when
     // eligibility returns. The new confirmation has its own decision ID.
@@ -797,7 +807,7 @@ export function syncScreenshotMerge(d: CommandDraft, card: Card) {
   if (
     q?.status !== "resolved" ||
     q.resolution?.option !== "merge" ||
-    answeredByHuman(q)
+    answeredByHuman(q, d.state.members)
   )
     return;
   const reason = `截图核对资格已变化（${blocker}），旧代理合并确认作废，合并转交给人确认。`;
@@ -893,7 +903,7 @@ export function syncSystemMerge(d: CommandDraft, card: Card) {
     (q.status === "open" ||
       (q.status === "resolved" &&
         q.resolution?.option === "merge" &&
-        !answeredByHuman(q))) &&
+        !answeredByHuman(q, d.state.members))) &&
     !systemMergeHumanReason(state, q)
   ) {
     requestConfirmation(d, card, target.value);

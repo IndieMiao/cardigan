@@ -296,7 +296,7 @@ test("E05 §3.6: force-clean records the human decision and saves a private patc
   expect(readFileSync(patch, "utf8")).toContain("notes.txt");
   expect(decisions(s)[0]?.resolution).toMatchObject({
     option: "force_clean",
-    resolved_by: "human",
+    resolved_by: "human:M-1",
     via: "needs_you",
   });
   await s.restart();

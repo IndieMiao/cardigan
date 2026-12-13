@@ -8,6 +8,7 @@ import {
   resumeEventsForItem,
 } from "./event-index.js";
 import { flowAtLeast } from "./flow.js";
+import { ownerViewActor } from "./human-identity.js";
 import type { CardId, DecisionId, EventId, WorkItemId } from "./ids.js";
 import { parseId } from "./ids.js";
 
@@ -35,7 +36,7 @@ export function reviewLimitAttention(
 ): ReviewLimitAttention[] {
   const draft = new CommandDraft(
     state,
-    { kind: "human", project_id: state.project_id },
+    ownerViewActor(state.project_id, state.members),
     "list_needs_you",
   );
   return state.work_items.flatMap<ReviewLimitAttention>((item) => {

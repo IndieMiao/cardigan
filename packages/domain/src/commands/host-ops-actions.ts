@@ -28,6 +28,7 @@ import {
   pendingHostOpsActions,
   restartFencesOnlyOnSession,
 } from "../host-ops.js";
+import { adminEventActor } from "../human-identity.js";
 import type {
   AssignmentId,
   CardId,
@@ -995,7 +996,7 @@ export function hostOpsExitConfirmation(
   if (action?.status !== "done" || !completed)
     return { status: "rejected", human_action_id: id };
   // C-761: a system completion counts only with its own reboot finding.
-  if (completed.actor.kind !== "human")
+  if (!adminEventActor(completed.actor))
     return rebootExitCompletion(state.events, completed)
       ? { status: "confirmed", human_action_id: id, basis: "reboot" }
       : { status: "rejected", human_action_id: id };

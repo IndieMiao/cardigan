@@ -184,7 +184,13 @@ function harness(): Harness {
       ),
     );
 
-  const human = (): Actor => ({ kind: "human", project_id: project });
+  const human = (): Actor => ({
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  });
   const apply: Harness["apply"] = (reduce, actor = human()) =>
     store.uow.run((tx) => {
       const effect = unwrap(

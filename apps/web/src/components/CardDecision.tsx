@@ -1,4 +1,8 @@
-import { DECISION_OTHER_OPTION, humanDecisionOptions } from "@cardigan/domain";
+import {
+  DECISION_OTHER_OPTION,
+  humanDecisionOptions,
+  isHumanDecider,
+} from "@cardigan/domain";
 import { type ReactNode, useRef, useState } from "react";
 import {
   type CardiganClient,
@@ -41,7 +45,7 @@ export function decidableInCard(
 ): q is DecisionView {
   return (
     !!q &&
-    q.decider === "human" &&
+    isHumanDecider(q.decider) &&
     ["open", "provisional", "snoozed"].includes(q.status) &&
     !NEEDS_YOU_ONLY.has(q.trigger ?? "") &&
     !q.grouped_decisions?.length

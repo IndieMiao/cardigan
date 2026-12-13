@@ -181,7 +181,16 @@ test("implementation progress ignores stale resolution, closed targets and inact
     ).toHaveLength(0);
   expect(
     routeEvent({
-      event: { ...fact, actor: { kind: "human", project_id } },
+      event: {
+        ...fact,
+        actor: {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
+      },
       snapshot: state,
     }).notifications,
   ).toHaveLength(0);
@@ -191,7 +200,15 @@ test("interactive zero-match handoff reaches Ops even for manual work, but not o
   const fact = event(
     "system_assignment_deferred",
     { interactive: true, work_item_id: "W-1", body: "缺少已验证的 godot" },
-    { actor: { kind: "human", project_id } },
+    {
+      actor: {
+        kind: "human" as const,
+        project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
+    },
   );
   const owner = assignment("A-1", {
     scope: "standing",

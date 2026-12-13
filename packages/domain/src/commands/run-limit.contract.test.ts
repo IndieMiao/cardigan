@@ -117,7 +117,7 @@ test("system is also denied; human changes audit the old effective value and mem
         id: "event-1",
         seq: 1,
         type: "run_capacity_updated",
-        actor: { kind: "human" },
+        actor: { kind: "human", member_id: "M-1" },
         created_at: "2026-11-12T00:00:00.000Z",
         payload: {
           machine_id: "local",

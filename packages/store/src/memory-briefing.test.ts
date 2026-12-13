@@ -26,7 +26,13 @@ import { withTempStore } from "./test-support.js";
 const now = "2026-12-04T00:00:00.000Z";
 const later = "2026-12-04T01:00:00.000Z";
 const owner: MemoryPrincipal = { kind: "owner" };
-const human = { kind: "human", project_id: "sensen" } as const;
+const human = {
+  kind: "human" as const,
+  project_id: "sensen",
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+} as const;
 
 const palette = {
   key: "art/palette",

@@ -1,6 +1,8 @@
 import { deriveReviewMatrix, reviewPassed } from "../derived.js";
 import type { Decision, Delivery } from "../entities.js";
 import { eventsOfType } from "../event-index.js";
+import { adminAuthored, adminEventActor } from "../human-identity.js";
+import type { Member } from "../member.js";
 import { pmConfirmRoleRuleImplementations } from "../preferences.js";
 import { type RoleRuleInventory, supportedRoleBodyEdit } from "../role-rule.js";
 import type { CommandState } from "./core.js";
@@ -14,6 +16,7 @@ export type RoleRuleState = Partial<
     | "deliveries"
     | "events"
     | "reviews"
+    | "members"
   >
 > &
   Pick<CommandState, "decisions">;
@@ -176,7 +179,7 @@ export function roleRuleMergeReason(
       state.events && eventsOfType(state.events, "decision_resolved")
     )?.some(
       (e) =>
-        e.actor.kind === "human" &&
+        adminEventActor(e.actor) &&
         (e.payload as { decision_id?: string }).decision_id === source?.id &&
         (e.payload as { option?: string }).option ===
           source?.resolution?.option &&
@@ -190,7 +193,7 @@ export function roleRuleMergeReason(
       !m.explanation.trim() ||
       !m.quote.trim() ||
       !source ||
-      !humanRuleDecision(source) ||
+      !humanRuleDecision(source, state.members) ||
       !audit ||
       !source.resolution?.raw_quote.includes(m.quote) ||
       !(
@@ -234,14 +237,21 @@ export function roleRuleInventory(v: Delivery): RoleRuleInventory | undefined {
         .role_rule_inventory
     : undefined;
 }
-export function humanRuleDecision(q: Decision): boolean {
+/**
+ * C-987 (plan appendix C.1): only the administrator's own Needs You answer
+ * may approve a role body change.
+ */
+export function humanRuleDecision(
+  q: Decision,
+  members: readonly Member[] = [],
+): boolean {
   return (
     q.status === "resolved" &&
     q.trigger === undefined &&
-    q.resolution?.resolved_by === "human" &&
-    q.resolution.via === "needs_you" &&
+    adminAuthored({ members }, q.resolution?.resolved_by) &&
+    q.resolution?.via === "needs_you" &&
     q.resolution.via_chain.length === 1 &&
-    q.resolution.via_chain[0] === "human" &&
+    q.resolution.via_chain[0] === q.resolution.resolved_by &&
     q.options.some((o) => o.key === q.resolution?.option)
   );
 }

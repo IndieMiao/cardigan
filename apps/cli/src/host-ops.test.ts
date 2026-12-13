@@ -155,7 +155,13 @@ test("start uses the existing launch entry and skips an unfinished Run", async (
   const start = vi.fn(async (input: Parameters<StartById>[0]) => {
     runCommand(input.store, {
       project_id: project,
-      actor: { kind: "human", project_id: project },
+      actor: {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         queueRun(
           state,
@@ -249,7 +255,13 @@ test("C-741: restart replaces the session of a running, up-to-date operator", as
   const start = vi.fn(async (input: Parameters<StartById>[0]) => {
     runCommand(input.store, {
       project_id: project,
-      actor: { kind: "human", project_id: project },
+      actor: {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       reduce: (state, actor, ports) =>
         queueRun(
           state,

@@ -91,7 +91,13 @@ test("fresh write transactions reject a competing check and commit audit once af
       tx.work_items.put(project_id, workItem());
     });
     const other = Store.open({ dataDir });
-    const human = { kind: "human" as const, project_id };
+    const human = {
+      kind: "human" as const,
+      project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    };
     const read = () => store.uow.read(state);
     const stale = read();
     const upgrade = () =>

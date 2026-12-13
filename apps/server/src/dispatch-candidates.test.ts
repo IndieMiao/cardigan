@@ -157,7 +157,13 @@ const indexOf = (d: Dispatcher) =>
 
 /** A resolved decision raised by `assignment`, with its `decision_resolved` event. */
 function resolveDecision(card: string, assignment: string): string {
-  const human: Actor = { kind: "human", project_id: f.project };
+  const human: Actor = {
+    kind: "human" as const,
+    project_id: f.project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const id = `Q-${card}-${f.state().events.length}`;
   return f.apply((s, _a, p) => {
     const event = {

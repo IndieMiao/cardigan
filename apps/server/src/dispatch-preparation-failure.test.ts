@@ -405,7 +405,13 @@ test("ten queued Runs prepare in order and each provisions once", async () => {
             project: f.project,
             assignment_id: assignment.id,
             run,
-            actor: { kind: "human", project_id: f.project },
+            actor: {
+              kind: "human" as const,
+              project_id: f.project,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
             reuse_session: true,
             prepare_worktree: async () => {
               peak = Math.max(peak, ++active);

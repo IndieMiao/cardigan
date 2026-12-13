@@ -182,7 +182,13 @@ test("host launch rejects a held queued Run before runtime or credential side ef
           project: f.project,
           assignment_id: f.target.assignment.id,
           run,
-          actor: { kind: "human", project_id: f.project },
+          actor: {
+            kind: "human" as const,
+            project_id: f.project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
         },
       ),
     ).rejects.toBeInstanceOf(RunTargetDeferred);

@@ -4,6 +4,7 @@ import {
   eventsForDecision,
   eventsOfType,
 } from "../event-index.js";
+import { adminAuthored, isHumanAuthor } from "../human-identity.js";
 import type { AttachmentId, CardId, TimelineEntryId } from "../ids.js";
 import { type CommandDraft, ensure } from "./core.js";
 
@@ -91,9 +92,10 @@ const isAfter = (a: Point, b: Point) =>
 const notBefore = (a: Point, b: Point) =>
   a.card_id === b.card_id ? a.seq > b.seq : a.at >= b.at;
 
-const ownerEntry = (entry: TimelineEntry) =>
+/** A person's own comment (not a relay); C-987: `human` or `human:M-n`. */
+const personEntry = (entry: TimelineEntry) =>
   entry.type === "comment" &&
-  entry.author === "human" &&
+  isHumanAuthor(entry.author) &&
   entry.on_behalf_of === undefined;
 
 /** Validate the cited owner record against the open decision in this draft. */
@@ -107,6 +109,34 @@ export function bindOwnerRecord(
     !q.trigger && q.decider === "role:pm" && !q.human_required_reason,
     "只有路由给 PM、且无须由人亲自确认的普通拍板可以关联所有者原话",
   );
+  // C-987 (plan appendix C.1): "the owner's words" are the administrator's.
+  return bindSourceEntry(d, q, option, input, true);
+}
+
+/**
+ * C-987 (ADR 0013 §7.2): the person's comment a PM Office transcription of a
+ * human-decided question rests on. The domain checks it and the answer is
+ * recorded as that person's; `admin` demands the administrator.
+ */
+export function bindDecisionSource(
+  d: CommandDraft,
+  q: Decision,
+  option: string,
+  input: OwnerRecordInput,
+  admin: boolean,
+): OwnerEvidence {
+  return bindSourceEntry(d, q, option, input, admin, "来源评论");
+}
+
+function bindSourceEntry(
+  d: CommandDraft,
+  q: Decision,
+  option: string,
+  input: OwnerRecordInput,
+  admin: boolean,
+  label = "所有者原话",
+): OwnerEvidence {
+  const who = admin ? "所有者" : "评论人";
   stale(
     ["open", "provisional"].includes(q.status) && !q.superseded_by,
     "拍板已结案或已被替换，不能重复结案",
@@ -117,11 +147,11 @@ export function bindOwnerRecord(
   ]);
   const timeline = [...d.state.timeline, ...d.timeline];
   const entry = timeline.find((e) => e.id === input.timeline_entry_id);
-  ensure(entry, "not_found", "引用的所有者原话不存在");
+  ensure(entry, "not_found", `引用的${label}不存在`);
   const card = d.list("cards").find((c) => c.id === entry.card_id);
   reject(
     card && card.project_id === d.state.project_id && cards.has(card.id),
-    "所有者原话须在本项目、本拍板所在的卡片上",
+    `${label}须在本项目、本拍板所在的卡片上`,
   );
   // V-3065: the quote is copied into the decision, its events and timeline on
   // every card the decision touches. Equal sensitivity flags do not mean equal
@@ -129,15 +159,22 @@ export function bindOwnerRecord(
   // whoever can read the decision can already read the original comment.
   reject(
     q.card_id === card.id && cards.size === 1,
-    "所有者原话只能用于同一张卡上、且不涉及其它卡的拍板，以免让读不到来源卡的人看到原话",
+    `${label}只能用于同一张卡上、且不涉及其它卡的拍板，以免让读不到来源卡的人看到原话`,
   );
   reject(
-    ownerEntry(entry),
-    "只认所有者本人在卡片上发的评论，不认代理转述或其它身份的记录",
+    personEntry(entry) && (!admin || adminAuthored(d.state, entry.author)),
+    admin
+      ? "只认管理员本人在卡片上发的评论，不认成员、代理转述或其它身份的记录"
+      : "只认人本人在卡片上发的评论，不认代理转述或其它身份的记录",
   );
+  // The same person's later word on the decision supersedes this one; the
+  // administrator's legacy and member records are one person.
+  const samePerson = (e: TimelineEntry) =>
+    personEntry(e) &&
+    (admin ? adminAuthored(d.state, e.author) : e.author === entry.author);
   stale(
     !entry.retracted && !timeline.some((e) => e.supersedes === entry.id),
-    "所有者原话已撤回或已被改写",
+    `${label}已撤回或已被改写`,
   );
   const events = appendEvents(d.state.events, d.events);
   const opened = eventsForDecision(events, q.id)
@@ -171,12 +208,12 @@ export function bindOwnerRecord(
   const targets = decisionsOf(entry);
   reject(
     asked !== undefined && isAfter(here, asked) && targets.has(q.id),
-    `所有者原话须在 ${q.id} 提出之后，并引用 ${q.id} 或回复这条拍板`,
+    `${label}须在 ${q.id} 提出之后，并引用 ${q.id} 或回复这条拍板`,
   );
   const otherDecisions = [...targets].filter((id) => id !== q.id);
   reject(
     otherDecisions.length === 0,
-    `所有者原话（含所回复的内容）同时涉及其它拍板（${otherDecisions.join("、")}），无法确定答的是哪一条`,
+    `${label}（含所回复的内容）同时涉及其它拍板（${otherDecisions.join("、")}），无法确定答的是哪一条`,
   );
   // Replies and revisions in the cited answer's thread may retract it without citing the decision.
   const thread = new Set<string>([entry.id]);
@@ -190,7 +227,7 @@ export function bindOwnerRecord(
     (e) =>
       e.id !== entry.id &&
       cards.has(e.card_id) &&
-      ownerEntry(e) &&
+      samePerson(e) &&
       !e.retracted &&
       !timeline.some((x) => x.supersedes === e.id) &&
       (decisionsOf(e).has(q.id) || thread.has(e.id)) &&
@@ -198,7 +235,7 @@ export function bindOwnerRecord(
   );
   reject(
     later.length === 0,
-    `所有者之后对 ${q.id} 另有答复（${later.map((e) => e.id).join("、")}），无法确定以哪条为准`,
+    `${who}之后对 ${q.id} 另有答复（${later.map((e) => e.id).join("、")}），无法确定以哪条为准`,
   );
   const chosen = q.options.find((o) => o.key === option);
   reject(chosen, "所选选项不在这条拍板里");
@@ -207,7 +244,7 @@ export function bindOwnerRecord(
   );
   reject(
     explicitlyChosen(entry.body, q.id, chosen) && others.length === 0,
-    `所有者原话须只写一句明确的选择（如“${q.id} 选 ${chosen.key}”），不带理由、反对、疑问或其它选项`,
+    `${label}须只写一句明确的选择（如“${q.id} 选 ${chosen.key}”），不带理由、反对、疑问或其它选项`,
   );
   const submitted = new Map<string | undefined, Point>(
     eventsOfType(events, "delivery_submitted").map((e) => [
@@ -241,7 +278,7 @@ export function bindOwnerRecord(
       target &&
         (target.status === "submitted" || target.status === "accepted") &&
         !submittedAfter(target.id),
-      "所有者原话须针对当前适用的交付版本",
+      `${label}须针对当前适用的交付版本`,
     );
   }
   // Any product delivery on the decision's cards after the answer changes what it applies to.
@@ -262,7 +299,7 @@ export function bindOwnerRecord(
     );
   stale(
     changed.length === 0,
-    `所有者答复后交付有变化（${changed.map((v) => v.id).join("、")}）`,
+    `${who}答复后交付有变化（${changed.map((v) => v.id).join("、")}）`,
   );
   if (input.attachment_id !== undefined) {
     const file = d
@@ -271,15 +308,18 @@ export function bindOwnerRecord(
     reject(
       file &&
         file.card_id === entry.card_id &&
-        file.uploaded_by === "human" &&
+        isHumanAuthor(file.uploaded_by) &&
+        (admin
+          ? adminAuthored(d.state, file.uploaded_by)
+          : file.uploaded_by === entry.author) &&
         file.attach_to.kind === "timeline_entry" &&
         file.attach_to.id === entry.id &&
         !d.list("attachments").some((a) => a.supersedes === file.id),
-      "附件须由所有者本人上传在这条原话上，且未被替换",
+      `附件须由${who}本人上传在这条原话上，且未被替换`,
     );
   }
   return {
-    author: "human",
+    author: entry.author as OwnerEvidence["author"],
     card_id: entry.card_id,
     timeline_entry_id: entry.id,
     quote: entry.body,

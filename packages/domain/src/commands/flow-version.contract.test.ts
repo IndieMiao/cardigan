@@ -327,11 +327,11 @@ test.each(["backlog", "todo"] as const)(
         card_id: target,
         old_value: 2,
         new_value: 1,
-        upgraded_by: "human",
+        upgraded_by: "human:M-1",
       },
     });
     expect(effect.timeline[0]).toMatchObject({
-      author: "human",
+      author: "human:M-1",
       type: "status_change",
       body: "人将卡片流程版本从 2 调整为 1",
     });
@@ -408,7 +408,7 @@ test("human explicitly upgrades a safe legacy card to 2 without changing its pee
     {
       type: "card_flow_upgraded",
       actor: human,
-      payload: { old_value: 1, new_value: 2, upgraded_by: "human" },
+      payload: { old_value: 1, new_value: 2, upgraded_by: "human:M-1" },
     },
   ]);
   expect(flowAtLeast(effect.data, 2)).toBe(true);

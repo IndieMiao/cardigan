@@ -73,7 +73,13 @@ const TEST_PLAIN_SUMMARY = {
 };
 
 const project = "p-m4t1";
-const human: Actor = { kind: "human", project_id: project };
+const human: Actor = {
+  kind: "human" as const,
+  project_id: project,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 const system: Actor = { kind: "system", project_id: project };
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -907,7 +913,7 @@ test("§12.5 a known-gap work item is left out of the merge plan", async () => {
   );
   const evidence = { reason, blockers };
   expect(confirmed.resolution).toMatchObject({
-    resolved_by: "human",
+    resolved_by: "human:M-1",
     via: "needs_you",
     merge_override: evidence,
   });

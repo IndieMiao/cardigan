@@ -712,7 +712,13 @@ test("C-69: unmarking restarts the timeout from the unmark, and a restarted serv
       const effect = unwrap(
         setCardSensitive(
           loadCommandState(tx, f.project_id),
-          { kind: "human", project_id: f.project_id },
+          {
+            kind: "human" as const,
+            project_id: f.project_id,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           { card_id: scenario.card.id, sensitive },
           { clock: { now: () => at(minutes) }, ids: tx.ids },
         ),
@@ -1814,7 +1820,13 @@ test("C-803: the queue tick records each held card once and keeps it out of the 
       unwrap(
         setMergeWindow(
           loadCommandState(tx, f.project_id),
-          { kind: "human", project_id: f.project_id },
+          {
+            kind: "human" as const,
+            project_id: f.project_id,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           { card_id: protector, open: true, reason: "Protect" },
           { ids: tx.ids, clock: { now: () => new Date().toISOString() } },
         ),
@@ -1851,7 +1863,13 @@ test("C-391: baseline-only files do not intersect unrelated delivery windows", a
       unwrap(
         setMergeWindow(
           loadCommandState(tx, f.project_id),
-          { kind: "human", project_id: f.project_id },
+          {
+            kind: "human" as const,
+            project_id: f.project_id,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           { card_id: cards[0]!, open: true, reason: "Protect first delivery" },
           { ids: tx.ids, clock: { now: () => new Date().toISOString() } },
         ),

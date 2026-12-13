@@ -82,7 +82,13 @@ test("Host Ops restart of a running CLI or a human-stopped owner never closes it
   held.apply(
     (s, actor, p) =>
       stopWorkItemAssignment(s, actor, { assignment_id: a.id }, p),
-    { kind: "human", project_id: held.project },
+    {
+      kind: "human" as const,
+      project_id: held.project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   );
   held.comment();
   await held.restart(a, "fixture-cause").catch(() => undefined);

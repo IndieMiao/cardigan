@@ -51,6 +51,7 @@ import {
   hostOpsPending,
   pendingHostOpsActions,
 } from "./host-ops.js";
+import { ownerViewActor } from "./human-identity.js";
 import { mergeBatches } from "./merge-batch.js";
 import type { IdAllocator } from "./ports.js";
 import { latestPrecheckConflict, prechecks } from "./precheck.js";
@@ -181,7 +182,7 @@ export function compareHotState(
   options: { readonly now: string },
 ): HotShadowCheck[] {
   const system: Actor = { kind: "system", project_id: full.project_id };
-  const human: Actor = { kind: "human", project_id: full.project_id };
+  const human: Actor = ownerViewActor(full.project_id, full.members);
   const clock = { now: () => options.now };
   const ports = (): CommandPorts => ({ clock, ids: shadowIds() });
   const checks: [string, (s: CommandState) => unknown][] = [

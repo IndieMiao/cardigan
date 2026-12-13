@@ -93,7 +93,13 @@ async function cardigan(...argv: string[]) {
   return { code, out: output.join("\n"), err: errors.join("\n") };
 }
 
-const human: Actor = { kind: "human", project_id: project };
+const human: Actor = {
+  kind: "human" as const,
+  project_id: project,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 const state = (): CommandState =>
   store.uow.read((tx) => loadCommandState(tx, project));
 const apply = <T>(
@@ -549,7 +555,7 @@ test.each(["open", "failed", "timed_out"] as const)(
               option: "request_changes",
               rationale: reason,
               raw_quote: reason,
-              resolved_by: "human",
+              resolved_by: "human:M-1",
               via: "needs_you",
             }
           : { option: "merge" },
@@ -880,12 +886,12 @@ test.each([
       decider: "human",
       plain_summary: TEST_PLAIN_SUMMARY,
       ...(sub === "hold"
-        ? { status: "snoozed", snooze: { reason: "等待核对", by: "human" } }
+        ? { status: "snoozed", snooze: { reason: "等待核对", by: "human:M-1" } }
         : {
             status: "resolved",
             resolution: {
               option,
-              resolved_by: "human",
+              resolved_by: "human:M-1",
               via: "needs_you",
               taken_over_from: "role:pm",
             },
@@ -1223,7 +1229,7 @@ test("C-760: CLI override refuses an open hold unless --follow-up-actions turns 
   expect(state().human_actions.find((h) => h.id === hold.id)).toMatchObject({
     status: "open",
     blocks_merge: false,
-    merge_blocking_changes: [{ via: "merge_override", by: "human" }],
+    merge_blocking_changes: [{ via: "merge_override", by: "human:M-1" }],
   });
 });
 

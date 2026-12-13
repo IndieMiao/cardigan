@@ -1,6 +1,7 @@
 import type { Actor, Assignment } from "../entities.js";
 import type { Result } from "../errors.js";
 import { pendingHostOpsActions } from "../host-ops.js";
+import { isAdminActor } from "../human-identity.js";
 import type { AssignmentId } from "../ids.js";
 import { isRoleActive } from "../role.js";
 import { transition } from "../transitions.js";
@@ -16,11 +17,7 @@ import {
 import { selectStandingEmployee } from "./employee-assignment.js";
 
 function target(d: CommandDraft, reference?: string) {
-  ensure(
-    d.actor.kind === "human",
-    "unauthorized",
-    "只有人可以给主机运维换版本",
-  );
+  ensure(isAdminActor(d.actor), "unauthorized", "只有人可以给主机运维换版本");
   const candidates = d
     .list("assignments")
     .filter((a) => a.role_id === "host_ops" && a.status !== "released");

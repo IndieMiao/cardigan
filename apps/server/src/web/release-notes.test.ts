@@ -81,7 +81,7 @@ test("C-712 the human saves and revises a release note through the Workbench API
         version: "0.4.2",
         body: "新增设置页",
         revision: 1,
-        author: "human",
+        author: "human:M-1",
       },
       changed: true,
       merged_cards: { basis: "recent" },

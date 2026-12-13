@@ -17,6 +17,7 @@ import type {
   DistillationKind,
   DistillationMemoryRef,
 } from "../entities.js";
+import { isAdminActor } from "../human-identity.js";
 import type {
   AttachmentId,
   CardId,
@@ -122,7 +123,7 @@ export function requestDistillation(
 ) {
   return command(state, actor, "request_distillation", ports, (d) => {
     ensure(
-      d.actor.kind === "human",
+      isAdminActor(d.actor),
       "unauthorized",
       "只有所有者可以发起提炼成规范",
     );
@@ -531,7 +532,7 @@ export function decideDistillation(
     ports,
     (d): DecideDistillationResult => {
       ensure(
-        d.actor.kind === "human",
+        isAdminActor(d.actor),
         "unauthorized",
         "只有所有者可以确认提炼草稿",
       );

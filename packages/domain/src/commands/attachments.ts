@@ -409,6 +409,7 @@ function releaseChainIntake(
     q,
     d.list("project_preferences").find((x) => x.id === d.state.project_id),
     events,
+    d.state.members ?? [],
   );
   ensure(
     chain !== undefined && chain.card_id === p.card_id,

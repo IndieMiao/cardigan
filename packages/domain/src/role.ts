@@ -7,6 +7,7 @@ import {
 } from "./entities.js";
 import type { Harness } from "./harness.js";
 import { HOST_OPS_TOOLS } from "./host-ops.js";
+import { isAdminActor } from "./human-identity.js";
 import type { ProjectId } from "./ids.js";
 import { MEMORY_AGENT_TOOLS } from "./memory.js";
 import { SHARED_FILE_TOOLS } from "./shared-files.js";
@@ -205,7 +206,7 @@ export function roleKind(
 
 /** Separate policy boundary for Phase 3; callers cannot opt into PM access. */
 export function canManageRoles(actor: Actor, project_id: ProjectId): boolean {
-  return actor.kind === "human" && actor.project_id === project_id;
+  return isAdminActor(actor) && actor.project_id === project_id;
 }
 
 export function isRoleActive(

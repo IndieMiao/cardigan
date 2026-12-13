@@ -9,6 +9,8 @@ import type {
   Event,
   WorkItem,
 } from "./entities.js";
+import { adminAuthored } from "./human-identity.js";
+import type { Member } from "./member.js";
 import type { ProjectPreferences } from "./preferences.js";
 
 export function holdsPublicationTool(a: {
@@ -30,10 +32,13 @@ function publishAuthority(
   q: Decision,
   preferences: ProjectPreferences | undefined,
   events: readonly Event[],
+  members: readonly Member[],
 ) {
   const r = q.resolution;
   if (!r) return false;
-  if (r.resolved_by === "human" && r.via === "needs_you") return true;
+  // C-987 (plan appendix C.1): publishing is administrator-only.
+  if (adminAuthored({ members }, r.resolved_by) && r.via === "needs_you")
+    return true;
   const grant = categoryAuthorization(events, "publish");
   return (
     !q.human_required_reason &&
@@ -99,6 +104,8 @@ export function approvedReleaseChain(
   q: Decision | undefined,
   preferences: ProjectPreferences | undefined,
   events: readonly Event[],
+  /** C-987: who counts as the administrator for a `human:M-n` answer. */
+  members: readonly Member[] = [],
 ): ReleaseChain | undefined {
   const chain = releaseChainOf(q);
   if (
@@ -108,7 +115,7 @@ export function approvedReleaseChain(
     q.superseded_by ||
     q.status !== "resolved" ||
     q.resolution?.option !== RELEASE_CHAIN_OPTION ||
-    !publishAuthority(project, q, preferences, events)
+    !publishAuthority(project, q, preferences, events, members)
   )
     return undefined;
   return chain;
@@ -301,10 +308,18 @@ export function publicationApprovalProblem(
   events: readonly Event[],
   /** C-612: this card's events, for the signed digest a release chain bound. */
   cardEvents: readonly Event[] = [],
+  /** C-987: who counts as the administrator for a `human:M-n` answer. */
+  members: readonly Member[] = [],
 ): string | undefined {
   if (!q) return "拍板不存在";
   if (q.resolution?.option === RELEASE_CHAIN_OPTION) {
-    const chain = approvedReleaseChain(project, q, preferences, events);
+    const chain = approvedReleaseChain(
+      project,
+      q,
+      preferences,
+      events,
+      members,
+    );
     if (!chain) return "发布链拍板未批准、已失效或没有有效授权";
     if (chain.card_id !== a.card_id) return "发布链拍板与附件不在同一张卡片";
     if (a.kind !== "artifact") return "附件不是受管产物";
@@ -327,7 +342,7 @@ export function publicationApprovalProblem(
     return "拍板 target 不是 artifact_sha256";
   if (q.target.subject.value !== a.sha256)
     return "拍板 target 的 SHA-256 与附件不符";
-  return publishAuthority(project, q, preferences, events)
+  return publishAuthority(project, q, preferences, events, members)
     ? undefined
     : "拍板不是所有者在 Needs You 批准，也没有有效的外发代批授权";
 }
@@ -341,6 +356,7 @@ export function approvesPublication(
   events: readonly Event[],
   /** C-612: this card's events, for the signed digest a release chain bound. */
   cardEvents: readonly Event[] = [],
+  members: readonly Member[] = [],
 ) {
   return (
     publicationApprovalProblem(
@@ -350,6 +366,7 @@ export function approvesPublication(
       preferences,
       events,
       cardEvents,
+      members,
     ) === undefined
   );
 }

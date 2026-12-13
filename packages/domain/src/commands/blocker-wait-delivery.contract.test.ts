@@ -14,6 +14,7 @@ import {
   human,
   id,
   run as makeRun,
+  ownerActor,
   ports,
   subject,
   value,
@@ -358,7 +359,7 @@ test("platform project: only a trusted, ready deployment of the exact SHA settle
     platformRecord(other, "deployed", true),
     // Untrusted authors, card streams and this project's own id never count.
     platformRecord(deployed, "deployed", true, {
-      actor: { kind: "human", project_id: platform },
+      actor: ownerActor(platform),
     }),
     platformRecord(deployed, "deployed", true, { card_id: id("card", 9) }),
     platformRecord(deployed, "deployed", true, {

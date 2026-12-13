@@ -35,6 +35,7 @@ import {
   isOperatorAction,
   isOperatorIdentity,
 } from "../human-action-executor.js";
+import { isAdminActor, isHumanDecider } from "../human-identity.js";
 import type {
   AssignmentId,
   AttachmentId,
@@ -121,7 +122,11 @@ import {
   pmSystemMergeReturnAuthority,
 } from "./merge-delegation.js";
 import { snoozeMergeConfirmation } from "./merge-snooze.js";
-import { bindOwnerRecord, type OwnerRecordInput } from "./owner-record.js";
+import {
+  bindDecisionSource,
+  bindOwnerRecord,
+  type OwnerRecordInput,
+} from "./owner-record.js";
 import { buildPlainSummary, samePlainSummary } from "./plain-summary.js";
 import { authorPrecheckWait } from "./precheck-wait.js";
 import { resolutionAttachments } from "./resolution-attachments.js";
@@ -383,7 +388,7 @@ export function postComment(
           action.card_id === p.card_id &&
           action.status === "open" &&
           action.triage === "host" &&
-          (actor.kind === "human" || operator),
+          (isAdminActor(actor) || operator),
         "unauthorized",
         "仅实际执行者可回填同卡主机待办的最终结果；进度或代转述请用普通回帖",
       );
@@ -767,7 +772,7 @@ function reviseDecision(
     ? buildPlainSummary(p.plain_summary)
     : old.plain_summary;
   ensure(
-    old.decider !== "human" || !!plainSummary,
+    !isHumanDecider(old.decider) || !!plainSummary,
     "validation_failed",
     "这条拍板交给人处理，必须带人话概述（plain_summary）",
   );
@@ -850,7 +855,7 @@ export function requestDecision(
     if (p.human_required_reason !== undefined) {
       text(p.human_required_reason, "human_required_reason");
       ensure(
-        p.decider === "human",
+        isHumanDecider(p.decider),
         "validation_failed",
         "强制交人理由只能用于 decider=human 的拍板",
       );
@@ -864,7 +869,7 @@ export function requestDecision(
       text(p.owner_required.reason, "owner_required.reason");
       text(p.owner_required.basis, "owner_required.basis");
       ensure(
-        p.decider === "human",
+        isHumanDecider(p.decider),
         "validation_failed",
         "声明须由所有者本人决定的拍板，decider 必须是 human",
       );
@@ -872,7 +877,7 @@ export function requestDecision(
     ensure(
       p.decider !== "role:host_ops" &&
         (d.assignment?.role_id !== "host_ops" ||
-          p.decider === "human" ||
+          isHumanDecider(p.decider) ||
           p.decider === "role:pm"),
       "unauthorized",
       "主机运维不能作为决策人，只能向人或 PM 请求拍板",
@@ -883,14 +888,14 @@ export function requestDecision(
       "Decision category is required",
     );
     ensure(
-      p.decider === "human" ||
+      isHumanDecider(p.decider) ||
         (p.decider.startsWith("role:") &&
           state.roles.some((r) => `role:${r.role_id}` === p.decider)),
       "validation_failed",
       "Unknown decider",
     );
     ensure(
-      p.decider === "human" ||
+      isHumanDecider(p.decider) ||
         !highRiskCategories.includes(p.category) ||
         p.decider === "role:pm",
       "unauthorized",
@@ -906,7 +911,7 @@ export function requestDecision(
     // A decision for PM that falls back to the human (no PM Ops able to take
     // it) is checked after routing below.
     const plainSummary =
-      p.decider === "human" || p.plain_summary !== undefined
+      isHumanDecider(p.decider) || p.plain_summary !== undefined
         ? buildPlainSummary(p.plain_summary)
         : undefined;
     // C-754: a publish approval must be one publish_artifact can honour once
@@ -996,7 +1001,7 @@ export function requestDecision(
         )
       : undefined;
     ensure(
-      !readyWhen || p.decider === "human",
+      !readyWhen || isHumanDecider(p.decider),
       "validation_failed",
       "只有交给人的拍板可以带就绪条件",
     );
@@ -1015,10 +1020,11 @@ export function requestDecision(
     // Agents raise project-wide questions without card_id/affected_cards.
     const mergeUnrelated = p.merge_related === false;
     if (mergeUnrelated) {
+      // C-987 (plan appendix C.1): administrator-only until C-988.
       ensure(
-        d.author === "human",
+        isAdminActor(d.actor),
         "unauthorized",
-        "只有人能把拍板标为与合并无关；与卡片无关的全局问题请不填 card_id 和 affected_cards 发起",
+        "只有管理员能把拍板标为与合并无关；与卡片无关的全局问题请不填 card_id 和 affected_cards 发起",
       );
       ensure(
         highRiskCategories.includes(p.category) &&
@@ -1080,7 +1086,7 @@ export function requestDecision(
       ...(d.assignment?.scope === "standing" &&
       d.assignment.role_id === "pm" &&
       p.card_id &&
-      p.decider === "human"
+      isHumanDecider(p.decider)
         ? { handoff_group: `${p.card_id}/${p.category}` }
         : {}),
       ...(ownerRequired
@@ -1111,7 +1117,7 @@ export function requestDecision(
         : { ...base, kind: "choose" },
     );
     ensure(
-      decision.decider !== "human" || !!plainSummary,
+      !isHumanDecider(decision.decider) || !!plainSummary,
       "validation_failed",
       "现在没有能代为处理的后台项目经理，这条拍板会直接交给人，所以必须带人话概述（plain_summary）：请用白话写清“改了什么”“对你的影响”“风险”三项（没有风险就写“无”）",
     );
@@ -1293,17 +1299,27 @@ export function recordDecision(
      * human uploaded to this decision first; shown beside the answer.
      */
     attachments?: readonly string[];
+    /**
+     * C-987 (ADR 0013 §7.2): PM Office transcribing a person's answer names
+     * the person's comment it comes from; never accepted from a person.
+     */
+    source_entry?: import("../ids.js").TimelineEntryId;
   },
   ports: CommandPorts,
 ) {
   return command(state, actor, "record_decision", ports, (d) => {
+    ensure(
+      input.source_entry === undefined || actor.kind === "assignment",
+      "validation_failed",
+      "source_entry 只用于 PM Office 代记",
+    );
     const held = d.get("decisions", input.decision_id);
     let p = input;
     // C-682: "其他" is the human's own words; it binds no preset effect.
     const other = isDecisionOther(p.option);
     if (other) {
       ensure(
-        actor.kind === "human",
+        isAdminActor(actor),
         "forbidden_tool",
         "“其他”只能由人亲自填写，Agent 和 PM 不能代选",
       );
@@ -1333,7 +1349,7 @@ export function recordDecision(
     );
     if (p.merge_override_reason !== undefined) {
       ensure(
-        actor.kind === "human",
+        isAdminActor(actor),
         "forbidden_tool",
         "强行确认合并只能由人亲自操作，Agent 和 PM 不能代办",
       );
@@ -1362,7 +1378,7 @@ export function recordDecision(
     let waivedVerifiers: DecisionResolution["waived_verifiers"];
     if (p.via_suggestion) {
       ensure(
-        actor.kind === "human",
+        isAdminActor(actor),
         "forbidden_tool",
         "按建议处理只能由人亲自操作，Agent 不能代人提交",
       );
@@ -1411,7 +1427,7 @@ export function recordDecision(
     // §7.4 (C-65): the human may answer a merge confirmation PM Ops still
     // holds without turning delegation off; it becomes the human's answer.
     const takenOver =
-      actor.kind === "human" &&
+      isAdminActor(actor) &&
       (held.decider === "role:pm" || held.decider === "system") &&
       (held.decider === "role:pm" || held.trigger === "merge_confirmation") &&
       ["open", "provisional", "snoozed"].includes(held.status);
@@ -1468,8 +1484,8 @@ export function recordDecision(
       });
     }
     ensure(
-      (actor.kind === "human" &&
-        (decision.decider === "human" || returningConfirmed)) ||
+      (isAdminActor(actor) &&
+        (isHumanDecider(decision.decider) || returningConfirmed)) ||
         (actor.kind === "assignment" &&
           actor.role_id === "pm" &&
           d.assignment?.scope === "standing" &&
@@ -1486,7 +1502,7 @@ export function recordDecision(
     // §7.4: a sensitive or PM-escalated merge needs a human Actor; PM Office
     // transcription would record resolved_by=human without one.
     ensure(
-      actor.kind === "human" ||
+      isAdminActor(actor) ||
         (!mergeRequiresHuman(state, decision) &&
           (decision.trigger !== "merge_confirmation" ||
             !humanDecidedMergeQuestions(state, decision.card_id).length) &&
@@ -1502,7 +1518,7 @@ export function recordDecision(
     // C-104: a human-required decision (e.g. a template's human completion
     // review) also needs a human Actor; PM Office may not transcribe it.
     ensure(
-      actor.kind === "human" ||
+      isAdminActor(actor) ||
         !decision.human_required_reason ||
         (!decision.trigger &&
           !highRiskCategories.includes(decision.category ?? "general")),
@@ -1511,6 +1527,41 @@ export function recordDecision(
     );
     if (decision.card_id) d.card(decision.card_id);
     else d.projectAccess();
+    // C-987 (ADR 0013 §7.2, §12 #3): PM Office records a person's answer only
+    // from that person's comment on this card, checked like an owner record;
+    // the answer is the commenter's and the quote is the comment itself.
+    // Until C-988 introduces administrator-only reasons, it must be the
+    // administrator's comment.
+    let source: import("../entities.js").OwnerEvidence | undefined;
+    if (actor.kind === "assignment" && isHumanDecider(decision.decider)) {
+      ensure(
+        p.source_entry !== undefined,
+        "validation_failed",
+        "PM Office 代记人的拍板须用 source_entry 引用人在本卡上答复这条拍板的评论；没有来源评论不能代记，请让人在 Needs You 处理",
+      );
+      ensure(
+        !isDecisionOther(p.option),
+        "forbidden_tool",
+        "“其他”只能由人亲自填写，Agent 和 PM 不能代选",
+      );
+      source = bindDecisionSource(
+        d,
+        decision,
+        p.option,
+        { timeline_entry_id: p.source_entry },
+        true,
+      );
+      p = {
+        ...p,
+        raw_quote: source.quote,
+        via_chain: [source.author],
+      };
+    } else
+      ensure(
+        p.source_entry === undefined,
+        "validation_failed",
+        "source_entry 只用于 PM Office 代记人的拍板",
+      );
     text(p.raw_quote, "raw_quote");
     text(p.rationale, "rationale");
     const files = resolutionAttachments(d, p.attachments, {
@@ -1533,7 +1584,7 @@ export function recordDecision(
     // D12 permits human CLI confirmation; scope changes retain the browser-only rule.
     ensure(
       decision.category !== "scope_change" ||
-        (actor.kind === "human" && ports.human_confirmation === "workbench"),
+        (isAdminActor(actor) && ports.human_confirmation === "workbench"),
       "unauthorized",
       "未授权的需求范围变化只能由人在 Workbench 确认",
     );
@@ -1579,7 +1630,7 @@ export function recordDecision(
     if (p.delegate_future) grantDecisionCategory(d, decision);
     if (returningConfirmed) {
       ensure(
-        actor.kind === "human",
+        isAdminActor(actor),
         "forbidden_tool",
         "只有人可以退回已确认的合并",
       );
@@ -1602,6 +1653,7 @@ export function recordDecision(
           : {}),
         ...(mergeOverride ? { merge_override: mergeOverride } : {}),
         ...(waivedVerifiers ? { waived_verifiers: waivedVerifiers } : {}),
+        ...(source ? { source } : {}),
         attachments: files,
       },
       false,
@@ -1635,6 +1687,22 @@ function returnConfirmedMerge(
   d.put("decisions", superseded);
   return superseded;
 }
+/** C-987: who answered; a person's answer is always `human:M-n`. */
+function resolvedBy(
+  d: CommandDraft,
+  decision: Decision,
+  source: import("../entities.js").OwnerEvidence | undefined,
+  delegated: boolean,
+): Author {
+  if (d.actor.kind === "human" || delegated) return d.author;
+  if (source) return source.author;
+  ensure(
+    !isHumanDecider(decision.decider),
+    "forbidden_tool",
+    "交给人的拍板只能由人处理，或由 PM Office 引用人的评论代记",
+  );
+  return d.author;
+}
 function resolveDecisionDraft(
   d: CommandDraft,
   decision: Decision,
@@ -1656,6 +1724,8 @@ function resolveDecisionDraft(
     proxy_authority?: string;
     /** C-617: validated owner answer cited as evidence; never the formal answer. */
     owner_record?: import("../entities.js").OwnerEvidence;
+    /** C-987: the person's comment PM Office transcribed; it is the answer. */
+    source?: import("../entities.js").OwnerEvidence;
     delegated_merge?: {
       readonly notice: string;
       readonly proxy_authority: string;
@@ -1695,7 +1765,9 @@ function resolveDecisionDraft(
     {
       option: p.option,
       rationale: p.rationale,
-      resolved_by: decision.decider === "human" ? "human" : d.author,
+      // C-987 (plan appendix C): the actual person; a PM Office
+      // transcription is the source comment's author, never a bare `human`.
+      resolved_by: resolvedBy(d, decision, p.source, delegated),
       via: delegated
         ? "delegated"
         : actor.kind === "human"
@@ -1731,6 +1803,7 @@ function resolveDecisionDraft(
         ? { human_decided_merge_basis: p.human_decided_merge_basis }
         : {}),
       ...(p.owner_record ? { owner_record: p.owner_record } : {}),
+      ...(p.source ? { source_entry_id: p.source.timeline_entry_id } : {}),
       ...(p.attachments?.length ? { attachments: [...p.attachments] } : {}),
       raw_quote: p.raw_quote,
       via_chain: [...(p.via_chain ?? []), d.author],
@@ -1908,7 +1981,7 @@ export function resolveDelegatedDecision(
     // C-303: an Ops refresh on a human-held, still pending decision is a
     // suggestion-only write. It cannot resolve, hand off or rewrite authority.
     if (
-      q.decider === "human" &&
+      isHumanDecider(q.decider) &&
       p.escalate &&
       p.suggestion &&
       ["open", "provisional", "snoozed"].includes(q.status)
@@ -2419,7 +2492,8 @@ export function completeHumanAction(
     ports,
     (d) => {
       ensure(
-        p.as_operator === undefined || actor.kind === "human",
+        p.as_operator === undefined ||
+          (isAdminActor(actor) && actor.via === "cli"),
         "validation_failed",
         "as_operator 仅用于人类 CLI",
       );
@@ -2481,7 +2555,7 @@ export function triageHumanAction(
 ) {
   return command(state, actor, "triage_human_action", ports, (d) => {
     ensure(
-      (isPmOps(d) && isRoleActive(state.roles, "pm")) || actor.kind === "human",
+      (isPmOps(d) && isRoleActive(state.roles, "pm")) || isAdminActor(actor),
       "forbidden_tool",
       "Only the human or PM Ops can triage human actions",
     );
@@ -2499,7 +2573,7 @@ export function triageHumanAction(
     );
     ensure(
       !remoteExitAction(state, action.id) ||
-        (actor.kind === "human" && p.disposition === "human"),
+        (isAdminActor(actor) && p.disposition === "human"),
       "unauthorized",
       "Remote exit confirmation cannot be delegated",
     );
@@ -2544,7 +2618,7 @@ export function triageHumanAction(
     );
     ensure(
       !p.host_diagnostic ||
-        actor.kind === "human" ||
+        isAdminActor(actor) ||
         action.triage === "host" ||
         action.triage === "pm_ops",
       "unauthorized",
@@ -2565,7 +2639,7 @@ export function triageHumanAction(
         ? undefined
         : ownerMergeBlockingBasis(d, action, p.basis_decision_id);
     ensure(
-      actor.kind === "human" ||
+      isAdminActor(actor) ||
         !action.prerequisite ||
         p.blocks_merge !== false ||
         !!basis,

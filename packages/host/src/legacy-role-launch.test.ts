@@ -48,7 +48,13 @@ test.each(["codex", "claude-code", "pi"] as const)(
       );
     }
     const project = "legacy-roles",
-      actor = { kind: "human", project_id: project } as const;
+      actor = {
+        kind: "human" as const,
+        project_id: project,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      } as const;
     const clock = { now: () => "2026-01-01T00:00:00.000Z" };
     const roles: Role[] = (["coder", "reviewer", "pm"] as const).map(
       (role_id) => ({

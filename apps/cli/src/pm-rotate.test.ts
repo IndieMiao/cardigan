@@ -290,7 +290,7 @@ test("pm rotate hands a failed delivery pinned to an old Run to the new PM", asy
   withStore((s) => {
     const queued = runCommand(s, {
       project_id: project,
-      actor: humanActor(project),
+      actor: humanActor(project, s),
       reduce: (state, actor, ports) =>
         queueRun(
           state,
@@ -453,7 +453,7 @@ test("external Office rotation issues the same scoped token, moves inbox, and re
     ] as const) {
       const q = runCommand(s, {
         project_id: project,
-        actor: humanActor(project),
+        actor: humanActor(project, s),
         reduce: (state, actor, ports) =>
           requestDecision(
             state,

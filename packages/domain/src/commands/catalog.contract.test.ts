@@ -15,7 +15,15 @@ import type { CommandState } from "./core.js";
 import { listRoles, listTemplates } from "./queries.js";
 import { createRole } from "./role.js";
 import { manageCardTemplate } from "./templates.js";
-import { actor, fixture, human, ports, role, value } from "./test-fixtures.js";
+import {
+  actor,
+  fixture,
+  human,
+  ownerActor,
+  ports,
+  role,
+  value,
+} from "./test-fixtures.js";
 
 const standingPm = actor(4, "pm");
 const custom = (version: number, status: CardTemplate["status"]) =>
@@ -152,7 +160,7 @@ test("catalog queries only serve the project-scoped PM and the human", () => {
       ok: false,
       error: { code: "unauthorized" },
     });
-    const other: Actor = { kind: "human", project_id: "another-project" };
+    const other: Actor = ownerActor("another-project");
     expect(query(state(), other)).toMatchObject({
       ok: false,
       error: { code: "unauthorized" },

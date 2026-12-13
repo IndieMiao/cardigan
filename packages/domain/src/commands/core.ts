@@ -4,6 +4,11 @@ import type * as E from "../entities.js";
 import type { DomainError, ErrorCode, Result } from "../errors.js";
 import { appendEvents } from "../event-index.js";
 import { HOST_OPS_FORBIDDEN_TOOLS, hostOpsPending } from "../host-ops.js";
+import {
+  actorAuthor,
+  humanActorError,
+  isAdminActor,
+} from "../human-identity.js";
 import type * as I from "../ids.js";
 import type { Member } from "../member.js";
 import { mergeBatches } from "../merge-batch.js";
@@ -41,6 +46,11 @@ export type CommandState = {
   readonly card_templates?: readonly CardTemplate[];
   readonly employees?: readonly Employee[];
   readonly members?: readonly Member[];
+  /**
+   * C-987 (ADR 0013 §5.2): the owner when members arrived; a stored bare
+   * `human` shows this member. Read from the store, never from callers.
+   */
+  readonly legacy_human_member_id?: I.MemberId | null;
   readonly employee_activity?: readonly EmployeeActivity[];
   /** Loaded by the host from trusted configuration; never supplied by MCP callers. */
   readonly project_settings?: {
@@ -133,7 +143,7 @@ export interface CommandEffect<T> {
 class Rejection {
   constructor(readonly error: DomainError) {}
 }
-type CommandName =
+export type CommandName =
   | E.ToolName
   | "pause_standing_assignment"
   | "stop_assignment"
@@ -301,6 +311,96 @@ function stateIndex<T extends CommandEntities[keyof CommandEntities]>(
   return index as ReadonlyMap<string, T>;
 }
 
+/**
+ * C-987 (ADR 0013 §7.1): the commands a person below the administrator may
+ * run. A command missing here is administrator-only, so a new command never
+ * widens access by being forgotten. `member` needs a member or owner role in
+ * the project; `observer` is any role with access (reads and one's own read
+ * marks).
+ */
+export const humanCommandTier: Partial<
+  Record<CommandName, "member" | "observer">
+> = {
+  post_comment: "member",
+  create_card: "member",
+  update_card: "member",
+  confirm_story_proposal: "member",
+  record_decision: "member",
+  // A person completes a human action through this command name.
+  request_human_action: "member",
+  cancel_human_action: "member",
+  triage_human_action: "member",
+  upload_attachment: "member",
+  request_delivery_rework: "member",
+  request_merge: "member",
+  mark_card_done: "member",
+  issue_instruction: "member",
+  mark_notices_read: "observer",
+  whoami: "observer",
+  get_card: "observer",
+  get_check_log: "observer",
+  get_updates: "observer",
+  read_attachment: "observer",
+  project_snapshot: "observer",
+  list_needs_you: "observer",
+  list_templates: "observer",
+  list_roles: "observer",
+  list_release_notes: "observer",
+};
+
+/** Why this person may not run `tool` here; undefined when allowed. */
+export function humanTierError(
+  actor: E.HumanActor,
+  tool: CommandName,
+): string | undefined {
+  if (actor.project_role === "owner") return undefined;
+  const tier = humanCommandTier[tool];
+  if (tier === "observer") return undefined;
+  if (tier === "member" && actor.project_role === "member") return undefined;
+  return actor.project_role === "observer"
+    ? "观察者只能查看，不能执行这项操作"
+    : "这项操作仅限管理员";
+}
+
+/** C-987: a project role never exceeds the member's global role. */
+const ROLE_RANK = { observer: 0, member: 1, owner: 2 } as const;
+/**
+ * C-987 (plan appendix C.1): fields that store who did something. A legacy
+ * bare `human` counts as the administrator's evidence, so a command may keep
+ * the ones already stored but never add one.
+ */
+const AUTHOR_FIELD = /"(author|on_behalf_of|actor|by|[a-z_]+_by)":"human"/gu;
+const bareHumans = (value: unknown) =>
+  value === undefined
+    ? 0
+    : (JSON.stringify(value).match(AUTHOR_FIELD)?.length ?? 0);
+function assertNoBareHuman(state: CommandState, draft: CommandDraft): void {
+  for (const entry of draft.timeline)
+    ensure(
+      entry.author !== "human" && entry.on_behalf_of !== "human",
+      "invariant_violation",
+      "新写入的人类作者必须带成员编号",
+    );
+  for (const event of draft.events)
+    ensure(
+      event.actor.kind !== "human" ||
+        humanActorError(event.actor) === undefined,
+      "invariant_violation",
+      "新事件的人类操作者必须带成员编号",
+    );
+  for (const change of draft.changes) {
+    const list = (state[change.collection] ?? NONE) as readonly object[];
+    const before = stateIndex(
+      list as readonly CommandEntities[keyof CommandEntities][],
+    ).get(keyOf(change.entity));
+    ensure(
+      bareHumans(change.entity) <= bareHumans(before),
+      "invariant_violation",
+      "新写入的人类作者必须带成员编号",
+    );
+  }
+}
+
 // A private draft: rejection never exposes a partially applied entity/event batch.
 export class CommandDraft {
   private readonly lists = new Map<keyof CommandEntities, readonly object[]>();
@@ -317,23 +417,41 @@ export class CommandDraft {
     readonly tool: CommandName,
     readonly ports?: CommandPorts,
   ) {
+    if (actor.kind === "human") {
+      // C-987 (ADR 0013 §3.3, §7.1): a person names a member and a project
+      // role, then passes the central tier table before any command logic.
+      const malformed = humanActorError(actor);
+      ensure(!malformed, "unauthorized", malformed ?? "");
+      const members = state.members ?? [];
+      if (members.length) {
+        const member = members.find((m) => m.id === actor.member_id);
+        ensure(
+          member?.status === "active" &&
+            ROLE_RANK[actor.project_role] <= ROLE_RANK[member.role],
+          "unauthorized",
+          "成员已停用或角色已变化，请重新登录",
+        );
+      }
+      const denied = humanTierError(actor, tool);
+      ensure(!denied, "unauthorized", denied ?? "");
+    }
     ensure(
-      tool !== "upgrade_card_flow" || actor.kind === "human",
+      tool !== "upgrade_card_flow" || isAdminActor(actor),
       "unauthorized",
       "只有人能变更卡片流程版本",
     );
     ensure(
-      tool !== "supersede_card" || actor.kind === "human",
+      tool !== "supersede_card" || isAdminActor(actor),
       "forbidden_tool",
       "Only the human can supersede a card",
     );
     ensure(
-      tool !== "create_host_ops_assignment" || actor.kind === "human",
+      tool !== "create_host_ops_assignment" || isAdminActor(actor),
       "unauthorized",
       "Only the human can create a standing host_ops Assignment",
     );
     ensure(
-      tool !== "cancel_human_action" || actor.kind === "human",
+      tool !== "cancel_human_action" || isAdminActor(actor),
       "unauthorized",
       "Only the human can close a human action",
     );
@@ -345,7 +463,7 @@ export class CommandDraft {
       "pause_standing_assignment",
     ].includes(tool);
     ensure(
-      tool !== "control_deployment" || actor.kind === "human",
+      tool !== "control_deployment" || isAdminActor(actor),
       "unauthorized",
       "部署认领和固定仅限人操作",
     );
@@ -418,7 +536,7 @@ export class CommandDraft {
         ? ("host_ops_recheck_merge" as const)
         : undefined;
     ensure(
-      tool !== "accept_merge_push_hold" || actor.kind === "human",
+      tool !== "accept_merge_push_hold" || isAdminActor(actor),
       "unauthorized",
       "Only the human can accept foreign commits",
     );
@@ -429,7 +547,7 @@ export class CommandDraft {
     );
     ensure(
       tool !== "recheck_merge" ||
-        actor.kind === "human" ||
+        isAdminActor(actor) ||
         (actor.kind === "assignment" && actor.role_id === "host_ops"),
       "unauthorized",
       "Only the human or authorized host_ops can request another merge check",
@@ -453,10 +571,7 @@ export class CommandDraft {
       "unauthorized",
       "Only the host can manage launch runs",
     );
-    this.author =
-      actor.kind === "assignment"
-        ? `assignment:${actor.assignment_id}`
-        : actor.kind;
+    this.author = actorAuthor(actor);
     if (actor.kind === "assignment") {
       this.assignment = state.assignments.find(
         (a) => a.id === actor.assignment_id,
@@ -875,6 +990,7 @@ export function command<T>(
           { kind: "system", project_id: state.project_id },
         );
     }
+    assertNoBareHuman(state, draft);
     return {
       data,
       changes: draft.changes,

@@ -91,7 +91,13 @@ function seed() {
 
 let seq = 0;
 const system: Actor = { kind: "system", project_id: project };
-const human: Actor = { kind: "human", project_id: project };
+const human: Actor = {
+  kind: "human" as const,
+  project_id: project,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 function event(type: string, payload: JsonValue = {}, actor = human): Event {
   seq++;
   return {

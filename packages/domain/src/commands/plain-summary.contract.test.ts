@@ -28,6 +28,7 @@ import { mergeFixture } from "./merge/test-fixtures.js";
 import {
   apply,
   assignment,
+  fixtureMembers,
   human,
   machine,
   ports,
@@ -68,6 +69,7 @@ const officeActor = standing(office, "office");
 async function setup(accepted = true) {
   const empty: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],

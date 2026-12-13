@@ -56,7 +56,13 @@ function setSwitch(on: boolean) {
   store.uow.run((tx) => {
     const result = setProjectPreferences(
       loadCommandState(tx, "p-tick"),
-      { kind: "human", project_id: "p-tick" },
+      {
+        kind: "human" as const,
+        project_id: "p-tick",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       { tick_profile: on },
       { clock: { now: () => new Date().toISOString() }, ids: tx.ids },
     );

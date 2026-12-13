@@ -31,6 +31,7 @@ import { mergeFixture } from "./merge/test-fixtures.js";
 import { restartStandingSession } from "./standing.js";
 import {
   assignment,
+  fixtureMembers,
   human,
   id,
   machine,
@@ -79,6 +80,7 @@ const at = (f: { io: ReturnType<typeof ports> }, minutes: number) => ({
 async function setup(pm: Partial<Assignment> = {}, withOps = true) {
   const empty: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [
       role("coder"),

@@ -136,7 +136,7 @@ test("human return rolls back as one effect, survives reconnect, and cannot repl
     execute(false);
     expect(
       read().decisions.find((v) => v.id === q.id)?.resolution?.resolved_by,
-    ).toBe("human");
+    ).toBe("human:M-1");
     expect(read().deliveries.every((v) => v.status === "superseded")).toBe(
       true,
     );

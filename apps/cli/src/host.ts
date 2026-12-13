@@ -6,16 +6,18 @@ import {
   readFileSync,
 } from "node:fs";
 import { resolve } from "node:path";
-import type {
-  Actor,
-  AssignmentId,
-  Clock,
-  CommandEffect,
-  CommandPorts,
-  CommandState,
-  ProjectId,
-  Result,
-  RoleReference,
+import {
+  type Actor,
+  type AssignmentId,
+  activeOwner,
+  type Clock,
+  type CommandEffect,
+  type CommandPorts,
+  type CommandState,
+  type Member,
+  type ProjectId,
+  type Result,
+  type RoleReference,
 } from "@cardigan/domain";
 import { issueTokenInTransaction, loadMergeGateConfig } from "@cardigan/host";
 import {
@@ -41,8 +43,35 @@ import type { CliIo } from "./io.js";
 
 export const systemClock: Clock = { now: () => new Date().toISOString() };
 
-export function humanActor(project_id: ProjectId): Actor {
-  return { kind: "human", project_id };
+/**
+ * C-987 (ADR 0013 §9.3): the local CLI without a Token is the host operator,
+ * which is the administrator. Read straight from the connection (no extra
+ * transaction); commands re-check the member in their own write transaction.
+ */
+export function humanActor(project_id: ProjectId, store: Store): Actor {
+  return operatorActor(project_id, store.ownerMember());
+}
+/** C-987: the same operator built inside an open transaction. */
+export function humanActorIn(
+  tx: { readonly members: { list(): readonly Member[] } },
+  project_id: ProjectId,
+): Actor {
+  return operatorActor(project_id, activeOwner(tx.members.list()));
+}
+/** The local operator acting as `owner`; refused when there is none. */
+export function operatorActor(
+  project_id: ProjectId,
+  owner: Member | undefined,
+): Actor {
+  if (!owner)
+    throw new CliError("没有在职的管理员成员，无法以人身份操作。", EXIT.usage);
+  return {
+    kind: "human",
+    project_id,
+    member_id: owner.id,
+    project_role: "owner",
+    via: "cli",
+  };
 }
 
 export function hasToken(io: Pick<CliIo, "env" | "tokenFile">): boolean {
@@ -74,7 +103,12 @@ export function resolveCommandIdentity(
   project_id: ProjectId,
   store: Store,
 ): Pick<CommandRun<unknown>, "actor" | "revalidateActor"> {
-  if (!hasToken(io)) return { actor: humanActor(project_id) };
+  if (!hasToken(io))
+    return {
+      actor: humanActor(project_id, store),
+      // C-987: deactivation or demotion committed meanwhile is seen.
+      revalidateActor: () => humanActor(project_id, store),
+    };
   if (io.env.CARDIGAN_TOKEN !== undefined && io.tokenFile !== undefined)
     throw new CliError(
       "CARDIGAN_TOKEN 与 --token-file 不能同时提供。",

@@ -15,7 +15,14 @@ import {
   suggestionStale,
 } from "../index.js";
 import { mergeFixture } from "./merge/test-fixtures.js";
-import { assignment, human, machine, ports, role } from "./test-fixtures.js";
+import {
+  assignment,
+  fixtureMembers,
+  human,
+  machine,
+  ports,
+  role,
+} from "./test-fixtures.js";
 
 const TEST_PLAIN_SUMMARY = {
   changed: "测试用的改动说明",
@@ -45,6 +52,7 @@ const officeActor = standing(office, "office");
 async function setup(accepted = true) {
   const empty: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],
@@ -237,7 +245,7 @@ test("C-192: the human applies a fresh suggestion; actor stays human and the rec
   expect(q.status).toBe("resolved");
   expect(q.resolution).toMatchObject({
     option: "merge",
-    resolved_by: "human",
+    resolved_by: "human:M-1",
     via: "needs_you",
     via_suggestion: true,
     rationale: "检查和审核都通过",
@@ -371,7 +379,7 @@ test("C-192: a newer delivery, a changed merge check or a changed pre-merge chec
                   {
                     label: "截图核对",
                     status: "passed",
-                    updated_by: "human",
+                    updated_by: "human:M-1",
                     updated_at: "2026-11-13T00:00:00.000Z",
                   },
                 ],

@@ -221,7 +221,13 @@ async function bench(db, scope, iterations = 20) {
   const startedOpen = performance.now();
   const store = Store.open({ dbPath: db, migrate: false, commandState: scope });
   const projects = store.listProjects().map((p) => p.id);
-  const human = (project_id) => ({ kind: "human", project_id });
+  const human = (project_id) => ({
+    kind: "human",
+    project_id,
+    member_id: "M-1",
+    project_role: "owner",
+    via: "cli",
+  });
   const clock = { now: () => NOW };
   // Restart: the first synchronous state build per project blocks the loop.
   const startup = {};

@@ -19,7 +19,13 @@ import { Store } from "./store.js";
 import { withTempStore } from "./test-support.js";
 
 const project = "role-migration";
-const actor = { kind: "human", project_id: project } as const;
+const actor = {
+  kind: "human" as const,
+  project_id: project,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+} as const;
 const legacy: Role = {
   role_id: "coder",
   version: 1,

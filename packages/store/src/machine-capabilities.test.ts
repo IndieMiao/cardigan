@@ -175,7 +175,13 @@ test("only the matching system actor can write, even if an Assignment has every 
   withTempStore((store) => {
     store.createProject({ id: "a" });
     const actors: Actor[] = [
-      { kind: "human", project_id: "a" },
+      {
+        kind: "human" as const,
+        project_id: "a",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       { kind: "system", project_id: "b" },
       {
         kind: "assignment",

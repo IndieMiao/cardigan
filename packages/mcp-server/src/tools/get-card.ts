@@ -153,6 +153,7 @@ export const getCardTool = defineTool({
             events: localEvents,
             employees: tx.employees?.list() ?? [],
             members: tx.members?.list() ?? [],
+            legacy_human_member_id: tx.members?.legacyHuman?.() ?? null,
             roles: [],
             machines: [],
             cursors: [],

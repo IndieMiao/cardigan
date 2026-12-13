@@ -4,6 +4,7 @@ import {
   type HumanActionExecutorBasis,
   humanActionExecutor,
 } from "../human-action-executor.js";
+import { isAdminActor } from "../human-identity.js";
 import type { HumanActionId } from "../ids.js";
 import {
   type CommandDraft,
@@ -63,7 +64,7 @@ export function reassignHumanAction(
 ) {
   return command(state, actor, "request_human_action", ports, (d) => {
     ensure(
-      actor.kind === "human" ||
+      isAdminActor(actor) ||
         (d.assignment?.scope === "standing" && d.assignment.role_id === "pm"),
       "unauthorized",
       "只有人或常驻项目经理能改派待办执行人",

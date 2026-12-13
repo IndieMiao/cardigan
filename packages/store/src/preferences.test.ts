@@ -105,7 +105,13 @@ test("A3b pause and audit survive reopen; idempotent replay and failed writes st
         const { card_id: _card, ...audit } = event({
           seq: tx.ids.nextEventSequence("pause"),
           type: "project_preferences_updated",
-          actor: { kind: "human", project_id: "pause" },
+          actor: {
+            kind: "human" as const,
+            project_id: "pause",
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           payload: {
             preference: "auto_merge_paused",
             old_value: false,

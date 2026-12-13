@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { ownerActor } from "./commands/test-fixtures.js";
 import {
   type Actor,
   authorizeCapabilityGuideWrite,
@@ -170,18 +171,28 @@ describe("write authorization", () => {
   } as unknown as Actor;
 
   test("humans and the host write; Agent Tokens are unauthorized", () => {
+    expect(authorizeCapabilityGuideWrite(ownerActor("p"), "p")).toEqual({
+      ok: true,
+      value: "human:M-1",
+    });
+    // C-987: among people, the administrator only.
     expect(
-      authorizeCapabilityGuideWrite({ kind: "human", project_id: "p" }, "p"),
-    ).toEqual({ ok: true, value: "human" });
+      authorizeCapabilityGuideWrite(
+        {
+          ...ownerActor("p"),
+          member_id: "M-2",
+          project_role: "member",
+        } as Actor,
+        "p",
+      ).ok,
+    ).toBe(false);
     expect(
       authorizeCapabilityGuideWrite({ kind: "system", project_id: "p" }, "p"),
     ).toEqual({ ok: true, value: "system" });
     const refused = authorizeCapabilityGuideWrite(assignment, "p");
     expect(refused.ok).toBe(false);
     expect(refused.ok ? null : refused.error.code).toBe("unauthorized");
-    expect(
-      authorizeCapabilityGuideWrite({ kind: "human", project_id: "q" }, "p").ok,
-    ).toBe(false);
+    expect(authorizeCapabilityGuideWrite(ownerActor("q"), "p").ok).toBe(false);
   });
 });
 

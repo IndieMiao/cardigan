@@ -10,6 +10,7 @@ import {
   isOperatorAction,
   isOperatorIdentity,
 } from "../human-action-executor.js";
+import { isAdminActor } from "../human-identity.js";
 import type { HumanActionId } from "../ids.js";
 import { highRiskCategories } from "../preferences.js";
 import { extractReferences } from "../references.js";
@@ -45,9 +46,12 @@ export function humanOnlyAction(d: CommandDraft, action: HumanAction) {
       })) ||
     card?.sensitive ||
     (card &&
-      mergeContentDecisions(d.state.decisions, card, d.state.events).some(
-        (q) => q.category && highRiskCategories.includes(q.category),
-      ))
+      mergeContentDecisions(
+        d.state.decisions,
+        card,
+        d.state.events,
+        d.state.members,
+      ).some((q) => q.category && highRiskCategories.includes(q.category)))
   );
 }
 
@@ -120,7 +124,7 @@ export function completeActionDraft(
     !isOperatorAction(action) ||
       // Host-observed resolutions (deployment, context usage) stay automatic.
       d.actor.kind === "system" ||
-      (d.actor.kind === "human"
+      (isAdminActor(d.actor)
         ? p.as_operator === true
         : d.actor.kind === "assignment" &&
           isOperatorIdentity(d.state, d.assignment)),
@@ -133,14 +137,23 @@ export function completeActionDraft(
     "请在 Needs You 确认并通过两项机器核验",
   );
   ensure(
-    !remoteExitAction(d.state, action.id) || d.actor.kind === "human",
+    !remoteExitAction(d.state, action.id) || isAdminActor(d.actor),
     "unauthorized",
     "Only the human can confirm a remote worker exited",
   );
   ensure(
-    d.actor.kind === "human" || !humanOnlyAction(d, action),
+    isAdminActor(d.actor) || !humanOnlyAction(d, action),
     "unauthorized",
     "阻塞、凭据或账号前置及五类交人事项只能由人结项",
+  );
+  // C-987 (ADR 0013 §7.2 item 2): a sensitive card's actions are the
+  // administrator's; C-988 folds this into adminOnlyReason.
+  ensure(
+    d.actor.kind !== "human" ||
+      isAdminActor(d.actor) ||
+      !(action.card_id && d.card(action.card_id).sensitive),
+    "unauthorized",
+    "敏感卡上的待办仅限管理员结项",
   );
   ensure(
     d.actor.kind !== "assignment" ||

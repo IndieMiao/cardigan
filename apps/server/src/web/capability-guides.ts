@@ -15,6 +15,7 @@ import {
   readJsonBody,
   sendJson,
 } from "./http.js";
+import { ownerWebActor } from "./session-actor.js";
 
 /**
  * C-725: `/api/projects/<p>/capability-guides`, usage notes of the machine
@@ -65,7 +66,7 @@ export async function serveCapabilityGuides(c: Context, project: string) {
     activeOwner(c.store.uow.read((tx) => tx.members.list()))?.id !== owner
   )
     throw new HttpRejection(403, "unauthorized", "需要有效的人成员身份");
-  const human = { kind: "human", project_id: project } as const;
+  const human = ownerWebActor(project, owner);
   try {
     if (c.req.method === "PUT")
       return sendJson(c.res, 200, {

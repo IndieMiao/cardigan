@@ -20,7 +20,10 @@ import { prepare } from "./statements.js";
 import { newUlid } from "./ulid.js";
 
 export interface ReadGlobalRepositories {
-  readonly members: Pick<GlobalRepositories["members"], "get" | "list">;
+  readonly members: Pick<
+    GlobalRepositories["members"],
+    "get" | "list" | "legacyHuman"
+  >;
   readonly employees: Pick<
     GlobalRepositories["employees"],
     "get" | "list" | "assignmentActivity" | "roleTransferFacts"

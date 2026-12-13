@@ -5,6 +5,7 @@ import {
   runtimeUnknownDeferred,
 } from "./commands/runtime-incident.js";
 import { systemRuleAttention } from "./commands/system-rules.js";
+import { ownerViewActor } from "./human-identity.js";
 import { reviewLimitAttention } from "./review-limit-attention.js";
 
 /** Discrete clock-dependent membership, reusing existing rules and thresholds.
@@ -17,7 +18,7 @@ export function needsYouReadPhase(
 ): string {
   const draft = new CommandDraft(
     state,
-    { kind: "human", project_id: state.project_id },
+    ownerViewActor(state.project_id, state.members),
     "list_needs_you",
   );
   return JSON.stringify([

@@ -97,7 +97,7 @@ export interface McpReadContext {
     project: ProjectId,
     build: () => CommandState,
   ) => CommandState;
-  readonly members?: Pick<MemberRepository, "get" | "list">;
+  readonly members?: Pick<MemberRepository, "get" | "list" | "legacyHuman">;
   readonly project_preferences?: McpReadRepository<
     ProjectPreferences,
     ProjectId

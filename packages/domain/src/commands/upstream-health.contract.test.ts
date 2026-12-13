@@ -16,6 +16,7 @@ import {
   assignment,
   fixture,
   id,
+  ownerActor,
   ports,
   run,
   value,
@@ -453,12 +454,8 @@ test("host-only persistence rejects an Agent and invalid policy without effects"
     policy: DEFAULT_UPSTREAM_POLICY,
   };
   expect(
-    recordUpstreamHealth(
-      f.state(),
-      { kind: "human", project_id: f.state().project_id },
-      input,
-      p,
-    ).ok,
+    recordUpstreamHealth(f.state(), ownerActor(f.state().project_id), input, p)
+      .ok,
   ).toBe(false);
   expect(
     recordUpstreamHealth(

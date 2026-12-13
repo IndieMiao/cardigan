@@ -10,6 +10,7 @@ import {
   hostOpsPending,
   openRestartFailures,
 } from "../host-ops.js";
+import { isAdminActor } from "../human-identity.js";
 import type { AssignmentId, HumanActionId } from "../ids.js";
 import { transition } from "../transitions.js";
 import {
@@ -25,7 +26,7 @@ import { handoffWithoutOps } from "./ops-handoff.js";
 
 function standing(d: CommandDraft, id: AssignmentId) {
   ensure(
-    d.actor.kind === "human" ||
+    isAdminActor(d.actor) ||
       (d.actor.kind === "system" &&
         ["manage_host_ops_action", "recover_standing_pm"].includes(d.tool)),
     "unauthorized",
@@ -174,7 +175,7 @@ export function restartStandingSession(
   );
   // C-741: the human's restart is the recovery a failed automatic restart
   // asked for; its old session is now replaced, so close those items.
-  if (d.actor.kind === "human") settleRestartFailures(d, a);
+  if (isAdminActor(d.actor)) settleRestartFailures(d, a);
 }
 
 /**
@@ -186,17 +187,17 @@ export function restartStandingSession(
 function restartable(d: CommandDraft, id: AssignmentId) {
   const a = d.get("assignments", id);
   if (a.scope === "standing" && a.role_id === "pm") {
-    if (d.actor.kind !== "human") return standing(d, id);
+    if (!isAdminActor(d.actor)) return standing(d, id);
   } else
     ensure(
-      d.actor.kind === "human" &&
+      isAdminActor(d.actor) &&
         a.scope === "standing" &&
         a.role_id === "host_ops",
       "unauthorized",
       "Only standing PM or host_ops sessions can be restarted here",
     );
   ensure(
-    d.actor.kind === "human",
+    isAdminActor(d.actor),
     "unauthorized",
     "Only the human or the host_ops action flow can restart a standing session",
   );

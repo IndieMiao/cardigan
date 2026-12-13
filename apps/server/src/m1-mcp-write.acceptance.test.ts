@@ -397,15 +397,23 @@ describe("every write tool has one normal call", () => {
       await ops.close();
     }
 
-    // record_decision (PM Office only, with the human's words)
+    // record_decision (PM Office only, from the human's own comment; C-987)
+    const said = (
+      await host(["comment", "add", w.cardId, `--text=${decision.id} 选 a`])
+    ).replace("已发表评论 ", "");
     const recorded = await call(w.office, "record_decision", {
       idempotency_key: "w-record",
       decision_id: String(decision.id),
       option: "a",
       rationale: "fictional rationale",
       raw_quote: "fictional quote",
+      source_entry: said,
     });
     expect(recorded.status).toBe("resolved");
+    expect(recorded.resolution).toMatchObject({
+      resolved_by: "human:M-1",
+      raw_quote: `${decision.id} 选 a`,
+    });
 
     // request_human_action
     const action = await call(w.coder, "request_human_action", {

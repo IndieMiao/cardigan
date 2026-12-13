@@ -117,9 +117,15 @@ test("updates text and acceptance criteria as human, preserving other fields", a
   expect(after.work_items).toEqual(before.work_items);
   expect(after.events.at(-1)).toMatchObject({
     type: "card_updated",
-    actor: { kind: "human", project_id: project },
+    actor: {
+      kind: "human" as const,
+      project_id: project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   });
-  expect(after.timeline.at(-1)?.author).toBe("human");
+  expect(after.timeline.at(-1)?.author).toBe("human:M-1");
   expect(output.join("\n")).toBe("已更新卡片 C-1：title、goal、acceptance");
 });
 
@@ -157,7 +163,7 @@ test("--deadline sets a calendar date or clears it with none", async () => {
   const after = snapshot();
   expect(after.cards[0]).not.toHaveProperty("deadline");
   expect(after.timeline.at(-1)).toMatchObject({
-    author: "human",
+    author: "human:M-1",
     body: expect.stringContaining("截止日期已清除"),
   });
 });
@@ -204,7 +210,13 @@ test("sets, deduplicates and clears risk tags through the update_card gate", asy
   });
   expect(after.events.at(-1)).toMatchObject({
     type: "card_updated",
-    actor: { kind: "human", project_id: project },
+    actor: {
+      kind: "human" as const,
+      project_id: project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     payload: {
       previous_risk_tags: [],
       risk_tags: ["security", "numeric_rule"],
@@ -661,7 +673,7 @@ test("C-238 CLI classification shares domain version validation and offers read-
   ).toBe(0);
   expect(await run(["card", "merge-shadow", "C-1"])).toBe(0);
   expect(JSON.parse(output.at(-1) ?? "null")).toMatchObject({
-    classification: { confirmed_by: "human", stale: false },
+    classification: { confirmed_by: "human:M-1", stale: false },
     comparisons: [],
   });
   const before = snapshot();

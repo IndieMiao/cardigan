@@ -4,6 +4,7 @@ import {
   unresolvedAlternatives,
 } from "../capability-alternatives.js";
 import type { Actor, Machine, RoleWorktree, WorkItem } from "../entities.js";
+import { isAdminActor } from "../human-identity.js";
 import {
   type MachinePlacement,
   remainingResourceRatio,
@@ -569,7 +570,7 @@ export function saveMachine(
   ports: CommandPorts,
 ) {
   return command(state, actor, "manage_machines", ports, (d) => {
-    ensure(actor.kind === "human", "unauthorized", "只有人可以登记或修改机器");
+    ensure(isAdminActor(actor), "unauthorized", "只有人可以登记或修改机器");
     validateMachine(p.machine);
     const previous = d.list("machines").find((m) => m.id === p.machine.id);
     ensure(

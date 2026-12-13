@@ -126,7 +126,7 @@ test("stop-state: a pause records who and when; the resume event ends it like a 
   const f = setup();
   const pause = heldPause(f.state.events, target);
   expect(pause).toEqual({
-    by: "human",
+    by: "human:M-1",
     at: now,
     event_id: f.state.events[0]?.id,
   });
@@ -161,7 +161,7 @@ test("PM Ops gets the delegated resume question once per pause, with who and whe
     decider: "role:pm",
     recommended: "resume",
     suggestion: { option: "resume" },
-    held_pause: { by: "human", at: now },
+    held_pause: { by: "human:M-1", at: now },
     blocking: false,
   });
   expect(q.delegation_authority).toContain("permission");
@@ -170,7 +170,11 @@ test("PM Ops gets the delegated resume question once per pause, with who and whe
   expect(requested?.type).toBe("decision_requested");
   expect(requested?.payload).toMatchObject({
     decision_id: q.id,
-    held_resume: { reason: "pending_work", paused_by: "human", paused_at: now },
+    held_resume: {
+      reason: "pending_work",
+      paused_by: "human:M-1",
+      paused_at: now,
+    },
   });
   // The same pause is never asked twice, answered or not.
   expect(f.ask()).toBeUndefined();
@@ -204,7 +208,7 @@ test("no question without a pause, on a held or closed card, or while the termin
               hold: {
                 reason: "等",
                 resume_condition: "好了",
-                set_by: "human" as const,
+                set_by: "human:M-1" as const,
                 set_at: now,
               },
             }
@@ -270,7 +274,7 @@ test("PM Ops resumes in one call: the pause ends, the operator is recorded and t
       assignment_id: target,
       decision_id: q.id,
       resumed_by: "assignment:A-4",
-      paused_by: "human",
+      paused_by: "human:M-1",
       paused_at: now,
     },
   });
@@ -393,7 +397,7 @@ test("releasing a card hold names its paused Assignments and raises their resume
       {
         assignment_id: target,
         work_item_id: id("work_item", 1),
-        paused_by: "human",
+        paused_by: "human:M-1",
         paused_at: now,
         resume_decision_id: q?.id,
       },

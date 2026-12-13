@@ -157,7 +157,13 @@ test("C-244: scheduled reminders equal a full pass every tick over random histor
         card_id: card,
         seq: ++seq,
         type,
-        actor: { kind: "human", project_id: state.project_id },
+        actor: {
+          kind: "human" as const,
+          project_id: state.project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload,
         created_at: new Date(time).toISOString(),
       };

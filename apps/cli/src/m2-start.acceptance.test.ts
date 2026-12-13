@@ -96,7 +96,7 @@ function seed(worktree: Role["worktree"] = "none") {
     ),
   );
   registerTemplateRoles(store, project_id);
-  const actor = humanActor(project_id);
+  const actor = humanActor(project_id, store);
   const card = runCommand(store, {
     project_id,
     actor,

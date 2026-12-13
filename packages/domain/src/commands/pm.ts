@@ -14,6 +14,7 @@ import type {
 import type { Result } from "../errors.js";
 import { eventsOfType } from "../event-index.js";
 import { projectFlowVersion, validFlowVersion } from "../flow.js";
+import { isAdminActor } from "../human-identity.js";
 import type { RunId, WorkItemId } from "../ids.js";
 import {
   mergeMachineRequirements,
@@ -214,6 +215,15 @@ export function createHumanCard(
   ports: CommandPorts,
 ) {
   return command(state, actor, "create_card", ports, (d) => {
+    // C-987 (plan §2.2 step 7): machine requirements reserve host capacity,
+    // which is the administrator's (ADR 0013 §7.1).
+    ensure(
+      actor.kind !== "human" ||
+        isAdminActor(actor) ||
+        p.work_item_requirements === undefined,
+      "unauthorized",
+      "工作项的机器要求仅限管理员设置",
+    );
     if (actor.kind === "human") {
       const template = creatableCardTemplate(
         d,
@@ -646,6 +656,16 @@ function settleStoryChildren(
     }
   }
 }
+/** C-987: the `update_card` fields a member (not the administrator) may send. */
+const MEMBER_CARD_EDITS: ReadonlySet<string> = new Set([
+  "card_id",
+  "title",
+  "goal",
+  "acceptance_criteria",
+  "priority",
+  "deadline",
+  "pre_merge_check",
+]);
 export function updateCard(
   state: CommandState,
   actor: Actor,
@@ -675,6 +695,16 @@ export function updateCard(
 ) {
   return command(state, actor, "update_card", ports, (d) => {
     d.pm();
+    // C-987 (ADR 0013 §7.1, plan §2.2 step 7): a member edits the card's
+    // content and adds pre-merge checks; status, holds, flags, risk tags,
+    // dependencies, repository and the other switches stay administrator-only.
+    ensure(
+      actor.kind !== "human" ||
+        isAdminActor(actor) ||
+        Object.keys(p).every((key) => MEMBER_CARD_EDITS.has(key)),
+      "unauthorized",
+      "成员只能修改卡片的标题、目标、验收标准、优先级、截止日期和合并前核对项；其它修改仅限管理员",
+    );
     const card = d.card(p.card_id);
     if (p.story_children !== undefined)
       ensure(
@@ -683,7 +713,7 @@ export function updateCard(
         "子卡选择只用于取消需求卡",
       );
     if (card.story && p.status === "cancelled")
-      ensure(actor.kind === "human", "unauthorized", "只有人能取消需求卡");
+      ensure(isAdminActor(actor), "unauthorized", "只有人能取消需求卡");
     if (p.hold !== undefined) {
       ensure(
         Object.keys(p).every((key) => ["card_id", "hold"].includes(key)),
@@ -760,7 +790,7 @@ export function updateCard(
     if (p.deadline != null) text(p.deadline, "deadline");
     if (p.high_risk !== undefined)
       ensure(
-        d.actor.kind === "human" && typeof p.high_risk === "boolean",
+        isAdminActor(d.actor) && typeof p.high_risk === "boolean",
         "unauthorized",
         "只有人能设置高危标记",
       );
@@ -1051,13 +1081,13 @@ export function createWorkItem(
       "Invalid review limit",
     );
     ensure(
-      !independentReview || max <= independentLimit || actor.kind === "human",
+      !independentReview || max <= independentLimit || isAdminActor(actor),
       "validation_failed",
       `独立复核的初始审核上限不能超过 ${independentLimit} 轮（项目偏好），只有人可以放宽`,
     );
     if (!independentReview && max > reviewMaxRounds(preferences))
       ensure(
-        actor.kind === "human" ||
+        isAdminActor(actor) ||
           (d.assignment?.scope === "standing" &&
             actor.kind === "assignment" &&
             !actor.allowed_tools.includes("record_decision")),
@@ -1220,7 +1250,7 @@ export function updateWorkItem(
         "Only a verifier has a positive review limit",
       );
       ensure(
-        actor.kind === "human" ||
+        isAdminActor(actor) ||
           (d.assignment?.scope === "standing" &&
             actor.kind === "assignment" &&
             !actor.allowed_tools.includes("record_decision")),
@@ -1238,7 +1268,7 @@ export function updateWorkItem(
       ensure(
         item.role_id !== "independent_reviewer" ||
           p.max_review_rounds <= independentLimit ||
-          actor.kind === "human",
+          isAdminActor(actor),
         "forbidden_tool",
         `独立复核超过 ${independentLimit} 轮（项目偏好）只能由人确认放宽`,
       );
@@ -1413,7 +1443,7 @@ function workItemDependencies(
   requested: readonly WorkItemId[],
 ): readonly WorkItemId[] {
   ensure(
-    d.actor.kind === "human" || isPmOps(d),
+    isAdminActor(d.actor) || isPmOps(d),
     "forbidden_tool",
     "只有人或 PM Ops 可以修改已有工作项的依赖",
   );

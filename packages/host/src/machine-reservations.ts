@@ -1,4 +1,4 @@
-import type { Actor, JsonValue } from "@cardigan/domain";
+import { type Actor, isAdminActor, type JsonValue } from "@cardigan/domain";
 import type { Store, StoreTransactionContext } from "@cardigan/store";
 
 /**
@@ -159,7 +159,8 @@ export function cancelMachineReservation(
   /** Rechecked inside the write transaction (e.g. the Workbench owner session). */
   authorize?: (tx: StoreTransactionContext) => void,
 ): { reservation: MachineReservation; released_runs: number } {
-  if (actor.kind !== "human") throw new Error("仅限人取消预约");
+  // C-987: only the administrator cancels reservations.
+  if (!isAdminActor(actor)) throw new Error("仅限管理员取消预约");
   const reason = input.reason.trim();
   if (!reason || reason.length > RESERVATION_CANCEL_REASON_MAX)
     throw new Error(
@@ -213,7 +214,7 @@ export function cancelMachineReservation(
     };
     appendEvent(
       tx,
-      { kind: "human", project_id: reservation.holder_project },
+      { ...actor, project_id: reservation.holder_project },
       "machine_resource_reservation_cancelled",
       at,
       {

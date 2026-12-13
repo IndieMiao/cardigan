@@ -191,7 +191,13 @@ test("owner and actor are checked on preview, apply and cached replay", async ()
   expect((await post("apply", body, "first")).status).toBe(401);
   for (const actor of [
     { kind: "assignment", project_id: project },
-    { kind: "human", project_id: "elsewhere" },
+    {
+      kind: "human" as const,
+      project_id: "elsewhere",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   ] as Actor[]) {
     const context = {
       store: h.store,

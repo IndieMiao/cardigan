@@ -1140,7 +1140,7 @@ test.each(["spending", "account", "credential", "data_deletion"] as const)(
     const result = f.commit(recordDecision(f.state, human, answer, f.io));
     expect(result).toMatchObject({
       status: "resolved",
-      resolution: { resolved_by: "human", raw_quote: answer.raw_quote },
+      resolution: { resolved_by: "human:M-1", raw_quote: answer.raw_quote },
     });
     expect(result.resolution?.via).not.toBe("delegated");
     expect(result.resolution?.proxy_authority).toBeUndefined();

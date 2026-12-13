@@ -4,6 +4,7 @@ import type {
   HumanActionId,
   JsonValue,
   Machine,
+  MemberId,
 } from "@cardigan/domain";
 import {
   type CheckKind,
@@ -28,7 +29,18 @@ export function machineAudit(
     seq: tx.global_ids.nextEventSequence(),
     created_at: clock.now(),
     type,
-    actor: { kind: actor },
+    // C-987: a person's audit names the member when the payload has it.
+    actor:
+      actor === "human" &&
+      payload !== null &&
+      typeof payload === "object" &&
+      !Array.isArray(payload) &&
+      typeof (payload as { member_id?: unknown }).member_id === "string"
+        ? {
+            kind: "human",
+            member_id: (payload as { member_id: string }).member_id as MemberId,
+          }
+        : { kind: actor },
     payload,
   });
   return id;

@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { mergeFixture } from "./commands/merge/test-fixtures.js";
 import {
   assignment,
+  fixtureMembers,
   human,
   machine,
   ports,
@@ -36,6 +37,7 @@ const systemActor: Actor = { kind: "system", project_id: human.project_id };
 function setup() {
   const empty: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],

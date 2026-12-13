@@ -1,4 +1,5 @@
 import type { Actor } from "../entities.js";
+import { isAdminActor } from "../human-identity.js";
 import type { AttachmentId, CardId, TimelineEntryId } from "../ids.js";
 import { validateWorkItemRequirements } from "../machine-requirements.js";
 import { storyProgress } from "../story.js";
@@ -28,10 +29,10 @@ import { requireNoWaitCycle } from "./work-wait-cycles.js";
 
 /** Phase 3 can replace this boundary without exposing editing tools to Agents today. */
 export function canManageCardTemplates(actor: Actor): boolean {
-  return actor.kind === "human";
+  return isAdminActor(actor);
 }
 export function canMarkCardDone(actor: Actor): boolean {
-  return actor.kind === "human";
+  return isAdminActor(actor);
 }
 export function validateTemplateFlow(
   template: CardTemplate,
