@@ -38,6 +38,7 @@ export function trackedPublisher(
     request,
     claim,
     current,
+    progress,
   ) => {
     try {
       return await withLongOperation(
@@ -48,7 +49,7 @@ export function trackedPublisher(
           card_id: attachment.card_id,
           label: "测试包外发",
         },
-        () => publish(project, attachment, request, claim, current),
+        () => publish(project, attachment, request, claim, current, progress),
       );
     } catch (error) {
       if (draining) throw new PublicationError("interrupted");

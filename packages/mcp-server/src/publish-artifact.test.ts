@@ -362,6 +362,121 @@ test("C-609: an automatic continuation keeps every check and is bounded", async 
   }
 });
 
+test("C-979: a call while the publication runs names the step, its start and the time spent, and says not to clear the claim; key steps reach the timeline", async () => {
+  const digest = "f".repeat(64);
+  const f = approved(digest, "Q-6" as Decision["id"], "attachment-6");
+  const { store, ctx, request, url } = f;
+  const at = (time: string) =>
+    vi.setSystemTime(new Date(`2026-12-13T${time}Z`));
+  const gate = () => {
+    let open: () => void = () => {};
+    const shut = new Promise<void>((r) => {
+      open = r;
+    });
+    return { open, shut };
+  };
+  const claimed = gate(),
+    uploaded = gate(),
+    verifying = gate(),
+    verified = gate();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    at("06:21:21");
+    const running = publicationTool({
+      publishArtifact: async (_p, _a, _r, claim, _current, progress) => {
+        claim(url);
+        claimed.open();
+        await uploaded.shut;
+        progress?.("uploaded");
+        progress?.("verifying");
+        verifying.open();
+        await verified.shut;
+        return { url, size: 6, sha256: digest };
+      },
+    }).handler(request, ctx);
+    await claimed.shut;
+    const other = publicationTool({ publishArtifact: vi.fn() });
+    const refused = async () => {
+      const before = f.events().length;
+      const e = await other.handler(request, ctx).catch((x: unknown) => x);
+      // Refused without an audit row, so the running outcome stays last.
+      expect(f.events()).toHaveLength(before);
+      return e as { message: string; details?: Record<string, unknown> };
+    };
+    at("06:21:30");
+    const uploading = await refused();
+    expect(uploading.message).toBe(
+      "测试包外发未放行：in_progress（正在执行，当前步骤：上传（2026-12-13 06:21:21 UTC 起）；本次外发 2026-12-13 06:21:21 UTC 开始，已用 9 秒。不要清理认领记录，等时间线出现 verified 或 failed）",
+    );
+    expect(uploading.details).toEqual({
+      stage: "uploading",
+      stage_started_at: "2026-12-13T06:21:21.000Z",
+      started_at: "2026-12-13T06:21:21.000Z",
+      elapsed_seconds: 9,
+    });
+    at("06:21:47");
+    uploaded.open();
+    await verifying.shut;
+    at("06:31:00");
+    const reading = await refused();
+    expect(reading.message).toContain(
+      "当前步骤：回读核验（2026-12-13 06:21:47 UTC 起）；本次外发 2026-12-13 06:21:21 UTC 开始，已用 9 分 39 秒。不要清理认领记录",
+    );
+    expect(reading.details).toMatchObject({
+      stage: "verifying",
+      elapsed_seconds: 579,
+    });
+    verified.open();
+    await expect(running).resolves.toMatchObject({ url, sha256: digest });
+    expect(f.events().map((e) => e.type)).toEqual([
+      "artifact_publication_requested",
+      "artifact_publication_claimed",
+      "artifact_publication_uploaded",
+      "artifact_publication_verifying",
+      "artifact_publication_verified",
+    ]);
+    const lines = store.uow.read((tx) =>
+      tx.timeline
+        .list(project_id)
+        .map((e) => e.body)
+        .filter((b) => b.startsWith("测试包外发")),
+    );
+    expect(lines[2]).toContain("安装包上传完成");
+    expect(lines[3]).toContain("开始回读核验");
+    // Finished: the next call is judged on the record, not as in progress.
+    await expect(other.handler(request, ctx)).rejects.toThrow(
+      "already_claimed",
+    );
+  } finally {
+    vi.useRealTimers();
+    store.close();
+  }
+});
+
+test("C-979: a step reported before the claim is ignored and never changes the outcome", async () => {
+  const digest = "9".repeat(64);
+  const f = approved(digest, "Q-7" as Decision["id"], "attachment-7");
+  const { store, ctx, request, url } = f;
+  try {
+    await expect(
+      publicationTool({
+        publishArtifact: async (_p, _a, _r, claim, _current, progress) => {
+          progress?.("uploaded");
+          claim(url);
+          return { url, size: 6, sha256: digest };
+        },
+      }).handler(request, ctx),
+    ).resolves.toMatchObject({ url });
+    expect(f.events().map((e) => e.type)).toEqual([
+      "artifact_publication_requested",
+      "artifact_publication_claimed",
+      "artifact_publication_verified",
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
 test("C-609: only a run without an outcome is interrupted", () => {
   const e = (type: string) => ({
     type: `artifact_publication_${type}`,
@@ -383,6 +498,23 @@ test("C-609: only a run without an outcome is interrupted", () => {
   ).toBe(false);
   // Claims written before C-609 have no request record: never continued.
   expect(interruptedPublication([e("claimed")])).toBe(false);
+  // C-979: progress lines never change whether a run was cut off.
+  expect(
+    interruptedPublication([
+      e("requested"),
+      e("claimed"),
+      e("uploaded"),
+      e("verifying"),
+    ]),
+  ).toBe(true);
+  expect(
+    interruptedPublication([
+      e("requested"),
+      e("claimed"),
+      e("verifying"),
+      e("verified"),
+    ]),
+  ).toBe(false);
 });
 
 function publisherContext() {

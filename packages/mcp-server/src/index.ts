@@ -229,6 +229,7 @@ export {
   MAX_PUBLICATION_CONTINUATIONS,
   PublicationError,
   type PublicationOptions,
+  type PublicationStep,
   type PublishInput,
   type ReleaseTagOutcome,
   type ReleaseTagRequest,
