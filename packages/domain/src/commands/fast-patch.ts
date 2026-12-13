@@ -10,6 +10,7 @@ import {
 import { transition } from "../transitions.js";
 import { CommandDraft, unwrap } from "./core.js";
 import { projectPreferences } from "./preferences.js";
+import { SYSTEM_INDEPENDENT_REVIEW_KEY } from "./system-verifiers.js";
 
 /** Called only with host-verified delivery evidence, before accepting a product. */
 export function upgradeFastPatch(
@@ -50,7 +51,7 @@ export function upgradeFastPatch(
   const verifiers = [];
   for (const [key, role, title] of [
     ["code_review", "reviewer", "代码审核"],
-    ["independent_review", "independent_reviewer", "独立复核"],
+    [SYSTEM_INDEPENDENT_REVIEW_KEY, "independent_reviewer", "独立复核"],
   ] as const) {
     const existing = system
       .list("work_items")
