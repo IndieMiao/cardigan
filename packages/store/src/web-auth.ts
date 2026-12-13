@@ -397,6 +397,24 @@ export function countMemberSessions(
   return Number(row.count);
 }
 
+/**
+ * C-989: when each member last signed in — the newest session issued to them,
+ * revoked or not (sessions are never deleted). Members who never signed in
+ * are absent.
+ */
+export function memberLastLogins(
+  db: DatabaseSync,
+): ReadonlyMap<MemberId, string> {
+  const rows = db
+    .prepare(
+      "SELECT member_id, MAX(created_at) AS at FROM web_sessions WHERE member_id IS NOT NULL GROUP BY member_id",
+    )
+    .all() as { member_id: string; at: string }[];
+  return new Map(
+    rows.map((row) => [String(row.member_id) as MemberId, String(row.at)]),
+  );
+}
+
 /** Revokes every session of every member. */
 export function revokeAllWebSessions(
   db: DatabaseSync,

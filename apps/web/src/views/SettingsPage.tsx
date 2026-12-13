@@ -31,6 +31,7 @@ import { EmployeesSettings } from "./EmployeesSettings.js";
 import { FeishuSettings } from "./FeishuSettings.js";
 import { HumanCardTemplatesSetting } from "./HumanCardTemplatesSetting.js";
 import { MachinesSettings } from "./MachinesSettings.js";
+import { MembersSettings } from "./MembersSettings.js";
 import { ModelsSettings } from "./ModelsSettings.js";
 import { RolesSettings } from "./RolesSettings.js";
 import { SystemRulesSettings } from "./SystemRulesSettings.js";
@@ -48,6 +49,7 @@ type SettingsTab =
   | "preferences"
   | "appearance"
   | "authorization"
+  | "members"
   | "roles"
   | "templates"
   | "employees"
@@ -58,6 +60,7 @@ const settingsTabs: readonly SettingsTab[] = [
   "preferences",
   "appearance",
   "authorization",
+  "members",
   "roles",
   "templates",
   "employees",
@@ -188,6 +191,12 @@ export function SettingsPage({
             授权
           </SettingsNavItem>
           <SettingsNavItem
+            current={tab === "members"}
+            onClick={() => setTab("members")}
+          >
+            成员
+          </SettingsNavItem>
+          <SettingsNavItem
             current={tab === "feishu"}
             onClick={() => setTab("feishu")}
           >
@@ -240,6 +249,7 @@ export function SettingsPage({
           <FeishuSettings key={projectId} client={client} />
         </SettingPlaceContext.Provider>
       </RequestFeedbackScope>
+      {tab === "members" && <MembersSettings client={client} />}
       {tab === "roles" && (
         <RolesSettings
           key={projectId}

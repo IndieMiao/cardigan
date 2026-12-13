@@ -180,6 +180,7 @@ export {
   type IssuedWebSession,
   MIN_WEB_PASSWORD_LENGTH,
   memberCredential,
+  memberLastLogins,
   revokeAllWebSessions,
   revokeMemberSessions,
   revokeWebSession,

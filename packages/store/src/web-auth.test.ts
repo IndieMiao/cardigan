@@ -139,3 +139,23 @@ test("the database stores only the sha256 of a session token", () => {
     store.close();
   }
 });
+
+test("the last sign-in is the newest session, revoked or not (C-989)", () => {
+  let now = "2026-01-01T00:00:00.000Z";
+  const store = memoryStore({ now: () => now });
+  try {
+    expect(store.memberLastLogins().size).toBe(0);
+    store.setWebPassword(PASSWORD);
+    const first = store.createWebSession({ member_id: ownerId(store) });
+    now = "2026-01-02T08:00:00.000Z";
+    store.createWebSession({ member_id: ownerId(store) });
+    now = "2026-01-03T00:00:00.000Z";
+    store.revokeWebSession(first.token);
+    store.setWebPassword("another long passphrase");
+    expect([...store.memberLastLogins()]).toEqual([
+      [ownerId(store), "2026-01-02T08:00:00.000Z"],
+    ]);
+  } finally {
+    store.close();
+  }
+});
