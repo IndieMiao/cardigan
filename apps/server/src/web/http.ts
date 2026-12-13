@@ -110,6 +110,12 @@ export function requestRoute(path: string): string {
   )
     return path;
   if (/^\/api\/avatars\/[^/]+$/.test(path)) return "/api/avatars/:sha256";
+  // C-989: the members page.
+  if (path === "/api/members" || path === "/api/members/invitations")
+    return path;
+  const member =
+    /^\/api\/members\/[^/]+\/(role|grants|deactivate|activate)$/.exec(path);
+  if (member) return `/api/members/:id/${member[1]}`;
   const project = /^\/api\/projects\/[^/]+(\/.*)$/.exec(path);
   const rest = project?.[1];
   if (rest) {

@@ -85,6 +85,48 @@ export interface CurrentMemberView {
     | null;
 }
 
+/** C-988/C-989: a member's access to one project. */
+export interface MemberGrantView {
+  readonly project_id: string;
+  readonly role: "member" | "observer";
+}
+
+/** C-989: one row of the members page (`GET /api/members`). */
+export interface MemberAdminRow {
+  readonly id: string;
+  readonly name: string;
+  readonly title: string;
+  readonly avatar: string | null;
+  readonly role: "owner" | "member" | "observer";
+  readonly login: string | null;
+  readonly status: "active" | "inactive";
+  /** Newest session issued to the member; null when never signed in. */
+  readonly last_login_at: string | null;
+  /** Null for the administrator, who reaches every project. */
+  readonly grants: readonly MemberGrantView[] | null;
+}
+
+export interface MembersView {
+  readonly members: readonly MemberAdminRow[];
+  readonly projects: readonly { readonly id: string; readonly name: string }[];
+}
+
+export interface MemberInvitationInput {
+  readonly role: "member" | "observer";
+  readonly grants: readonly MemberGrantView[];
+  /** 1–168; the server defaults to 72. */
+  readonly hours?: number;
+}
+
+/** The link token comes back this once; the server keeps only its hash. */
+export interface IssuedMemberInvitationView {
+  readonly id: string;
+  readonly role: "member" | "observer";
+  readonly grants: readonly MemberGrantView[];
+  readonly expires_at: string;
+  readonly token: string;
+}
+
 /**
  * C-988 (ADR 0013 §8): who may act on one Needs You row or card item. The
  * reason does not depend on the viewer; `actionable` is the session's own
@@ -3393,6 +3435,21 @@ export interface CardiganClient {
   session(): Promise<SessionInfo>;
   /** C-962: the member of the signed-in session; absent in older fakes. */
   me?(): Promise<CurrentMemberView>;
+  /** C-989: the members page; the administrator only (403 otherwise). */
+  members?(): Promise<MembersView>;
+  inviteMember?(
+    input: MemberInvitationInput,
+  ): Promise<IssuedMemberInvitationView>;
+  /** Each write answers the member's row as the server now holds it. */
+  setMemberRole?(
+    memberId: string,
+    role: "member" | "observer",
+  ): Promise<MemberAdminRow>;
+  setMemberGrants?(
+    memberId: string,
+    grants: readonly MemberGrantView[],
+  ): Promise<MemberAdminRow>;
+  setMemberActive?(memberId: string, active: boolean): Promise<MemberAdminRow>;
   /** Upload limit from the latest session read; unknown before it. */
   attachmentMaxBytes?(): number | undefined;
   /** C-986: no login name signs in the administrator. */
@@ -3657,6 +3714,44 @@ export class HttpCardiganClient implements CardiganClient {
   }
   me(): Promise<CurrentMemberView> {
     return this.request<CurrentMemberView>("/api/me");
+  }
+  members(): Promise<MembersView> {
+    return this.request("/api/members");
+  }
+  inviteMember(
+    input: MemberInvitationInput,
+  ): Promise<IssuedMemberInvitationView> {
+    // Each request issues a new link, so a lost reply is never resent.
+    return this.request("/api/members/invitations", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+  setMemberRole(
+    memberId: string,
+    role: "member" | "observer",
+  ): Promise<MemberAdminRow> {
+    return this.memberWrite(memberId, "role", { role });
+  }
+  setMemberGrants(
+    memberId: string,
+    grants: readonly MemberGrantView[],
+  ): Promise<MemberAdminRow> {
+    return this.memberWrite(memberId, "grants", { grants });
+  }
+  setMemberActive(memberId: string, active: boolean): Promise<MemberAdminRow> {
+    return this.memberWrite(memberId, active ? "activate" : "deactivate", {});
+  }
+  /** These set a state, so sending one twice changes nothing more. */
+  private memberWrite(
+    memberId: string,
+    action: string,
+    body: unknown,
+  ): Promise<MemberAdminRow> {
+    return this.request(
+      `/api/members/${encodeURIComponent(memberId)}/${action}`,
+      { method: "POST", body: JSON.stringify(body), resend: true },
+    );
   }
   attachmentMaxBytes() {
     return this.attachmentLimit;
@@ -5380,7 +5475,8 @@ export function describeError(error: unknown): string {
     if (error.status === 401) return "会话已失效，请重新登录。";
     if (error.status === 429) return "尝试次数太多，请稍后再试。";
     if (error.status === 403) {
-      if (error.code === "owner_required")
+      // C-989: also why no invitation link can be issued in this mode.
+      if (error.code === "owner_required" || error.code === "members_disabled")
         return webErrorMessage(error.message);
       if (["origin_required", "origin_rejected"].includes(error.code))
         return "请求被拒绝（来源校验未通过）。";

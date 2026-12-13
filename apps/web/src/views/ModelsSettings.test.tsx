@@ -60,6 +60,7 @@ test("settings navigation lists 模型 after the existing panels", async () => {
     "偏好",
     "外观",
     "授权",
+    "成员",
     "飞书绑定",
     "角色",
     "卡片模板",

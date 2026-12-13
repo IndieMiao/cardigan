@@ -107,6 +107,7 @@ test("settings navigation lists 机器 right after 员工; 并发与容量 is go
     "偏好",
     "外观",
     "授权",
+    "成员",
     "飞书绑定",
     "角色",
     "卡片模板",
