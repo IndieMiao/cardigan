@@ -7,7 +7,10 @@ import {
   completeHumanAction,
   type ExtMessageItem,
   type ExtMessagePort,
+  type ExtMessageRecipient,
+  effectiveProjectRole,
   extInteraction,
+  extMessageForRecipient,
   extMessageItems,
   extMessageUrl,
   isHumanAuthor,
@@ -18,8 +21,13 @@ import {
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
 import {
   digestFeishu,
+  type FeishuBinding,
   feishuAudit,
   feishuBinding,
+  feishuBindings,
+  feishuMemberBinding,
+  memberProjectGrant,
+  type ReadRepositories,
   type Store,
   type StoreTransactionContext,
 } from "@cardigan/store";
@@ -103,6 +111,28 @@ function transport(c: AppCredential, timeout: number): AppTransport {
     },
   };
 }
+/**
+ * C-990 (ADR 0013 §3.2, §8): the bound member and their role in `project`,
+ * re-read in the caller's transaction; the role is undefined when the member
+ * has no access (inactive, or no grant below the administrator).
+ */
+export function feishuRecipient(
+  store: Pick<Store, "database">,
+  tx: Pick<ReadRepositories, "members">,
+  member: string,
+  project: ProjectId,
+): ExtMessageRecipient {
+  const m = tx.members.get(member as MemberId);
+  return {
+    member_id: member as MemberId,
+    project_role: effectiveProjectRole(
+      m,
+      m === undefined || m.role === "owner"
+        ? undefined
+        : memberProjectGrant(store.database, m.id, project),
+    ),
+  };
+}
 /** No recipient or message content can be supplied by a Workbench request. */
 export function boundTestAdapter(
   store: Store,
@@ -113,14 +143,15 @@ export function boundTestAdapter(
 ): ExtMessagePort | undefined {
   const c = parseAppCredential(credential),
     scope = appScope(c),
-    binding = feishuBinding(store.database, scope);
-  if (!binding || binding.member !== member) return;
+    binding = feishuMemberBinding(store.database, scope, member);
+  if (!binding) return;
   const client = makeTransport(c, timeout);
   return {
     send: async (message, signal) => {
       if (
         signal.aborted ||
-        feishuBinding(store.database, scope)?.generation !== binding.generation
+        feishuMemberBinding(store.database, scope, member)?.generation !==
+          binding.generation
       )
         return "permanent";
       return (await client.create(
@@ -271,10 +302,23 @@ export class FeishuApp {
   get db() {
     return this.store.database;
   }
-  get binding() {
+  /** C-990: every active member's binding, member order. */
+  get bindings(): FeishuBinding[] {
+    return currentExtGeneration(this.generation)
+      ? feishuBindings(this.db, this.scope)
+      : [];
+  }
+  /** The active administrator's binding (owner messages). */
+  get ownerBinding(): FeishuBinding | undefined {
     return currentExtGeneration(this.generation)
       ? feishuBinding(this.db, this.scope)
       : undefined;
+  }
+  /** The live binding of one generation (one outbox channel). */
+  bindingOf(generation: string | undefined): FeishuBinding | undefined {
+    return generation === undefined
+      ? undefined
+      : this.bindings.find((b) => b.generation === generation);
   }
   abandon(ref: string) {
     this.db
@@ -299,8 +343,9 @@ export class FeishuApp {
     interaction: ReturnType<typeof extInteraction>,
     item: ExtMessageItem,
     digest: string | null,
+    generation: string,
   ): ExtMessagePort | undefined {
-    const b = this.binding;
+    const b = this.bindingOf(generation);
     if (!b) return;
     const { options, basis, sensitive } = interaction,
       version = digest || !options.length ? "" : digestFeishu(basis);
@@ -337,11 +382,7 @@ export class FeishuApp {
     );
     return {
       send: async (message, signal) => {
-        if (
-          this.stopped ||
-          signal.aborted ||
-          this.binding?.generation !== b.generation
-        )
+        if (this.stopped || signal.aborted || !this.bindingOf(b.generation))
           return "permanent";
         const safe =
           sensitive && !digest
@@ -369,7 +410,7 @@ export class FeishuApp {
         .prepare("SELECT * FROM feishu_cards WHERE ref=? AND state='claimed'")
         .get(job.ref);
       if (!row) return;
-      const b = this.binding;
+      const b = this.bindingOf(job.generation);
       const settle = (state: string) => {
         db.prepare("UPDATE feishu_cards SET state=?,receipt=1 WHERE ref=?").run(
           state,
@@ -392,7 +433,14 @@ export class FeishuApp {
       const project = String(row.project) as ProjectId,
         s = loadCommandState(tx, project, this.gate?.(project)),
         item = extMessageItems(s, project).find((i) => i.item_id === row.item);
-      if (!item) {
+      // C-990: the member acts with their current role in the project; an
+      // item they could no longer be reminded of is handled in Workbench.
+      const recipient = feishuRecipient(store, tx, b.member, project);
+      if (
+        !item ||
+        recipient.project_role === undefined ||
+        !extMessageForRecipient(item, recipient)
+      ) {
         settle("stale");
         return;
       }
@@ -408,13 +456,14 @@ export class FeishuApp {
           ids: tx.ids,
           clock: { now: () => new Date(this.now()).toISOString() },
         },
-        // C-987: the binding (only the active administrator's, checked in
-        // this transaction) names the member acting through Feishu.
+        // C-987/C-990: the binding (an active member's, checked in this
+        // transaction) names the member acting through Feishu, with the role
+        // the Workbench would give them in this project.
         actor: Actor = {
           kind: "human",
           project_id: project,
           member_id: b.member as MemberId,
-          project_role: "owner",
+          project_role: recipient.project_role,
           via: "feishu",
         };
       const reason = job.text || "确认合并";
@@ -478,14 +527,18 @@ export class FeishuApp {
     });
   }
   async receipts() {
-    const b = this.binding;
-    if (!b || this.stopped) return;
+    for (const b of this.bindings) {
+      if (this.stopped) return;
+      await this.bindingReceipts(b);
+    }
+  }
+  private async bindingReceipts(b: FeishuBinding) {
     for (const row of this.db
       .prepare(
         "SELECT ref,message,state,project FROM feishu_cards WHERE binding=? AND receipt=1 AND retry_at<=? AND message IS NOT NULL LIMIT 10",
       )
       .all(b.generation, this.now())) {
-      if (this.stopped || this.binding?.generation !== b.generation) return;
+      if (this.stopped || !this.bindingOf(b.generation)) return;
       this.db
         .prepare("UPDATE feishu_cards SET retry_at=? WHERE ref=?")
         .run(this.now() + 60_000, row.ref!);

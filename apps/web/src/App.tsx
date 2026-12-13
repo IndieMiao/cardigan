@@ -72,7 +72,8 @@ import { SettingsSaveNotice } from "./views/useSettingWrite.js";
 
 const defaultClient = new HttpCardiganClient();
 /** C-988 (ADR 0013 §6.2): pages only the administrator can use. */
-const ADMIN_PAGES: readonly string[] = ["memory", "shared-files", "settings"];
+// C-990: settings opens for everyone, with only the person's own panels.
+const ADMIN_PAGES: readonly string[] = ["memory", "shared-files"];
 
 type SessionState =
   | { readonly kind: "loading"; readonly interactive?: boolean }
@@ -521,10 +522,11 @@ function Workbench({
                         revision={live.revision}
                       />
                     )}
-                    {isAdmin && selected && route?.kind === "settings" && (
+                    {selected && route?.kind === "settings" && (
                       <SettingsPage
                         key={selected.id}
                         client={client}
+                        admin={isAdmin}
                         projectId={selected.id}
                         revision={live.revision}
                         machineRevision={live.revision + live.capacityRevision}

@@ -79,12 +79,20 @@ export function invalidateExtHistory(
   db: DatabaseSync,
   tx: StoreTransactionContext,
   name: string,
-  keep: string | null,
+  /** Channels that stay live (C-990: one per bound member); null keeps none. */
+  keep: string | readonly string[] | null,
   now: string,
 ) {
   // Named params keep this predicate identical for rows and quiet checkpoints.
-  const target = `(channel = :name OR channel GLOB :pattern) AND (:keep IS NULL OR channel <> :keep)`;
-  const params = { name, pattern: `${name}:*`, keep };
+  const target = `(channel = :name OR channel GLOB :pattern) AND (:keep IS NULL OR channel NOT IN (SELECT value FROM json_each(:keep)))`;
+  const params = {
+    name,
+    pattern: `${name}:*`,
+    keep:
+      keep === null
+        ? null
+        : JSON.stringify(typeof keep === "string" ? [keep] : keep),
+  };
   prepare(db, `DELETE FROM ext_message_quiet_overflow WHERE ${target}`).run(
     params,
   );

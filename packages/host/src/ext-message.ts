@@ -9,8 +9,10 @@ import {
   type ExtMessage,
   type ExtMessageItem,
   type ExtMessagePort,
+  type ExtMessageRecipient,
   extInteraction,
   extMessageAllowed,
+  extMessageForRecipient,
   extMessageItems,
   type ProjectId,
 } from "@cardigan/domain";
@@ -63,7 +65,7 @@ import {
   currentExtGeneration,
   type ExtGeneration,
 } from "./ext-message-generation.js";
-import { type FeishuApp, startFeishu } from "./feishu-app.js";
+import { type FeishuApp, feishuRecipient, startFeishu } from "./feishu-app.js";
 import { drainOwnerMessage } from "./owner-message.js";
 
 export type ExtMessageAdapters = Readonly<
@@ -114,6 +116,11 @@ export interface ExtMessageOptions {
 const projectionBatch = 32;
 const rateQueue = "rate:queued";
 type Projection = {
+  /**
+   * C-990: per member channel, the items its member is not reminded of
+   * (no access, administrator-only, named to someone else).
+   */
+  hidden: ReadonlyMap<string, ReadonlySet<string>>;
   watermarks: ReadonlyMap<string, number>;
   rateBatches: ReadonlyMap<string, number | null>;
   state: CommandState;
@@ -125,6 +132,11 @@ type Projection = {
   quietStamps: ReadonlyMap<string, string | null>;
 };
 const compareKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+/** C-990: the binding generation of a `lark_app:<generation>` channel. */
+const appGeneration = (channel: string) =>
+  channel.startsWith("lark_app:")
+    ? channel.slice("lark_app:".length)
+    : undefined;
 const itemKey = (kind: string, id: string) => `${kind}:${id}`;
 // Build the complete membership decision from one read snapshot. Only item
 // identities survive projection; message contents are rebuilt just before claim.
@@ -377,7 +389,7 @@ export class ExtMessageSender {
   private activations?: Map<string, ExtChannelActivation>;
   /** C-580: cutoff per enabled filter scope (`kind:…`, `project:…`). */
   private filterMarks = new Map<string, number>();
-  private observedBinding?: string;
+  private observedBindings?: string;
   private activate(tx?: StoreTransactionContext): void {
     if (this.activations) return;
     const { configuration: c, store } = this.options;
@@ -481,8 +493,14 @@ export class ExtMessageSender {
     const { configuration: c, store } = this.options;
     if (c.status !== "loaded" || !c.config.enabled) return;
     const config = c.config;
-    const binding = this.app?.binding;
-    const generation = binding?.generation;
+    const bindings = this.app?.bindings ?? [];
+    // C-990: one channel per bound member; the key changes with any binding.
+    const generation = bindings.length
+      ? bindings.map((b) => b.generation).join(",")
+      : undefined;
+    const members = new Map(
+      bindings.map((b) => [`lark_app:${b.generation}`, b.member] as const),
+    );
     // A slow receipt must not hold up the webhook channel or outbox projection.
     if (this.app && !this.receipts)
       this.receipts = this.app
@@ -494,7 +512,7 @@ export class ExtMessageSender {
     const watermarks = new Map<string, number>();
     for (const [name, activation] of this.activations!) {
       if (name === "lark_app") {
-        if (binding)
+        for (const binding of bindings)
           watermarks.set(
             `lark_app:${binding.generation}`,
             Math.max(binding.watermark, activation.watermark),
@@ -503,21 +521,20 @@ export class ExtMessageSender {
     }
     const channels = [...watermarks.keys()];
     if (!channels.length) return;
-    if (generation && this.observedBinding !== generation) {
+    // A binding that is gone (unbound, rebound, member deactivated) leaves
+    // nothing queued behind; the live bindings keep their rows.
+    if (generation && this.observedBindings !== generation) {
       store.uow.run((tx) => {
-        if (
-          this.current("lark_app") &&
-          this.app?.binding?.generation === generation
-        )
+        if (this.current("lark_app") && this.bindingKey() === generation)
           invalidateExtHistory(
             store.database,
             tx,
             "lark_app",
-            `lark_app:${generation}`,
+            [...members.keys()],
             this.clock.now(),
           );
       });
-      this.observedBinding = generation;
+      this.observedBindings = generation;
     }
     const rateBatches = new Map(
       channels.map((channel) => {
@@ -546,6 +563,7 @@ export class ExtMessageSender {
         project.id,
         channels,
         generation,
+        members,
         watermarks,
         rateBatches,
         prefixSlots,
@@ -579,6 +597,17 @@ export class ExtMessageSender {
         failures,
         "External notification channels failed",
       );
+  }
+  private bindingKey() {
+    const bindings = this.app?.bindings ?? [];
+    return bindings.length
+      ? bindings.map((b) => b.generation).join(",")
+      : undefined;
+  }
+  /** C-990: the channel's binding is still live (always true for webhooks). */
+  private liveChannel(channel: string) {
+    const generation = appGeneration(channel);
+    return generation === undefined || !!this.app?.bindingOf(generation);
   }
   private slotAvailable(channel: string, config: ExtMessageConfig, at: string) {
     return extAttemptAvailable(
@@ -679,6 +708,7 @@ export class ExtMessageSender {
     projectId: ProjectId,
     channels: readonly string[],
     generation: string | undefined,
+    members: ReadonlyMap<string, string>,
     watermarks: ReadonlyMap<string, number>,
     rateBatches: ReadonlyMap<string, number | null>,
     prefixSlots: ReadonlyMap<string, number>,
@@ -702,7 +732,20 @@ export class ExtMessageSender {
       const version = store.snapshotVersion(projectId);
       if (version === undefined)
         throw new Error("External reminders require a versioned snapshot");
-      const cursor = JSON.stringify([version, generation, [...rateBatches]]);
+      // C-990: each member channel with the member's current role here; a
+      // grant, role or status change re-projects without a snapshot change.
+      const recipients = new Map<string, ExtMessageRecipient>(
+        [...members].map(([channel, member]) => [
+          channel,
+          feishuRecipient(store, tx, member, projectId),
+        ]),
+      );
+      const cursor = JSON.stringify([
+        version,
+        generation,
+        [...rateBatches],
+        [...recipients].map(([c, r]) => [c, r.project_role ?? null]),
+      ]);
       const projected =
         this.projectedVersions.get(projectId) === cursor &&
         channels.every(
@@ -747,6 +790,21 @@ export class ExtMessageSender {
             !(row.lease_until && row.lease_until > now),
         ),
       );
+      const hidden = new Map<string, Set<string>>();
+      const channelItems = new Map<string, ExtMessageItem[]>();
+      for (const [channel, recipient] of recipients) {
+        const keys = new Set<string>();
+        channelItems.set(
+          channel,
+          items.map((item) => {
+            if (item.handled || extMessageForRecipient(item, recipient))
+              return item;
+            keys.add(itemKey(item.kind, item.item_id));
+            return { ...item, handled: true };
+          }),
+        );
+        hidden.set(channel, keys);
+      }
       const quiet = extMessageQuiet(config, now);
       const plans =
         projected && !config.quiet_hours
@@ -756,7 +814,7 @@ export class ExtMessageSender {
                 store,
                 projectId,
                 channel,
-                items,
+                channelItems.get(channel) ?? items,
                 config,
                 quiet,
                 watermarks.get(channel)!,
@@ -771,6 +829,7 @@ export class ExtMessageSender {
         filteredRows,
         version,
         state,
+        hidden,
         items: new Map(items.map((i) => [itemKey(i.kind, i.item_id), i])),
       };
     });
@@ -806,7 +865,7 @@ export class ExtMessageSender {
       !store.uow.run(() => {
         if (
           store.snapshotVersion(projectId) !== plan.version ||
-          this.app?.binding?.generation !== generation ||
+          this.bindingKey() !== generation ||
           plan.plans.some(
             (p) =>
               extRateBatch(store.database, p.channel) !==
@@ -858,6 +917,7 @@ export class ExtMessageSender {
       version: plan.version,
       state: plan.state,
       items: plan.items,
+      hidden: plan.hidden,
       watermarks,
       rateBatches,
       incompleteOrdinary: new Set(
@@ -908,6 +968,10 @@ export class ExtMessageSender {
       if (
         !item ||
         item.handled ||
+        projections
+          .get(row.project_id)
+          ?.hidden.get(row.channel)
+          ?.has(itemKey(row.item_kind, row.item_id)) ||
         !afterExtWatermark(
           store.database,
           row.project_id,
@@ -970,10 +1034,27 @@ export class ExtMessageSender {
           (candidate.digest_id === null && !!config.quiet_hours)) &&
           extQuietStamp(store.database, project, candidate.channel) !==
             (projection.quietStamps.get(candidate.channel) ?? null)) ||
-        (appChannel &&
-          candidate.channel !== `lark_app:${this.app?.binding?.generation}`)
+        (appChannel && !this.liveChannel(candidate.channel))
       )
         return "conflict" as const;
+      // C-990: grants are not part of the snapshot version. Re-read the
+      // member's role now; anything they may no longer see is re-projected.
+      const member = appChannel
+        ? this.app?.bindingOf(appGeneration(candidate.channel))?.member
+        : undefined;
+      if (
+        member !== undefined &&
+        eligible.some(
+          ({ item }) =>
+            !extMessageForRecipient(
+              item,
+              feishuRecipient(store, tx, member, item.project_id),
+            ),
+        )
+      ) {
+        for (const p of participants) this.projectedVersions.delete(p);
+        return "conflict" as const;
+      }
       // Outbox rows are not covered by the command-state revision. If another
       // sender changed any member, never send the previously prepared digest.
       for (const row of candidates) {
@@ -1068,7 +1149,12 @@ export class ExtMessageSender {
         sendBy,
         appPort:
           interaction && first
-            ? this.app?.prepare(interaction, first, digest)
+            ? this.app?.prepare(
+                interaction,
+                first,
+                digest,
+                appGeneration(candidate.channel)!,
+              )
             : undefined,
         versions: participants.map(
           (p) => [p, store.snapshotVersion(p)!] as const,
@@ -1108,8 +1194,7 @@ export class ExtMessageSender {
         Date.parse(dispatchAt) >= claimed.sendBy ||
         (digest === null &&
           store.snapshotVersion(project) !== projection.version) ||
-        (appChannel &&
-          candidate.channel !== `lark_app:${this.app?.binding?.generation}`) ||
+        (appChannel && !this.liveChannel(candidate.channel)) ||
         !ownsExtDispatch(
           store.database,
           name,

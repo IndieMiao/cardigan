@@ -247,7 +247,7 @@ export async function drainOwnerMessage(
       settle(tx, row, "unknown");
       return;
     }
-    const binding = app?.binding;
+    const binding = app?.ownerBinding;
     const denied =
       blocked(tx, row.project, row.card) ??
       (!config?.channels.lark_app?.enabled ||
@@ -282,7 +282,7 @@ export async function drainOwnerMessage(
   });
   if (!claim || !app || !config) return;
   const { row, deadline } = claim;
-  const binding = app.binding;
+  const binding = app.ownerBinding;
   let status: Exclude<Status, "queued">;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deny = store.uow.read((tx) => blocked(tx, row.project, row.card));

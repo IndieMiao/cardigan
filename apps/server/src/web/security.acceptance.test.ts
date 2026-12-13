@@ -312,7 +312,7 @@ test("Workbench serves a streamed artifact through the authenticated download wi
   expect(r.headers["content-security-policy"]).toContain("sandbox");
 });
 
-test("Feishu codes only come from same-origin owner sessions, never a bearer or request-selected member", async () => {
+test("Feishu codes only come from same-origin member sessions, never a bearer or request-selected member", async () => {
   const path = "/api/me/feishu",
     body = { action: "code" };
   expect(

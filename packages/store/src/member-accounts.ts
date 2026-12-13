@@ -27,6 +27,7 @@ import {
   createGlobalIdAllocator,
   createGlobalRepositories,
 } from "./employees.js";
+import { removeFeishuMember } from "./feishu.js";
 import {
   memberProjectGrants,
   persistMemberEffect,
@@ -309,6 +310,8 @@ export function deactivateMemberAccount(
   if (effect.events.length === 0) return effect;
   persistMemberEffect(createGlobalRepositories(db, "write"), effect);
   revokeMemberSessions(db, member_id, now);
+  // C-990 (ADR 0013 §4.5): their Feishu binding goes with the account.
+  removeFeishuMember(db, member_id);
   for (const invitation of open)
     prepare(db, "UPDATE member_invitations SET doc = ? WHERE id = ?").run(
       JSON.stringify({ ...invitation, revoked_at: at }),

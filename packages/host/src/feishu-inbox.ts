@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   digestFeishu,
   feishuAudit,
-  feishuBinding,
+  feishuOperatorBinding,
   redeemFeishuCode,
 } from "@cardigan/store";
 
@@ -125,7 +125,10 @@ export function feishuInbox(
         }
         return;
       }
-      const b = feishuBinding(db, scope),
+      // C-990: the operator's own binding; each member binds one Feishu user.
+      const b = id(op.open_id)
+          ? feishuOperatorBinding(db, scope, op.open_id)
+          : undefined,
         context = object(e.context),
         act = object(e.action),
         value = object(act.value),

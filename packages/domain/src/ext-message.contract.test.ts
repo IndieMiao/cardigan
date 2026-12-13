@@ -21,8 +21,10 @@ import {
   type ExtMessageFilter,
   type ExtMessageItem,
   extMessageAllowed,
+  extMessageForRecipient,
   extMessageItems,
 } from "./ext-message.js";
+import type { MemberId } from "./ids.js";
 
 const item: ExtMessageItem = {
   project_id: "fictional",
@@ -815,4 +817,83 @@ test("C-676: short numbers in a decision or handoff title become full numbers", 
     buildExtMessage({ ...item, title: "C-12 请确认" }, "https://w.invalid")
       .title,
   ).toBe("C-12 请确认");
+});
+
+test("C-990: items carry the administrator-only reason and the named member", () => {
+  const state = {
+    ...fixture(),
+    decisions: [
+      decision,
+      {
+        ...decision,
+        id: id("decision", 2),
+        key: id("decision", 2),
+        category: "spending" as const,
+      },
+      {
+        ...decision,
+        id: id("decision", 3),
+        key: id("decision", 3),
+        decider: "human:M-2" as const,
+      },
+    ],
+    human_actions: [{ ...action, prerequisite: "credential" as const }],
+    events: [
+      event("decision_requested", { decision_id: "Q-1" }, 1),
+      event("decision_requested", { decision_id: "Q-2" }, 2),
+      event("decision_requested", { decision_id: "Q-3" }, 3),
+      event("human_action_requested", { human_action_id: "H-1" }, 4),
+    ],
+  };
+  expect(
+    extMessageItems(state, state.project_id).map((i) => [
+      i.item_id,
+      i.admin_only ?? null,
+      i.named_member ?? null,
+    ]),
+  ).toEqual([
+    ["Q-1", null, null],
+    ["Q-2", "high_risk_category", null],
+    ["Q-3", null, "M-2"],
+    ["H-1", "credential_prerequisite", null],
+  ]);
+});
+test("C-990: a person is reminded only of what their Needs You lets them handle", () => {
+  const m2 = "M-2" as MemberId,
+    m3 = "M-3" as MemberId;
+  const plain = { kind: "decision" as const };
+  const adminOnly = {
+    kind: "decision" as const,
+    admin_only: "sensitive_card" as const,
+  };
+  const named = { kind: "decision" as const, named_member: m2 };
+  const notice = { kind: "notice" as const };
+  const may = (
+    i: Parameters<typeof extMessageForRecipient>[0],
+    member_id: MemberId,
+    project_role: "owner" | "member" | "observer" | undefined,
+  ) => extMessageForRecipient(i, { member_id, project_role });
+  // The administrator: everything, as before members existed.
+  for (const i of [plain, adminOnly, named, notice])
+    expect(may(i, "M-1" as MemberId, "owner")).toBe(true);
+  // A member: ordinary items and their own named ones.
+  expect(may(plain, m2, "member")).toBe(true);
+  expect(may({ kind: "human_action" }, m2, "member")).toBe(true);
+  expect(may({ kind: "merge_confirmation" }, m2, "member")).toBe(true);
+  expect(may(named, m2, "member")).toBe(true);
+  expect(may(named, m3, "member")).toBe(false);
+  expect(may(adminOnly, m2, "member")).toBe(false);
+  expect(
+    may(
+      { kind: "human_action", admin_only: "high_risk_category" },
+      m2,
+      "member",
+    ),
+  ).toBe(false);
+  expect(may(notice, m2, "member")).toBe(false);
+  // An observer or a person without access: nothing.
+  for (const i of [plain, named, notice]) {
+    expect(may(i, m2, "observer")).toBe(false);
+    expect(may(i, m2, undefined)).toBe(false);
+  }
 });

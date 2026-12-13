@@ -1,15 +1,24 @@
+import {
+  type AdminOnlyReason,
+  decisionAdminOnlyReason,
+  humanActionAdminOnlyReason,
+} from "./commands/admin-only.js";
 import { type CommandState, command } from "./commands/core.js";
 import { notices } from "./commands/notices.js";
 import { selectNeedsYouDecisions } from "./commands/queries.js";
-import type { Event, ReadyCondition } from "./entities.js";
+import type { Event, HumanProjectRole, ReadyCondition } from "./entities.js";
 import {
   eventById,
   eventsForDecision,
   eventsForHumanAction,
 } from "./event-index.js";
 import { isOperatorAction } from "./human-action-executor.js";
-import { isHumanDecider, ownerViewActor } from "./human-identity.js";
-import type { CardId, EventId, ProjectId } from "./ids.js";
+import {
+  humanMemberOf,
+  isHumanDecider,
+  ownerViewActor,
+} from "./human-identity.js";
+import type { CardId, EventId, MemberId, ProjectId } from "./ids.js";
 import { qualifyId, qualifyText } from "./project-code.js";
 import { NEEDS_YOU_ITEM_READY, needsYouItemReady } from "./readiness.js";
 
@@ -80,6 +89,40 @@ export interface ExtMessageItem {
   readonly sensitive: boolean;
   readonly handled: boolean;
   readonly ready: boolean;
+  /** C-990 (ADR 0013 §7.2): set when only the administrator may handle it. */
+  readonly admin_only?: AdminOnlyReason;
+  /** C-990: a decision named to one member (`decider: human:M-n`). */
+  readonly named_member?: MemberId;
+}
+
+/** C-990: one bound person, with their role in the item's project. */
+export interface ExtMessageRecipient {
+  readonly member_id: MemberId;
+  /** Undefined when the member has no access to the project. */
+  readonly project_role: HumanProjectRole | undefined;
+}
+
+/**
+ * C-990 (ADR 0013 §8): whether an item is pushed to this person. A person is
+ * reminded of what they could handle in their own Needs You:
+ *
+ * - the administrator: every item, as before members existed;
+ * - a member: decisions, human actions and merge confirmations of a granted
+ *   project, except administrator-only ones and decisions named to someone
+ *   else; notices (read state and delegated outcomes) stay the
+ *   administrator's;
+ * - an observer, or anyone without access to the project: nothing.
+ */
+export function extMessageForRecipient(
+  item: Pick<ExtMessageItem, "kind" | "admin_only" | "named_member">,
+  recipient: ExtMessageRecipient,
+): boolean {
+  if (recipient.project_role === "owner") return true;
+  if (recipient.project_role !== "member") return false;
+  if (item.kind === "notice" || item.admin_only !== undefined) return false;
+  return (
+    item.named_member === undefined || item.named_member === recipient.member_id
+  );
 }
 export type ExtMessageEntry =
   | { readonly title: string; readonly url: string; readonly project?: string }
@@ -230,6 +273,17 @@ function itemHistory(
   return { source, times, datedRelease };
 }
 
+function recipientFields(
+  reason: AdminOnlyReason | undefined,
+  decider: string | undefined,
+): Pick<ExtMessageItem, "admin_only" | "named_member"> {
+  const named = humanMemberOf(decider);
+  return {
+    ...(reason ? { admin_only: reason } : {}),
+    ...(named ? { named_member: named } : {}),
+  };
+}
+
 /** Replayable projection of canonical Needs You facts, including handled items for skip auditing. */
 export function extMessageItems(
   state: CommandState,
@@ -285,6 +339,7 @@ export function extMessageItems(
         q.trigger === "merge_confirmation" ? "merge_confirmation" : "decision",
       title: q.question,
       sensitive: sensitive(related),
+      ...recipientFields(decisionAdminOnlyReason(state, q), q.decider),
       ready,
       handled:
         !visible.has(q.id) &&
@@ -320,6 +375,7 @@ export function extMessageItems(
         ...(h.card_id ? [h.card_id] : []),
         ...h.blocked_work_items.map((id) => work.get(id)),
       ]),
+      ...recipientFields(humanActionAdminOnlyReason(state, h), undefined),
       ready,
       handled: h.status !== "open",
     });

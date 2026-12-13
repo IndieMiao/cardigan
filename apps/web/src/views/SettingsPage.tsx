@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import type { CardiganClient, PreferencesView } from "../api.js";
-import { PageTitle, StatusTag } from "../components/Foundation.js";
+import { EmptyState, PageTitle, StatusTag } from "../components/Foundation.js";
 import {
   SettingsGroup,
   SettingsLayout,
@@ -55,6 +55,8 @@ type SettingsTab =
   | "employees"
   | "machines"
   | "models";
+/** C-990: below the administrator, only their own Feishu binding and looks. */
+const memberTabs: readonly SettingsTab[] = ["feishu", "appearance"];
 const settingsTabs: readonly SettingsTab[] = [
   "feishu",
   "preferences",
@@ -89,10 +91,13 @@ export function SettingsPage({
   projectId,
   revision = 0,
   machineRevision = revision,
+  admin = true,
 }: {
   client: CardiganClient;
   projectId: string;
   revision?: number;
+  /** C-990: false for a member or observer (Feishu binding and appearance). */
+  admin?: boolean;
   /**
    * Machines are global: the machine panel also rereads on the cross-project
    * capacity notices, which leave this project's revision unchanged.
@@ -106,15 +111,25 @@ export function SettingsPage({
   const navigate = useRef(setFilters);
   navigate.current = setFilters;
   // Switching projects keeps the open panel, as it did before the tab lived in the URL.
-  const shown = useRef({ projectId, tab: "preferences" as SettingsTab });
+  const home: SettingsTab = admin ? "preferences" : "feishu";
+  const shown = useRef<{ projectId: string; tab: SettingsTab }>({
+    projectId,
+    tab: home,
+  });
   const carried =
     shown.current.projectId !== projectId ? shown.current.tab : undefined;
-  const tab = routeTab(filters.tab) ?? carried ?? "preferences";
+  const wanted = routeTab(filters.tab) ?? carried ?? home;
+  const tab = admin || memberTabs.includes(wanted) ? wanted : home;
+  // A link naming an administrator panel is refused, not silently redirected.
+  const linked = routeTab(filters.tab);
+  const refused =
+    !admin && linked !== undefined && !memberTabs.includes(linked);
   useEffect(() => {
+    if (refused) return;
     if (tab !== "preferences" && filters.tab !== tab)
       navigate.current({ tab }, { replace: true });
     shown.current = { projectId, tab };
-  }, [projectId, tab, filters.tab]);
+  }, [projectId, tab, filters.tab, refused]);
   const setTab = useCallback(
     (next: SettingsTab) =>
       navigate.current(next === "preferences" ? {} : { tab: next }),
@@ -129,7 +144,7 @@ export function SettingsPage({
     () => trackSettingsRead(client.preferences(projectId)),
     [client, projectId],
   );
-  const resource = useResource(load, revision);
+  const resource = useResource(load, revision, admin);
   const data = resource.data;
   // The review round ceiling comes only from the server (domain, Q-420).
   const roundsCeiling = data?.review_max_rounds_ceiling;
@@ -167,80 +182,98 @@ export function SettingsPage({
     }),
     [projectId, setTab],
   );
+  if (refused) return <EmptyState>仅管理员可以访问</EmptyState>;
   return (
     <SettingsLayout
       header={<PageTitle title="设置" />}
       nav={
-        <>
-          <SettingsNavItem
-            current={tab === "preferences"}
-            onClick={() => setTab("preferences")}
-          >
-            偏好
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "appearance"}
-            onClick={() => setTab("appearance")}
-          >
-            外观
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "authorization"}
-            onClick={() => setTab("authorization")}
-          >
-            授权
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "members"}
-            onClick={() => setTab("members")}
-          >
-            成员
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "feishu"}
-            onClick={() => setTab("feishu")}
-          >
-            飞书绑定
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "roles"}
-            onClick={() => {
-              setTab("roles");
-              requestAnimationFrame(() =>
-                document.getElementById("roles")?.focus(),
-              );
-            }}
-          >
-            角色
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "templates"}
-            onClick={() => setTab("templates")}
-          >
-            卡片模板
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "employees"}
-            onClick={() => {
-              setEmployeeRole("");
-              setTab("employees");
-            }}
-          >
-            {employeeCopy.tab}
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "machines"}
-            onClick={() => setTab("machines")}
-          >
-            机器
-          </SettingsNavItem>
-          <SettingsNavItem
-            current={tab === "models"}
-            onClick={() => setTab("models")}
-          >
-            模型
-          </SettingsNavItem>
-        </>
+        admin ? (
+          <>
+            <SettingsNavItem
+              current={tab === "preferences"}
+              onClick={() => setTab("preferences")}
+            >
+              偏好
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "appearance"}
+              onClick={() => setTab("appearance")}
+            >
+              外观
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "authorization"}
+              onClick={() => setTab("authorization")}
+            >
+              授权
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "members"}
+              onClick={() => setTab("members")}
+            >
+              成员
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "feishu"}
+              onClick={() => setTab("feishu")}
+            >
+              飞书绑定
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "roles"}
+              onClick={() => {
+                setTab("roles");
+                requestAnimationFrame(() =>
+                  document.getElementById("roles")?.focus(),
+                );
+              }}
+            >
+              角色
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "templates"}
+              onClick={() => setTab("templates")}
+            >
+              卡片模板
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "employees"}
+              onClick={() => {
+                setEmployeeRole("");
+                setTab("employees");
+              }}
+            >
+              {employeeCopy.tab}
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "machines"}
+              onClick={() => setTab("machines")}
+            >
+              机器
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "models"}
+              onClick={() => setTab("models")}
+            >
+              模型
+            </SettingsNavItem>
+          </>
+        ) : (
+          <>
+            <SettingsNavItem
+              current={tab === "feishu"}
+              onClick={() => setTab("feishu")}
+            >
+              飞书绑定
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "appearance"}
+              onClick={() => setTab("appearance")}
+            >
+              外观
+            </SettingsNavItem>
+          </>
+        )
       }
     >
       <AppearanceSettings hidden={tab !== "appearance"} />
