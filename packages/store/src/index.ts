@@ -52,6 +52,7 @@ export {
 } from "./inbox.js";
 export * from "./machine-capabilities.js";
 export { updateMachineDescription } from "./machines.js";
+export * from "./member-accounts.js";
 export { persistMemberEffect } from "./members.js";
 export * from "./memory.js";
 export * from "./memory-briefing.js";
@@ -164,6 +165,8 @@ export {
   writeUpstreamProbeSample,
 } from "./upstream-probe-samples.js";
 export {
+  assertWebPassword,
+  countMemberSessions,
   countWebSessions,
   createWebSession,
   DEFAULT_WEB_SESSION_TTL_MS,
@@ -172,8 +175,11 @@ export {
   hashWebSessionToken,
   type IssuedWebSession,
   MIN_WEB_PASSWORD_LENGTH,
+  memberCredential,
   revokeAllWebSessions,
+  revokeMemberSessions,
   revokeWebSession,
+  setMemberPassword,
   setWebPassword,
   verifyWebLogin,
   verifyWebPassword,

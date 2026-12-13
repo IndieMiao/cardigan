@@ -13,7 +13,7 @@ import {
 } from "./index.js";
 
 const clock = { now: () => "2026-01-01T00:00:00.000Z" };
-test("fresh and upgraded databases seed one global owner and lazily associate only valid sessions", () => {
+test("fresh and upgraded databases seed one global owner and assign older sessions to it", () => {
   const dir = mkdtempSync(join(tmpdir(), "cardigan-members-"));
   const legacy = join(dir, "legacy");
   // Build an actual v13 database, keeping the old session bytes until read.
@@ -59,6 +59,7 @@ test("fresh and upgraded databases seed one global owner and lazily associate on
           id: "M-1",
           name: "所有者",
           role: "owner",
+          login: "owner",
           status: "active",
         });
         expect(
@@ -66,21 +67,30 @@ test("fresh and upgraded databases seed one global owner and lazily associate on
         ).toMatchObject([
           { type: "member_created", actor: { kind: "system" } },
         ]);
-        expect(store.createWebSession().session.member_id).toBe(owner.id);
+        expect(
+          store.createWebSession({ member_id: owner.id }).session.member_id,
+        ).toBe(owner.id);
         if (dataDir === legacy) {
           const row = () =>
             store.database
               .prepare("SELECT member_id FROM web_sessions WHERE id_hash = ?")
               .get(hashWebSessionToken("old-session"));
-          expect(row()?.member_id).toBeNull();
-          expect(store.webSession("old-session")?.member_id).toBe(owner.id);
+          // C-986: the upgrade assigns every older session to the owner once.
           expect(row()?.member_id).toBe(owner.id);
+          expect(store.webSession("old-session")?.member_id).toBe(owner.id);
           expect(store.webSession("expired-session")).toBeUndefined();
           expect(
             store.database
               .prepare("SELECT member_id FROM web_sessions WHERE id_hash = ?")
               .get(hashWebSessionToken("expired-session"))?.member_id,
-          ).toBeNull();
+          ).toBe(owner.id);
+          expect(() =>
+            store.database
+              .prepare(
+                "INSERT INTO web_sessions (id_hash, created_at, last_seen_at, expires_at) VALUES ('x', ?, ?, ?)",
+              )
+              .run(clock.now(), clock.now(), clock.now()),
+          ).toThrow(/NOT NULL/);
         }
         expect(store.migrate()).toEqual([]);
         expect(store.uow.read((tx) => tx.members.list())).toEqual([owner]);

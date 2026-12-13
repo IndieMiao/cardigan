@@ -5,19 +5,25 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { activeOwner, type MemberId } from "@cardigan/domain";
+import {
+  activeOwner,
+  type Member,
+  type MemberId,
+  normalizeMemberLogin,
+} from "@cardigan/domain";
 import { createMemberRepository } from "./members.js";
 
 /**
- * The human's Workbench password and its sessions (§14, M5 plan §3.2).
+ * Workbench passwords and sessions (§14, M5 plan §3.2; C-986 / ADR 0013 §4:
+ * one password per member, each session names its member).
  *
  * The password is hashed with scrypt and a per-password salt using
  * `node:crypto` only: no new dependency, and the parameters travel with the
  * hash so a database written by an older build still verifies.
  *
  * Session tokens are random 256-bit values; the database only keeps their
- * sha256, so a leaked database gives no usable cookie. Changing the password
- * revokes every session, which is what "改密码立即失效" means.
+ * sha256, so a leaked database gives no usable cookie. Changing a member's
+ * password revokes that member's sessions, which is what "改密码立即失效" means.
  */
 
 /** Shortest accepted password (M5 plan §0). */
@@ -35,7 +41,7 @@ export interface WebCredential {
 }
 
 export interface WebSession {
-  readonly member_id: MemberId | null;
+  readonly member_id: MemberId;
   readonly created_at: string;
   readonly last_seen_at: string;
   readonly expires_at: string;
@@ -123,35 +129,72 @@ export function verifyWebPassword(password: string, stored: string): boolean {
   );
 }
 
-/** Validate and store a new password; every existing session is revoked. */
-export function setWebPassword(
-  db: DatabaseSync,
-  password: string,
-  now: () => string = () => new Date().toISOString(),
-): WebCredential {
-  if (Array.from(password).length < MIN_WEB_PASSWORD_LENGTH) {
+/** Reject a password shorter than {@link MIN_WEB_PASSWORD_LENGTH}. */
+export function assertWebPassword(password: string): void {
+  if (
+    typeof password !== "string" ||
+    Array.from(password).length < MIN_WEB_PASSWORD_LENGTH
+  ) {
     reject(
       `web password must be at least ${MIN_WEB_PASSWORD_LENGTH} characters`,
     );
   }
+}
+
+function owner(db: DatabaseSync): Member | undefined {
+  return activeOwner(createMemberRepository(db, "read").list());
+}
+
+/**
+ * C-986: store a member's password. Only that member's sessions are revoked
+ * (ADR 0013 §4.1); other members stay signed in.
+ */
+export function setMemberPassword(
+  db: DatabaseSync,
+  member_id: MemberId,
+  password: string,
+  now: () => string = () => new Date().toISOString(),
+): WebCredential {
+  assertWebPassword(password);
   const record: WebCredential = {
     password_hash: hashWebPassword(password),
     updated_at: now(),
   };
   db.prepare(
-    "INSERT INTO web_credential (id, password_hash, updated_at) VALUES (1, ?, ?) " +
-      "ON CONFLICT (id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at",
-  ).run(record.password_hash, record.updated_at);
-  revokeAllWebSessions(db, now);
+    "INSERT INTO member_credentials (member_id, password_hash, updated_at) VALUES (?, ?, ?) " +
+      "ON CONFLICT (member_id) DO UPDATE SET password_hash = excluded.password_hash, updated_at = excluded.updated_at",
+  ).run(member_id, record.password_hash, record.updated_at);
+  revokeMemberSessions(db, member_id, now);
   return record;
 }
 
-export function webCredential(db: DatabaseSync): WebCredential | undefined {
+/**
+ * `cardigan web set-password`: the administrator's own password. Revokes the
+ * administrator's sessions only.
+ */
+export function setWebPassword(
+  db: DatabaseSync,
+  password: string,
+  now: () => string = () => new Date().toISOString(),
+): WebCredential {
+  assertWebPassword(password);
+  const current = owner(db);
+  if (current === undefined) reject("no active owner to set a password for");
+  return setMemberPassword(db, current.id, password, now);
+}
+
+/** A member's stored credential, if any. */
+export function memberCredential(
+  db: DatabaseSync,
+  member_id: MemberId,
+): WebCredential | undefined {
   const row = db
     .prepare(
-      "SELECT password_hash, updated_at FROM web_credential WHERE id = 1",
+      "SELECT password_hash, updated_at FROM member_credentials WHERE member_id = ?",
     )
-    .get() as { password_hash: string; updated_at: string } | undefined;
+    .get(member_id) as
+    | { password_hash: string; updated_at: string }
+    | undefined;
   return row === undefined
     ? undefined
     : {
@@ -160,17 +203,52 @@ export function webCredential(db: DatabaseSync): WebCredential | undefined {
       };
 }
 
-/** True when `cardigan web set-password` has run. */
+/** The administrator's credential (the pre-C-986 single password lives here now). */
+export function webCredential(db: DatabaseSync): WebCredential | undefined {
+  const current = owner(db);
+  return current === undefined ? undefined : memberCredential(db, current.id);
+}
+
+/** True when the administrator has a password (`cardigan web set-password`). */
 export function webPasswordConfigured(db: DatabaseSync): boolean {
   return webCredential(db) !== undefined;
 }
 
-/** Check a login attempt; an unset password never matches. */
-export function verifyWebLogin(db: DatabaseSync, password: string): boolean {
-  const stored = webCredential(db);
-  return stored === undefined
-    ? false
-    : verifyWebPassword(password, stored.password_hash);
+/** Compared against when there is no real hash, so a miss costs the same time. */
+let decoyHash: string | undefined;
+
+/**
+ * C-986: check a login attempt and answer the member it signs in, or
+ * `undefined`. No login name means the administrator (ADR 0013 §4.1), so the
+ * pre-C-986 login page keeps working. Unknown names, inactive members and
+ * members without a password all cost one scrypt and fail alike.
+ */
+export function verifyWebLogin(
+  db: DatabaseSync,
+  login: string | undefined,
+  password: string,
+): MemberId | undefined {
+  const members = createMemberRepository(db, "read").list();
+  const name =
+    login === undefined || login.trim() === ""
+      ? undefined
+      : normalizeMemberLogin(login);
+  const member =
+    name === undefined
+      ? activeOwner(members)
+      : members.find(
+          (value) => value.login === name && value.status === "active",
+        );
+  const stored =
+    member === undefined ? undefined : memberCredential(db, member.id);
+  if (stored === undefined) {
+    decoyHash ??= hashWebPassword(randomBytes(16).toString("base64url"));
+    verifyWebPassword(password, decoyHash);
+    return undefined;
+  }
+  return verifyWebPassword(password, stored.password_hash)
+    ? member?.id
+    : undefined;
 }
 
 /** Only the sha256 of a session token is stored. */
@@ -178,12 +256,14 @@ export function hashWebSessionToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
 
+/** C-986: a session always names the member it signs in; they must be active. */
 export function createWebSession(
   db: DatabaseSync,
   options: {
+    readonly member_id: MemberId;
     readonly now?: () => string;
     readonly ttlMs?: number;
-  } = {},
+  },
 ): IssuedWebSession {
   const now = options.now ?? (() => new Date().toISOString());
   const ttlMs = options.ttlMs ?? DEFAULT_WEB_SESSION_TTL_MS;
@@ -192,9 +272,11 @@ export function createWebSession(
   }
   const token = randomBytes(32).toString("base64url");
   const created_at = now();
+  const member = createMemberRepository(db, "read").get(options.member_id);
+  if (member === undefined || member.status !== "active")
+    reject("a session needs an active member");
   const session: WebSession = {
-    member_id:
-      activeOwner(createMemberRepository(db, "read").list())?.id ?? null,
+    member_id: member.id,
     created_at,
     last_seen_at: created_at,
     expires_at: new Date(Date.parse(created_at) + ttlMs).toISOString(),
@@ -232,7 +314,7 @@ export function findWebSession(
     )
     .get(id_hash) as
     | {
-        member_id: MemberId | null;
+        member_id: MemberId;
         created_at: string;
         last_seen_at: string;
         expires_at: string;
@@ -256,15 +338,12 @@ export function findWebSession(
   ) {
     return undefined;
   }
-  let member_id = session.member_id;
-  if (member_id === null) {
-    member_id =
-      activeOwner(createMemberRepository(db, "read").list())?.id ?? null;
-    if (member_id !== null) {
-      db.prepare(
-        "UPDATE web_sessions SET member_id = ? WHERE id_hash = ? AND member_id IS NULL",
-      ).run(member_id, id_hash);
-    }
+  // C-986 (ADR 0013 §4.3): re-read the member on every request; a session of
+  // an inactive or unknown member is no session. The upgrade assigned every
+  // older session to the owner, so the column is never empty.
+  const member_id = session.member_id;
+  if (createMemberRepository(db, "read").get(member_id)?.status !== "active") {
+    return undefined;
   }
   const staleBefore = new Date(
     Date.parse(at) - TOUCH_INTERVAL_MS,
@@ -291,7 +370,34 @@ export function revokeWebSession(
   return Number(result.changes) > 0;
 }
 
-/** Used by a password change: no cookie survives it. */
+/** C-986: sign one member out everywhere (password change, deactivation). */
+export function revokeMemberSessions(
+  db: DatabaseSync,
+  member_id: MemberId,
+  now: () => string = () => new Date().toISOString(),
+): number {
+  const result = db
+    .prepare(
+      "UPDATE web_sessions SET revoked_at = ? WHERE member_id = ? AND revoked_at IS NULL",
+    )
+    .run(now(), member_id);
+  return Number(result.changes);
+}
+
+/** Live sessions of one member (counted before deactivation revokes them). */
+export function countMemberSessions(
+  db: DatabaseSync,
+  member_id: MemberId,
+): number {
+  const row = db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM web_sessions WHERE member_id = ? AND revoked_at IS NULL",
+    )
+    .get(member_id) as { count: number };
+  return Number(row.count);
+}
+
+/** Revokes every session of every member. */
 export function revokeAllWebSessions(
   db: DatabaseSync,
   now: () => string = () => new Date().toISOString(),

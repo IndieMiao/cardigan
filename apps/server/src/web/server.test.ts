@@ -1,3 +1,4 @@
+import type { MemberId } from "@cardigan/domain";
 /**
  * M5.1 Workbench listener: security checks, login and static files (plan
  * phase-1-m5 §3.1, §3.2; development plan §8, §14).
@@ -299,7 +300,10 @@ test("changing the password invalidates the live session immediately", async () 
 test("an expired session is refused", async () => {
   const harness = await webHarness({ password: PASSWORD });
   try {
-    const issued = harness.store.createWebSession({ ttlMs: 1 });
+    const issued = harness.store.createWebSession({
+      member_id: "M-1" as MemberId,
+      ttlMs: 1,
+    });
     await new Promise((done) => setTimeout(done, 5));
     const res = await call(harness.port, "/api/me", {
       cookie: `cardigan_session=${issued.token}`,
@@ -454,7 +458,7 @@ test("U6c local WOFF2 fonts keep their MIME type, immutable cache and self-only 
   }
 });
 
-test("login and legacy sessions expose the current owner through /api/me", async () => {
+test("a login session exposes the current owner through /api/me", async () => {
   const harness = await webHarness({ password: PASSWORD });
   try {
     const cookie = await harness.login(PASSWORD);
@@ -468,7 +472,11 @@ test("login and legacy sessions expose the current owner through /api/me", async
       if (!owner) throw new Error("Missing owner");
       tx.members.put({ ...owner, name: "邵杰", avatar: "library:liu-bei" });
     });
-    harness.store.database.exec("UPDATE web_sessions SET member_id = NULL");
+    // C-986: sessions can no longer lose their member (the upgrade assigns
+    // older ones to the owner; see member-accounts.test.ts).
+    expect(() =>
+      harness.store.database.exec("UPDATE web_sessions SET member_id = NULL"),
+    ).toThrow(/NOT NULL/);
     expect(
       (await call(harness.port, "/api/me", { cookie })).json,
     ).toMatchObject({

@@ -61,10 +61,15 @@ test("the password is typed twice and only its hash is stored", async () => {
   const store = Store.open({ dataDir });
   try {
     expect(store.webPasswordConfigured()).toBe(true);
-    expect(store.verifyWebLogin("correct horse battery")).toBe(true);
-    expect(store.verifyWebLogin("something else entirely")).toBe(false);
+    expect(store.verifyWebLogin(undefined, "correct horse battery")).toBe(
+      "M-1",
+    );
+    expect(
+      store.verifyWebLogin(undefined, "something else entirely"),
+    ).toBeUndefined();
+    // C-986: the owner's password lives in member_credentials now.
     const row = store.database
-      .prepare("SELECT password_hash FROM web_credential")
+      .prepare("SELECT password_hash FROM member_credentials")
       .get() as { password_hash: string };
     expect(row.password_hash.startsWith("scrypt$")).toBe(true);
     expect(row.password_hash).not.toContain("correct horse battery");

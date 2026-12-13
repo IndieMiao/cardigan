@@ -3322,7 +3322,20 @@ export interface CardiganClient {
   me?(): Promise<CurrentMemberView>;
   /** Upload limit from the latest session read; unknown before it. */
   attachmentMaxBytes?(): number | undefined;
-  login(password: string): Promise<void>;
+  /** C-986: no login name signs in the administrator. */
+  login(password: string, login?: string): Promise<void>;
+  /** C-986: accept an invitation link and sign in as the new member. */
+  acceptInvitation?(input: {
+    readonly token: string;
+    readonly name: string;
+    readonly login: string;
+    readonly password: string;
+  }): Promise<void>;
+  /** C-986: set a new password from a reset link and sign in. */
+  acceptPasswordReset?(input: {
+    readonly token: string;
+    readonly password: string;
+  }): Promise<void>;
   logout(): Promise<void>;
   projects(): Promise<readonly ProjectSummary[]>;
   /** C-675: where a full number (`SEN-C-34`) points; null when nothing has it. */
@@ -3633,13 +3646,45 @@ export class HttpCardiganClient implements CardiganClient {
     return status.upload_id;
   }
 
-  async login(password: string): Promise<void> {
+  async login(password: string, login?: string): Promise<void> {
     this.clearCards();
     this.readScope = undefined;
     clearSharedReads();
     await this.request("/api/login", {
       method: "POST",
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(
+        login === undefined || login === ""
+          ? { password }
+          : { login, password },
+      ),
+    });
+  }
+
+  async acceptInvitation(input: {
+    readonly token: string;
+    readonly name: string;
+    readonly login: string;
+    readonly password: string;
+  }): Promise<void> {
+    this.clearCards();
+    this.readScope = undefined;
+    clearSharedReads();
+    await this.request("/api/invitations/accept", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+
+  async acceptPasswordReset(input: {
+    readonly token: string;
+    readonly password: string;
+  }): Promise<void> {
+    this.clearCards();
+    this.readScope = undefined;
+    clearSharedReads();
+    await this.request("/api/password-resets/accept", {
+      method: "POST",
+      body: JSON.stringify(input),
     });
   }
 

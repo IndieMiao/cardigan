@@ -50,6 +50,11 @@ import {
 import { useNeedsResource } from "./useNeedsResource.js";
 import { useProjectStream } from "./useProjectStream.js";
 import { useResource } from "./useResource.js";
+import {
+  type AccountLinkKind,
+  AccountLinkPage,
+  accountLinkKind,
+} from "./views/AccountLinkPage.js";
 import { CardListPage } from "./views/CardListPage.js";
 import { FeishuDraftNotice } from "./views/feishu-draft.js";
 import { LoginPage } from "./views/LoginPage.js";
@@ -90,8 +95,25 @@ export function App({
   );
 }
 
+/** C-986: an invitation or reset link opened in this tab, read once. */
+function openedAccountLink():
+  | { readonly kind: AccountLinkKind; readonly token: string }
+  | undefined {
+  if (typeof window === "undefined") return undefined;
+  const kind = accountLinkKind(window.location.pathname);
+  return kind === undefined
+    ? undefined
+    : { kind, token: window.location.hash.slice(1) };
+}
+
 function AppSession({ client }: { readonly client: CardiganClient }) {
   const [session, setSession] = useState<SessionState>({ kind: "loading" });
+  const [link] = useState(openedAccountLink);
+  // The token leaves the address bar (and the history entry) once read.
+  useEffect(() => {
+    if (link !== undefined && window.location.hash !== "")
+      window.history.replaceState(null, "", window.location.pathname);
+  }, [link]);
 
   const loadSession = useCallback(
     async (interactive = true) => {
@@ -109,6 +131,16 @@ function AppSession({ client }: { readonly client: CardiganClient }) {
     void loadSession(false);
   }, [loadSession]);
 
+  if (link !== undefined) {
+    return (
+      <AccountLinkPage
+        client={client}
+        kind={link.kind}
+        token={link.token}
+        onDone={() => window.location.replace("/")}
+      />
+    );
+  }
   if (session.kind === "loading") {
     return (
       <AppContent className="centered">

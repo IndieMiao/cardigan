@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as tick } from "node:timers/promises";
+import type { MemberId } from "@cardigan/domain";
 import {
   loadRuntimeWorkers,
   WORKER_STEPS,
@@ -173,7 +174,9 @@ test.runIf(process.platform === "linux")(
       expect(
         (await f.call(`/api/projects/other/worker-wizards/${s.id}`)).status,
       ).toBe(404);
-      const cookie = f.store().createWebSession();
+      const cookie = f
+        .store()
+        .createWebSession({ member_id: "M-1" as MemberId });
       f.store().uow.run((tx) =>
         tx.members.put({
           id: "M-2",
@@ -197,7 +200,8 @@ test.runIf(process.platform === "linux")(
             headers: { cookie: `cardigan_session=${cookie.token}` },
           })
         ).status,
-      ).toBe(403);
+        // C-986: without multi-member mode an observer's session is no session.
+      ).toBe(401);
       expect(readdirSync(f.root)).toEqual([]);
     } finally {
       await f.close();

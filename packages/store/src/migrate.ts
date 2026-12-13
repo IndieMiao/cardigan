@@ -13,7 +13,6 @@ import {
   migrateReadableIdFormat,
 } from "./id-format-migration.js";
 import { seedLocalMachine } from "./machines.js";
-import { persistMemberEffect } from "./members.js";
 import {
   migrateOperatorHumanActions,
   OPERATOR_ACTIONS_MIGRATION_NAME,
@@ -111,17 +110,21 @@ export function migrate(
           { clock: { now }, ids: createGlobalIdAllocator(db) },
         );
         if (!effect.ok) throw new Error(effect.error.message);
-        persistMemberEffect(createGlobalRepositories(db, "write"), {
-          ...effect.value,
-          events: effect.value.events.map((event) => ({
+        // C-986: written with this version's columns; the member repository
+        // targets the current schema, which later migrations change.
+        const owner = effect.value.data;
+        db.prepare(
+          "INSERT INTO members (id, role, status, doc) VALUES (?, ?, ?, ?)",
+        ).run(owner.id, owner.role, owner.status, JSON.stringify(owner));
+        for (const event of effect.value.events)
+          createGlobalRepositories(db, "write").global_events.append({
             ...event,
             actor: { kind: "system" },
             payload: {
-              member: { ...effect.value.data },
+              member: { ...owner },
               reason: "owner_identity_migration",
             },
-          })),
-        });
+          });
       }
       if (migration.version === 17 && migration.name === "command_snapshots")
         installSnapshotTriggers(db);
