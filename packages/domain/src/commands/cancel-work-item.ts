@@ -7,6 +7,7 @@ import { type CommandDraft, ensure, unwrap } from "./core.js";
 import { isPmOps } from "./delegation.js";
 import { syncRiskTagMerge } from "./merge.js";
 import { invalidateReviewReuse } from "./review-reuse.js";
+import { isSystemIndependentReview } from "./system-verifiers.js";
 import { resolveCardTemplate } from "./templates.js";
 import { settleVerifiedDelivery } from "./verifier-settlement.js";
 import { requireNoWaitCycle } from "./work-wait-cycles.js";
@@ -59,6 +60,11 @@ export function cancelWorkItem(
     ),
     "illegal_transition",
     `${item.id} 是卡片模板的主产出项，不能取消；派错时请用替换主产出项`,
+  );
+  ensure(
+    !(item.required && isSystemIndependentReview(template, item)),
+    "illegal_transition",
+    `${item.id} 是系统补充的必需独立复核项，不能取消；请用 replace_verification_work_item 替换，同卡已有指向同一产出项的必需独立复核项时，把它填进 replacement_work_item_id 登记为替换`,
   );
   ensure(
     !(item.template_key !== undefined && item.required),
