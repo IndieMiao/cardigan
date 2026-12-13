@@ -1,5 +1,10 @@
 import { employeeNameKey } from "../employee.js";
-import type { Card, CommentRevision, TimelineEntry } from "../entities.js";
+import type {
+  Author,
+  Card,
+  CommentRevision,
+  TimelineEntry,
+} from "../entities.js";
 import { eventsAtSeq } from "../event-index.js";
 import type { CardId, EventId, TimelineEntryId } from "../ids.js";
 import { commentMentions } from "../mentions.js";
@@ -59,6 +64,16 @@ export function commentRevisions(
       ...(posted ? { event_id: posted.id } : {}),
     },
   ];
+}
+
+/**
+ * Whether `editor` wrote the entry. Compared by the stored author identity,
+ * never by "the actor is a human": once human authors carry their member
+ * (`human:M-n`, ADR 0013 / C-987), another member's comment stays refused.
+ * The legacy bare `human` author maps to the migrated owner there.
+ */
+export function sameCommentAuthor(author: Author, editor: Author): boolean {
+  return author === editor;
 }
 
 /** A comment the card's story, distillation or invariants are bound to. */
@@ -132,7 +147,11 @@ export function editComment(
         candidate.id === p.entry_id && candidate.card_id === p.card_id,
     );
     ensure(entry, "not_found", `${p.card_id} 上没有评论 ${p.entry_id}`);
-    ensure(entry.author === d.author, "unauthorized", "只能修改自己发的评论");
+    ensure(
+      sameCommentAuthor(entry.author, d.author),
+      "unauthorized",
+      "只能修改自己发的评论",
+    );
     const blocker = commentEditBlocker(state, card, entry);
     ensure(blocker === undefined, "illegal_transition", blocker ?? "");
     const mentions = commentMentions(
