@@ -23,7 +23,7 @@ const request = {
 };
 
 /** An approved publication whose first run a restart cut off after its claim. */
-function cutOff() {
+function cutOff(steps: readonly (readonly [string, string])[] = []) {
   const store = Store.open({ dbPath: ":memory:" });
   const { assignment, timeline } = seedProject(store);
   const owner = { ...assignment, role_id: "release_ops" };
@@ -74,6 +74,7 @@ function cutOff() {
     for (const [type, result] of [
       ["requested", digest],
       ["claimed", `${url} · ${digest}`],
+      ...steps,
     ])
       tx.events.append(project_id, {
         id: tx.ids.nextEventId(),
@@ -180,6 +181,43 @@ test("C-609: a genuine failure is recorded and not continued automatically", asy
     });
     await resumeInterruptedPublications(store, publish);
     expect(types().at(-1)).toBe("artifact_publication_failed");
+    await expect(resumeInterruptedPublications(store, publish)).resolves.toBe(
+      0,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("C-979: a run cut off during read-back still continues by the C-609 rules; the continuation reports its own steps", async () => {
+  // The restart came after 上传完成 and 开始回读核验 were on the timeline.
+  const { store, types } = cutOff([
+    ["uploaded", "安装包上传完成"],
+    ["verifying", "开始回读核验"],
+  ]);
+  try {
+    const publish = trackedPublisher(
+      store,
+      vi.fn(async (_p, _a, _r, claim, _current, progress) => {
+        claim(url, true);
+        // The APK is already there: no upload, only its read-back.
+        progress?.("verifying");
+        return { url, size: 6, sha256: digest };
+      }),
+    );
+    await expect(resumeInterruptedPublications(store, publish)).resolves.toBe(
+      1,
+    );
+    expect(types()).toEqual([
+      "artifact_publication_requested",
+      "artifact_publication_claimed",
+      "artifact_publication_uploaded",
+      "artifact_publication_verifying",
+      "artifact_publication_continued",
+      "artifact_publication_resumed",
+      "artifact_publication_verifying",
+      "artifact_publication_verified",
+    ]);
     await expect(resumeInterruptedPublications(store, publish)).resolves.toBe(
       0,
     );

@@ -201,6 +201,11 @@ async function setup(extra: Record<string, unknown> = {}) {
       claims++;
     }),
     current = vi.fn();
+  // C-979: each step with how many public reads had happened by then.
+  const steps: [string, number][] = [];
+  const progress = vi.fn((step: string) => {
+    steps.push([step, [...reads.values()].reduce((x, y) => x + y, 0)]);
+  });
   const delays = [0, 0, 0, 0];
   const call = () =>
     apkPublisher(root, root, execute, get, delays)(
@@ -209,6 +214,7 @@ async function setup(extra: Record<string, unknown> = {}) {
       request,
       claim,
       current,
+      progress,
     );
   return {
     root,
@@ -220,6 +226,7 @@ async function setup(extra: Record<string, unknown> = {}) {
     get,
     claim,
     current,
+    steps,
     call,
   };
 }
@@ -241,6 +248,11 @@ test("sealed test prefix, verified public bytes, Range and release sidecars", as
   const puts = () =>
     f.execute.mock.calls.filter(([, args]) => args[1] === "put-object").length;
   expect(puts()).toBe(3);
+  // C-979: the APK upload finished, then the read-back began, before any read.
+  expect(f.steps).toEqual([
+    ["uploaded", 0],
+    ["verifying", 0],
+  ]);
   await expect(f.call()).rejects.toThrow("already_claimed");
   expect(f.claim).toHaveBeenLastCalledWith(
     `${target.origin}/${f.prefix}app.apk`,
@@ -270,6 +282,8 @@ test("C-609: an interrupted claim continues: existing objects are read back, mis
     .filter(([, args]) => args[1] === "put-object")
     .map(([, args]) => args[args.indexOf("--key") + 1]);
   expect(written).toEqual([`${f.prefix}SHA256SUMS`, `${f.prefix}release.json`]);
+  // C-979: nothing was uploaded for the APK; only its read-back is reported.
+  expect(f.steps).toEqual([["verifying", 0]]);
   // The APK already there was verified through the public path.
   expect(f.reads.get(`false${f.prefix}app.apk`)).toBe(1);
   expect(f.reads.get(`true${f.prefix}app.apk`)).toBe(1);

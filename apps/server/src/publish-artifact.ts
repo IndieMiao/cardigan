@@ -302,7 +302,7 @@ export function apkPublisher(
   get = fetch,
   delays: readonly number[] = READBACK_DELAYS,
 ): NonNullable<PublicationOptions["publishArtifact"]> {
-  return async (project, a, request, claim, current) => {
+  return async (project, a, request, claim, current, progress) => {
     const t = await publicationTarget(root, project);
     const dir = await mkdtemp(join(dataDir, "publish-apk-"));
     let stage: PublicationError["category"] = "artifact";
@@ -431,6 +431,9 @@ export function apkPublisher(
         else await put(name);
       };
       await write(filename);
+      // C-979: progress for the card's timeline and concurrent callers.
+      if (!present.has(filename)) progress?.("uploaded");
+      progress?.("verifying");
       await readBack(get, delays, url, a.size, a.sha256);
       await readBack(get, delays, url, 1, a.sha256, { total: a.size, first });
       for (const [name, body] of [

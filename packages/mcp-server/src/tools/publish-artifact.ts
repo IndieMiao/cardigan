@@ -59,6 +59,11 @@ export interface PublicationOptions {
      */
     claim: (url: string, existing?: boolean) => void,
     current: () => void,
+    /**
+     * C-979: report a key step as it happens; it is recorded on the card's
+     * timeline and shown to a concurrent caller refused as `in_progress`.
+     */
+    progress?: (step: PublicationStep) => void,
   ) => Promise<{ url: string; size: number; sha256: string }>;
   /**
    * C-754: read-only readiness of this host for publishing `a` to `url`,
@@ -138,10 +143,17 @@ export class PublicationError extends Error {
       | "interrupted",
     /** C-754: fixed wording of the sub-reason; never paths, values or credentials. */
     readonly reason?: string,
+    /** C-979: structured progress of a running publication (`in_progress`). */
+    readonly details?: Readonly<Record<string, unknown>>,
   ) {
     super(reason ? `${category}（${reason}）` : category);
   }
 }
+/**
+ * C-979: key steps the host reports while a publication runs: the APK upload
+ * finished, and the public read-back verification began.
+ */
+export type PublicationStep = "uploaded" | "verifying";
 type Phase =
   | "requested"
   | "continued"
@@ -150,7 +162,8 @@ type Phase =
   | "failed"
   | "verified"
   /** C-953: the release tag outcome after a verified publication. */
-  | "tagged";
+  | "tagged"
+  | PublicationStep;
 /** Host stages that fail before the first OSS write; the approval is not claimed by them. */
 const BEFORE_WRITE = new Set<string>([
   "configuration",
@@ -207,6 +220,44 @@ function chainClaimedElsewhere(
  * is refused, never queued.
  */
 const running = new Set<string>();
+/**
+ * C-979: what a running publication is doing, by the same keys as `running`,
+ * so a refused concurrent caller learns the step and the time spent.
+ */
+interface Activity {
+  readonly started_at: Date;
+  stage: "preparing" | "uploading" | "verifying";
+  stage_at: Date;
+}
+const activity = new Map<string, Activity>();
+const STAGE_LABEL: Record<Activity["stage"], string> = {
+  preparing: "核对安装包与目标目录",
+  uploading: "上传",
+  verifying: "回读核验",
+};
+const clock = (at: Date) => at.toISOString().slice(0, 19).replace("T", " ");
+function elapsed(from: Date, to: Date) {
+  const s = Math.max(0, Math.floor((to.getTime() - from.getTime()) / 1000));
+  return s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分 ${s % 60} 秒`;
+}
+/** C-979: the refusal of a second executor while one is running. */
+function inProgress(now: Activity | undefined): PublicationError {
+  if (!now) return new PublicationError("in_progress");
+  const at = new Date();
+  return new PublicationError(
+    "in_progress",
+    `正在执行，当前步骤：${STAGE_LABEL[now.stage]}（${clock(now.stage_at)} UTC 起）；本次外发 ${clock(now.started_at)} UTC 开始，已用 ${elapsed(now.started_at, at)}。不要清理认领记录，等时间线出现 verified 或 failed`,
+    {
+      stage: now.stage,
+      stage_started_at: now.stage_at.toISOString(),
+      started_at: now.started_at.toISOString(),
+      elapsed_seconds: Math.max(
+        0,
+        Math.floor((at.getTime() - now.started_at.getTime()) / 1000),
+      ),
+    },
+  );
+}
 function audit(
   tx: TransactionContext,
   actor: Actor,
@@ -360,10 +411,22 @@ async function runPublication(
       // Another executor holds this approval or APK: refuse without any
       // audit row, so its own outcome stays the last word on the card.
       card = undefined;
-      throw new PublicationError("in_progress");
+      throw inProgress(activity.get(slot) ?? activity.get(bytes));
     }
     running.add(slot);
     running.add(bytes);
+    const started = new Date();
+    const doing: Activity = {
+      started_at: started,
+      stage: "preparing",
+      stage_at: started,
+    };
+    activity.set(slot, doing);
+    activity.set(bytes, doing);
+    const stage = (next: Activity["stage"]) => {
+      doing.stage = next;
+      doing.stage_at = new Date();
+    };
     try {
       // C-609: durable before any wait, so a restart can pick it up again.
       store.uow.run((tx) =>
@@ -487,11 +550,40 @@ async function runPublication(
           inFlight.add(flight);
           flying = true;
         });
+        stage("uploading");
       };
-      const result = await publish(p, a, request, claim, () => {
-        revalidate();
-        store.uow.read(fresh);
-      });
+      const progress = (step: PublicationStep) => {
+        // Only a claimed run reports; a step never changes its outcome.
+        if (!flying) return;
+        stage(step === "verifying" ? "verifying" : "uploading");
+        try {
+          store.uow.run((tx) =>
+            audit(
+              tx,
+              run.actor,
+              a.card_id,
+              request,
+              step,
+              step === "uploaded"
+                ? "安装包上传完成"
+                : "开始回读核验（从公开地址整包回读并核对 SHA-256，大包需要较长时间，等 verified 或 failed）",
+            ),
+          );
+        } catch {
+          /* A progress line that cannot be saved never stops the run. */
+        }
+      };
+      const result = await publish(
+        p,
+        a,
+        request,
+        claim,
+        () => {
+          revalidate();
+          store.uow.read(fresh);
+        },
+        progress,
+      );
       revalidate();
       store.uow.run((tx) => {
         fresh(tx);
@@ -516,6 +608,8 @@ async function runPublication(
     } finally {
       running.delete(slot);
       running.delete(bytes);
+      activity.delete(slot);
+      activity.delete(bytes);
     }
   } catch (e) {
     const category = e instanceof PublicationError ? e.category : "host_error";
@@ -543,6 +637,7 @@ async function runPublication(
         ? "forbidden_tool"
         : "validation_failed",
       `测试包外发未放行：${failure}${note}${category === "approval" ? `。${PUBLISH_APPROVAL_FORMAT}` : ""}`,
+      e instanceof PublicationError ? e.details : undefined,
     );
   } finally {
     if (flying) inFlight.delete(flight);
