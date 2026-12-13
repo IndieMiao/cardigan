@@ -93,8 +93,11 @@ test.each(["light", "dark"])(
       new NodeURL("./ui/theme.css", import.meta.url),
       "utf8",
     );
-    const palettes = [...themeCss.matchAll(/:root\s*\{([^}]+)\}/g)];
-    expect(palettes).toHaveLength(2);
+    // Light, system dark and (C-984) forced dark, which repeats system dark.
+    const palettes = [
+      ...themeCss.matchAll(/:root(?::where\([^{]*\))?\s*\{([^}]+)\}/g),
+    ].filter((palette) => palette[1]?.includes("--surface:"));
+    expect(palettes).toHaveLength(3);
     const palette = `:root {${palettes[theme === "dark" ? 1 : 0]?.[1]}}`;
     const style = document.createElement("style");
     style.textContent = [

@@ -157,7 +157,10 @@ const themeCss = readFileSync(
   new NodeURL("./ui/theme.css", import.meta.url),
   "utf8",
 );
-const roots = [...themeCss.matchAll(/:root\s*\{([^}]+)\}/g)];
+// Light, system dark and (C-984) forced dark, which repeats system dark.
+const roots = [
+  ...themeCss.matchAll(/:root(?::where\([^{]*\))?\s*\{([^}]+)\}/g),
+].filter((root) => root[1]?.includes("--surface:"));
 type RGB = readonly number[];
 function rgb(hex: string): RGB {
   expect(hex).toMatch(/^#[0-9a-f]{6}$/i);
@@ -182,7 +185,7 @@ function contrast(a: RGB, b: RGB): number {
 test.each([0, 1])(
   "theme %i gives every status at least 3:1 contrast on all status surfaces",
   (theme) => {
-    expect(roots).toHaveLength(2);
+    expect(roots).toHaveLength(3);
     const light = declarations(roots[0]?.[1] ?? "");
     const palette = { ...light, ...declarations(roots[theme]?.[1] ?? "") };
     const themeValues = declarations(roots[theme]?.[1] ?? "");

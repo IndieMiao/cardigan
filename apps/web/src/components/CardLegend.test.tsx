@@ -228,9 +228,15 @@ test("color descriptions are reviewed whenever the semantic palette changes", ()
     Object.fromEntries(
       tokens.map((token) => [
         token,
-        [...css.matchAll(new RegExp(`--${token}: ([^;]+);`, "g"))].map(
-          (match) => match[1],
-        ),
+        // C-984: the dark values appear twice (system and forced dark); the
+        // two blocks are kept equal by theme-preference.test.ts.
+        [
+          ...new Set(
+            [...css.matchAll(new RegExp(`--${token}: ([^;]+);`, "g"))].map(
+              (match) => match[1],
+            ),
+          ),
+        ],
       ]),
     ),
   ).toMatchInlineSnapshot(`
