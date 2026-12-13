@@ -14,6 +14,7 @@ import {
   describeWriteError,
   type StoryChildChoice,
 } from "../api.js";
+import { useProjectRole } from "../current-member.js";
 import { routeHash } from "../route.js";
 import { CardFormOutlet } from "./CardFormOutlet.js";
 import { CreateCardDialog } from "./CreateCardButton.js";
@@ -75,6 +76,9 @@ async function unmarkNote(client: CardiganClient, projectId: string) {
     return "";
   }
 }
+
+/** C-988: the card menu entries a member may use (copy link, new card). */
+const MEMBER_MENU: readonly string[] = ["copy", "create"];
 
 export function CardActions({
   card,
@@ -191,7 +195,12 @@ export function CardActions({
     menuOpensDialog.current = true;
     setDialog(mode);
   };
-  const items: MenuItem[] = [
+  // C-988 (ADR 0013 §7.1): pausing, the sensitive flag, cancelling and
+  // superseding are the administrator's; an observer only copies the link.
+  const role = useProjectRole();
+  const admin = role === "owner";
+  const writer = role !== "observer";
+  const all: MenuItem[] = [
     ...(closed
       ? []
       : [
@@ -244,22 +253,27 @@ export function CardActions({
           },
         ]),
   ];
+  const items = admin
+    ? all
+    : all.filter((item) => (writer ? MEMBER_MENU : ["copy"]).includes(item.id));
   return (
     <div className="card-actions">
       <div className="card-action-buttons">
-        <Button
-          type="button"
-          variant="ghost"
-          ref={editButton}
-          disabled={disabled || editing}
-          onClick={() => {
-            setMessage("");
-            setEditing(true);
-          }}
-        >
-          编辑
-        </Button>
-        {primaryActions}
+        {writer && (
+          <Button
+            type="button"
+            variant="ghost"
+            ref={editButton}
+            disabled={disabled || editing}
+            onClick={() => {
+              setMessage("");
+              setEditing(true);
+            }}
+          >
+            编辑
+          </Button>
+        )}
+        {writer && primaryActions}
         <Menu
           label="更多卡片操作"
           className="card-action-menu"

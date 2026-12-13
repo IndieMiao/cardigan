@@ -1,7 +1,7 @@
 import type { Clock } from "./clock.js";
-import type { Timestamp } from "./entities.js";
+import type { HumanProjectRole, Timestamp } from "./entities.js";
 import type { GlobalActor, GlobalEvent, GlobalIdAllocator } from "./global.js";
-import type { MemberId } from "./ids.js";
+import type { MemberId, ProjectId } from "./ids.js";
 import type { MemberStatus } from "./states.js";
 
 /**
@@ -57,7 +57,48 @@ export interface MemberRepository {
   list(): readonly Member[];
   /** C-987 (ADR 0013 §5.2): the owner recorded when members arrived. */
   legacyHuman?(): MemberId | null;
+  /** C-988 (ADR 0013 §3.2): the member's project grants. */
+  grants?(member_id: MemberId): readonly MemberProjectGrant[];
   put(member: Member): void;
+}
+
+/**
+ * C-988 (ADR 0013 §3.2): a member's access to one project. The administrator
+ * has none and needs none. `role` never exceeds the global role when written;
+ * a later global demotion is applied by `effectiveProjectRole`, not by
+ * rewriting the row.
+ */
+export const PROJECT_GRANT_ROLES = ["member", "observer"] as const;
+export type ProjectGrantRole = (typeof PROJECT_GRANT_ROLES)[number];
+export interface MemberProjectGrant {
+  readonly member_id: MemberId;
+  readonly project_id: ProjectId;
+  readonly role: ProjectGrantRole;
+  readonly granted_at: Timestamp;
+  readonly granted_by: MemberId | null;
+}
+/** A grant to write: a project and the role in it. */
+export interface ProjectGrantInput {
+  readonly project_id: ProjectId;
+  readonly role: ProjectGrantRole;
+}
+
+/**
+ * C-988 (ADR 0013 §3.2): the role a member acts with inside a project,
+ * computed on every request. The active administrator is `owner` everywhere;
+ * anyone else needs a grant row and gets the lower of the global role and the
+ * grant's role. An inactive member, or no grant, has no access (undefined).
+ */
+export function effectiveProjectRole(
+  member: Pick<Member, "role" | "status"> | undefined,
+  grant: Pick<MemberProjectGrant, "role"> | undefined,
+): HumanProjectRole | undefined {
+  if (member === undefined || member.status !== "active") return undefined;
+  if (member.role === "owner") return "owner";
+  if (grant === undefined) return undefined;
+  return member.role === "observer" || grant.role === "observer"
+    ? "observer"
+    : "member";
 }
 export interface MemberCommandPorts {
   readonly clock: Clock;
@@ -92,6 +133,8 @@ export interface MemberInvitation {
   readonly member_id: MemberId | null;
   /** Invite only: the global role the new member gets. */
   readonly role: InvitableMemberRole | null;
+  /** C-988: invite only, the project grants the new member gets. */
+  readonly grants?: readonly ProjectGrantInput[];
   readonly expires_at: Timestamp;
   readonly used_at: Timestamp | null;
   readonly revoked_at: Timestamp | null;
@@ -116,5 +159,17 @@ export interface MemberInvitationEffect {
   readonly data: MemberInvitation;
   readonly invitations: readonly MemberInvitation[];
   readonly members: readonly Member[];
+  /** C-988: grants created with an accepted invitation. */
+  readonly grants?: readonly MemberProjectGrant[];
+  readonly events: readonly GlobalEvent[];
+}
+
+/** C-988: the result of replacing one member's project grants. */
+export interface MemberGrantsEffect {
+  readonly data: readonly MemberProjectGrant[];
+  /** Rows to insert or update. */
+  readonly put: readonly MemberProjectGrant[];
+  /** Projects whose row is removed. */
+  readonly removed: readonly ProjectId[];
   readonly events: readonly GlobalEvent[];
 }

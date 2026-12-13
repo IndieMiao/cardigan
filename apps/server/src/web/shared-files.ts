@@ -28,6 +28,11 @@ export interface SharedFilesRouteContext {
   readonly store: Store;
   readonly dataDir: string;
   readonly human: SharedFileActor;
+  /**
+   * C-988 (ADR 0013 §6.2): the library spans projects, so this phase admits
+   * only the administrator. Re-checked here, not only at the route gate.
+   */
+  readonly authorize: () => unknown;
 }
 
 const libraries = new WeakMap<Store, Map<string, SharedFileLibrary>>();
@@ -77,6 +82,7 @@ export async function serveSharedFiles(
   context: SharedFilesRouteContext,
 ): Promise<void> {
   const { req, res, url } = context;
+  context.authorize();
   const rest = url.pathname.slice("/api/shared-files".length);
   const library = sharedFileLibrary(context.store, context.dataDir);
   const path = url.searchParams.get("path") ?? "";

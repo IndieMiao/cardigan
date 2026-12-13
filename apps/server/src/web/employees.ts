@@ -40,6 +40,11 @@ interface EmployeeContext {
   readonly clock: Clock;
   readonly dataDir: string;
   readonly authorize: () => unknown;
+  /**
+   * C-988 (ADR 0013 §6.1, §6.2): the viewer's granted projects, re-read per
+   * call (throws without access); undefined for the administrator.
+   */
+  readonly visibleProjects?: () => ReadonlySet<string> | undefined;
 }
 
 const maxBase64 = Math.ceil(MAX_AVATAR_BYTES / 3) * 4;
@@ -143,6 +148,35 @@ export async function serveEmployees(
   const update = /^\/employees\/(E-[1-9]\d*)\/update$/u.exec(rest)?.[1];
   if (!update && rest !== "/employees/options" && rest !== "/employees")
     return false;
+  // C-988 (ADR 0013 §6.1 item 3): below the administrator the list shows
+  // only names, avatars and titles, and only the projects the viewer was
+  // granted; every write stays the administrator's.
+  const visible =
+    rest === "/employees/options" && c.req.method === "GET"
+      ? c.visibleProjects?.()
+      : undefined;
+  if (visible !== undefined) {
+    sendJson(c.res, 200, {
+      employees: c.store.uow
+        .read((tx) => tx.employees.list())
+        .map((e) => {
+          const avatar = parseAvatarReference(e.avatar);
+          return {
+            id: e.id,
+            name: e.name,
+            title: e.title,
+            avatar:
+              avatar?.kind === "library"
+                ? `/avatars/v1/${avatar.id}/head-64.webp`
+                : avatar?.kind === "upload"
+                  ? `/api/avatars/${avatar.sha256}`
+                  : null,
+            projects: (e.projects ?? []).filter((p) => visible.has(p)),
+          };
+        }),
+    });
+    return true;
+  }
   c.store.uow.read((tx) => requireEmployeeOwner(c, tx));
   if (rest === "/employees/options") {
     if (c.req.method !== "GET") methodNotAllowed(["GET"]);

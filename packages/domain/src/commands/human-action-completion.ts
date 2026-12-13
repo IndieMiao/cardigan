@@ -17,6 +17,11 @@ import { extractReferences } from "../references.js";
 import { remoteExitAction, remoteWorkerLosses } from "../remote-worker-loss.js";
 import { transition } from "../transitions.js";
 import { workerHelperAction } from "../worker-helper-action.js";
+import {
+  adminOnlyMessage,
+  humanActionAdminOnlyReason,
+  humanMayHandle,
+} from "./admin-only.js";
 import { type CommandDraft, ensure, text, unwrap } from "./core.js";
 import { mergeContentDecisions } from "./human-decided-merge.js";
 import { correctRemoteLoss } from "./remote-loss-recovery.js";
@@ -142,18 +147,21 @@ export function completeActionDraft(
     "Only the human can confirm a remote worker exited",
   );
   ensure(
-    isAdminActor(d.actor) || !humanOnlyAction(d, action),
+    d.actor.kind === "human" || !humanOnlyAction(d, action),
     "unauthorized",
     "阻塞、凭据或账号前置及五类交人事项只能由人结项",
   );
-  // C-987 (ADR 0013 §7.2 item 2): a sensitive card's actions are the
-  // administrator's; C-988 folds this into adminOnlyReason.
+  // C-988 (ADR 0013 §7.2): the five categories, a credential or account
+  // prerequisite and a sensitive card's actions are the administrator's; a
+  // member completes the other actions, blocking ones included.
+  const reason = humanActionAdminOnlyReason(
+    { ...d.state, cards: d.list("cards") },
+    action,
+  );
   ensure(
-    d.actor.kind !== "human" ||
-      isAdminActor(d.actor) ||
-      !(action.card_id && d.card(action.card_id).sensitive),
+    humanMayHandle(d.actor, reason),
     "unauthorized",
-    "敏感卡上的待办仅限管理员结项",
+    adminOnlyMessage(reason),
   );
   ensure(
     d.actor.kind !== "assignment" ||

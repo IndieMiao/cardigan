@@ -5,6 +5,7 @@ import {
   describeWriteError,
   type WorkItemView,
 } from "../api.js";
+import { useProjectRole } from "../current-member.js";
 import {
   exclusionReason,
   requirementParts,
@@ -75,7 +76,7 @@ export function CardOverviewFacts({
           ?.verdict,
       }));
   const dependency = card.dependency;
-  const next = cardNextSteps(detail).current;
+  const next = cardNextSteps(detail, useProjectRole()).current;
   const shown = next.kind === "decision" ? next.ref : undefined;
   const link = (anchor: string) =>
     routeHash({ kind: "card", projectId, cardId, anchor });

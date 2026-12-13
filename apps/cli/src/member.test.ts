@@ -197,7 +197,7 @@ test("member invite, reset and deactivate: links print once, sessions end at onc
       const session = store.createWebSession({ member_id: member as MemberId });
       expect(await run(allowed, "invitations", "--all")).toBe(0);
       expect(output.at(-1)).toContain(
-        `INV-1  邀请（角色：observer） → ${member}  已使用`,
+        `INV-1  邀请（角色：observer；项目：无） → ${member}  已使用`,
       );
       expect(await run(allowed, "reset-password", member)).toBe(0);
       expect(output.join("\n")).toMatch(/\/reset-password#[A-Za-z0-9_-]{43}/);

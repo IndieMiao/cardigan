@@ -3,7 +3,7 @@ import type { Timestamp } from "../entities.js";
 import type { Result } from "../errors.js";
 import type { GlobalEvent } from "../global.js";
 import { globalAdminError } from "../global.js";
-import { type MemberId, parseId } from "../ids.js";
+import { type MemberId, type ProjectId, parseId } from "../ids.js";
 import {
   activeOwner,
   DEFAULT_INVITATION_HOURS,
@@ -20,9 +20,14 @@ import {
   type MemberActor,
   type MemberCommandPorts,
   type MemberEffect,
+  type MemberGrantsEffect,
   type MemberInvitation,
   type MemberInvitationEffect,
+  type MemberProjectGrant,
+  type MemberRole,
   normalizeMemberLogin,
+  PROJECT_GRANT_ROLES,
+  type ProjectGrantInput,
 } from "../member.js";
 import { transition } from "../transitions.js";
 import { attempt, ensure, unwrap } from "./core.js";
@@ -329,6 +334,14 @@ function invitationView(invitation: MemberInvitation) {
     kind: invitation.kind,
     member_id: invitation.member_id,
     role: invitation.role,
+    ...(invitation.grants
+      ? {
+          grants: invitation.grants.map((g) => ({
+            project_id: g.project_id,
+            role: g.role,
+          })),
+        }
+      : {}),
     expires_at: invitation.expires_at,
   };
 }
@@ -353,6 +366,8 @@ function invitationEvent(
 export interface InviteMemberInput {
   readonly role: InvitableMemberRole;
   readonly hours?: number;
+  /** C-988: projects the new member may access, each with a role. */
+  readonly grants?: readonly ProjectGrantInput[];
 }
 /** Plan an invitation; the store adds the token hash. */
 export function inviteMember(
@@ -361,6 +376,8 @@ export function inviteMember(
   id: string,
   input: InviteMemberInput,
   ports: MemberCommandPorts,
+  /** C-988: the registered projects a grant may name. */
+  projects: readonly ProjectId[] = [],
 ): Result<MemberInvitationEffect> {
   return attempt(() => {
     const by = admin(actor, members);
@@ -369,12 +386,14 @@ export function inviteMember(
       "validation_failed",
       "邀请的角色只能是 member 或 observer",
     );
+    const grants = validGrants(input.role, input.grants ?? [], projects);
     const now = ports.clock.now();
     const invitation: MemberInvitation = {
       id: invitationId(id),
       kind: "invite",
       member_id: null,
       role: input.role,
+      ...(grants.length ? { grants } : {}),
       expires_at: lifetime("invite", input.hours, now),
       used_at: null,
       revoked_at: null,
@@ -482,6 +501,8 @@ export function acceptInvitation(
   invitation: MemberInvitation | undefined,
   input: AcceptInvitationInput,
   ports: MemberCommandPorts,
+  /** C-988: grants for projects removed since the invitation are dropped. */
+  projects?: readonly ProjectId[],
 ): Result<MemberInvitationEffect> {
   return attempt(() => {
     const now = ports.clock.now();
@@ -508,10 +529,24 @@ export function acceptInvitation(
       member_id: member.id,
       used_at: now,
     };
+    const grants: MemberProjectGrant[] = (open.grants ?? [])
+      .filter(
+        (grant) =>
+          projects === undefined || projects.includes(grant.project_id),
+      )
+      .map((grant) => ({
+        member_id: member.id,
+        project_id: grant.project_id,
+        // Never above the global role, even if the link was edited by hand.
+        role: member.role === "member" ? grant.role : "observer",
+        granted_at: now,
+        granted_by: open.created_by,
+      }));
     return {
       data: used,
       invitations: [used],
       members: [member],
+      ...(grants.length ? { grants } : {}),
       events: [
         memberEvent(member, "member_created", member.id, ports, {
           invitation_id: used.id,
@@ -549,6 +584,120 @@ export function completePasswordReset(
           now,
           ports,
         ),
+      ],
+    };
+  });
+}
+
+/* ---------- C-988: project grants (ADR 0013 §3.2) ---------- */
+
+/**
+ * Grants as written: known projects, each once, a grant role, and never above
+ * the global role (a global observer only gets observer grants).
+ */
+function validGrants(
+  global: MemberRole,
+  grants: readonly ProjectGrantInput[],
+  projects: readonly ProjectId[],
+): ProjectGrantInput[] {
+  ensure(Array.isArray(grants), "validation_failed", "项目授权格式不正确");
+  const seen = new Set<string>();
+  return grants.map((grant) => {
+    ensure(
+      typeof grant?.project_id === "string" &&
+        projects.includes(grant.project_id),
+      "validation_failed",
+      `项目 ${String(grant?.project_id)} 不存在`,
+    );
+    ensure(
+      !seen.has(grant.project_id),
+      "validation_failed",
+      `项目 ${grant.project_id} 重复授权`,
+    );
+    seen.add(grant.project_id);
+    ensure(
+      (PROJECT_GRANT_ROLES as readonly string[]).includes(grant.role),
+      "validation_failed",
+      "项目内角色只能是 member 或 observer",
+    );
+    ensure(
+      global !== "observer" || grant.role === "observer",
+      "validation_failed",
+      "观察者只能获得观察者授权",
+    );
+    return { project_id: grant.project_id, role: grant.role };
+  });
+}
+
+/**
+ * C-988 (ADR 0013 §3.2): the administrator replaces one member's project
+ * grants with `grants`. The owner needs no grants; an inactive member may be
+ * prepared for reactivation. The event records the before and after values.
+ */
+export function setMemberGrants(
+  members: readonly Member[],
+  actor: MemberActor,
+  member_id: MemberId,
+  current: readonly MemberProjectGrant[],
+  grants: readonly ProjectGrantInput[],
+  projects: readonly ProjectId[],
+  ports: MemberCommandPorts,
+): Result<MemberGrantsEffect> {
+  return attempt(() => {
+    const by = admin(actor, members);
+    const member = find(members, member_id);
+    ensure(
+      member.role !== "owner",
+      "validation_failed",
+      "管理员可访问全部项目，不需要项目授权",
+    );
+    const wanted = validGrants(member.role, grants, projects);
+    const now = ports.clock.now();
+    const before = current.filter((g) => g.member_id === member_id);
+    const put: MemberProjectGrant[] = wanted
+      .filter(
+        (grant) =>
+          before.find((g) => g.project_id === grant.project_id)?.role !==
+          grant.role,
+      )
+      .map((grant) => ({
+        member_id,
+        project_id: grant.project_id,
+        role: grant.role,
+        granted_at: now,
+        granted_by: by,
+      }));
+    const removed = before
+      .filter((g) => !wanted.some((w) => w.project_id === g.project_id))
+      .map((g) => g.project_id);
+    const after = [
+      ...before.filter(
+        (g) =>
+          !removed.includes(g.project_id) &&
+          !put.some((p) => p.project_id === g.project_id),
+      ),
+      ...put,
+    ].sort((a, b) => a.project_id.localeCompare(b.project_id));
+    if (!put.length && !removed.length)
+      return { data: after, put: [], removed: [], events: [] };
+    const view = (list: readonly MemberProjectGrant[]) =>
+      list
+        .map((g) => ({ project_id: g.project_id, role: g.role }))
+        .sort((a, b) => a.project_id.localeCompare(b.project_id));
+    return {
+      data: after,
+      put,
+      removed,
+      events: [
+        {
+          id: ports.ids.nextEventId(),
+          seq: ports.ids.nextEventSequence(),
+          type: "member_grants_changed",
+          actor:
+            by === null ? { kind: "human" } : { kind: "human", member_id: by },
+          payload: { member_id, before: view(before), after: view(after) },
+          created_at: now,
+        },
       ],
     };
   });

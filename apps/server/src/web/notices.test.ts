@@ -118,6 +118,8 @@ test("Needs You returns all unread first and pages read history by stable cursor
         ...inserted,
         id: "another-read-event" as Event["id"],
         type: "notices_read",
+        // C-988: read marks are a person's (here a pre-member owner's).
+        actor: { kind: "human", project_id: inserted.actor.project_id },
         payload: { notice_ids: [state.events[54]?.id] },
       },
     ],

@@ -114,6 +114,8 @@ const observeLinks: readonly (readonly [ViewKind, string, NavIconName])[] = [
 export interface SidebarNavProps {
   readonly build?: BuildInfo | undefined;
   readonly projectId: string | undefined;
+  /** C-988: below the administrator, the administrator's tools are hidden. */
+  readonly projectRole?: "owner" | "member" | "observer";
   readonly activeView: Route["kind"];
   readonly needsCount: number;
   /** Brand row extra, e.g. the drawer's close button. */
@@ -133,6 +135,7 @@ export interface SidebarNavProps {
 export function SidebarNav({
   build,
   projectId,
+  projectRole = "owner",
   activeView,
   needsCount,
   brandAction,
@@ -198,9 +201,13 @@ export function SidebarNav({
       <div className="sidebar-footer">
         {feedback}
         <nav className="nav-links nav-tools" aria-label="工具">
-          {link("memory", "记忆", "memory")}
-          {link("shared-files", "共享文件", "folder")}
-          {link("settings", "设置", "settings")}
+          {projectRole === "owner" && (
+            <>
+              {link("memory", "记忆", "memory")}
+              {link("shared-files", "共享文件", "folder")}
+              {link("settings", "设置", "settings")}
+            </>
+          )}
           {link("help", "帮助", "help")}
           <button
             type="button"

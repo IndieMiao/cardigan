@@ -8,8 +8,8 @@ import type {
   Review,
 } from "../entities.js";
 import { isOperatorAction } from "../human-action-executor.js";
-import { isAdminActor } from "../human-identity.js";
 import type { CardId, HumanActionId, ProjectId } from "../ids.js";
+import { humanMayHandle, mergeAdminOnlyReason } from "./admin-only.js";
 import { type CommandDraft, ensure, text } from "./core.js";
 import { mergeBlockingHumanActions, syncScreenshotMerge } from "./merge.js";
 import { promptOfficePreMergeChecks } from "./office-pre-merge-prompt.js";
@@ -104,6 +104,13 @@ export function applyPreMergeCheck(
     actor.role_id === "pm" &&
     d.assignment?.scope === "standing";
   const office = standing && d.assignment?.standing_mode === "office";
+  // C-988 (ADR 0013 §7.2): on a sensitive or five-category card only the
+  // administrator marks or withdraws a conclusion.
+  const adminReason = mergeAdminOnlyReason(
+    { ...d.state, cards: d.list("cards") },
+    card.id,
+  );
+  const person = actor.kind === "human" && humanMayHandle(actor, adminReason);
   ensure(
     actor.kind === "human" || standing,
     "forbidden_tool",
@@ -151,7 +158,7 @@ export function applyPreMergeCheck(
     "项目已开启截图核对计入代确认，截图核对的已通过或有问题结论只能由独立复核员提交审核生成",
   );
   ensure(
-    input.status === "pending" || isAdminActor(actor) || office,
+    input.status === "pending" || person || office,
     "forbidden_tool",
     "只有 PM Office 或人可以把合并前核对项标为已通过或有问题",
   );
@@ -161,7 +168,7 @@ export function applyPreMergeCheck(
   ensure(
     previous?.status !== "failed" ||
       input.status === "failed" ||
-      isAdminActor(actor) ||
+      person ||
       office,
     "forbidden_tool",
     "只有 PM Office 或人可以撤销“有问题”的合并前核对项",

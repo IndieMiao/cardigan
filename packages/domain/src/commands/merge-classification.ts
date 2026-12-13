@@ -4,7 +4,13 @@ import type {
   PreMergeCheckedVersion,
 } from "../entities.js";
 import { fullEventHistory } from "../event-index.js";
-import { adminAuthored, isAdminActor } from "../human-identity.js";
+import {
+  adminOnlyMessage,
+  decisionAdminOnlyReason,
+  humanEvidenceFor,
+  humanMayHandle,
+  mergeAdminOnlyReason,
+} from "./admin-only.js";
 import { type CommandDraft, type CommandState, ensure } from "./core.js";
 import { currentPreMergeVersions } from "./pre-merge-checks.js";
 
@@ -51,10 +57,21 @@ export function applyMergeClassification(
   input: MergeClassificationInput,
 ): Card {
   ensure(
-    isAdminActor(d.actor) ||
+    d.actor.kind === "human" ||
       (d.assignment?.scope === "standing" && d.assignment.role_id === "pm"),
     "forbidden_tool",
     "只有常驻 PM 或人可以记录合并前分类确认",
+  );
+  // C-988 (ADR 0013 §7.2): a sensitive or five-category card's classification
+  // is the administrator's.
+  const reason = mergeAdminOnlyReason(
+    { ...d.state, cards: d.list("cards") },
+    card.id,
+  );
+  ensure(
+    humanMayHandle(d.actor, reason),
+    "unauthorized",
+    adminOnlyMessage(reason),
   );
   ensure(
     !["done", "cancelled"].includes(card.status),
@@ -117,14 +134,20 @@ export function applyMergeClassification(
   ensure(
     Array.isArray(input.numeric_decision_ids) &&
       input.numeric_decision_ids.every((id) =>
-        d
-          .list("decisions")
-          .some(
-            (q) =>
-              q.id === id &&
-              q.status === "resolved" &&
-              adminAuthored(d.state, q.resolution?.resolved_by),
-          ),
+        d.list("decisions").some(
+          (q) =>
+            q.id === id &&
+            q.status === "resolved" &&
+            // C-988 (plan appendix C.1): by the cited decision's reason.
+            humanEvidenceFor(
+              d.state,
+              q.resolution?.resolved_by,
+              decisionAdminOnlyReason(
+                { ...d.state, cards: d.list("cards") },
+                q,
+              ),
+            ),
+        ),
       ),
     "validation_failed",
     "数值拍板须引用人已亲自解决的拍板",

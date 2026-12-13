@@ -250,7 +250,18 @@ export function readCardsPage(
   url: URL,
   transaction?: ReadRepositories,
   recordTiming?: RecordReadTiming,
+  /**
+   * C-988 (ADR 0013 §8): whose "needs me" the filter and count mean. A
+   * member counts cards with an item it may handle; an observer none.
+   */
+  viewerRole: "owner" | "member" | "observer" = "owner",
 ) {
+  const needsKey =
+    viewerRole === "owner"
+      ? "needs_me"
+      : viewerRole === "member"
+        ? "needs_member"
+        : null;
   // One segment may cover several stretches; each is reported once, summed.
   const spent = new Map<string, number>();
   const time = <T>(
@@ -366,7 +377,9 @@ export function readCardsPage(
       const eligible = active.filter(
         (c) =>
           (filter === "all" ||
-            (filter === "needs_me" ? Boolean(c.needs_me) : Boolean(c.agent))) &&
+            (filter === "needs_me"
+              ? needsKey !== null && Boolean(c[needsKey])
+              : Boolean(c.agent))) &&
           (!next ||
             (c.human ? "human" : c.agent ? "agent" : "none") === next) &&
           (!overview ||
@@ -401,7 +414,7 @@ export function readCardsPage(
           ? `${key} DESC, ${numericId} ASC`
           : `${key} DESC, ${numericId} DESC`;
     const countSql = `${withDerived}SELECT count(*) AS total,
-      COALESCE(sum(json_extract(derived.value, '$.needs_me')), 0) AS needs_me,
+      COALESCE(sum(json_extract(derived.value, '$.${needsKey ?? "none"}')), 0) AS needs_me,
       COALESCE(sum(json_extract(derived.value, '$.agent')), 0) AS agent
       FROM ${fromCards} WHERE c.project_id = ?`;
     const countRow = time("read_query_lanes", () =>

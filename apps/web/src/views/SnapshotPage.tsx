@@ -26,8 +26,9 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table.js";
+import { useProjectRole } from "../current-member.js";
 import { routeHash, useRouteFilters } from "../route.js";
-import { SNAPSHOT_GROUPS } from "../snapshot-groups.js";
+import { SNAPSHOT_GROUPS, waitsOnViewer } from "../snapshot-groups.js";
 import { useRefreshInterval } from "../useRefreshInterval.js";
 import { useResource } from "../useResource.js";
 
@@ -98,10 +99,26 @@ export function SnapshotPage({
     () => client.snapshot(projectId),
     [client, projectId],
   );
-  const { data, pending, error, reload, refresh, interactive } = useResource(
-    load,
-    revision,
-  );
+  const {
+    data: loaded,
+    pending,
+    error,
+    reload,
+    refresh,
+    interactive,
+  } = useResource(load, revision);
+  // C-988 (ADR 0013 §8): "等你处理" counts only cards this person can act on.
+  const role = useProjectRole();
+  const data = loaded && {
+    ...loaded,
+    waiting: {
+      ...loaded.waiting,
+      human: loaded.waiting.human.filter((id) => {
+        const card = loaded.cards.find((c) => c.id === id);
+        return card !== undefined && waitsOnViewer(card, role);
+      }),
+    },
+  };
   const [interval, setRefreshInterval] = useRefreshInterval(
     `cardigan.snapshot.refresh.${projectId}`,
     pending,

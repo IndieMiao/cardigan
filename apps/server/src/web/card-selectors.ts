@@ -1,8 +1,11 @@
 import {
   cardTemplate,
+  decisionAdminOnlyReason,
   deriveCardStatus,
   deriveNextOwners,
   deriveWaitingOn,
+  humanActionAdminOnlyReason,
+  isHumanDecider,
   type ProjectId,
   waitsOnOwner,
 } from "@cardigan/domain";
@@ -82,11 +85,28 @@ export function cardSelectors(tx: ReadRepositories, project: ProjectId) {
       };
       const owners = deriveNextOwners(input);
       const waiting = deriveWaitingOn(input);
+      const needsMe = !card.hold && owners.some((o) => o.kind === "human");
+      // C-988 (ADR 0013 §8): "needs me" for a member counts only cards with
+      // an open item a member may handle (no administrator-only reason).
+      const reasons = { cards: [card], decisions: input.decisions };
+      const memberItem =
+        input.decisions.some(
+          (q) =>
+            q.status === "open" &&
+            isHumanDecider(q.decider) &&
+            decisionAdminOnlyReason(reasons, q) === undefined,
+        ) ||
+        input.human_actions.some(
+          (a) =>
+            a.status === "open" &&
+            humanActionAdminOnlyReason(reasons, a) === undefined,
+        );
       return {
         id: card.id,
         status,
         held: Number(Boolean(card.hold)),
-        needs_me: Number(!card.hold && owners.some((o) => o.kind === "human")),
+        needs_me: Number(needsMe),
+        needs_member: Number(needsMe && memberItem),
         agent: Number(
           !card.hold &&
             owners.some((o) => o.kind === "role" || o.kind === "assignment"),

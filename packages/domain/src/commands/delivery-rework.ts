@@ -1,13 +1,10 @@
 import { reviewPassed } from "../derived.js";
 import type { Actor, Decision } from "../entities.js";
 import { appendEvents, eventsOfType } from "../event-index.js";
-import {
-  adminEventActor,
-  isAdminActor,
-  isHumanDecider,
-} from "../human-identity.js";
+import { adminEventActor, isHumanDecider } from "../human-identity.js";
 import type { DeliveryId, ReviewId, WorkItemId } from "../ids.js";
 import { transition } from "../transitions.js";
+import { decisionAdminOnlyReason, humanMayHandle } from "./admin-only.js";
 import {
   type CommandDraft,
   type CommandPorts,
@@ -55,7 +52,11 @@ function humanScopeAuthority(
   const source = d.list("decisions").find((q) => q.id === sourceId);
   return (
     source?.category === "scope_change" &&
-    personallyResolved(source, d.state.members) &&
+    personallyResolved(source, {
+      ...d.state,
+      cards: d.list("cards"),
+      decisions: d.list("decisions"),
+    }) &&
     eventsOfType(
       appendEvents(d.state.events, d.events),
       "decision_resolved",
@@ -309,7 +310,10 @@ export function resolveDeliveryRework(
   option: string,
 ): void {
   ensure(
-    ((isAdminActor(d.actor) && isHumanDecider(q.decider)) ||
+    ((d.actor.kind === "human" &&
+      isHumanDecider(q.decider) &&
+      // C-988: administrator-only reworks stay with the administrator.
+      humanMayHandle(d.actor, decisionAdminOnlyReason(d.state, q))) ||
       (isPmOps(d) &&
         q.decider === "role:pm" &&
         !!q.card_id &&

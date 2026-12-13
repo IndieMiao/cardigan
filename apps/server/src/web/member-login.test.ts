@@ -1,7 +1,7 @@
 /**
  * C-986 (ADR 0013 §4, §9.2): per-member login, invitation and reset links
  * over HTTP, sessions that name their member, deactivation that signs out at
- * once, and the default-deny for members until project grants exist.
+ * once, and (C-988) the member routes once project grants exist.
  */
 import {
   createServer,
@@ -232,7 +232,7 @@ test("a reset link sets a new password and signs out the member's other sessions
   ).toBe(401);
 });
 
-test("until command tiers and project grants exist, a member or observer reaches only session, me, logout and avatars", async () => {
+test("C-988 opened the gate: without grants a member or observer reaches no project, only the member routes", async () => {
   const harness = await start();
   harness.store.createProject({ id: "p" });
   const avatar = await fileAvatarStore(harness.dataDir).put(
@@ -247,9 +247,10 @@ test("until command tiers and project grants exist, a member or observer reaches
     ["olive", "observer"],
   ] as const) {
     const { cookie } = await join(harness, login, role);
-    expect((await me(harness, cookie)).json).toMatchObject({ role });
-    // Only /api/session, /api/me, /api/logout and /api/avatars/* answer them
-    // (ADR 0013 §4.6).
+    expect((await me(harness, cookie)).json).toMatchObject({
+      role,
+      projects: [],
+    });
     expect(
       (await call(harness.port, "/api/session", { cookie })).json,
     ).toMatchObject({ authenticated: true });
@@ -257,15 +258,22 @@ test("until command tiers and project grants exist, a member or observer reaches
       (await call(harness.port, avatarPath, { cookie })).status,
       `${role} avatar`,
     ).toBe(200);
+    // ADR 0013 §6.2: the member routes answer, filtered by grants.
+    expect(
+      (await call(harness.port, "/api/projects", { cookie })).json,
+    ).toEqual({ projects: [] });
+    expect(
+      (await call(harness.port, "/api/refs/resolve?id=X-C-1", { cookie })).json,
+    ).toEqual({ reference: null });
+    expect((await call(harness.port, "/api/run-mode", { cookie })).status).toBe(
+      200,
+    );
     for (const [path, code] of [
-      ["/api/projects", "owner_required"],
       ["/api/projects/p/cards", "project_forbidden"],
       ["/api/projects/p/needs-you", "project_forbidden"],
       ["/api/projects/nope/cards", "project_forbidden"],
       ["/api/projects/p/stream", "project_forbidden"],
-      ["/api/run-mode", "owner_required"],
       ["/api/shared-files", "owner_required"],
-      ["/api/refs/resolve?id=X-C-1", "owner_required"],
       ["/api/me/feishu", "owner_required"],
     ] as const) {
       const response = await call(harness.port, path, { cookie });

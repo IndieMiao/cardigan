@@ -1,6 +1,7 @@
 import type { Actor, Event } from "../entities.js";
 import { eventsOfTypes } from "../event-index.js";
-import type { CardId, DecisionId, EventId } from "../ids.js";
+import type { CardId, DecisionId, EventId, MemberId } from "../ids.js";
+import { activeOwner } from "../member.js";
 import { PM_MERGE_STALL_KIND } from "../pm-merge-stall-attention.js";
 import {
   type CommandPorts,
@@ -48,7 +49,10 @@ const field = (e: Event, key: string) => {
 };
 const officeWaitKey = (e: Event) =>
   field(e, "wait_key") ?? field(e, "source_entry_id");
-function noticeIndex(events: readonly Event[]) {
+function noticeIndex(
+  events: readonly Event[],
+  readBy: (actor: Event["actor"]) => boolean,
+) {
   const recovered = new Set<string | undefined>();
   const overdue = new Set<string | undefined>();
   const closed = new Set<string | undefined>();
@@ -68,6 +72,7 @@ function noticeIndex(events: readonly Event[]) {
     }
     if (
       e.type === "notices_read" &&
+      readBy(e.actor) &&
       typeof e.payload === "object" &&
       e.payload !== null &&
       "notice_ids" in e.payload &&
@@ -138,9 +143,35 @@ const NOTICE_TYPES = [
   ...noticeOnlyEvents.keys(),
   ...systemNoticeEvents.keys(),
 ];
+/**
+ * C-988 (ADR 0013 §8): whose read marks count. Each member has their own; a
+ * mark written before members carried an ID (C-987) belongs to the owner
+ * recorded at migration (else the current owner). Without a reader, the
+ * current administrator's view.
+ */
+function noticeReader(
+  state: Pick<CommandState, "members" | "legacy_human_member_id">,
+  reader: MemberId | undefined,
+): (actor: Event["actor"]) => boolean {
+  const owner = activeOwner(state.members)?.id;
+  const who = reader ?? owner;
+  const legacy = state.legacy_human_member_id ?? owner;
+  return (actor) =>
+    actor.kind === "human" &&
+    (typeof actor.member_id === "string"
+      ? actor.member_id === who
+      : legacy !== undefined && legacy === who);
+}
+
 /** Newest first; one notice per delegated resolution, even for multi-card decisions. */
-export function notices(state: CommandState): readonly Notice[] {
-  const { read, recovered, overdue, closed } = noticeIndex(state.events);
+export function notices(
+  state: CommandState,
+  reader?: MemberId,
+): readonly Notice[] {
+  const { read, recovered, overdue, closed } = noticeIndex(
+    state.events,
+    noticeReader(state, reader),
+  );
   const decisions = new Map(state.decisions.map((q) => [q.id, q]));
   const seen = new Set<string>();
   const out: Notice[] = [];
@@ -311,7 +342,11 @@ export function markNoticesRead(
       "validation_failed",
       "notice_ids is required",
     );
-    const all = notices(state);
+    // C-988: read marks are per member.
+    const all = notices(
+      state,
+      actor.kind === "human" ? actor.member_id : undefined,
+    );
     const unread = p.notice_ids.filter((id) => {
       const notice = all.find((n) => n.id === id);
       ensure(notice, "not_found", `Notice ${id} was not found`);

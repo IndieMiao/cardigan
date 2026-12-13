@@ -146,7 +146,13 @@ test("C-949 card selectors bucket by card with the per-card scan's answers", () 
   store.uow.read((tx) => {
     const selectors = cardSelectors(tx, project);
     expect(selectors.length).toBeGreaterThan(10);
-    expect(selectors).toEqual(referenceSelectors(tx, project));
+    // C-988: `needs_member` (cards a member may act on) is a subset.
+    expect(
+      selectors.map(({ needs_member, ...rest }) => {
+        expect(needs_member).toBeLessThanOrEqual(rest.needs_me);
+        return rest;
+      }),
+    ).toEqual(referenceSelectors(tx, project));
   });
 });
 

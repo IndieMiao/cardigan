@@ -71,6 +71,30 @@ export interface SessionInfo {
 /** C-962: who is signed in to this Workbench session (`GET /api/me`). */
 export interface CurrentMemberView {
   readonly member: MemberView | null;
+  /** C-986: the global role; older servers omit it. */
+  readonly role?: "owner" | "member" | "observer";
+  /**
+   * C-988 (ADR 0013 §4.3): the projects this person may open and the role in
+   * each; null for the administrator (every project). Older servers omit it.
+   */
+  readonly projects?:
+    | readonly {
+        readonly id: string;
+        readonly role: "member" | "observer";
+      }[]
+    | null;
+}
+
+/**
+ * C-988 (ADR 0013 §8): who may act on one Needs You row or card item. The
+ * reason does not depend on the viewer; `actionable` is the session's own
+ * answer, absent for the administrator (everything actionable).
+ */
+export interface AdminOnlyFields {
+  readonly admin_only_reason?: string | null;
+  /** Hover text for a disabled control. */
+  readonly admin_only_text?: string | null;
+  readonly actionable?: boolean;
 }
 
 export interface ProjectSummary {
@@ -659,7 +683,7 @@ export interface SourceMergeSuggestionView {
     readonly event_id: string;
   };
 }
-export interface DecisionView extends AuthorView {
+export interface DecisionView extends AuthorView, AdminOnlyFields {
   readonly source_unrelated_suggestion?: SourceMergeSuggestionView;
   /**
    * C-917: the owner answered another question of this card after this one
@@ -736,7 +760,7 @@ export interface HumanActionHandoffView {
   readonly rewritten_by: string;
   readonly rewritten_at: string;
 }
-export interface HumanActionView {
+export interface HumanActionView extends AdminOnlyFields {
   readonly handoff?: HumanActionHandoffView;
   readonly id: string;
   readonly card_id?: string;
@@ -850,7 +874,13 @@ export interface CardDetail {
   readonly has_pm_ops?: boolean;
   readonly merge_confirmations?: readonly NeedsDecision[];
   readonly template?: TemplateView | null;
-  readonly mark_done?: { allowed: boolean; reason: string | null } | null;
+  readonly mark_done?: {
+    allowed: boolean;
+    reason: string | null;
+    /** C-988: set when marking this card done is the administrator's. */
+    admin_only_reason?: string | null;
+    admin_only_text?: string | null;
+  } | null;
   readonly updated_at?: string;
   readonly recent_conclusions?: readonly TimelineEntryView[];
   readonly project_id: string;
@@ -1150,7 +1180,10 @@ export interface SameCardDecisionView extends AuthorView {
   /** C-920: that question is marked possibly stale too. */
   readonly possibly_stale?: DecisionView["possibly_stale"];
 }
-export interface NeedsDecision extends DecisionView, AuthorView {
+export interface NeedsDecision
+  extends DecisionView,
+    AuthorView,
+    AdminOnlyFields {
   readonly card_priority?: number;
   /** C-917: the card's other questions waiting on you; absent on older servers. */
   readonly same_card_pending?: readonly SameCardDecisionView[];
@@ -1173,7 +1206,8 @@ export interface NeedsDecision extends DecisionView, AuthorView {
 }
 export interface NeedsAction
   extends Pick<HumanActionView, "id" | "instructions" | "expected_return">,
-    AuthorView {
+    AuthorView,
+    AdminOnlyFields {
   readonly terminal?: import("@cardigan/domain").ActionCommand;
   readonly requires_loss_conclusion?: boolean;
   readonly last_loss_observation?: {
@@ -1224,7 +1258,7 @@ export interface NeedsLaterItem {
   readonly waiting_for: string;
 }
 /** C-503: a story's current proposal waiting for the human's confirmation. */
-export interface NeedsStoryProposal {
+export interface NeedsStoryProposal extends AdminOnlyFields {
   readonly card_id: string;
   readonly card_title: string;
   readonly version: number;
@@ -1238,7 +1272,7 @@ export interface NeedsStoryProposal {
   }[];
 }
 /** C-750: a finished card waiting for the owner to mark it done. */
-export interface NeedsCardToClose {
+export interface NeedsCardToClose extends AdminOnlyFields {
   readonly card_id: string;
   readonly card_title: string;
   readonly template: string;
@@ -1258,7 +1292,7 @@ export interface StoryConfirmation {
   readonly replayed: boolean;
 }
 /** C-958: a distillation draft waiting for the owner (C-959: with its images). */
-export interface NeedsDistillation {
+export interface NeedsDistillation extends AdminOnlyFields {
   readonly card_id: string;
   readonly card_title: string;
   readonly number: number;
@@ -1272,6 +1306,8 @@ export interface NeedsDistillation {
 }
 export type DistillationVerdict = "confirm" | "return" | "discard";
 export interface NeedsPage {
+  /** C-988: the session's role in this project; absent for the administrator. */
+  readonly viewer_role?: "owner" | "member" | "observer";
   /** C-958: only the 待拍板 tab and the full page carry them. */
   readonly distillation_confirmations?: readonly NeedsDistillation[];
   /** C-503: older servers omit it. */
@@ -1285,15 +1321,15 @@ export interface NeedsPage {
     readonly card_id: string | null;
     readonly check_status: MergeCheckView["status"] | null;
   }[];
-  readonly system_rule_attention?: readonly {
+  readonly system_rule_attention?: readonly (AdminOnlyFields & {
     readonly event_id: string;
     readonly card_id: string;
     readonly work_item_id: string | null;
     readonly assignment_id: string | null;
     readonly detail: string;
     readonly waited_ms: number;
-  }[];
-  readonly attention?: readonly {
+  })[];
+  readonly attention?: readonly (AdminOnlyFields & {
     readonly kind:
       | "review_limit_not_resumed"
       | "review_limit_auto_raise_exhausted";
@@ -1304,7 +1340,7 @@ export interface NeedsPage {
     readonly resolved_at: string;
     readonly waited_ms: number;
     readonly detail: string;
-  }[];
+  })[];
   readonly decisions: readonly NeedsDecision[];
   readonly human_actions: readonly NeedsAction[];
   /** C-212: deferred items waiting for their ready condition; older servers omit it. */
@@ -1327,16 +1363,17 @@ export interface NeedsPage {
     readonly profile: string;
     readonly paused: boolean;
   }[];
-  readonly incidents: readonly (AuthorView & {
-    readonly id: string;
-    readonly role_id: string;
-    readonly runtime_state: string;
-    readonly disconnected_at?: string | null;
-    readonly lost_at?: string | null;
-    readonly last_run?: RunView | null;
-    readonly card_id: string | null;
-    readonly waited_ms: number | null;
-  })[];
+  readonly incidents: readonly (AuthorView &
+    AdminOnlyFields & {
+      readonly id: string;
+      readonly role_id: string;
+      readonly runtime_state: string;
+      readonly disconnected_at?: string | null;
+      readonly lost_at?: string | null;
+      readonly last_run?: RunView | null;
+      readonly card_id: string | null;
+      readonly waited_ms: number | null;
+    })[];
 }
 
 export interface IncidentContact {

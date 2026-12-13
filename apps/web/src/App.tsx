@@ -23,8 +23,9 @@ import { NavIcon, SidebarNav } from "./components/SidebarNav.js";
 import * as Dialog from "./components/ui/dialog.js";
 import { SelectControl } from "./components/ui/select-control.js";
 import {
-  CurrentMemberProvider,
-  useSignedInMemberId,
+  projectRoleOf,
+  SessionProviders,
+  useSignedInMe,
 } from "./current-member.js";
 import { FullIdProvider, ProjectCodeProvider } from "./full-id.js";
 import {
@@ -70,6 +71,8 @@ import { SettingsSaveNotice } from "./views/useSettingWrite.js";
  */
 
 const defaultClient = new HttpCardiganClient();
+/** C-988 (ADR 0013 §6.2): pages only the administrator can use. */
+const ADMIN_PAGES: readonly string[] = ["memory", "shared-files", "settings"];
 
 type SessionState =
   | { readonly kind: "loading"; readonly interactive?: boolean }
@@ -234,7 +237,12 @@ function Workbench({
       : undefined;
 
   const live = useProjectStream(client, selected?.id, onLoggedOut);
-  const memberId = useSignedInMemberId(client);
+  const me = useSignedInMe(client);
+  const memberId = me?.member?.id ?? undefined;
+  // C-988 (ADR 0013 §8): the role in the open project hides what this person
+  // cannot use; the server still decides every request.
+  const projectRole = projectRoleOf(me, selected?.id);
+  const isAdmin = projectRole === "owner";
   const needs = useNeedsResource(
     client,
     selected?.id,
@@ -341,6 +349,7 @@ function Workbench({
   const navProps = {
     build,
     projectId: selected?.id,
+    projectRole,
     activeView,
     needsCount,
     loggingOut,
@@ -348,7 +357,7 @@ function Workbench({
   };
 
   return (
-    <CurrentMemberProvider value={memberId}>
+    <SessionProviders memberId={memberId} projectRole={projectRole}>
       <AppShell className="app">
         {narrow && (
           <header className="mobile-header">
@@ -408,15 +417,20 @@ function Workbench({
               </Dialog.Portal>
             </Dialog.Root>
             <span className="brand">Cardigan</span>
-            <RunModeControl
-              client={client}
-              revision={live.revision}
-              placement="header"
-            />
+            {isAdmin && (
+              <RunModeControl
+                client={client}
+                revision={live.revision}
+                placement="header"
+              />
+            )}
             {selected !== undefined && (
               <a
                 className="mobile-needs"
-                href={routeHash({ kind: "needs-you", projectId: selected.id })}
+                href={routeHash({
+                  kind: "needs-you",
+                  projectId: selected.id,
+                })}
                 aria-label={
                   needsCount > 0
                     ? `Needs You，${needsCount} 件待处理`
@@ -439,7 +453,8 @@ function Workbench({
           <SidebarNav
             {...navProps}
             runMode={
-              !narrow && (
+              !narrow &&
+              isAdmin && (
                 <RunModeControl
                   client={client}
                   revision={live.revision}
@@ -481,17 +496,22 @@ function Workbench({
                 client={client}
                 projectId={selected.id}
                 revision={live.revision + live.capacityRevision}
-                canEdit
+                canEdit={isAdmin}
               >
                 <CardFavoritesProvider client={client}>
                   <PageLoader key={`${selected?.id}/${route?.kind}`}>
                     {selected && route?.kind === "help" && (
                       <HelpPage projectId={selected.id} />
                     )}
-                    {selected && route?.kind === "memory" && (
+                    {selected &&
+                      !isAdmin &&
+                      ADMIN_PAGES.includes(route?.kind ?? "") && (
+                        <EmptyState>仅管理员可以访问</EmptyState>
+                      )}
+                    {isAdmin && selected && route?.kind === "memory" && (
                       <MemoryPage projectId={selected.id} />
                     )}
-                    {selected && route?.kind === "shared-files" && (
+                    {isAdmin && selected && route?.kind === "shared-files" && (
                       <SharedFilesPage projectId={selected.id} />
                     )}
                     {selected && route?.kind === "decision-history" && (
@@ -501,7 +521,7 @@ function Workbench({
                         revision={live.revision}
                       />
                     )}
-                    {selected && route?.kind === "settings" && (
+                    {isAdmin && selected && route?.kind === "settings" && (
                       <SettingsPage
                         key={selected.id}
                         client={client}
@@ -602,6 +622,6 @@ function Workbench({
           )}
         </AppContent>
       </AppShell>
-    </CurrentMemberProvider>
+    </SessionProviders>
   );
 }

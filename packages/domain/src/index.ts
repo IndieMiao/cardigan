@@ -16,6 +16,7 @@ export * from "./card-watch.js";
 export * from "./check-failure-class.js";
 export * from "./check-log.js";
 export * from "./check-recovery.js";
+export * from "./commands/admin-only.js";
 export * from "./commands/assignment-role-upgrade.js";
 export * from "./commands/attachments.js";
 export * from "./commands/auto-merge.js";

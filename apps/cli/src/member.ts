@@ -8,6 +8,10 @@ import {
   type MemberEffect,
   type MemberId,
   type MemberInvitation,
+  type MemberProjectGrant,
+  PROJECT_GRANT_ROLES,
+  type ProjectGrantInput,
+  type ProjectId,
   parseId,
   type Result,
   type UpdateMemberInput,
@@ -25,6 +29,7 @@ import {
   persistMemberEffect,
   revokeMemberInvitation,
   Store,
+  setMemberProjectGrants,
 } from "@cardigan/store";
 import { uploadAvatarFile, validateLibraryAvatar } from "./avatar.js";
 import { CliError, EXIT, formatCommandError } from "./errors.js";
@@ -37,13 +42,15 @@ const USAGE = [
   "  list [--role <角色>] [--all]",
   "  update <M-n> [--name <名字>] [--title <职位>] [--login <登录名>] [--role <member|observer>] [--avatar library:<人物 id> | --avatar-file <路径>]",
   "  deactivate <M-n> / activate <M-n>",
-  "  invite --role <member|observer> [--hours <1-168>] [--origin https://<Workbench 地址>]",
+  "  invite --role <member|observer> [--projects <项目>:<member|observer>,…] [--hours <1-168>] [--origin https://<Workbench 地址>]",
+  "  grant <M-n> --projects <项目>:<member|observer>,…（整体替换该成员的项目授权；传空字符串清空）",
   "  invitations [--all]",
   "  revoke-invite <INV-n>",
   "  reset-password <M-n> [--hours <1-48>] [--origin https://<Workbench 地址>]",
   "可用 --data-dir <目录> 指定数据库；update 的头像传空字符串可清空。",
   "角色：owner 管理员（恰好一个）、member 成员、observer 观察者。",
   "停用会立即注销该成员的全部会话；邀请和重设链接只显示一次，默认 72 小时有效、只能用一次。",
+  "成员和观察者只能看到被授权的项目；项目内角色不高于全局角色，管理员不需要授权。",
 ].join("\n");
 const editableFlags = ["name", "title", "avatar", "avatar-file", "login"];
 const COMMANDS = [
@@ -56,6 +63,7 @@ const COMMANDS = [
   "invitations",
   "revoke-invite",
   "reset-password",
+  "grant",
 ];
 const LINK_FLAGS = ["hours", "origin"];
 
@@ -73,12 +81,14 @@ function parse(args: readonly string[]) {
         : command === "list"
           ? ["role", "all"]
           : command === "invite"
-            ? ["role", ...LINK_FLAGS]
-            : command === "reset-password"
-              ? LINK_FLAGS
-              : command === "invitations"
-                ? ["all"]
-                : []),
+            ? ["role", "projects", ...LINK_FLAGS]
+            : command === "grant"
+              ? ["projects"]
+              : command === "reset-password"
+                ? LINK_FLAGS
+                : command === "invitations"
+                  ? ["all"]
+                  : []),
   ]);
   const flags: Record<string, string> = {};
   const positionals: string[] = [];
@@ -102,7 +112,11 @@ function parse(args: readonly string[]) {
     const value = equals < 0 ? rest[++index] : token.slice(equals + 1);
     if (value === undefined || (equals < 0 && value.startsWith("--")))
       throw new CliError(`--${key} 需要一个值`, EXIT.usage);
-    if (value.length === 0 && !(command === "update" && key === "avatar"))
+    if (
+      value.length === 0 &&
+      !(command === "update" && key === "avatar") &&
+      !(command === "grant" && key === "projects")
+    )
       throw new CliError(`--${key} 不能为空`, EXIT.usage);
     flags[key] = value;
   }
@@ -112,6 +126,7 @@ function parse(args: readonly string[]) {
     "activate",
     "reset-password",
     "revoke-invite",
+    "grant",
   ].includes(command as string);
   if (needsId && positionals.length === 0)
     throw new CliError(
@@ -138,6 +153,11 @@ function parse(args: readonly string[]) {
     ![...editableFlags, "role"].some((key) => flags[key] !== undefined)
   )
     throw new CliError("至少指定一个成员修改字段", EXIT.usage);
+  if (command === "grant" && flags.projects === undefined)
+    throw new CliError(
+      "授权需要 --projects，例如 --projects cardigan:member,web:observer",
+      EXIT.usage,
+    );
   if (command === "invite" && flags.role === undefined)
     throw new CliError("邀请需要 --role member 或 --role observer", EXIT.usage);
   if (
@@ -150,7 +170,30 @@ function parse(args: readonly string[]) {
   if (flags.avatar !== undefined && flags["avatar-file"] !== undefined)
     throw new CliError("--avatar 和 --avatar-file 不能同时使用", EXIT.usage);
   validateLibraryAvatar(flags.avatar);
-  return { command, flags, id: positionals[0] as string };
+  const grants =
+    flags.projects === undefined ? undefined : parseGrants(flags.projects);
+  return { command, flags, grants, id: positionals[0] as string };
+}
+
+/** C-988: `p1:member,p2:observer` → project grants (ADR 0013 §3.2). */
+function parseGrants(value: string): ProjectGrantInput[] {
+  if (value.trim() === "") return [];
+  return value.split(",").map((part) => {
+    const [project, role, extra] = part.trim().split(":");
+    if (
+      !project ||
+      extra !== undefined ||
+      !(PROJECT_GRANT_ROLES as readonly string[]).includes(role ?? "")
+    )
+      throw new CliError(
+        `项目授权格式应为 <项目>:<member|observer>：${part}`,
+        EXIT.usage,
+      );
+    return {
+      project_id: project as ProjectId,
+      role: role as ProjectGrantInput["role"],
+    };
+  });
 }
 
 /** An HTTPS origin without a path, like `CARDIGAN_WEB_PUBLIC_ORIGINS`. */
@@ -245,6 +288,13 @@ function printLink(
   );
 }
 
+/** C-988: `cardigan（member）、web（observer）`, or 无. */
+function grantsText(grants: readonly ProjectGrantInput[] | undefined): string {
+  return grants?.length
+    ? grants.map((g) => `${g.project_id}（${g.role}）`).join("、")
+    : "无";
+}
+
 function invitationLine(invitation: MemberInvitation, now: string): string {
   const state =
     invitation.used_at !== null
@@ -256,7 +306,7 @@ function invitationLine(invitation: MemberInvitation, now: string): string {
           : `已过期 ${invitation.expires_at}`;
   const what =
     invitation.kind === "invite"
-      ? `邀请（角色：${invitation.role}）${invitation.member_id ? ` → ${invitation.member_id}` : ""}`
+      ? `邀请（角色：${invitation.role}；项目：${grantsText(invitation.grants)}）${invitation.member_id ? ` → ${invitation.member_id}` : ""}`
       : `重设密码 ${invitation.member_id}`;
   return `${invitation.id}  ${what}  ${state}`;
 }
@@ -282,7 +332,7 @@ export async function runMemberCommand(
     return EXIT.ok;
   }
   const actor = resolveGlobalActor(io);
-  const { command, flags, id } = parse(args);
+  const { command, flags, grants, id } = parse(args);
   const dataDir = announceDataDir(io, flags["data-dir"]);
   if (command === "invite" || command === "reset-password")
     await requireIsolatedRuntime(io, dataDir);
@@ -307,7 +357,7 @@ export async function runMemberCommand(
           : members
               .map(
                 (member) =>
-                  `${member.id}  ${member.name}  ${member.title}  角色：${member.role}  登录名：${member.login ?? "—"}  ${member.status === "active" ? "在职" : "已停用"}`,
+                  `${member.id}  ${member.name}  ${member.title}  角色：${member.role}  登录名：${member.login ?? "—"}  ${member.status === "active" ? "在职" : "已停用"}${member.role === "owner" ? "" : `  项目：${grantsText(store.sessionGrants(member.id))}`}`,
               )
               .join("\n"),
       );
@@ -343,7 +393,11 @@ export async function runMemberCommand(
           issueMemberInvitation(
             db,
             actor,
-            { role: flags.role as InvitableMemberRole, ...hours },
+            {
+              role: flags.role as InvitableMemberRole,
+              ...hours,
+              ...(grants === undefined ? {} : { grants }),
+            },
             at,
           ),
         );
@@ -363,6 +417,22 @@ export async function runMemberCommand(
         throw accountError("生成重设密码链接", id, error);
       }
       printLink(io, flags, issued);
+      return EXIT.ok;
+    }
+    if (command === "grant") {
+      let after: readonly MemberProjectGrant[];
+      try {
+        after = store.memberAccounts((db, at) =>
+          setMemberProjectGrants(db, actor, id as MemberId, grants ?? [], at),
+        );
+      } catch (error) {
+        throw accountError("设置项目授权", id, error);
+      }
+      io.stdout(
+        after.length === 0
+          ? `成员 ${id} 现在没有任何项目授权`
+          : `成员 ${id} 的项目授权：${grantsText(after)}`,
+      );
       return EXIT.ok;
     }
     if (command === "revoke-invite") {

@@ -16,6 +16,7 @@ import type {
   LocalInputKind,
   Member,
   MemberId,
+  MemberProjectGrant,
   NotificationStatus,
   ProjectId,
   ReadMachinePlacement,
@@ -77,7 +78,7 @@ import {
   routerCursor,
 } from "./inbox.js";
 import { seedLocalMachine } from "./machines.js";
-import { createMemberRepository } from "./members.js";
+import { createMemberRepository, memberProjectGrants } from "./members.js";
 import {
   type AppliedMigration,
   defaultMigrationsDir,
@@ -2045,6 +2046,14 @@ export class Store {
    */
   sessionMember(member_id: MemberId): Member | undefined {
     return createMemberRepository(this.#db, "read").get(member_id);
+  }
+
+  /**
+   * C-988 (ADR 0013 §3.2): the member's grants, read straight from the
+   * connection like `sessionMember` (also inside a write transaction).
+   */
+  sessionGrants(member_id: MemberId): readonly MemberProjectGrant[] {
+    return memberProjectGrants(this.#db, member_id);
   }
 
   /**

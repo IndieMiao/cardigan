@@ -1,5 +1,12 @@
 @layer legacy, theme, base, components, utilities;
 @layer components {
+  /* C-988: a row the person cannot act on; no box of its own. */
+  .readOnly {
+    display: contents;
+  }
+  .readOnly :disabled {
+    pointer-events: none;
+  }
   /* Group panel: same frame as the card table (stroke border, panel radius). */
   .group {
     margin: var(--ui-space-3) 0 var(--ui-space-6);

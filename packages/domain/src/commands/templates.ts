@@ -14,6 +14,12 @@ import {
   latestCardTemplate,
 } from "../templates.js";
 import { transition } from "../transitions.js";
+import {
+  type AdminOnlyReason,
+  adminOnlyMessage,
+  humanMayHandle,
+  mergeAdminOnlyReason,
+} from "./admin-only.js";
 import { requireCardDependencies } from "./card-dependencies.js";
 import {
   type CommandDraft,
@@ -31,8 +37,15 @@ import { requireNoWaitCycle } from "./work-wait-cycles.js";
 export function canManageCardTemplates(actor: Actor): boolean {
   return isAdminActor(actor);
 }
-export function canMarkCardDone(actor: Actor): boolean {
-  return isAdminActor(actor);
+/**
+ * C-988 (ADR 0013 §7.2): a person marks a card done; a sensitive card or one
+ * carrying a five-category decision only the administrator.
+ */
+export function canMarkCardDone(
+  actor: Actor,
+  reason?: AdminOnlyReason,
+): boolean {
+  return actor.kind === "human" && humanMayHandle(actor, reason);
 }
 export function validateTemplateFlow(
   template: CardTemplate,
@@ -361,6 +374,15 @@ export function markCardDone(
   return command(state, actor, "mark_card_done", ports, (d) => {
     ensure(canMarkCardDone(actor), "forbidden_tool", "只有人能标记卡片完成");
     const card = d.card(p.card_id);
+    const reason = mergeAdminOnlyReason(
+      { ...d.state, cards: d.list("cards") },
+      card.id,
+    );
+    ensure(
+      canMarkCardDone(actor, reason),
+      "unauthorized",
+      adminOnlyMessage(reason),
+    );
     if (p.story_summary_entry_id !== undefined) {
       const progress = storyProgress(d.list("cards"), card);
       ensure(

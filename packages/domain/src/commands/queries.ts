@@ -893,7 +893,10 @@ export function listNeedsYouCounts(
     ).length;
     const attention = data.incidents.length + data.attention.length;
     const toClose = data.cards_to_close.length;
-    const noticeList = notices(state);
+    const noticeList = notices(
+      state,
+      actor.kind === "human" ? actor.member_id : undefined,
+    );
     const unread = noticeList.filter((n) => !n.read).length;
     // C-822: the header and the sidebar badge are the sum of what the three
     // working tabs count as the owner's.

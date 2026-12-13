@@ -76,12 +76,23 @@ test.each([false, true])(
           project_id,
         ),
       );
-      expect(actual).toEqual(expected);
+      expect(actual.map(withoutMemberNeeds)).toEqual(expected);
     } finally {
       await f.close();
     }
   },
 );
+
+/**
+ * C-988: `needs_member` narrows `needs_me` to cards with an item a member may
+ * handle; the full views have no counterpart, so it is checked apart.
+ */
+function withoutMemberNeeds<
+  T extends { readonly needs_me: number; readonly needs_member: number },
+>({ needs_member, ...rest }: T) {
+  expect(needs_member).toBeLessThanOrEqual(rest.needs_me);
+  return rest;
+}
 
 test("selectors preserve the full synthetic workflow distribution, including review targets and decision owners", async () => {
   const f = await webHarness();
@@ -103,9 +114,11 @@ test("selectors preserve the full synthetic workflow distribution, including rev
           c.waiting_on.some((w) => ["blocked", "review"].includes(w.kind)),
         ),
       }));
-    expect(store.uow.read((tx) => cardSelectors(tx, FIXTURE_PROJECT))).toEqual(
-      expected,
-    );
+    expect(
+      store.uow
+        .read((tx) => cardSelectors(tx, FIXTURE_PROJECT))
+        .map(withoutMemberNeeds),
+    ).toEqual(expected);
   } finally {
     store?.close();
     await f.close();

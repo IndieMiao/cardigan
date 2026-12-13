@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import type {
   CardId,
   Clock,
+  HumanProjectRole,
   Member,
   MemberId,
   NeedsYouSection,
@@ -120,6 +121,14 @@ import { serveMachines } from "./machines.js";
 import { serveMemory } from "./memory.js";
 import { readMentionCandidates } from "./mention-candidates.js";
 import { serveMergeCheckLog } from "./merge-check-log.js";
+import { needsBodyFor, needsCountsFor } from "./needs-viewer.js";
+import {
+  viewerProjectRole,
+  viewerSees,
+  visibleProjects,
+  type WebViewer,
+  webViewer,
+} from "./project-access.js";
 import { qualifiedReferenceResolver } from "./qualified-refs.js";
 import {
   contextUsageRevision,
@@ -358,7 +367,7 @@ export async function startWebServer(
   const capacity = new ExecutionCapacityCache({
     now: () => clock.now(),
     inputs: (now) => executionCapacityInputs(store, now),
-    build: (project, now) =>
+    build: (project, now, visible) =>
       executionCapacity(
         store,
         options.runLimit,
@@ -368,6 +377,7 @@ export async function startWebServer(
         options.resourceLimits,
         project,
         now,
+        visible,
       ),
   });
   const limiter = options.loginLimiter ?? new LoginLimiter();
@@ -777,21 +787,20 @@ async function handleApi(context: RequestContext): Promise<void> {
   // Everything below needs a session; an MCP Bearer token does not count.
   const session = requireSession(context);
   const member = sessionMember(context, session);
-  // C-986 (C-991 review V-3807): until command tiers and project grants exist
-  // (C-987/C-988), every route below treats any session as the administrator.
-  // So (ADR 0013 §4.6) a member or observer reaches only `/api/session`
-  // (above), `/api/me`, `/api/logout` and `/api/avatars/*` (no project data);
-  // everything else is refused here, in code, with no preference or option
-  // to widen it.
+  // C-988 (ADR 0013 §4.6, §6.2): the C-986 gate opens now that project
+  // grants, command tiers and administrator-only reasons are in place. Below
+  // the administrator a session reaches only the global routes listed in
+  // `MEMBER_GLOBAL_ROUTES` and the project routes, which check the grant of
+  // their project (`serveProjectRoute`). Every other global route — settings,
+  // shared files, host health, and any route added later — stays the
+  // administrator's, here and again in its own handler.
   if (
     member.role !== "owner" &&
-    path !== "/api/me" &&
-    path !== "/api/logout" &&
-    !path.startsWith("/api/avatars/")
+    !PROJECT_ROUTE.test(path) &&
+    !memberGlobalRoute(path, req.method)
   )
-    throw PROJECT_ROUTE.test(path)
-      ? new HttpRejection(403, "project_forbidden", "无权访问该项目")
-      : new HttpRejection(403, "owner_required", "仅管理员可以访问");
+    throw new HttpRejection(403, "owner_required", "仅管理员可以访问");
+  const viewer = webViewer(context.store, member);
 
   if (
     path === "/api/feishu-settings" ||
@@ -832,6 +841,7 @@ async function handleApi(context: RequestContext): Promise<void> {
     if (req.method !== "GET" && req.method !== "POST")
       methodNotAllowed(["GET", "POST"]);
     if (req.method === "GET") {
+      requireOwnerSession(context);
       sendJson(res, 200, feishuStatus(context.store.database));
       return;
     }
@@ -875,12 +885,17 @@ async function handleApi(context: RequestContext): Promise<void> {
   // C-614: off-site copy health for the control host; counts only, no secrets.
   if (path === "/api/offsite") {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
+    // C-988 (ADR 0013 §6.2): host health is the administrator's.
+    requireOwnerSession(context);
     sendJson(res, 200, offsiteFor(context.dataDir)?.status() ?? null);
     return;
   }
 
   // C-685: the cross-project shared file library; a human session acts here.
-  if (path === "/api/shared-files" || path.startsWith("/api/shared-files/"))
+  if (path === "/api/shared-files" || path.startsWith("/api/shared-files/")) {
+    // C-988 (ADR 0013 §6.2, §12 item 1): the library spans projects and is
+    // not filtered by grant, so in this phase only the administrator uses it.
+    requireOwnerSession(context);
     return serveSharedFiles({
       req,
       res,
@@ -888,11 +903,14 @@ async function handleApi(context: RequestContext): Promise<void> {
       store: context.store,
       dataDir: context.dataDir,
       human: { kind: "human", member_id: session.member_id ?? null },
+      authorize: () => requireOwnerSession(context),
     });
+  }
 
   // C-638: heap use and limit of the server processes; numbers only.
   if (path === "/api/process-health") {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
+    requireOwnerSession(context);
     sendJson(res, 200, processHealthView(context.dataDir, context.processRole));
     return;
   }
@@ -917,6 +935,12 @@ async function handleApi(context: RequestContext): Promise<void> {
       // C-986: the global role and login; the page hides what it cannot use.
       role: member.role,
       login: member.login ?? null,
+      // C-988 (ADR 0013 §4.3): the projects this person can open, with the
+      // effective role in each; null for the administrator (every project).
+      projects:
+        viewer.projects === "all"
+          ? null
+          : [...viewer.projects].map(([id, role]) => ({ id, role })),
       created_at: session.created_at,
       expires_at: session.expires_at,
     });
@@ -944,13 +968,17 @@ async function handleApi(context: RequestContext): Promise<void> {
   if (path === "/api/projects") {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
     sendJson(res, 200, {
-      projects: context.store.listProjects().map((project) => ({
-        id: project.id,
-        name: project.name,
-        created_at: project.created_at,
-        // C-674: the display code full numbers are written with (`SEN-C-34`).
-        code: project.code,
-      })),
+      // C-988 (ADR 0013 §6.2): only the projects this person was granted.
+      projects: context.store
+        .listProjects()
+        .filter((project) => viewerSees(viewer, project.id))
+        .map((project) => ({
+          id: project.id,
+          name: project.name,
+          created_at: project.created_at,
+          // C-674: the display code full numbers are written with (`SEN-C-34`).
+          code: project.code,
+        })),
     });
     return;
   }
@@ -964,9 +992,11 @@ async function handleApi(context: RequestContext): Promise<void> {
     const refs = extractQualifiedReferences(id).filter(
       (ref) => ref.qualified === id,
     );
-    const [found] = qualifiedReferenceResolver(context.store)(refs).filter(
-      (ref) => ref.exists,
-    );
+    // C-988 (ADR 0013 §6.1): an ungranted project's number reads as absent.
+    const [found] = qualifiedReferenceResolver(
+      context.store,
+      visibleProjects(viewer),
+    )(refs).filter((ref) => ref.exists);
     sendJson(res, 200, { reference: found ?? null });
     return;
   }
@@ -975,6 +1005,10 @@ async function handleApi(context: RequestContext): Promise<void> {
   if (route !== null) {
     const project_id = decodeURIComponent(route[1] ?? "") as ProjectId;
     const rest = route[2] ?? "/";
+    // C-988 (ADR 0013 §6.1): below the administrator, an unknown project and
+    // an ungranted one answer the same 403, so neither reveals the other.
+    if (!viewerSees(viewer, project_id))
+      throw new HttpRejection(403, "project_forbidden", "无权访问该项目");
     if (context.store.getProject(project_id) === undefined) {
       throw new HttpRejection(
         404,
@@ -1010,35 +1044,46 @@ async function serveProjectRoute(
   session: WebSession,
 ): Promise<void> {
   const { req, res, url, clock, store } = context;
-  // C-986 (ADR 0013 §4.6): every project read and write acts as the human,
-  // so it needs the administrator until project grants exist (C-988).
-  requireOwnerSession(context);
+  // C-988 (ADR 0013 §6.2): every project route needs a grant on this project
+  // (the administrator has all). Re-checked here and inside each handler's
+  // `authorize`, write commands inside their write transaction.
+  const access = requireProjectSession(context, project_id);
+  /** Any role with access: reads and one's own marks. */
+  const reader = () => requireProjectSession(context, project_id).session;
+  /** The administrator only. */
+  const admin = () => requireOwnerSession(context);
   const now = clock.now();
 
-  if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/"))
-    return context.wizards.serve(req, res, project_id, rest, () =>
-      requireOwnerSession(context),
-    );
+  if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/")) {
+    admin();
+    return context.wizards.serve(req, res, project_id, rest, admin);
+  }
 
-  if (rest === "/memory" || rest.startsWith("/memory/"))
+  if (rest === "/memory" || rest.startsWith("/memory/")) {
+    // ADR 0013 §6.2: members read this project's memory; the other layers
+    // (role, global, employee notes) span projects and stay the
+    // administrator's, like every memory write and approval.
+    const layer = url.searchParams.get("layer");
+    const projectRead =
+      req.method === "GET" &&
+      rest !== "/memory/layers" &&
+      (layer === null || layer === "project");
     return serveMemory(
-      { ...context, authorize: () => requireOwnerSession(context) },
+      { ...context, authorize: projectRead ? reader : admin },
       project_id,
       rest.slice("/memory".length),
     );
+  }
 
   if (rest === "/capability-guides")
     return serveCapabilityGuides(
-      { ...context, authorize: () => requireOwnerSession(context) },
+      { ...context, authorize: req.method === "GET" ? reader : admin },
       project_id,
     );
 
   if (rest === "/machines" || rest.startsWith("/machines/")) {
-    return serveMachines(
-      { ...context, authorize: () => requireOwnerSession(context) },
-      project_id,
-      rest,
-    );
+    admin();
+    return serveMachines({ ...context, authorize: admin }, project_id, rest);
   }
 
   if (rest === "/stream") {
@@ -1062,9 +1107,10 @@ async function serveProjectRoute(
       after,
       // C-986: a stream ends soon after its session is revoked (logout,
       // password change, deactivation), also from another process.
+      // C-988 (ADR 0013 §6.3): also when the grant is revoked or demoted away.
       alive: () => {
         try {
-          requireOwnerSession(context);
+          requireProjectSession(context, project_id);
           return token !== undefined;
         } catch {
           return false;
@@ -1091,7 +1137,10 @@ async function serveProjectRoute(
         url,
         project_id,
         dataDir: context.dataDir,
-        authorize: () => requireOwnerSession(context),
+        // Upload sessions feed `upload_attachment`, a member-level command;
+        // observers are refused here, the command checks the tier again.
+        authorize: () =>
+          requireProjectSession(context, project_id, "member").session,
       },
       rest,
     )
@@ -1107,7 +1156,8 @@ async function serveProjectRoute(
         store,
         clock,
         project_id,
-        authorize: () => requireOwnerSession(context),
+        // C-988: one's own marks, like reading notices.
+        authorize: reader,
       },
       rest,
     )
@@ -1127,7 +1177,15 @@ async function serveProjectRoute(
     mergeGate: context.mergeGate?.forProject(project_id),
     runLimit: context.runLimit,
     runLimitMaximum: context.runLimitMaximum,
-    authorize: () => requireOwnerSession(context),
+    // C-988: write routes are the administrator's unless `write.ts` lists
+    // them as member routes (`authorizeMember`); the command tier table
+    // checks the actor again inside the transaction.
+    authorize: admin,
+    authorizeMember: () =>
+      requireProjectSession(context, project_id, "member").session,
+    authorizeReader: reader,
+    visibleProjects: () =>
+      visibleProjects(requireProjectSession(context, project_id).viewer),
   };
   if (await serveAssignmentOps({ ...write, ops: context.assignmentOps }, rest))
     return;
@@ -1136,7 +1194,12 @@ async function serveProjectRoute(
   if (req.method !== "GET") methodNotAllowed(["GET"]);
 
   if (rest === "/execution/capacity") {
-    sendJson(res, 200, context.capacity.read(project_id).view);
+    // C-988 (ADR 0013 §6.1): another project's occupants read "其它项目".
+    sendJson(
+      res,
+      200,
+      context.capacity.read(project_id, visibleProjects(access.viewer)).view,
+    );
     return;
   }
 
@@ -1158,12 +1221,12 @@ async function serveProjectRoute(
         return true;
       },
       logHeader: () => header,
-      authorize: () => requireOwnerSession(context),
+      authorize: reader,
     });
   }
 
   if (rest.startsWith("/merge-batches/")) {
-    requireOwnerSession(context);
+    reader();
     const id = rest.slice("/merge-batches/".length);
     const batches = mergeBatches(projectState(store, project_id).events);
     const batch = batches.find(
@@ -1192,7 +1255,7 @@ async function serveProjectRoute(
             context.recordTiming,
           )
         ).value === true,
-      authorize: () => requireOwnerSession(context),
+      authorize: reader,
     });
   }
 
@@ -1272,6 +1335,8 @@ async function serveProjectRoute(
       epoch: context.cardsEpoch,
       // C-982: each card carries this member's favorite mark.
       ...(session.member_id ? { member: session.member_id } : {}),
+      // C-988 (ADR 0013 §8): "needs me" counts what this person may handle.
+      viewerRole: access.role,
     };
     if (rest === "/cards/version") {
       sendJsonText(
@@ -1379,6 +1444,10 @@ async function serveProjectRoute(
         now,
         // C-982: the detail carries this member's favorite mark.
         ...(session.member_id ? { member: session.member_id } : {}),
+        // C-988 (ADR 0013 §6.1): full numbers resolve only in granted projects.
+        ...(access.viewer.projects === "all"
+          ? {}
+          : { visible: [...access.viewer.projects.keys()].sort() }),
         ...(ifNoneMatch ? { ifNoneMatch } : {}),
         ...(acceptGzip ? { acceptGzip } : {}),
       },
@@ -1425,6 +1494,8 @@ async function serveProjectRoute(
     return;
   }
   if (rest === "/execution/diagnostics") {
+    // Host configuration and live sessions: the administrator's (§6.2 hosts).
+    admin();
     sendJson(
       res,
       200,
@@ -1472,7 +1543,7 @@ async function serveProjectRoute(
     return;
   }
   if (rest === "/needs-you/version") {
-    requireOwnerSession(context);
+    reader();
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
     const body = await context.versions.needs(
@@ -1497,7 +1568,7 @@ async function serveProjectRoute(
     return;
   }
   if (rest === "/needs-you" || rest === "/needs-you/counts") {
-    requireOwnerSession(context);
+    reader();
     const token = sessionToken(req);
     if (!token) throw new HttpRejection(401, "unauthorized", "需要登录");
     const section = url.searchParams.get("section");
@@ -1506,24 +1577,47 @@ async function serveProjectRoute(
       !["decisions", "merges", "actions", "later", "notices"].includes(section)
     )
       throw new HttpRejection(400, "validation_failed", "Needs You 标签无效");
-    const { body } = await context.read(
-      {
-        kind: "needs",
-        project: project_id,
-        counts: rest === "/needs-you/counts",
-        section: (section ?? undefined) as NeedsYouSection | undefined,
-        now,
-        mergeGateStatus: context.mergeGate?.forProject(project_id).status,
-        projectSettings: context.mergeGate
-          ? (mergeProjectSettings(context.mergeGate, project_id) ?? {})
-          : undefined,
-        hostOpsPatrolIntervalMs: context.hostOpsPatrolIntervalMs,
-        hcSession: context.hcSession,
-        runtimeUnknownGraceMs: context.runtimeUnknownGraceMs,
-      },
-      context.recordTiming,
-    );
-    sendJsonText(res, 200, body ?? "null", {
+    // C-988 (ADR 0013 §8): the shared body, then this person's view of it.
+    const needsViewer = {
+      role: access.role,
+      member_id: access.viewer.member_id,
+    };
+    const counts = rest === "/needs-you/counts";
+    const readNeeds = (countsOnly: boolean) =>
+      context.read(
+        {
+          kind: "needs",
+          project: project_id,
+          counts: countsOnly,
+          section: (countsOnly ? undefined : (section ?? undefined)) as
+            | NeedsYouSection
+            | undefined,
+          now,
+          mergeGateStatus: context.mergeGate?.forProject(project_id).status,
+          projectSettings: context.mergeGate
+            ? (mergeProjectSettings(context.mergeGate, project_id) ?? {})
+            : undefined,
+          hostOpsPatrolIntervalMs: context.hostOpsPatrolIntervalMs,
+          hcSession: context.hcSession,
+          runtimeUnknownGraceMs: context.runtimeUnknownGraceMs,
+          member: access.viewer.member_id,
+        },
+        context.recordTiming,
+      );
+    const raw = (await readNeeds(counts)).body ?? "null";
+    const body =
+      access.role === "owner"
+        ? raw
+        : counts
+          ? JSON.stringify(
+              needsCountsFor(
+                (await readNeeds(false)).body ?? "null",
+                JSON.parse(raw) as Record<string, unknown>,
+                needsViewer,
+              ),
+            )
+          : needsBodyFor(raw, needsViewer);
+    sendJsonText(res, 200, body, {
       "X-Cardigan-Read-At": now,
       "X-Cardigan-Read-Scope": createHash("sha256")
         .update(`needs-you-read-scope:${token}`)
@@ -1531,13 +1625,14 @@ async function serveProjectRoute(
     });
     return;
   }
-
   if (rest === "/notices") {
     const { body } = await context.read(
       {
         kind: "notices",
         project: project_id,
         before: url.searchParams.get("before") ?? undefined,
+        // C-988 (ADR 0013 §8): read marks are per member.
+        member: access.viewer.member_id,
       },
       context.recordTiming,
     );
@@ -1905,6 +2000,51 @@ function requireOwnerSession(context: SessionAuthContext): WebSession {
   if (sessionMember(context, session).role !== "owner")
     throw new HttpRejection(403, "owner_required", "仅管理员可以访问");
   return session;
+}
+
+/**
+ * C-988 (ADR 0013 §3.2, §6.1): the session's member and its role in
+ * `project_id`, re-read on every call (also inside write transactions). No
+ * grant — or an unknown project — is the same 403 `project_forbidden`;
+ * `minimum: "member"` also refuses an observer.
+ */
+function requireProjectSession(
+  context: SessionAuthContext,
+  project_id: string,
+  minimum: "observer" | "member" = "observer",
+): {
+  readonly session: WebSession;
+  readonly viewer: WebViewer;
+  readonly role: HumanProjectRole;
+} {
+  const session = requireSession(context);
+  const viewer = webViewer(context.store, sessionMember(context, session));
+  const role = viewerProjectRole(viewer, project_id);
+  if (role === undefined)
+    throw new HttpRejection(403, "project_forbidden", "无权访问该项目");
+  if (minimum === "member" && role === "observer")
+    throw new HttpRejection(
+      403,
+      "forbidden",
+      "观察者只能查看，不能执行这项操作",
+    );
+  return { session, viewer, role };
+}
+
+/**
+ * C-988 (ADR 0013 §6.2): the global routes a member or observer may use. A
+ * route missing here is the administrator's, so a new global route never
+ * widens access by being forgotten.
+ */
+function memberGlobalRoute(path: string, method: string | undefined): boolean {
+  if (path === "/api/logout" || path.startsWith("/api/avatars/")) return true;
+  return (
+    method === "GET" &&
+    (path === "/api/me" ||
+      path === "/api/projects" ||
+      path === "/api/refs/resolve" ||
+      path === "/api/run-mode")
+  );
 }
 
 /** C-986: the session's member, re-read on every request (ADR 0013 §4.3). */

@@ -36,9 +36,15 @@ const LINKED = new Set<QualifiedReference["kind"]>([
 /**
  * Look each full number up by its project's code. One query per project and
  * kind; an unknown code or number resolves as nonexistent, so it stays text.
+ *
+ * C-988 (ADR 0013 §6.1): `visible` is the viewer's granted projects
+ * (undefined: every project, the administrator). A number in any other
+ * project resolves exactly like an unknown one — no existence, status,
+ * project or card — and its project is never queried.
  */
 export function qualifiedReferenceResolver(
   store: Store,
+  visible?: ReadonlySet<string>,
 ): QualifiedReferenceResolver {
   return (refs) => {
     const wanted = refs.filter(
@@ -47,8 +53,15 @@ export function qualifiedReferenceResolver(
     if (!wanted.length) return [];
     const projects = new Map<string, ProjectId | undefined>();
     for (const ref of wanted)
-      if (!projects.has(ref.code))
-        projects.set(ref.code, store.projectByCode(ref.code)?.id);
+      if (!projects.has(ref.code)) {
+        const id = store.projectByCode(ref.code)?.id;
+        projects.set(
+          ref.code,
+          id !== undefined && (visible === undefined || visible.has(id))
+            ? id
+            : undefined,
+        );
+      }
     const found = new Map<string, { status: string; card_id?: CardId }>();
     const ids = (project: ProjectId, kind: QualifiedReference["kind"]) => [
       ...new Set(

@@ -13,6 +13,7 @@ import type {
   Decision,
   Event,
   Machine,
+  MemberId,
   MergeCheckBlocker,
   MergeCheckView,
   ProjectId,
@@ -24,6 +25,8 @@ import type {
   WorkItem,
 } from "@cardigan/domain";
 import {
+  ADMIN_ONLY_REASON_TEXT,
+  type AdminOnlyReason,
   actorAuthor,
   attachmentReferenceIdsIn,
   authorView,
@@ -38,6 +41,7 @@ import {
   currentMergeConfirmations,
   type DesignFollowupStatus,
   decisionActionView,
+  decisionAdminOnlyReason,
   decisionPossiblyStale,
   deriveCardStatus,
   deriveReviewMatrix,
@@ -48,6 +52,7 @@ import {
   extractQualifiedReferences,
   extractReferences,
   hasVerifiedMergeNoop,
+  humanActionAdminOnlyReason,
   humanActionHandler,
   humanMergeBlockers,
   INDEPENDENT_REVIEW_DELEGATION_MAX,
@@ -61,6 +66,7 @@ import {
   listNeedsYou,
   listNeedsYouCounts,
   markCardDone,
+  mergeAdminOnlyReason,
   mergeBlockingHumanActions,
   mergeStage,
   type NeedsYouSection,
@@ -1382,13 +1388,15 @@ export function cardDetail(
         assignment.standing_mode === "ops" &&
         assignment.status === "active",
     ),
-    merge_confirmations: currentMergeConfirmations(state, card_id).map((q) =>
-      decisionActionWebView(
+    merge_confirmations: currentMergeConfirmations(state, card_id).map((q) => ({
+      ...decisionActionWebView(
         state,
         decisionActionView(state, q, options.now),
         options.mergeGateStatus ?? "disabled",
       ),
-    ),
+      // C-988 (ADR 0013 §8): the page disables what the viewer cannot do.
+      ...adminOnlyFields(decisionAdminOnlyReason(state, q)),
+    })),
     mark_done: completionPreview
       ? {
           allowed: completionPreview.ok,
@@ -1397,6 +1405,8 @@ export function cardDetail(
             : completionPreview.error.code === "illegal_transition"
               ? "当前卡片状态不允许标记完成。"
               : completionPreview.error.message,
+          // C-988: marking this card done is the administrator's when set.
+          ...adminOnlyFields(mergeAdminOnlyReason(state, card_id)),
         }
       : null,
     updated_at: options.updatedAt ?? updated_at,
@@ -1482,6 +1492,7 @@ export function cardDetail(
       const schedule = autoMergeSchedule(state, decision.id);
       return {
         ...webDecisionView(state, decision),
+        ...adminOnlyFields(decisionAdminOnlyReason(state, decision)),
         auto_merge: schedule.ok
           ? { minutes: schedule.value.minutes, due_at: schedule.value.due_at }
           : null,
@@ -1490,6 +1501,7 @@ export function cardDetail(
     human_actions: human_actions.map((action) => ({
       ...action,
       ...webAuthorView(state, action.requested_by),
+      ...adminOnlyFields(humanActionAdminOnlyReason(state, action)),
     })),
     attachments: timeRead(options.recordTiming, "attachment_views", () =>
       attachmentViews(state, card_id, options.attachmentEntryCards),
@@ -1549,8 +1561,13 @@ export function cardDetail(
 }
 
 /** All unread notices on the first page, then ten read notices per page. */
-export function noticePage(state: CommandState, before?: string) {
-  const all = notices(state);
+export function noticePage(
+  state: CommandState,
+  before?: string,
+  /** C-988 (ADR 0013 §8): whose read marks count; the administrator's by default. */
+  reader?: MemberId,
+) {
+  const all = notices(state, reader);
   const anchor =
     before === undefined ? -1 : all.findIndex((n) => n.id === before);
   if (before !== undefined && anchor < 0)
@@ -1883,6 +1900,8 @@ export function needsYou(
     project: string,
     machine: Machine,
   ) => string | undefined,
+  /** C-988: whose notice read marks count. */
+  reader?: MemberId,
 ) {
   const result = unwrap(
     listNeedsYou(
@@ -1906,10 +1925,20 @@ export function needsYou(
   const data = result.data;
   const noticeList =
     !section || section === "notices"
-      ? noticePage(state)
+      ? noticePage(state, undefined, reader)
       : { notices: [], next_cursor: null, unread_count: 0 };
-  const decisionView = (decision: ReturnType<typeof decisionActionView>) =>
-    decisionActionWebView(state, decision, mergeGateStatus);
+  // C-988 (ADR 0013 §8): why an item is the administrator's alone. It does
+  // not depend on who reads; `needs-viewer.ts` turns it into `actionable`
+  // for the session, so the cached body stays shared.
+  const decisionView = (decision: ReturnType<typeof decisionActionView>) => {
+    const stored = state.decisions.find((q) => q.id === decision.id);
+    return {
+      ...decisionActionWebView(state, decision, mergeGateStatus),
+      ...adminOnlyFields(
+        stored ? decisionAdminOnlyReason(state, stored) : undefined,
+      ),
+    };
+  };
   const decisions = data.decisions.map(decisionView);
   // §7.4 (C-65): PM-held merge confirmations the human may answer directly.
   const pm_held_merges = data.pm_held_merges.map(decisionView);
@@ -1952,6 +1981,9 @@ export function needsYou(
           : undefined;
     return {
       ...webAuthorView(state, stored?.requested_by ?? "system"),
+      ...adminOnlyFields(
+        stored ? humanActionAdminOnlyReason(state, stored) : undefined,
+      ),
       kind: "human_action" as const,
       id: action.id,
       card_id: action.card_id ?? null,
@@ -2079,17 +2111,44 @@ export function needsYou(
     // C-503: current proposals waiting for the human's one-click confirmation.
     story_proposals: data.story_proposals.map((proposal) => ({
       ...proposal,
+      ...adminOnlyFields(undefined),
       waited_ms: waitedMs(proposal.submitted_at, now) ?? null,
     })),
     // C-750: finished human_mark_done cards waiting for the owner to close.
     cards_to_close: data.cards_to_close.map((item) => ({
       ...item,
+      // C-988: closing a sensitive card is the administrator's.
+      ...adminOnlyFields(
+        state.cards.find((c) => c.id === item.card_id)?.sensitive
+          ? "sensitive_card"
+          : undefined,
+      ),
       waited_ms: item.since ? (waitedMs(item.since, now) ?? null) : null,
     })),
     waiting_merge_checks_count: data.waiting_merge_checks_count,
     waiting_merge_check_items: data.waiting_merge_check_items,
     // C-212: deferred items; the page shows them folded under "稍后".
-    later: data.later,
+    // C-988: each with its administrator-only reason, like the open rows.
+    later: data.later.map((item) => {
+      const stored =
+        item.kind === "decision"
+          ? state.decisions.find((q) => q.id === item.id)
+          : undefined;
+      const action =
+        item.kind === "human_action"
+          ? state.human_actions.find((a) => a.id === item.id)
+          : undefined;
+      return {
+        ...item,
+        ...adminOnlyFields(
+          stored
+            ? decisionAdminOnlyReason(state, stored)
+            : action
+              ? humanActionAdminOnlyReason(state, action)
+              : undefined,
+        ),
+      };
+    }),
     // §7.4 知会: delegated resolutions, newest first; never blocking.
     notices: noticeList.notices,
     notices_next_cursor: noticeList.next_cursor,
@@ -2101,13 +2160,23 @@ export function needsYou(
   };
 }
 
+/** C-988: the reason and its hover text; both null for an ordinary item. */
+function adminOnlyFields(reason: AdminOnlyReason | undefined) {
+  return {
+    admin_only_reason: reason ?? null,
+    admin_only_text: reason ? ADMIN_ONLY_REASON_TEXT[reason] : null,
+  };
+}
+
 export function needsYouCounts(
   state: CommandState,
   now: string,
   mergeGateStatus: ProjectMergeGate["status"] = "disabled",
   runtimeUnknownGraceMs?: number,
+  /** C-988: whose notice read marks count; the administrator's by default. */
+  reader?: MemberId,
 ) {
-  return unwrap(
+  const counts = unwrap(
     listNeedsYouCounts(
       {
         ...state,
@@ -2121,6 +2190,15 @@ export function needsYouCounts(
       runtimeUnknownGraceMs === undefined ? {} : { runtimeUnknownGraceMs },
     ),
   ).data;
+  if (reader === undefined) return counts;
+  const unread = notices(state, reader).filter((n) => !n.read).length;
+  return {
+    ...counts,
+    tabs: {
+      ...counts.tabs,
+      notices: { ...counts.tabs.notices, attention: unread },
+    },
+  };
 }
 
 /** §8.3 项目快照: what is in flight, what is blocked, who acts next. */

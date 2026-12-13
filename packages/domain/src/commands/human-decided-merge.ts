@@ -1,64 +1,42 @@
 import type {
-  Card,
   Decision,
-  Event,
   HumanDecidedMergeBasis,
   MergeDecisionEvidence,
 } from "../entities.js";
-import { adminAuthored } from "../human-identity.js";
 import type { CardId } from "../ids.js";
 import type { Member } from "../member.js";
 import {
   pmConfirmHumanDecidedMerges,
   pmMergeConfirmation,
 } from "../preferences.js";
-import { sourceMergeConfirmation } from "../source-merge.js";
+import {
+  type AdminOnlyState,
+  decisionAdminOnlyReason,
+  humanEvidenceFor,
+} from "./admin-only.js";
 import { type CommandState, ensure } from "./core.js";
+import { mergeContentDecisions } from "./merge-content.js";
 
-/** Only the human can declare a business question unrelated to merge content.
- * Source exclusions require separate card-bound human consent.
- */
-export function mergeUnrelatedConfirmed(
-  q: Pick<Decision, "merge_related" | "raised_by">,
-  members: readonly Member[] = [],
-): boolean {
-  // C-987 (plan appendix C.1): only the administrator's declaration counts.
-  return q.merge_related === false && adminAuthored({ members }, q.raised_by);
-}
-export function mergeContentDecisions(
-  decisions: readonly Decision[],
-  card: Pick<Card, "id" | "source"> & Partial<Pick<Card, "project_id">>,
-  events: readonly Event[] = [],
-  /** C-987: whose "unrelated to merge" declaration counts (administrator). */
-  members: readonly Member[] = [],
-) {
-  const source =
-    card.source.kind === "decision" ? card.source.decision_id : undefined;
-  return decisions.filter(
-    (q) =>
-      q.trigger !== "merge_confirmation" &&
-      q.trigger !== "worktree_cleanup" &&
-      q.trigger !== "held_assignment_resume" &&
-      ((q.id === source && !sourceMergeConfirmation(card, q, events)) ||
-        (q.id !== source &&
-          !mergeUnrelatedConfirmed(q, members) &&
-          q.status !== "withdrawn" &&
-          (q.card_id === card.id || q.affected_cards.includes(card.id)))),
-  );
-}
+export {
+  mergeContentDecisions,
+  mergeUnrelatedConfirmed,
+} from "./merge-content.js";
 
 /**
- * C-987 (plan appendix C.1): the administrator's own answer; C-988 relaxes
- * it to members for decisions without an administrator-only reason.
+ * C-987/C-988 (plan appendix C.1): a person's own answer in Needs You. For a
+ * decision with an administrator-only reason only the administrator's counts;
+ * otherwise a member's answer counts too.
  */
 export function personallyResolved(
   q: Decision,
-  members: readonly Member[] = [],
+  state: AdminOnlyState | { readonly members?: readonly Member[] },
 ): boolean {
+  const reason =
+    "cards" in state ? decisionAdminOnlyReason(state, q) : "owner_required";
   return (
     q.status === "resolved" &&
     !q.superseded_by &&
-    adminAuthored({ members }, q.resolution?.resolved_by) &&
+    humanEvidenceFor(state, q.resolution?.resolved_by, reason) &&
     q.resolution?.via === "needs_you" &&
     q.options.some((o) => o.key === q.resolution?.option)
   );
@@ -134,7 +112,7 @@ export function buildHumanDecidedMergeBasis(
     "人已拍板的合并代确认授权已关闭",
   );
   ensure(
-    questions.every((q) => personallyResolved(q, state.members)),
+    questions.every((q) => personallyResolved(q, state)),
     "unauthorized",
     "范围或权限拍板须已由人亲自正式回答",
   );
