@@ -31,7 +31,7 @@ export function explainStaleGitHelper(
 ): unknown {
   const stale = observedStaleGitHelpers(config.target?.fingerprint);
   if (!stale.length || !(error instanceof Error)) return error;
-  const hint = `本机 ${stale.join("、")} 与当前部署不一致（helper 版本过旧），拉取或交付失败多半由此引起，请先按待办升级 helper`;
+  const hint = `本机 ${stale.join("、")} 与当前部署不一致（helper 版本过旧），拉取或交付失败可能由此引起，请先升级 helper`;
   const e = error as Error & { stderr?: unknown };
   if (e.message.startsWith(hint)) return error;
   e.message = `${hint}：${e.message}`;

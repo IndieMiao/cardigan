@@ -52,7 +52,7 @@ test("a Git failure on a binding with a stale Git helper names the helper first"
   expect(error).toBeInstanceOf(WorkerPreparationFailure);
   const message = (error as Error).message;
   expect(message).toMatch(
-    /^本机 worker-git\.py 与当前部署不一致（helper 版本过旧），拉取或交付失败多半由此引起，请先按待办升级 helper：Worker Git operation failed \(receive-pack: /u,
+    /^本机 worker-git\.py 与当前部署不一致（helper 版本过旧），拉取或交付失败可能由此引起，请先升级 helper：Worker Git operation failed \(receive-pack: /u,
   );
   // Explaining twice never repeats the hint.
   expect((explainStaleGitHelper(execution, error) as Error).message).toBe(

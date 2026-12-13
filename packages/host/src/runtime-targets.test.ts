@@ -1047,6 +1047,17 @@ test("C-997: a drifted Git helper stops launches only on a machine that cannot u
     (await enrolled.forLaunch("fixture", assignment("worker-a"))).machine.id,
   ).toBe("worker-a");
   expect(upgrade).toHaveBeenCalledOnce();
+  // An unreadable (conflicting) enrollment cannot upgrade: it stops like none.
+  await writeFile(
+    `${upgradeIdentity(root, "fixture", "worker-a")}.bound`,
+    "fixture",
+    { mode: 0o600 },
+  );
+  expect(value(await enrolled.check("fixture", "worker-a"))).toEqual({
+    machine_id: "worker-a",
+    blockers: [stop],
+    launch_enabled: false,
+  });
   resetLaunchRefreshes();
 });
 

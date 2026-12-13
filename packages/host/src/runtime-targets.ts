@@ -81,10 +81,7 @@ import {
 } from "./worker-mcp.js";
 import { WorkerPathHistory } from "./worker-path-history.js";
 import { workerReadiness } from "./worker-readiness.js";
-import {
-  enrolledUpgradeIdentity,
-  manualWorkerUpgradeAllowed,
-} from "./worker-upgrade-enrollment.js";
+import { enrolledUpgradeIdentity } from "./worker-upgrade-enrollment.js";
 import {
   upgradeHeld,
   upgradeHold,
@@ -611,15 +608,25 @@ export class RuntimeTargets implements Runtime {
       execution,
     );
     // C-997: a machine without the restricted upgrade entry is never promised
-    // an automatic upgrade, and its drifted Git helper stops new launches.
+    // an automatic upgrade, and its drifted Git helper stops new launches. An
+    // unreadable enrollment cannot upgrade either (upgradeBeforeLaunch).
+    const pin = execution.target;
+    const automatic = () => {
+      try {
+        return !!(
+          pin &&
+          enrolledUpgradeIdentity(
+            dirname(runtimeWorkersPath(this.options.env)),
+            pin.project_id,
+            pin.machine_id,
+          )
+        );
+      } catch {
+        return false;
+      }
+    };
     const blockers =
-      found.some(helperMismatch) &&
-      execution.target &&
-      manualWorkerUpgradeAllowed(
-        dirname(runtimeWorkersPath(this.options.env)),
-        execution.target.project_id,
-        execution.target.machine_id,
-      )
+      found.some(helperMismatch) && !automatic()
         ? found.map(manualHelperMismatch)
         : found;
     if (blockers.length) return blockers;
