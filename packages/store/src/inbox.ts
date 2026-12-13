@@ -131,6 +131,11 @@ export interface NotificationQuery {
    * Duplicates and unknown ids are ignored; an empty list matches nothing.
    */
   readonly ids?: readonly string[] | undefined;
+  /**
+   * C-994: only rows these events produced, through the (event, recipient)
+   * unique key. An empty list matches nothing.
+   */
+  readonly event_ids?: readonly string[] | undefined;
 }
 
 /** Notifications matching the query, oldest seq first. */
@@ -169,6 +174,11 @@ export function listNotifications(
     if (query.ids.length === 0) return [];
     conditions.push("id IN (SELECT value FROM json_each(?))");
     values.push(JSON.stringify(query.ids));
+  }
+  if (query.event_ids !== undefined) {
+    if (query.event_ids.length === 0) return [];
+    conditions.push("event_id IN (SELECT value FROM json_each(?))");
+    values.push(JSON.stringify(query.event_ids));
   }
   return db
     .prepare(

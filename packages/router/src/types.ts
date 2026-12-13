@@ -76,6 +76,7 @@ export type RuleId =
   | "flow-v2/B3a"
   | "C-954/design followup undecided"
   | "C-958/distillation"
+  | "C-994/comment edited"
   | "D6/missing independent reviewer"
   | "6.4/system rules"
   | "C-722/office alert"
@@ -217,6 +218,15 @@ export interface RouterSnapshot {
 export interface RouteInput {
   readonly event: Event;
   readonly snapshot: RouterSnapshot;
+  /**
+   * C-994: the inbox rows already recorded for these events (the dispatcher's
+   * notifications table), so an edited comment reaches whoever received it.
+   * Without a reader nobody hears of the edit except new mentions.
+   */
+  readonly notified?: (event_ids: readonly EventId[]) => readonly {
+    readonly recipient: Recipient;
+    readonly kind: string;
+  }[];
 }
 
 export const recipient = {

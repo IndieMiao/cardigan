@@ -21,6 +21,7 @@ import {
   type DomainError,
   deactivateRole,
   decideDistillation,
+  editComment,
   isDecisionOther,
   issueInstruction,
   latestCardTemplate,
@@ -229,6 +230,14 @@ const cardComment = comment.extend({
     ])
     .optional(),
 });
+/** C-994: the human's edit of their own comment. */
+const commentEdit = z
+  .object({
+    entry_id: entryId,
+    body: text,
+    mentions: z.array(text).optional(),
+  })
+  .strict();
 const instruction = z.object({
   body: text,
   work_item_id: id("work_item"),
@@ -803,7 +812,7 @@ async function serveRoleWrite(c: WriteContext, rest: string): Promise<boolean> {
   return true;
 }
 const routes =
-  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)$/u;
+  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)$/u;
 /** Returns false for read routes, leaving M5.1's handlers and method checks intact. */
 export async function serveWrite(
   c: WriteContext,
@@ -1443,6 +1452,7 @@ export async function serveWrite(
     group === "cards"
       ? [
           "comments",
+          "comment-edit",
           "instructions",
           "attachments",
           "update",
@@ -1810,6 +1820,11 @@ export async function serveWrite(
       const p = defined(parsed(cardComment, body));
       output = run(context, (s, a, ports) =>
         postComment(s, a, { ...p, card_id }, ports),
+      );
+    } else if (operation === "comment-edit") {
+      const p = defined(parsed(commentEdit, body));
+      output = run(context, (s, a, ports) =>
+        editComment(s, a, { ...p, card_id }, ports),
       );
     } else if (operation === "instructions") {
       const p = parsed(instruction, body);

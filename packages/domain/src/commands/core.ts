@@ -229,7 +229,8 @@ export type CommandName =
   | "record_readonly_checkout"
   | "record_git_identity_cleanup"
   | "record_delivery_rejection"
-  | "claim_delivery_rejection";
+  | "claim_delivery_rejection"
+  | "edit_comment";
 export function ensure(
   condition: unknown,
   code: ErrorCode,
@@ -322,6 +323,8 @@ export const humanCommandTier: Partial<
   Record<CommandName, "member" | "observer">
 > = {
   post_comment: "member",
+  // C-994: only one's own comment; the command compares the author.
+  edit_comment: "member",
   create_card: "member",
   update_card: "member",
   confirm_story_proposal: "member",
@@ -375,9 +378,13 @@ const bareHumans = (value: unknown) =>
     ? 0
     : (JSON.stringify(value).match(AUTHOR_FIELD)?.length ?? 0);
 function assertNoBareHuman(state: CommandState, draft: CommandDraft): void {
+  const stored = (id: string) => state.timeline.find((e) => e.id === id);
   for (const entry of draft.timeline)
     ensure(
-      entry.author !== "human" && entry.on_behalf_of !== "human",
+      // An edited legacy entry keeps the author it was written with.
+      (entry.author !== "human" || stored(entry.id)?.author === "human") &&
+        (entry.on_behalf_of !== "human" ||
+          stored(entry.id)?.on_behalf_of === "human"),
       "invariant_violation",
       "新写入的人类作者必须带成员编号",
     );

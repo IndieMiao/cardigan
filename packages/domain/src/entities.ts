@@ -1194,7 +1194,35 @@ export interface TimelineEntry {
    * completion; the timeline shows them beside this entry.
    */
   readonly attachment_ids?: readonly AttachmentId[];
+  /**
+   * C-994: set once the human edited this comment; `body` and `mentions` are
+   * the latest revision.
+   */
+  readonly edited?: CommentEdited;
+  /**
+   * C-994: every version of an edited comment, oldest first (revision 1 is the
+   * original). Agent reads leave it out and see only the latest body.
+   */
+  readonly revisions?: readonly CommentRevision[];
   readonly created_at: Timestamp;
+}
+/** C-994: the "已编辑" marker of a comment. */
+export interface CommentEdited {
+  readonly revision: number;
+  readonly at: Timestamp;
+  readonly by: Author;
+  /** Seq of the `comment_edited` event of this revision on the card stream. */
+  readonly event_seq: number;
+}
+/** C-994: one version of a comment. */
+export interface CommentRevision {
+  readonly revision: number;
+  readonly body: string;
+  readonly mentions: readonly string[];
+  readonly author: Author;
+  readonly created_at: Timestamp;
+  /** The event that published this version (`comment_posted` or `comment_edited`). */
+  readonly event_id?: EventId;
 }
 export interface DeliverySubject {
   readonly kind: "git_head" | "artifact_sha256" | "doc_version";

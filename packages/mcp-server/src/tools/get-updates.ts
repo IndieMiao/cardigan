@@ -1,6 +1,7 @@
 import {
   type AssignmentId,
   actorAuthor,
+  agentTimelineEntry,
   authorView,
   type CardId,
   type Event,
@@ -170,7 +171,8 @@ export function createGetUpdatesTool(options: GetUpdatesToolOptions = {}) {
           ...authorView(authors, actorAuthor(event.actor)),
         })),
         timeline: updates.timeline.map(batchScope.timeline).map((entry) => ({
-          ...entry,
+          // C-994: the latest text and the "已编辑" marker, not the history.
+          ...agentTimelineEntry(entry),
           body: resolvePendingAttachmentRefs(
             entry.body,
             entry,

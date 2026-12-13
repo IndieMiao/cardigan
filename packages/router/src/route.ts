@@ -55,6 +55,7 @@ import {
   PRE_MERGE_CHECK_OFFICE_PROMPTED,
   PRE_MERGE_CHECK_REMINDED,
   pmMergeCheckDelegationAllowed,
+  postedMentions,
   precheckConflictHandling,
   requesterNotificationRecipient,
   reviewPassed,
@@ -316,30 +317,98 @@ function routeCardPlanning(input: RouteInput, draft: Draft): void {
   );
 }
 
+/**
+ * Employee status/name may have changed since posting. Unknown names still
+ * behave like ordinary text; only registered roles retain role routing.
+ */
+function knownMentions(
+  input: RouteInput,
+  raw: readonly string[],
+): readonly string[] {
+  if (input.snapshot.roles === undefined) return raw;
+  return raw.filter((mention) => {
+    const text = mention.replace(/^@/u, "");
+    return (
+      /^[AW]-\d+$/u.test(text) ||
+      input.snapshot.roles?.some((role) => role.role_id === text) ||
+      input.snapshot.employees?.some(
+        (employee) =>
+          employee.status === "active" &&
+          employeeNameKey(employee.name) === employeeNameKey(text),
+      )
+    );
+  });
+}
+
+/**
+ * C-994: an edited comment wakes only the mentions no earlier revision had,
+ * by the same §6.5 rules as a new comment (an ambiguous role is still refused
+ * as a routing problem). Whoever already received the comment through its
+ * earlier revisions hears once that it changed; the event carries the full
+ * new text. Removed mentions withdraw nothing.
+ */
+function routeCommentEdit(input: RouteInput, draft: Draft): void {
+  if (input.event.actor.kind !== "human") return;
+  const payload = input.event.payload;
+  const entry_id = payloadString(payload, "entry_id");
+  const card_id = input.event.card_id;
+  const entry = input.snapshot.timeline.find(
+    (candidate) => candidate.id === entry_id && candidate.card_id === card_id,
+  );
+  const item = itemOf(
+    input,
+    (entry?.work_item_id ?? payloadString(payload, "work_item_id")) as
+      | WorkItemId
+      | undefined,
+  );
+  // Earlier recipients first: one "评论已修改" each, never a second mention.
+  const sources = payloadStrings(payload, "notified_event_ids") as EventId[];
+  const notified =
+    sources.length && input.notified ? input.notified(sources) : [];
+  for (const { recipient: to, kind } of notified) {
+    if (kind !== "comment" || to.kind === "needs_you") continue;
+    if (to.kind === "assignment") {
+      const target = assignmentOf(input, to.assignment_id);
+      if (
+        !target ||
+        !isActive(target) ||
+        (card_id &&
+          !assignmentCanReadCard(target, card_id, input.snapshot.work_items))
+      )
+        continue;
+    }
+    note(
+      input,
+      draft,
+      to,
+      "comment",
+      "C-994/comment edited",
+      `${entry_id ?? "评论"} 评论已修改，事件里带修改后的全文`,
+      item &&
+        to.kind === "assignment" &&
+        item.assignment_id === to.assignment_id
+        ? { work_item_id: item.id }
+        : {},
+    );
+  }
+  const mentions = knownMentions(
+    input,
+    payloadStrings(payload, "added_mentions"),
+  );
+  if (mentions.length > 0) routeMentions(input, draft, mentions, card_id);
+}
+
 /** §6.4: a comment on a work item wakes that work item's Assignment. */
 function routeComment(input: RouteInput, draft: Draft): void {
   const entry = entryOf(input);
   const work_item_id =
     entry?.work_item_id ?? payloadString(input.event.payload, "work_item_id");
-  const rawMentions =
-    entry?.mentions ?? payloadStrings(input.event.payload, "mentions");
-  // Employee status/name may have changed since posting. Unknown names still
-  // behave like ordinary text; only registered roles retain role routing.
-  const mentions =
-    input.snapshot.roles === undefined
-      ? rawMentions
-      : rawMentions.filter((mention) => {
-          const text = mention.replace(/^@/u, "");
-          return (
-            /^[AW]-\d+$/u.test(text) ||
-            input.snapshot.roles?.some((role) => role.role_id === text) ||
-            input.snapshot.employees?.some(
-              (employee) =>
-                employee.status === "active" &&
-                employeeNameKey(employee.name) === employeeNameKey(text),
-            )
-          );
-        });
+  const mentions = knownMentions(
+    input,
+    entry
+      ? postedMentions(entry)
+      : payloadStrings(input.event.payload, "mentions"),
+  );
   if (
     input.event.actor.kind === "human" &&
     !mentions.length &&
@@ -2492,6 +2561,9 @@ export function routeEvent(input: RouteInput): RouteResult {
       break;
     case "comment_posted":
       routeComment(input, draft);
+      break;
+    case "comment_edited":
+      routeCommentEdit(input, draft);
       break;
     case "review_pause_notice": {
       const q = input.snapshot.decisions.find(

@@ -12,6 +12,7 @@ import {
   command,
   completeHumanAction,
   type Decision,
+  editComment,
   type HumanAction,
   humanCommandTier,
   isHumanAuthor,
@@ -368,6 +369,7 @@ describe("tier table (ADR 0013 §7.1)", () => {
         "request_merge",
         "mark_card_done",
         "issue_instruction",
+        "edit_comment",
       ].sort(),
     );
   });
@@ -548,6 +550,44 @@ describe("administrator-only branches inside member-level commands (plan §2.2 s
         ),
       ),
     ).toMatchObject({ code: "unauthorized" });
+  });
+
+  test("edit_comment: a member edits only their own comment; a legacy human comment is the owner's", () => {
+    const f = setup();
+    const mine = f.say("成员的话", member);
+    const owners = f.say("管理员的话", human);
+    const edit = (who: Actor, entry: string, state = f.state) =>
+      editComment(
+        state,
+        who,
+        { card_id: id("card", 1), entry_id: entry as never, body: "改过" },
+        io,
+      );
+    expect(edit(member, mine.id).ok).toBe(true);
+    expect(error(edit(member, owners.id))).toMatchObject({
+      code: "unauthorized",
+    });
+    expect(error(edit(human, mine.id))).toMatchObject({ code: "unauthorized" });
+    expect(error(edit(observer, mine.id))).toMatchObject({
+      code: "unauthorized",
+    });
+    // A comment stored before C-987 (bare `human`) was the owner's.
+    const legacy = {
+      ...f.state,
+      timeline: f.state.timeline.map((e) =>
+        e.id === owners.id ? { ...e, author: "human" as const } : e,
+      ),
+    };
+    const edited = edit(human, owners.id, legacy);
+    expect(edited.ok).toBe(true);
+    expect(error(edit(member, owners.id, legacy))).toMatchObject({
+      code: "unauthorized",
+    });
+    if (edited.ok)
+      expect(edited.value.timeline[0]).toMatchObject({
+        author: "human",
+        edited: { by: "human:M-1" },
+      });
   });
 
   test("record_decision: until C-988 a member answers no person-decided question, forced merges included", () => {

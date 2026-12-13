@@ -2518,6 +2518,7 @@ export const EVENT_CATEGORIES: Readonly<Record<string, readonly string[]>> = {
   comment: [
     "comment_posted",
     "comment_added",
+    "comment_edited",
     "instruction_issued",
     "instruction",
   ],

@@ -6,6 +6,7 @@ import {
   eventsOfType,
   type Notification,
   parseCapabilityRequirement,
+  postedMentions,
   type Run,
   type TimelineEntry,
   type WorkItem,
@@ -75,13 +76,24 @@ function commentOrder(
 ): string | undefined {
   if (event.actor.kind === "assignment" && event.actor.role_id === "pm")
     return "PM 评论";
-  const entry = timeline.find(
-    (t) => t.card_id === event.card_id && t.event_seq === event.seq,
-  );
-  const body = (event.payload as { body?: unknown } | null)?.body;
+  const payload = event.payload as {
+    body?: unknown;
+    added_mentions?: unknown;
+  } | null;
+  // C-994: an edit orders only through the mentions it newly added.
+  const edited = event.type === "comment_edited";
+  const entry = edited
+    ? undefined
+    : timeline.find(
+        (t) => t.card_id === event.card_id && t.event_seq === event.seq,
+      );
+  const body = edited ? undefined : payload?.body;
+  const added = Array.isArray(payload?.added_mentions)
+    ? payload.added_mentions.filter((m): m is string => typeof m === "string")
+    : [];
   const named = new Set(
     [
-      ...(entry?.mentions ?? []),
+      ...(edited ? added : entry ? postedMentions(entry) : []),
       ...(typeof body === "string"
         ? [...body.matchAll(EXPLICIT_MENTION)].map((m) => `@${m[1]}`)
         : []),
@@ -126,7 +138,8 @@ function eventWeight(
       ? { light: true, why: `${event.type} 只需提交或回帖` }
       : { light: false, why: `${event.type} 需要按工作项开工` };
   switch (event.type) {
-    case "comment_posted": {
+    case "comment_posted":
+    case "comment_edited": {
       const order = commentOrder(owner, item, event, timeline);
       if (!order) return { light: true, why: "普通讨论评论" };
       return EXECUTABLE_STATUSES.has(item.status)
