@@ -1,0 +1,45 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  /* C-995: a comment's versions, newest first, one block each. */
+  .list {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    min-width: 0;
+    padding: var(--ui-space-3) 0;
+  }
+  .item:first-child {
+    padding-top: 0;
+  }
+  .item + .item {
+    border-top: var(--ui-stroke) solid var(--border);
+  }
+  .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 var(--ui-space-2);
+    margin: 0;
+    font-size: var(--ui-text-sm);
+    line-height: var(--ui-leading);
+    color: var(--text-muted);
+  }
+  .title {
+    color: var(--text);
+    font-weight: 600;
+  }
+  .body {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    font-size: var(--ui-text-base);
+    line-height: var(--ui-leading);
+    color: var(--text);
+  }
+}

@@ -516,6 +516,42 @@ export interface TimelineEntryView extends AuthorView {
   readonly body: string;
   readonly mentions: readonly string[];
   readonly created_at: string;
+  /** C-994: set once the author edited this comment; `body` is the latest. */
+  readonly edited?: CommentEditedView;
+  /** C-994: every version of an edited comment, oldest first. */
+  readonly revisions?: readonly CommentRevisionView[];
+}
+
+/** C-994: the “已编辑” marker of a comment. */
+export interface CommentEditedView {
+  readonly revision: number;
+  readonly at: string;
+  readonly by: string;
+}
+
+/** C-994: one version of a comment; revision 1 is the original. */
+export interface CommentRevisionView {
+  readonly revision: number;
+  readonly body: string;
+  readonly mentions: readonly string[];
+  readonly author: string;
+  readonly created_at: string;
+}
+
+/** C-994: what `POST /cards/:card/comment-edit` takes. */
+export interface CommentEditInput {
+  readonly entry_id: string;
+  readonly body: string;
+  readonly mentions?: readonly string[];
+}
+
+/** C-994: the edited comment the server returns, at its latest revision. */
+export interface EditedComment {
+  readonly id: string;
+  readonly body: string;
+  readonly mentions: readonly string[];
+  readonly edited?: CommentEditedView;
+  readonly revisions?: readonly CommentRevisionView[];
 }
 
 export interface MergeCheckBlocker {
@@ -3375,6 +3411,13 @@ export interface CardiganClient {
     input: CommentInput,
     idempotencyKey?: string,
   ): Promise<PostedComment>;
+  /** C-994: the signed-in person edits their own comment. */
+  editComment?(
+    projectId: string,
+    cardId: string,
+    input: CommentEditInput,
+    idempotencyKey?: string,
+  ): Promise<EditedComment>;
   uploadAttachment(
     projectId: string,
     cardId: string,
@@ -3847,6 +3890,18 @@ export class HttpCardiganClient implements CardiganClient {
   ): Promise<PostedComment> {
     return this.request<PostedComment>(
       `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/comments`,
+      { method: "POST", body: JSON.stringify(input), idempotencyKey },
+    );
+  }
+
+  async editComment(
+    projectId: string,
+    cardId: string,
+    input: CommentEditInput,
+    idempotencyKey: string = crypto.randomUUID(),
+  ): Promise<EditedComment> {
+    return this.request<EditedComment>(
+      `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/comment-edit`,
       { method: "POST", body: JSON.stringify(input), idempotencyKey },
     );
   }
