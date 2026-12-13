@@ -8,12 +8,7 @@ import {
   type MembersView,
 } from "../api.js";
 import { Drawer } from "../components/Drawer.js";
-import {
-  EmptyState,
-  fullTime,
-  StatusTag,
-  Time,
-} from "../components/Foundation.js";
+import { EmptyState, StatusTag, Time } from "../components/Foundation.js";
 import { CardDetailLayout } from "../components/layout/CardDetailLayout.js";
 import { DataTableCell } from "../components/layout/DataTableLayout.js";
 import {
@@ -55,8 +50,14 @@ const ROLE_LABELS: Readonly<Record<MemberAdminRow["role"], string>> = {
   member: "成员",
   observer: "观察者",
 };
+/** Link lifetimes offered (ADR 0013 §4.2: 72 hours by default, at most 168). */
+const LIFETIMES = [
+  [1, "1 小时"],
+  [24, "1 天"],
+  [72, "3 天"],
+  [168, "7 天"],
+] as const;
 const DEFAULT_HOURS = 72;
-const MAX_HOURS = 168;
 const unsupported = () => Promise.reject(new Error("当前服务不支持成员管理"));
 
 const byRole = (a: MemberAdminRow, b: MemberAdminRow) =>
@@ -425,17 +426,23 @@ function MemberDrawer({
         {error?.at === "status" && (
           <SettingsWarning role="alert">{error.message}</SettingsWarning>
         )}
-        <SettingsFacts>
-          <SettingsFact label="编号">{member.id}</SettingsFact>
-          <SettingsFact label="登录名">{member.login ?? "—"}</SettingsFact>
-          <SettingsFact label="职位">{member.title || "—"}</SettingsFact>
-          <SettingsFact label="状态">
-            {member.status === "active" ? "在职" : "已停用"}
-          </SettingsFact>
-          <SettingsFact label="最近登录">
-            {member.last_login_at ? fullTime(member.last_login_at) : "—"}
-          </SettingsFact>
-        </SettingsFacts>
+        <SettingsSection title="概况">
+          <SettingsFacts>
+            <SettingsFact label="编号">{member.id}</SettingsFact>
+            <SettingsFact label="登录名">{member.login ?? "—"}</SettingsFact>
+            <SettingsFact label="职位">{member.title || "—"}</SettingsFact>
+            <SettingsFact label="状态">
+              {member.status === "active" ? "在职" : "已停用"}
+            </SettingsFact>
+            <SettingsFact label="最近登录">
+              {member.last_login_at ? (
+                <Time value={member.last_login_at} action="登录" />
+              ) : (
+                "—"
+              )}
+            </SettingsFact>
+          </SettingsFacts>
+        </SettingsSection>
         <SettingsSection title="角色">
           <SettingsRows>
             <SettingsRow
@@ -510,7 +517,7 @@ function InviteDrawer({
 }) {
   const [role, setRole] = useState<GrantRole>("member");
   const [grants, setGrants] = useState<readonly MemberGrantView[]>([]);
-  const [hours, setHours] = useState(String(DEFAULT_HOURS));
+  const [hours, setHours] = useState(DEFAULT_HOURS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [issued, setIssued] = useState<IssuedMemberInvitationView>();
@@ -525,9 +532,6 @@ function InviteDrawer({
       alive.current = false;
     };
   }, []);
-  const hoursValue = Number(hours);
-  const hoursValid =
-    /^[1-9][0-9]*$/.test(hours) && hoursValue >= 1 && hoursValue <= MAX_HOURS;
   const link = issued ? `${window.location.origin}/invite#${issued.token}` : "";
   const copy = async () => {
     try {
@@ -553,35 +557,33 @@ function InviteDrawer({
         {issued ? (
           <>
             <RequestFeedback message={copied.message} error={copied.error} />
-            <SettingsFacts>
-              <SettingsFact label="编号">{issued.id}</SettingsFact>
-              <SettingsFact label="角色">
-                {ROLE_LABELS[issued.role]}
-              </SettingsFact>
-              <SettingsFact label="可访问项目">
-                {issued.grants.length === 0
-                  ? "—"
-                  : issued.grants
-                      .map(
-                        (g) =>
-                          `${projects.find((p) => p.id === g.project_id)?.name ?? g.project_id}（${ROLE_LABELS[g.role]}）`,
-                      )
-                      .join("、")}
-              </SettingsFact>
-              <SettingsFact label="有效期至">
-                {fullTime(issued.expires_at)}
-              </SettingsFact>
-            </SettingsFacts>
-            <SettingsDialogFields>
-              <label>
-                邀请链接
-                <Input
-                  readOnly
-                  value={link}
-                  onFocus={(event) => event.currentTarget.select()}
-                />
-              </label>
-            </SettingsDialogFields>
+            <SettingsSection title="邀请链接">
+              <SettingsFacts>
+                <SettingsFact label="编号">{issued.id}</SettingsFact>
+                <SettingsFact label="角色">
+                  {ROLE_LABELS[issued.role]}
+                </SettingsFact>
+                <SettingsFact label="可访问项目">
+                  {issued.grants.length === 0
+                    ? "—"
+                    : issued.grants
+                        .map(
+                          (g) =>
+                            `${projects.find((p) => p.id === g.project_id)?.name ?? g.project_id}（${ROLE_LABELS[g.role]}）`,
+                        )
+                        .join("、")}
+                </SettingsFact>
+                <SettingsFact label="有效期至">
+                  <Time value={issued.expires_at} />
+                </SettingsFact>
+              </SettingsFacts>
+              <Input
+                readOnly
+                aria-label="链接"
+                value={link}
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </SettingsSection>
             <SettingsDialogActions>
               <Button onClick={onClose}>完成</Button>
               <Button variant="primary" onClick={() => void copy()}>
@@ -594,7 +596,7 @@ function InviteDrawer({
             aria-label="邀请成员"
             onSubmit={async (event) => {
               event.preventDefault();
-              if (sending.current || !hoursValid) return;
+              if (sending.current) return;
               sending.current = true;
               setBusy(true);
               setError("");
@@ -605,7 +607,7 @@ function InviteDrawer({
                     project_id: g.project_id,
                     role: clamp(role, g.role),
                   })),
-                  hours: hoursValue,
+                  hours,
                 };
                 const result = await (client.inviteMember?.(input) ??
                   unsupported());
@@ -651,19 +653,18 @@ function InviteDrawer({
                 />
               </fieldset>
               <label>
-                有效期（小时）
-                <Input
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={MAX_HOURS}
-                  step={1}
-                  required
+                有效期
+                <SelectControl
+                  value={String(hours)}
                   disabled={busy}
-                  aria-invalid={hoursValid ? undefined : true}
-                  value={hours}
-                  onChange={(event) => setHours(event.target.value)}
-                />
+                  onValueChange={(value) => setHours(Number(value))}
+                >
+                  {LIFETIMES.map(([value, label]) => (
+                    <option key={value} value={String(value)}>
+                      {label}
+                    </option>
+                  ))}
+                </SelectControl>
               </label>
               {error && <SettingsWarning role="alert">{error}</SettingsWarning>}
             </SettingsDialogFields>
@@ -676,11 +677,7 @@ function InviteDrawer({
               <Button onClick={onClose} disabled={busy}>
                 取消
               </Button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={busy || !hoursValid}
-              >
+              <Button type="submit" variant="primary" disabled={busy}>
                 生成邀请链接
               </Button>
             </SettingsDialogActions>

@@ -236,15 +236,9 @@ test("an invitation sends the role, projects and lifetime and shows the link onc
   changeControl(within(drawer).getByRole("combobox", { name: "Web" }), {
     target: { value: "observer" },
   });
-  const hours = within(drawer).getByLabelText("有效期（小时）");
-  expect((hours as HTMLInputElement).value).toBe("72");
-  fireEvent.change(hours, { target: { value: "200" } });
-  expect(
-    within(drawer)
-      .getByRole("button", { name: "生成邀请链接" })
-      .hasAttribute("disabled"),
-  ).toBe(true);
-  fireEvent.change(hours, { target: { value: "24" } });
+  const lifetime = within(drawer).getByRole("combobox", { name: "有效期" });
+  expect(lifetime.textContent).toContain("3 天");
+  changeControl(lifetime, { target: { value: "24" } });
   fireEvent.click(within(drawer).getByRole("button", { name: "生成邀请链接" }));
   await waitFor(() =>
     expect(calls.inviteMember).toHaveBeenCalledWith({
@@ -253,7 +247,7 @@ test("an invitation sends the role, projects and lifetime and shows the link onc
       hours: 24,
     }),
   );
-  const link = await within(drawer).findByLabelText("邀请链接");
+  const link = await within(drawer).findByRole("textbox", { name: "链接" });
   expect((link as HTMLInputElement).value).toBe(
     `${window.location.origin}/invite#tok-123`,
   );
@@ -307,7 +301,7 @@ test("an invitation the server refuses keeps the form with the reason", async ()
       "当前执行模式只允许管理员登录，不能邀请成员",
     ),
   ).toBeTruthy();
-  expect(within(drawer).queryByLabelText("邀请链接")).toBeNull();
+  expect(within(drawer).queryByRole("textbox", { name: "链接" })).toBeNull();
 });
 
 test("a member opening the members page directly is refused and nothing is read", async () => {
