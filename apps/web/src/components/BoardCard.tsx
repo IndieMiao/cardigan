@@ -11,6 +11,7 @@ import { nextOwnersLabel } from "../status.js";
 import { CardHoldTip, CardMergeTip, CardStatusTip } from "./CardStatusTip.js";
 import { DetailsTip } from "./DetailsTip.js";
 import { ProduceOwners } from "./EmployeeIdentity.js";
+import { FavoriteButton } from "./FavoriteButton.js";
 import { fullTime, Time } from "./Foundation.js";
 import { IdBadge } from "./IdTag.js";
 import {
@@ -200,6 +201,13 @@ export function BoardCard({
             <IdBadge id={card.id} />
           </span>
         )}
+        {/* C-983: right after the number; the status keeps the right end. */}
+        <FavoriteButton
+          projectId={projectId}
+          cardId={card.id}
+          source={card}
+          className={boardCardStyles.favorite}
+        />
         <CardStatusTip card={card} />
         <TemplateTagFor card={card} info={card.template_info} />
       </span>

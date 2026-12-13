@@ -69,7 +69,7 @@ afterEach(() => {
   window.location.hash = "";
 });
 
-test("wide sidebar: Needs You first with its count, then 卡片, 观察 and tools", async () => {
+test("wide sidebar: Needs You first with its count, then 卡片, 收藏, 观察 and tools", async () => {
   render(<App client={client(3)} />);
   const sidebar = await screen.findByRole("complementary", {
     name: "Workbench 导航",
@@ -84,6 +84,8 @@ test("wide sidebar: Needs You first with its count, then 卡片, 观察 and tool
   expect(links.map((link) => link.textContent?.trim())).toEqual([
     "Needs You 3",
     "卡片",
+    // C-983: the favorites page sits right under 卡片.
+    "收藏",
     "执行视图",
     "项目动态",
     "拍板记录",

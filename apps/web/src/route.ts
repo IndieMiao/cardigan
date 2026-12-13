@@ -18,6 +18,7 @@ export type Route = (
   | {
       readonly kind:
         | "cards"
+        | "favorites"
         | "list"
         | "needs-you"
         | "snapshot"
@@ -91,6 +92,7 @@ export function parseRoute(hash: string): Route | undefined {
   if (
     segments.length === 3 &&
     (segments[2] === "list" ||
+      segments[2] === "favorites" ||
       segments[2] === "needs-you" ||
       segments[2] === "snapshot" ||
       segments[2] === "execution" ||

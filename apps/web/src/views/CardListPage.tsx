@@ -16,6 +16,7 @@ import {
   writeCardDisplay,
   writeCardGrouping,
 } from "../card-display.js";
+import { favoriteMarks } from "../card-favorites.js";
 import { Board } from "../components/Board.js";
 import {
   CardHoldTip,
@@ -27,6 +28,7 @@ import { CreateCardButton } from "../components/CreateCardButton.js";
 import { DisplayMenu } from "../components/DisplayMenu.js";
 import { Drawer } from "../components/Drawer.js";
 import { NextOwners } from "../components/EmployeeIdentity.js";
+import { FavoriteButton } from "../components/FavoriteButton.js";
 import { FilterSelect } from "../components/FilterSelect.js";
 import { FilterTag } from "../components/FilterTag.js";
 import {
@@ -298,6 +300,8 @@ export function CardListPage({
     if (more)
       Object.assign(options, { status: more.status, cursor: more.cursor });
     let received: CardPage;
+    // C-983: see `FavoriteMarks`; this read's marks win over older clicks.
+    const favoriteRead = favoriteMarks(client).readStarted();
     try {
       received = await client.cards(
         projectId,
@@ -354,6 +358,7 @@ export function CardListPage({
       }
       throw error;
     }
+    favoriteMarks(client).noteRead(received.cards, favoriteRead);
     const merged =
       received.server_filtered && previous && more
         ? appendBoardPage(previous.page, received)
@@ -811,11 +816,18 @@ export function CardListPage({
             <>
               {loadedTitle?.projectId === projectId &&
                 loadedTitle.cardId === openCardId && (
-                  <TemplateMarker
-                    card={loadedTitle.detail.card}
-                    info={loadedTitle.detail.template}
-                    force
-                  />
+                  <>
+                    <FavoriteButton
+                      projectId={projectId}
+                      cardId={openCardId}
+                      source={loadedTitle.detail}
+                    />
+                    <TemplateMarker
+                      card={loadedTitle.detail.card}
+                      info={loadedTitle.detail.template}
+                      force
+                    />
+                  </>
                 )}
               <Tooltip content="完整页面">
                 <IconButton asChild aria-label="完整页面" variant="ghost">

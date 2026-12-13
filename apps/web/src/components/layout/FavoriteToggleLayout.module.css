@@ -1,0 +1,27 @@
+@layer legacy, theme, base, components, utilities;
+
+/* C-983: the star and, after a failed save, its short error beside it. */
+@layer components {
+  .toggle {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-width: 0;
+  }
+  .toggle > [data-favorited="true"] {
+    color: var(--text);
+  }
+  .toggle > [data-favorited="false"] {
+    color: var(--text-muted);
+  }
+  .toggle > [data-favorited]:hover {
+    color: var(--text);
+  }
+  .error {
+    color: var(--danger);
+    font-size: var(--ui-text-xs);
+    line-height: var(--ui-leading-xs);
+    white-space: nowrap;
+  }
+}

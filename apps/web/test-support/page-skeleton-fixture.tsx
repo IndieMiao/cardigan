@@ -46,6 +46,8 @@ const cards = (
   why: "等待下一步处理",
   priority: i % 5,
   attachment_count: i,
+  // C-983: the member favorited the long-titled card.
+  favorited: i === 1,
   participants: [
     {
       employee: {
@@ -91,7 +93,14 @@ const client = fakeClient({
         completion: { mode: "review", reviewer: "reviewer" },
       },
       attachments: [],
+      favorited: true,
     }),
+  setCardFavorite: async (project_id, card_id, favorited) => ({
+    project_id,
+    card_id,
+    favorited,
+    favorited_at: favorited ? NOW : null,
+  }),
   executionCapacity: async () => ({
     agents: [
       {
