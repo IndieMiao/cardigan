@@ -77,7 +77,7 @@ type HumanActor = {
 ### 4.1 账号与密码
 
 - 新增 `Member.login`（登录名）：3 ～ 32 位，小写字母、数字、`.`、`_`、`-`，全局唯一，比较前转小写。
-- 新表 `member_credentials(member_id PK, password_hash, updated_at)`，沿用现有 scrypt 格式和最短 12 位规则；旧 `web_credential` 单行迁移给现有 owner，旧表保留只读一个版本后删除。
+- 新表 `member_credentials(member_id PK, password_hash, updated_at)`，沿用现有 scrypt 格式和最短 12 位规则；旧 `web_credential` 单行复制给现有 owner；旧表不再读写，本期保留不删（便于在发出第一个邀请前回滚，见计划 §3）。
 - 现有 owner 迁移后登录名为 `owner`，可用 `cardigan member update --login` 改；**登录接口在不带登录名时按 owner 处理**，所以现在的登录页、浏览器保存的密码和会话都不受影响（C-986 验收“现有所有者无需重设即可登录”）。
 - 改密码只注销**本人**的会话（现在是全部会话）。管理员不能看到或设定别人的密码；成员忘记密码时，管理员生成一次性“重设密码链接”（与邀请同一机制，用途不同）。
 - `cardigan web set-password` 继续改 owner 的密码；增加 `--member M-n` 时只生成重设链接，不在命令行接收别人的密码。
