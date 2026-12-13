@@ -143,6 +143,10 @@ export function requestRoute(path: string): string {
       return prefix + rest;
     if (/^\/cards\/[^/]+\/mentions$/.test(rest))
       return `${prefix}/cards/:id/mentions`;
+    // C-982: a person's card favorites.
+    if (rest === "/favorites") return prefix + rest;
+    if (/^\/cards\/[^/]+\/favorite$/.test(rest))
+      return `${prefix}/cards/:id/favorite`;
     if (/^\/attachments\/[^/]+\/thumbnail$/.test(rest))
       return `${prefix}/attachments/:id/thumbnail`;
     if (/^\/attachments\/[^/]+\/preview$/.test(rest))

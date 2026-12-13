@@ -17,7 +17,7 @@ import {
   type CommandStateTiming,
   measureCommandState,
 } from "@cardigan/mcp-server";
-import type { Store } from "@cardigan/store";
+import { cardFavorite, type Store } from "@cardigan/store";
 import { readCardDetailCached } from "./card-detail-cache.js";
 import { cardSectionPayload } from "./card-sections.js";
 import {
@@ -66,6 +66,8 @@ export type WorkbenchReadOp =
       readonly url: string;
       readonly mergeGateStatus: ProjectMergeGate["status"];
       readonly now: string;
+      /** C-982: the member whose favorite mark the detail carries. */
+      readonly member?: string | undefined;
       /** C-688: the client's `If-None-Match`; a match answers `notModified`. */
       readonly ifNoneMatch?: string | undefined;
       /** C-688: the client accepts a gzip-encoded body. */
@@ -301,9 +303,23 @@ async function readOp(
               "not_found",
               `card ${op.card} not found`,
             );
+          const section = url.searchParams.get("section");
           return {
             project_id: op.project,
-            ...cardSectionPayload(detail, url.searchParams.get("section")),
+            ...cardSectionPayload(detail, section),
+            // C-982: this member's favorite mark, outside the card itself,
+            // with the card's head (the full detail and its overview).
+            ...(section === null || section === "overview"
+              ? {
+                  favorited:
+                    op.member !== undefined &&
+                    cardFavorite(store.database, {
+                      member_id: op.member,
+                      project_id: op.project,
+                      card_id: op.card,
+                    }).favorited,
+                }
+              : {}),
           };
         },
         { recordTiming },

@@ -33,6 +33,8 @@ export interface CardDetailRead {
   readonly card: CardId;
   readonly url: string;
   readonly mergeGateStatus: string;
+  /** C-982: the answer carries this member's favorite mark; part of the key. */
+  readonly member?: string | undefined;
   readonly ifNoneMatch?: string | undefined;
   readonly acceptGzip?: boolean | undefined;
 }
@@ -118,6 +120,7 @@ export function readCardDetailCached(
     request.card,
     query.toString(),
     request.mergeGateStatus,
+    request.member ?? null,
   ]);
   let cache = caches.get(store);
   if (!cache) {
