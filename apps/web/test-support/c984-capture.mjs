@@ -374,6 +374,8 @@ try {
         code,
         windowsVirtualKeyCode: vk,
       });
+      // Radix moves the roving focus in a timeout after the arrow key.
+      await delay(50);
     }
     await settle();
     steps.push({
