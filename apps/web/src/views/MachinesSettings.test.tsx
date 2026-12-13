@@ -105,6 +105,7 @@ test("settings navigation lists 机器 right after 员工; 并发与容量 is go
       .map((b) => b.textContent),
   ).toEqual([
     "偏好",
+    "外观",
     "授权",
     "飞书绑定",
     "角色",
