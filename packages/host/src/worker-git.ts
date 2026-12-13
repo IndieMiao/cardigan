@@ -13,11 +13,39 @@ import {
   workerGitFailure,
   workerGitPack,
 } from "@cardigan/runtime-herdr";
+import { observedStaleGitHelpers } from "./worker-readiness.js";
 
 export interface WorkerGitOptions extends GitTimeoutOptions {
   readonly validateTarget?: () => void;
   readonly onHostCommand?: (cwd: string, args: readonly string[]) => void;
 }
+
+/**
+ * C-997: a Git failure on a binding whose latest readiness probe found a
+ * drifted Git helper names that helper as the likely cause. Only the release's
+ * own file names are added; the original diagnostic is kept after it.
+ */
+export function explainStaleGitHelper(
+  config: Pick<AgentExecution, "target">,
+  error: unknown,
+): unknown {
+  const stale = observedStaleGitHelpers(config.target?.fingerprint);
+  if (!stale.length || !(error instanceof Error)) return error;
+  const hint = `本机 ${stale.join("、")} 与当前部署不一致（helper 版本过旧），拉取或交付失败可能由此引起，请先升级 helper`;
+  const e = error as Error & { stderr?: unknown };
+  if (e.message.startsWith(hint)) return error;
+  e.message = `${hint}：${e.message}`;
+  if (typeof e.stderr === "string" && e.stderr.trim())
+    e.stderr = `${hint}：${e.stderr}`;
+  return error;
+}
+const explained = <T>(
+  config: Pick<AgentExecution, "target">,
+  work: Promise<T>,
+): Promise<T> =>
+  work.catch((error: unknown) => {
+    throw explainStaleGitHelper(config, error);
+  });
 
 /** Remote workspace IO never calls the host filesystem for worker paths. */
 export class WorkerGitTransport extends LocalGitTransport {
@@ -36,8 +64,11 @@ export class WorkerGitTransport extends LocalGitTransport {
       input: Omit<WorkerGitRequest, "project" | "assignment" | "timeout_ms">,
     ) => {
       options.validateTarget?.();
-      return withGitTimeout("status", options, (timeout_ms) =>
-        workerGit<T>(config, { ...request, ...input, timeout_ms }),
+      return explained(
+        config,
+        withGitTimeout("status", options, (timeout_ms) =>
+          workerGit<T>(config, { ...request, ...input, timeout_ms }),
+        ),
       );
     };
     const files: GitWorkspaceFiles = {
@@ -56,12 +87,15 @@ export class WorkerGitTransport extends LocalGitTransport {
       files,
       run: (args, timeout_ms) => {
         options.validateTarget?.();
-        return workerGit<string>(config, {
-          ...request,
-          operation: "git",
-          args,
-          timeout_ms,
-        });
+        return explained(
+          config,
+          workerGit<string>(config, {
+            ...request,
+            operation: "git",
+            args,
+            timeout_ms,
+          }),
+        );
       },
     });
     if (
@@ -130,47 +164,53 @@ export class WorkerGitTransport extends LocalGitTransport {
   ): Promise<void> {
     this.check(repository);
     const metadata = await this.metadata(source);
-    await withGitTimeout("fetch", this.options, async (timeout_ms) => {
-      const request = { ...this.request, ...metadata, timeout_ms };
-      if (await this.files.exists(repository)) {
+    await explained(
+      this.config,
+      withGitTimeout("fetch", this.options, async (timeout_ms) => {
+        const request = { ...this.request, ...metadata, timeout_ms };
+        if (await this.files.exists(repository)) {
+          await workerGit(this.config, {
+            ...request,
+            operation: "validate",
+            repository,
+          });
+          return;
+        }
+        const stage = await workerGit<string>(this.config, {
+          ...request,
+          operation: "stage",
+        });
+        // A failed or disconnected stage is deliberately retained for controlled cleanup.
+        await this.pushBaseline(source, {
+          ...request,
+          operation: "receive-pack",
+          repository: stage,
+        });
+        this.options.validateTarget?.();
         await workerGit(this.config, {
           ...request,
-          operation: "validate",
-          repository,
+          operation: "publish",
+          repository: stage,
         });
-        return;
-      }
-      const stage = await workerGit<string>(this.config, {
-        ...request,
-        operation: "stage",
-      });
-      // A failed or disconnected stage is deliberately retained for controlled cleanup.
-      await this.pushBaseline(source, {
-        ...request,
-        operation: "receive-pack",
-        repository: stage,
-      });
-      this.options.validateTarget?.();
-      await workerGit(this.config, {
-        ...request,
-        operation: "publish",
-        repository: stage,
-      });
-    });
+      }),
+    );
     this.options.validateTarget?.();
   }
   override async fetch(repository: string, source: string): Promise<void> {
     this.check(repository);
     const metadata = await this.metadata(source);
-    await withGitTimeout("fetch", this.options, async (timeout_ms) => {
-      await this.pushBaseline(source, {
-        ...this.request,
-        ...metadata,
-        timeout_ms,
-        operation: "receive-pack",
-        repository,
-      });
-    });
+    await explained(
+      this.config,
+      withGitTimeout("fetch", this.options, async (timeout_ms) => {
+        await this.pushBaseline(source, {
+          ...this.request,
+          ...metadata,
+          timeout_ms,
+          operation: "receive-pack",
+          repository,
+        });
+      }),
+    );
     this.options.validateTarget?.();
   }
 }

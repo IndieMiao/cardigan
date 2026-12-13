@@ -125,6 +125,7 @@ import {
   createWebSession,
   findWebSession,
   type IssuedWebSession,
+  memberLastLogins,
   revokeWebSession,
   setWebPassword,
   verifyWebLogin,
@@ -2079,6 +2080,11 @@ export class Store {
   /** Number of sessions that are neither revoked nor logged out (tests/status). */
   countWebSessions(): number {
     return countWebSessions(this.#db);
+  }
+
+  /** C-989: each member's latest sign-in (the members page). */
+  memberLastLogins(): ReadonlyMap<MemberId, string> {
+    return memberLastLogins(this.#db);
   }
 
   #timelineAfter(

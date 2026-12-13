@@ -8,6 +8,9 @@ import {
 
 import {
   digestMismatch,
+  gitHelperMismatch,
+  gitHelpers,
+  helpers,
   minimumWorkerPublicationProtocol,
   protocolMismatch,
   workerHelperDigests,
@@ -21,6 +24,7 @@ export type WorkerReadinessFailure =
   | "worker_directories"
   | "worker_helpers"
   | typeof digestMismatch
+  | ReturnType<typeof gitHelperMismatch>
   | ReturnType<typeof protocolMismatch>;
 
 /** Fixed, read-only probe. No project code, credentials or raw diagnostics are returned. */
@@ -30,6 +34,7 @@ r=json.loads(sys.argv[1])
 failures=[]
 protocol=None
 matching=None
+mismatched=None
 def require(value):
     if not value: raise ValueError()
 def protected(path):
@@ -52,7 +57,8 @@ try:
         ('worker-primitives.py',pathlib.Path(r['file_helper']).with_name('worker-primitives.py')))
     # Unknown (unsafe/unreadable) is not evidence of an installed release mismatch.
     for _,path in paths: protected(path)
-    matching=all(hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()==r['digests'][name] for name,path in paths)
+    mismatched=sorted({name for name,path in paths if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()!=r['digests'][name]})
+    matching=not mismatched
     files=module(r['file_helper'],'worker_files')
     protocol=getattr(files, 'PUBLICATION_PROTOCOL', 1)
     git=module(r['git_helper'],'worker_git')
@@ -88,7 +94,7 @@ version=None
 try:
     version=subprocess.check_output(['hc','--version'],stderr=subprocess.DEVNULL,timeout=5).decode().strip()
 except Exception: pass
-print(json.dumps(dict(failures=failures,version=version,protocol=protocol,matching=matching)))
+print(json.dumps(dict(failures=failures,version=version,protocol=protocol,matching=matching,mismatched=mismatched)))
 `;
 
 /**
@@ -103,11 +109,26 @@ export function observedHelperRelease(
   return fingerprint === undefined ? undefined : releases.get(fingerprint);
 }
 
+/**
+ * C-997: the Git helpers (worker-git.py, worker-primitives.py) each binding's
+ * latest readiness probe in this process found different from the deployed
+ * release, so a failed fetch can name the stale helper as its cause.
+ */
+const staleGit = new Map<string, readonly string[]>();
+export function observedStaleGitHelpers(
+  fingerprint: string | undefined,
+): readonly string[] {
+  return (fingerprint !== undefined && staleGit.get(fingerprint)) || [];
+}
+
 export async function workerReadiness(
   execution: Worker,
 ): Promise<readonly WorkerReadinessFailure[]> {
   const fingerprint = execution.target?.fingerprint;
-  if (fingerprint !== undefined) releases.delete(fingerprint);
+  if (fingerprint !== undefined) {
+    releases.delete(fingerprint);
+    staleGit.delete(fingerprint);
+  }
   if (!execution.gitHelper || !execution.fileHelper || !execution.target)
     return ["worker_helpers"];
   try {
@@ -134,6 +155,7 @@ export async function workerReadiness(
     const result = JSON.parse(stdout) as {
       protocol: unknown;
       matching: unknown;
+      mismatched?: unknown;
       failures: unknown;
       version: unknown;
     };
@@ -162,8 +184,24 @@ export async function workerReadiness(
     // C-666: protocol 2 is still admitted. Its digest differs from the
     // deployed release, which is only a warning (C-608) and upgrades it; its
     // usage report is skipped.
+    // C-997: name the drifted files. An unreadable list is treated as every
+    // file drifted: it may never hide a stale Git helper.
+    const known = new Set<string>(helpers);
+    const drifted =
+      result.matching !== false
+        ? []
+        : Array.isArray(result.mismatched) &&
+            result.mismatched.length > 0 &&
+            result.mismatched.every(
+              (n) => typeof n === "string" && known.has(n),
+            )
+          ? (result.mismatched as string[])
+          : [...helpers];
+    const git = gitHelpers.filter((n) => drifted.includes(n));
+    if (fingerprint !== undefined && git.length) staleGit.set(fingerprint, git);
     if (protocolKnown && protocol < minimumWorkerPublicationProtocol)
       blockers.unshift(protocolMismatch(protocol));
+    else if (git.length) blockers.unshift(gitHelperMismatch(git));
     else if (result.matching === false) blockers.unshift(digestMismatch);
     if (
       fingerprint !== undefined &&

@@ -16,6 +16,7 @@ import {
 } from "./worker-helper-release.js";
 import {
   observedHelperRelease,
+  observedStaleGitHelpers,
   workerReadiness,
   workerReadinessScript,
 } from "./worker-readiness.js";
@@ -221,10 +222,58 @@ test("a legacy publication helper is rejected before launch; version alone canno
   expect(await workerReadiness(execution)).toEqual([
     "worker helper 落后（已装 1，需要 3）",
   ]);
-  reply({ version: `hc ${HC_RELEASE.version}`, failures: [], matching: false });
+  reply({
+    version: `hc ${HC_RELEASE.version}`,
+    failures: [],
+    matching: false,
+    mismatched: ["worker-files.py"],
+  });
   expect(await workerReadiness(execution)).toEqual([
     "worker helper 与当前部署的 SHA-256 不一致",
   ]);
+});
+
+// C-997: a drifted Git helper is named and never called protocol compatible.
+test("a drifted Git helper is named, remembered for fetch failures and cleared once current", async () => {
+  const fingerprint = execution.target?.fingerprint;
+  reply({
+    version: `hc ${HC_RELEASE.version}`,
+    failures: [],
+    matching: false,
+    mismatched: ["worker-primitives.py", "worker-files.py", "worker-git.py"],
+  });
+  expect(await workerReadiness(execution)).toEqual([
+    "worker helper worker-git.py、worker-primitives.py 与当前部署的 SHA-256 不一致，影响拉取与交付",
+  ]);
+  expect(observedStaleGitHelpers(fingerprint)).toEqual([
+    "worker-git.py",
+    "worker-primitives.py",
+  ]);
+  // An unreadable list never hides a stale Git helper.
+  for (const mismatched of [undefined, [], ["SECRET"], [1]]) {
+    reply({
+      version: `hc ${HC_RELEASE.version}`,
+      failures: [],
+      matching: false,
+      mismatched,
+    });
+    expect(await workerReadiness(execution)).toEqual([
+      "worker helper worker-git.py、worker-primitives.py 与当前部署的 SHA-256 不一致，影响拉取与交付",
+    ]);
+  }
+  reply({ version: `hc ${HC_RELEASE.version}`, failures: [] });
+  expect(await workerReadiness(execution)).toEqual([]);
+  expect(observedStaleGitHelpers(fingerprint)).toEqual([]);
+  reply({
+    version: `hc ${HC_RELEASE.version}`,
+    failures: [],
+    matching: false,
+    mismatched: ["worker-git.py"],
+  });
+  await workerReadiness(execution);
+  vi.mocked(agentProcessCommand).mockRejectedValueOnce(new Error("offline"));
+  expect(await workerReadiness(execution)).toEqual(["worker_unreachable"]);
+  expect(observedStaleGitHelpers(fingerprint)).toEqual([]);
 });
 
 test("real probe compares a release and a pre-run-command whitelist on a simulated worker", async () => {
@@ -275,7 +324,7 @@ test("real probe compares a release and a pre-run-command whitelist on a simulat
     );
     expect(await workerReadiness(config)).toEqual(
       expect.arrayContaining([
-        "worker helper 与当前部署的 SHA-256 不一致",
+        "worker helper worker-git.py 与当前部署的 SHA-256 不一致，影响拉取与交付",
         "worker_helpers",
       ]),
     );
@@ -306,6 +355,7 @@ test("protocol 2 is admitted with a warning and remembered as previous", async (
     failures: [],
     protocol: 2,
     matching: false,
+    mismatched: ["worker-files.py"],
   });
   const previous = await workerReadiness(execution);
   expect(previous).toEqual(["worker helper 与当前部署的 SHA-256 不一致"]);
@@ -317,6 +367,7 @@ test("protocol 2 is admitted with a warning and remembered as previous", async (
     failures: [],
     protocol: 3,
     matching: false,
+    mismatched: ["worker-files.py"],
   });
   expect(await workerReadiness(execution)).toEqual([
     "worker helper 与当前部署的 SHA-256 不一致",
@@ -411,7 +462,15 @@ test("real probe admits the previous release (protocol 2) with only a soft diges
       },
     };
     const blockers = await workerReadiness(config);
-    expect(blockers[0]).toBe("worker helper 与当前部署的 SHA-256 不一致");
+    // C-997: its worker-git.py differs too, so the drift names the Git helper.
+    // It is still a warning here; only a machine without the restricted
+    // upgrade entry turns it into a stop (RuntimeTargets).
+    expect(blockers[0]).toBe(
+      "worker helper worker-git.py 与当前部署的 SHA-256 不一致，影响拉取与交付",
+    );
+    expect(observedStaleGitHelpers(config.target?.fingerprint)).toEqual([
+      "worker-git.py",
+    ]);
     // Besides the soft digest warning, only the fixture's missing directory
     // layout and hc remain.
     expect(

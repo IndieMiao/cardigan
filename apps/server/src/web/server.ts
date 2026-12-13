@@ -118,6 +118,7 @@ import { LoginLimiter, MAX_LOGIN_FAILURES } from "./login-limiter.js";
 import { MachineChecks } from "./machine-checks.js";
 import type { MachineHost } from "./machine-host.js";
 import { serveMachines } from "./machines.js";
+import { serveMembers } from "./members.js";
 import { serveMemory } from "./memory.js";
 import { readMentionCandidates } from "./mention-candidates.js";
 import { serveMergeCheckLog } from "./merge-check-log.js";
@@ -928,6 +929,21 @@ async function handleApi(context: RequestContext): Promise<void> {
         context.hostOpsPatrolIntervalMs ?? DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
       authorize: () => requireOwnerSession(context),
     });
+
+  // C-989: the members page (invite, roles, grants, deactivation); the
+  // administrator's, here (not in `MEMBER_GLOBAL_ROUTES`) and in each handler.
+  if (path === "/api/members" || path.startsWith("/api/members/")) {
+    requireOwnerSession(context);
+    return serveMembers({
+      req,
+      res,
+      store: context.store,
+      clock: context.clock,
+      rest: path.slice("/api/members".length),
+      allowMembers: context.allowMembers,
+      authorize: () => requireOwnerSession(context),
+    });
+  }
 
   if (path === "/api/me") {
     if (req.method !== "GET") methodNotAllowed(["GET"]);

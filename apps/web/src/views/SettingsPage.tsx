@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import type { CardiganClient, PreferencesView } from "../api.js";
-import { PageTitle, StatusTag } from "../components/Foundation.js";
+import { EmptyState, PageTitle, StatusTag } from "../components/Foundation.js";
 import {
   SettingsGroup,
   SettingsLayout,
@@ -31,6 +31,7 @@ import { EmployeesSettings } from "./EmployeesSettings.js";
 import { FeishuSettings } from "./FeishuSettings.js";
 import { HumanCardTemplatesSetting } from "./HumanCardTemplatesSetting.js";
 import { MachinesSettings } from "./MachinesSettings.js";
+import { MembersSettings } from "./MembersSettings.js";
 import { ModelsSettings } from "./ModelsSettings.js";
 import { RolesSettings } from "./RolesSettings.js";
 import { SystemRulesSettings } from "./SystemRulesSettings.js";
@@ -48,6 +49,7 @@ type SettingsTab =
   | "preferences"
   | "appearance"
   | "authorization"
+  | "members"
   | "roles"
   | "templates"
   | "employees"
@@ -60,6 +62,7 @@ const settingsTabs: readonly SettingsTab[] = [
   "preferences",
   "appearance",
   "authorization",
+  "members",
   "roles",
   "templates",
   "employees",
@@ -117,11 +120,16 @@ export function SettingsPage({
     shown.current.projectId !== projectId ? shown.current.tab : undefined;
   const wanted = routeTab(filters.tab) ?? carried ?? home;
   const tab = admin || memberTabs.includes(wanted) ? wanted : home;
+  // A link naming an administrator panel is refused, not silently redirected.
+  const linked = routeTab(filters.tab);
+  const refused =
+    !admin && linked !== undefined && !memberTabs.includes(linked);
   useEffect(() => {
+    if (refused) return;
     if (tab !== "preferences" && filters.tab !== tab)
       navigate.current({ tab }, { replace: true });
     shown.current = { projectId, tab };
-  }, [projectId, tab, filters.tab]);
+  }, [projectId, tab, filters.tab, refused]);
   const setTab = useCallback(
     (next: SettingsTab) =>
       navigate.current(next === "preferences" ? {} : { tab: next }),
@@ -174,6 +182,7 @@ export function SettingsPage({
     }),
     [projectId, setTab],
   );
+  if (refused) return <EmptyState>仅管理员可以访问</EmptyState>;
   return (
     <SettingsLayout
       header={<PageTitle title="设置" />}
@@ -197,6 +206,12 @@ export function SettingsPage({
               onClick={() => setTab("authorization")}
             >
               授权
+            </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "members"}
+              onClick={() => setTab("members")}
+            >
+              成员
             </SettingsNavItem>
             <SettingsNavItem
               current={tab === "feishu"}
@@ -267,6 +282,7 @@ export function SettingsPage({
           <FeishuSettings key={projectId} client={client} />
         </SettingPlaceContext.Provider>
       </RequestFeedbackScope>
+      {tab === "members" && <MembersSettings client={client} />}
       {tab === "roles" && (
         <RolesSettings
           key={projectId}
