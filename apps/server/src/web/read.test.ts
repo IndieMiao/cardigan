@@ -279,6 +279,8 @@ test("C-203: summary lists omit prose but preserve filtering, derived fields and
             "progress",
             "updated_at",
             "roles",
+            // C-982: the member's favorite mark, in both views.
+            "favorited",
           ];
           return Object.fromEntries(
             Object.entries(card).filter(([key]) => fields.includes(key)),

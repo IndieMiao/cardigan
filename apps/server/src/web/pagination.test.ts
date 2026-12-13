@@ -221,8 +221,10 @@ test("card pages filter and sort before LIMIT, board lanes page independently, t
       const {
         project_id: _project,
         timeline_next_cursor: _cursor,
+        // C-982: the member's favorite mark, outside the card detail.
+        favorited: _favorited,
         ...detail
-      } = response.json as CardDetail & { now: string };
+      } = response.json as CardDetail & { now: string; favorited: boolean };
       expect(detail).toEqual(
         readCardDetail(f.store, project_id, id as CardId, {
           timelineLimit: 1,
