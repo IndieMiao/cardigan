@@ -269,7 +269,9 @@ export function Timeline({
         (entry) =>
           ((!typeFilter || timelineCategory(entry) === typeFilter) &&
             (!authorFilter || timelineAuthor(entry) === authorFilter)) ||
-          targetsEntry(entry, anchor),
+          targetsEntry(entry, anchor) ||
+          // A comment being edited stays, so a filter change keeps its draft.
+          entry.id === editing,
       ),
     )
     .filter((group) => group.length);

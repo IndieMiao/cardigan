@@ -475,3 +475,27 @@ test("C-995 the saved version shows until a read brings it or a newer one", () =
     ]),
   ).toEqual([["@A-1"], ["@pm"], []]);
 });
+
+test("C-995 a filter that would hide the comment being edited keeps it and its draft", () => {
+  const entries = [mine()];
+  const client = fakeClient({
+    editComment: async (_p, _c, input) => edited(input),
+  });
+  const view = (typeFilter: string) => (
+    <CurrentMemberProvider value="M-1">
+      <Timeline
+        projectId="p-1"
+        cardId="C-1"
+        entries={entries}
+        attachments={[]}
+        client={client}
+        typeFilter={typeFilter}
+      />
+    </CurrentMemberProvider>
+  );
+  const { rerender } = render(view(""));
+  fireEvent.click(screen.getByRole("button", { name: "编辑评论 C-1#2" }));
+  type("草稿");
+  rerender(view("decision"));
+  expect(field().value).toBe("草稿");
+});
