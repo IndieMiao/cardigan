@@ -227,6 +227,64 @@ test("full numbers of an ungranted project read as nonexistent in card details a
   });
 });
 
+test("C-990: a member manages only their own Feishu binding", async () => {
+  const h = await start();
+  const alice = await join(h, "alice", "member", grantHere);
+  const admin = await owner(h);
+  const db = h.store.database;
+  db.prepare(
+    "INSERT OR REPLACE INTO feishu_runtime(id,scope,state,heartbeat) VALUES(1,'fixture','connected',?)",
+  ).run(Date.now());
+  expect((await get(h, "/api/me/feishu", alice.cookie)).json).toMatchObject({
+    state: "connected",
+    bound: false,
+  });
+  // The member is taken from the session; a member named in the body is refused.
+  expect(
+    (
+      await post(
+        h,
+        "/api/me/feishu",
+        { action: "code", member_id: "M-1" },
+        alice.cookie,
+      )
+    ).status,
+  ).toBe(400);
+  const issued = await post(
+    h,
+    "/api/me/feishu",
+    { action: "code" },
+    alice.cookie,
+  );
+  expect(issued.status).toBe(200);
+  expect((issued.json as { code: string }).code).toMatch(/^[a-f0-9]{32}$/u);
+  expect(
+    db.prepare("SELECT member FROM feishu_codes ORDER BY member").all(),
+  ).toEqual([{ member: alice.member_id }]);
+  // Both people hold their own pending code at the same time.
+  expect(
+    (await post(h, "/api/me/feishu", { action: "code" }, admin)).status,
+  ).toBe(200);
+  expect(
+    db
+      .prepare("SELECT member FROM feishu_codes ORDER BY member")
+      .all()
+      .map((r) => r.member),
+  ).toHaveLength(2);
+  // Alice's unbinding touches only her own rows.
+  expect(
+    (await post(h, "/api/me/feishu", { action: "unbind" }, alice.cookie))
+      .status,
+  ).toBe(200);
+  expect(
+    db
+      .prepare("SELECT member FROM feishu_codes")
+      .all()
+      .map((r) => r.member),
+  ).not.toContain(alice.member_id);
+  expect(db.prepare("SELECT count(*) AS n FROM feishu_codes").get()?.n).toBe(1);
+});
+
 test("administrator routes stay the administrator's for a granted member", async () => {
   const h = await start();
   const alice = await join(h, "alice", "member", grantHere);
@@ -234,7 +292,6 @@ test("administrator routes stay the administrator's for a granted member", async
     "/api/shared-files",
     "/api/offsite",
     "/api/process-health",
-    "/api/me/feishu",
     "/api/feishu-settings",
     "/api/launch-settings",
     "/api/unknown-global-route",

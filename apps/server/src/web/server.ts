@@ -837,12 +837,17 @@ async function handleApi(context: RequestContext): Promise<void> {
     );
   }
 
+  // C-990 (ADR 0013 §8): every active member binds their own Feishu; the
+  // session names the member, never the request.
   if (path === "/api/me/feishu") {
     if (req.method !== "GET" && req.method !== "POST")
       methodNotAllowed(["GET", "POST"]);
     if (req.method === "GET") {
-      requireOwnerSession(context);
-      sendJson(res, 200, feishuStatus(context.store.database));
+      sendJson(
+        res,
+        200,
+        feishuStatus(context.store.database, Date.now(), member.id),
+      );
       return;
     }
     const input = await readJsonBody(req);
@@ -853,15 +858,9 @@ async function handleApi(context: RequestContext): Promise<void> {
     )
       throw new HttpRejection(400, "invalid_action", "绑定操作无效");
     const output = context.store.uow.run(() => {
-      const live = requireOwnerSession(context);
-      if (!live.member_id)
-        throw new HttpRejection(403, "owner_required", "请重新登录");
+      const live = sessionMember(context, requireSession(context));
       try {
-        return manageFeishuBinding(
-          context.store.database,
-          live.member_id,
-          action,
-        );
+        return manageFeishuBinding(context.store.database, live.id, action);
       } catch {
         throw new HttpRejection(
           409,
@@ -870,7 +869,10 @@ async function handleApi(context: RequestContext): Promise<void> {
         );
       }
     });
-    sendJson(res, 200, { ...feishuStatus(context.store.database), ...output });
+    sendJson(res, 200, {
+      ...feishuStatus(context.store.database, Date.now(), member.id),
+      ...output,
+    });
     return;
   }
   if (path.startsWith("/api/avatars/")) {
@@ -2038,6 +2040,8 @@ function requireProjectSession(
  */
 function memberGlobalRoute(path: string, method: string | undefined): boolean {
   if (path === "/api/logout" || path.startsWith("/api/avatars/")) return true;
+  // C-990: a member's own Feishu binding (status, code, unbind).
+  if (path === "/api/me/feishu") return true;
   return (
     method === "GET" &&
     (path === "/api/me" ||

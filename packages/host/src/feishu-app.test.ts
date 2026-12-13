@@ -105,7 +105,9 @@ function redeem(
 async function send(id: string) {
   const s = store.uow.read((tx) => loadCommandState(tx, project_id));
   const i = extMessageItems(s, project_id).find((i) => i.item_id === id)!;
-  const port = store.uow.run(() => app.prepare(extInteraction(s, i), i, null));
+  const port = store.uow.run(() =>
+    app.prepare(extInteraction(s, i), i, null, binding()!.generation),
+  );
   expect(
     await port!.send(
       buildExtMessage(i, "https://workbench.invalid"),
@@ -193,7 +195,7 @@ afterEach(() => {
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
-test("only an active owner can issue a one-time code; no group, expired, superseded, replay or rebind", () => {
+test("only an active member can issue a one-time code; no group, expired, superseded, replay or rebind", () => {
   expect(() => manageFeishuBinding(db, "not-an-owner", "code")).toThrow();
   const old = issue(),
     code = issue();

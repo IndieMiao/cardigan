@@ -205,9 +205,9 @@ export function SidebarNav({
             <>
               {link("memory", "记忆", "memory")}
               {link("shared-files", "共享文件", "folder")}
-              {link("settings", "设置", "settings")}
             </>
           )}
+          {link("settings", "设置", "settings")}
           {link("help", "帮助", "help")}
           <button
             type="button"

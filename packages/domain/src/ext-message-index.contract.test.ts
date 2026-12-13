@@ -382,7 +382,12 @@ test("C-653: keyed projection equals the pre-change full scan for plain and Stor
     for (const history of histories) {
       const state = { ...base, events: history };
       const expected = legacyExtMessageItems(state, state.project_id);
-      expect(extMessageItems(state, state.project_id)).toEqual(expected);
+      // C-990's recipient fields are not part of the C-653 index equivalence.
+      expect(
+        extMessageItems(state, state.project_id).map(
+          ({ admin_only: _a, named_member: _n, ...item }) => item,
+        ),
+      ).toEqual(expected);
       for (const i of expected) {
         if (i.kind === "notice") continue;
         seen.items++;

@@ -27,6 +27,7 @@ import {
 import { inSnapshotGroup } from "./snapshot-groups.js";
 import { card, cardDetail, fakeClient } from "./testing/fixtures.js";
 import { NeedsYouPage } from "./views/NeedsYouPage.js";
+import { SettingsPage } from "./views/SettingsPage.js";
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -260,10 +261,38 @@ test("the administrator's tools are hidden below the administrator", () => {
     cleanup();
     return names;
   };
-  for (const tool of ["记忆", "共享文件", "设置"]) {
+  for (const tool of ["记忆", "共享文件"]) {
     expect(nav("owner")).toContain(tool);
     expect(nav("member")).not.toContain(tool);
     expect(nav("observer")).not.toContain(tool);
   }
+  // C-990: settings opens for everyone, holding their own Feishu binding.
+  for (const role of ["owner", "member", "observer"] as const)
+    expect(nav(role)).toContain("设置");
   expect(nav("observer")).toContain("帮助");
+});
+
+test("below the administrator, settings holds only the Feishu binding and appearance", async () => {
+  const preferences = vi.fn(async () => {
+    throw new Error("not for members");
+  });
+  const feishuBinding = vi.fn(async () => ({
+    state: "connected",
+    at: 0,
+    bound: false,
+  }));
+  render(
+    <SettingsPage
+      client={fakeClient({ preferences, feishuBinding })}
+      projectId="p-1"
+      admin={false}
+    />,
+  );
+  const tabs = within(screen.getByRole("navigation", { name: "设置分栏" }))
+    .getAllByRole("button")
+    .map((b) => b.textContent);
+  expect(tabs).toEqual(["飞书绑定", "外观"]);
+  await screen.findByRole("button", { name: "绑定飞书" });
+  expect(feishuBinding).toHaveBeenCalled();
+  expect(preferences).not.toHaveBeenCalled();
 });

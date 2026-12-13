@@ -268,13 +268,16 @@ test("C-988 opened the gate: without grants a member or observer reaches no proj
     expect((await call(harness.port, "/api/run-mode", { cookie })).status).toBe(
       200,
     );
+    // C-990: everyone reads their own Feishu binding.
+    expect(
+      (await call(harness.port, "/api/me/feishu", { cookie })).json,
+    ).toMatchObject({ bound: false });
     for (const [path, code] of [
       ["/api/projects/p/cards", "project_forbidden"],
       ["/api/projects/p/needs-you", "project_forbidden"],
       ["/api/projects/nope/cards", "project_forbidden"],
       ["/api/projects/p/stream", "project_forbidden"],
       ["/api/shared-files", "owner_required"],
-      ["/api/me/feishu", "owner_required"],
     ] as const) {
       const response = await call(harness.port, path, { cookie });
       expect(response.status, `${role} ${path}`).toBe(403);
