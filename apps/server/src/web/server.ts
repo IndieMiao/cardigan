@@ -75,6 +75,7 @@ import {
 } from "./attachments.js";
 import { serveAvatar } from "./avatars.js";
 import { serveCapabilityGuides } from "./capability-guides.js";
+import { CARD_FAVORITES_ROUTE, serveCardFavorites } from "./card-favorites.js";
 import type { CardsCacheOptions } from "./cards-cache.js";
 import {
   allowedHosts,
@@ -766,7 +767,8 @@ async function handleApi(context: RequestContext): Promise<void> {
   if (
     (CAPABILITY_GUIDES_ROUTE.test(path) ||
       MEMORY_ROUTE.test(path) ||
-      ASSIGNMENT_OPS_ROUTE.test(path)) &&
+      ASSIGNMENT_OPS_ROUTE.test(path) ||
+      CARD_FAVORITES_ROUTE.test(path)) &&
     req.headers.authorization !== undefined
   )
     throw new HttpRejection(403, "unauthorized", "仅限人类登录会话");
@@ -982,7 +984,7 @@ async function handleApi(context: RequestContext): Promise<void> {
     // C-949: only a registered project's id, after login, like the project
     // ids other log events carry; a path that names no project logs none.
     context.tagLog({ project_id });
-    return await serveProjectRoute(context, project_id, rest);
+    return await serveProjectRoute(context, project_id, rest, session);
   }
 
   throw new HttpRejection(404, "not_found", "not found");
@@ -1004,6 +1006,7 @@ async function serveProjectRoute(
   context: RequestContext,
   project_id: ProjectId,
   rest: string,
+  session: WebSession,
 ): Promise<void> {
   const { req, res, url, clock, store } = context;
   const now = clock.now();
@@ -1078,6 +1081,22 @@ async function serveProjectRoute(
         url,
         project_id,
         dataDir: context.dataDir,
+        authorize: () => requireSession(context),
+      },
+      rest,
+    )
+  )
+    return;
+
+  // C-982: a person's card favorites; no event, no timeline entry.
+  if (
+    await serveCardFavorites(
+      {
+        req,
+        res,
+        store,
+        clock,
+        project_id,
         authorize: () => requireSession(context),
       },
       rest,
@@ -1241,6 +1260,8 @@ async function serveProjectRoute(
         .update(`needs-you-read-scope:${token}`)
         .digest("hex"),
       epoch: context.cardsEpoch,
+      // C-982: each card carries this member's favorite mark.
+      ...(session.member_id ? { member: session.member_id } : {}),
     };
     if (rest === "/cards/version") {
       sendJsonText(
@@ -1346,6 +1367,8 @@ async function serveProjectRoute(
         mergeGateStatus:
           context.mergeGate?.forProject(project_id).status ?? "disabled",
         now,
+        // C-982: the detail carries this member's favorite mark.
+        ...(session.member_id ? { member: session.member_id } : {}),
         ...(ifNoneMatch ? { ifNoneMatch } : {}),
         ...(acceptGzip ? { acceptGzip } : {}),
       },

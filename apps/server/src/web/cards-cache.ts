@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ProjectId } from "@cardigan/domain";
 import { type RecordReadTiming, timeRead } from "@cardigan/mcp-server";
-import type { Store } from "@cardigan/store";
+import { favoritedCardIds, type Store } from "@cardigan/store";
 import { readCardsPage } from "./cards-page.js";
 
-type Page = ReturnType<typeof readCardsPage>;
+type Page = ReturnType<typeof withFavorites>;
 type Entry = { version: string; expires: number; page: Page };
 const caches = new WeakMap<Store, Map<string, Entry[]>>();
 const epochs = new WeakMap<Store, string>();
@@ -18,6 +18,30 @@ export interface CardsCacheOptions {
    * version check and the read worker's page agree on the same data.
    */
   readonly epoch?: string;
+  /** C-982: the member whose favorite marks the page's cards carry. */
+  readonly member?: string;
+}
+
+/**
+ * C-982: every card says whether this member favorited it. Inside the page's
+ * read transaction, so the mark and the page's version agree.
+ */
+function withFavorites(
+  store: Store,
+  project: ProjectId,
+  member: string | undefined,
+  page: ReturnType<typeof readCardsPage>,
+) {
+  const favorites = favoritedCardIds(
+    store.database,
+    member,
+    project,
+    page.cards.map((c) => c.id),
+  );
+  return {
+    ...page,
+    cards: page.cards.map((c) => ({ ...c, favorited: favorites.has(c.id) })),
+  };
 }
 
 function cardsQuery(project: ProjectId, url: URL, options: CardsCacheOptions) {
@@ -40,6 +64,7 @@ function cardsQuery(project: ProjectId, url: URL, options: CardsCacheOptions) {
     ttlMs,
     maxQueries,
     options.readScope,
+    options.member ?? null,
   ]);
   return { query, since, key, ttlMs, maxQueries };
 }
@@ -128,7 +153,12 @@ export function readCachedCardsPage(
     return {
       version,
       expires: Date.now() + ttlMs,
-      page: readCardsPage(store, project, query, tx, recordTiming),
+      page: withFavorites(
+        store,
+        project,
+        options.member,
+        readCardsPage(store, project, query, tx, recordTiming),
+      ),
     };
   });
   // Publish only after the read commits. Retain one prior version for small deltas.

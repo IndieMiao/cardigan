@@ -62,12 +62,13 @@ export class CommandSnapshots {
     // Active assignment load spans projects, so assignment revisions also invalidate it.
     // Inbox, token, idempotency and other projects' ordinary writes do not invalidate it;
     // the inbox change feed collections (C-244, migration 0023) are excluded.
+    // C-982: so are a person's card favorites, which no Agent reads.
     return JSON.stringify(
       prepare(
         this.db,
         `SELECT project_id, collection, version
       FROM command_versions WHERE (project_id IN ('', ?) OR collection = 'assignments')
-        AND collection NOT IN ('notifications', 'bell_attempts')
+        AND collection NOT IN ('notifications', 'bell_attempts', 'card_favorites')
       ORDER BY project_id, collection`,
       ).all(project),
     );

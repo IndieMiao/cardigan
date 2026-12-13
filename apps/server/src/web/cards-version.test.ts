@@ -169,6 +169,8 @@ test("version and summary routes enforce the same session/project boundary and k
       "progress",
       "updated_at",
       "roles",
+      // C-982: the member's favorite mark, in both views.
+      "favorited",
     ];
     expect(page.cards).toEqual(
       full.cards.map((card) =>
