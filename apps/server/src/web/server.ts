@@ -776,10 +776,16 @@ async function handleApi(context: RequestContext): Promise<void> {
   const member = sessionMember(context, session);
   // C-986 (C-991 review V-3807): until command tiers and project grants exist
   // (C-987/C-988), every route below treats any session as the administrator.
-  // So a member or observer reaches only `/api/session` (above), `/api/me`
-  // and `/api/logout`; everything else is refused here, in code, with no
-  // preference or option to widen it.
-  if (member.role !== "owner" && path !== "/api/me" && path !== "/api/logout")
+  // So (ADR 0013 §4.6) a member or observer reaches only `/api/session`
+  // (above), `/api/me`, `/api/logout` and `/api/avatars/*` (no project data);
+  // everything else is refused here, in code, with no preference or option
+  // to widen it.
+  if (
+    member.role !== "owner" &&
+    path !== "/api/me" &&
+    path !== "/api/logout" &&
+    !path.startsWith("/api/avatars/")
+  )
     throw PROJECT_ROUTE.test(path)
       ? new HttpRejection(403, "project_forbidden", "无权访问该项目")
       : new HttpRejection(403, "owner_required", "仅管理员可以访问");

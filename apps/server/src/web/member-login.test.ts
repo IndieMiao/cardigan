@@ -7,6 +7,7 @@ import { request as httpRequest } from "node:http";
 import type { MemberId } from "@cardigan/domain";
 import {
   deactivateMemberAccount,
+  fileAvatarStore,
   issueMemberInvitation,
   issueMemberPasswordReset,
 } from "@cardigan/store";
@@ -224,22 +225,33 @@ test("a reset link sets a new password and signs out the member's other sessions
   ).toBe(401);
 });
 
-test("until command tiers and project grants exist, a member or observer reaches only session, me and logout", async () => {
+test("until command tiers and project grants exist, a member or observer reaches only session, me, logout and avatars", async () => {
   const harness = await start();
   harness.store.createProject({ id: "p" });
+  const avatar = await fileAvatarStore(harness.dataDir).put(
+    Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+      "base64",
+    ),
+  );
+  const avatarPath = `/api/avatars/${avatar.slice(7)}`;
   for (const [login, role] of [
     ["alice", "member"],
     ["olive", "observer"],
   ] as const) {
     const { cookie } = await join(harness, login, role);
     expect((await me(harness, cookie)).json).toMatchObject({ role });
-    // Only /api/session, /api/me and /api/logout answer them (C-991 V-3807).
+    // Only /api/session, /api/me, /api/logout and /api/avatars/* answer them
+    // (ADR 0013 §4.6).
     expect(
       (await call(harness.port, "/api/session", { cookie })).json,
     ).toMatchObject({ authenticated: true });
+    expect(
+      (await call(harness.port, avatarPath, { cookie })).status,
+      `${role} avatar`,
+    ).toBe(200);
     for (const [path, code] of [
       ["/api/projects", "owner_required"],
-      ["/api/avatars/library/liu-bei", "owner_required"],
       ["/api/projects/p/cards", "project_forbidden"],
       ["/api/projects/p/needs-you", "project_forbidden"],
       ["/api/projects/nope/cards", "project_forbidden"],
