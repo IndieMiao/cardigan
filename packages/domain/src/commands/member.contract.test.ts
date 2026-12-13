@@ -385,8 +385,32 @@ test("reset links are only for active members and are one-time", () => {
     kind: "reset",
     member_id: staff.id,
     role: null,
-    expires_at: new Date(Date.parse(now) + 72 * 3_600_000).toISOString(),
+    // Shorter than an invitation (C-991 review): 24 hours, at most 48.
+    expires_at: new Date(Date.parse(now) + 24 * 3_600_000).toISOString(),
   });
+  rejects(
+    issuePasswordReset(
+      [owner, staff],
+      human,
+      "INV-7",
+      staff.id,
+      { hours: 49 },
+      p,
+    ),
+    "validation_failed",
+  );
+  expect(
+    value(
+      issuePasswordReset(
+        [owner, staff],
+        human,
+        "INV-8",
+        staff.id,
+        { hours: 48 },
+        p,
+      ),
+    ).data.kind,
+  ).toBe("reset");
   const done = value(completePasswordReset([owner, staff], reset.data, p));
   expect(done.events[0]).toMatchObject({ type: "password_reset_completed" });
   expect(completePasswordReset([owner, staff], done.data, p)).toMatchObject({

@@ -8,6 +8,8 @@
 -- COMMIT. The owner-keeping index and triggers and the command-snapshot
 -- triggers (snapshot-migration.ts) are dropped with the table and recreated.
 --
+-- `web_sessions` is rebuilt too (below): its member is now required.
+--
 -- The single `web_credential` row is copied to the active owner and is no
 -- longer read or written; it stays so a rollback before the first invitation
 -- still finds the password it had at upgrade time (C-976 plan §3).
@@ -99,5 +101,28 @@ INSERT INTO member_settings (key, value)
   SELECT 'legacy_human_member_id', id FROM members
   WHERE role = 'owner' AND status = 'active';
 
+-- C-991 review: every session names its member. Sessions from before members
+-- existed (V11a, empty member_id) belong to the owner; they are assigned once
+-- here and the column becomes NOT NULL, so no read path guesses any more.
+CREATE TABLE web_sessions_c986 (
+  id_hash      TEXT PRIMARY KEY,
+  created_at   TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL,
+  expires_at   TEXT NOT NULL,
+  revoked_at   TEXT,
+  member_id    TEXT NOT NULL REFERENCES members(id)
+);
+INSERT INTO web_sessions_c986
+    (id_hash, created_at, last_seen_at, expires_at, revoked_at, member_id)
+  SELECT id_hash, created_at, last_seen_at, expires_at, revoked_at, owner
+  FROM (
+    SELECT s.*, COALESCE(s.member_id,
+      (SELECT id FROM members WHERE role = 'owner' AND status = 'active')) AS owner
+    FROM web_sessions s
+  )
+  WHERE owner IS NOT NULL;
+DROP TABLE web_sessions;
+ALTER TABLE web_sessions_c986 RENAME TO web_sessions;
+CREATE INDEX web_sessions_by_expiry ON web_sessions (expires_at);
 CREATE INDEX web_sessions_by_member ON web_sessions(member_id)
   WHERE revoked_at IS NULL;

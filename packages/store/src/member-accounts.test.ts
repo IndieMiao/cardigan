@@ -110,6 +110,17 @@ test("upgrading keeps the owner's password, sessions and history owner", () => {
       now,
       "2026-01-05T00:00:00.000Z",
     );
+  // A V11a session that never got its member.
+  old.database
+    .prepare(
+      "INSERT INTO web_sessions (id_hash, created_at, last_seen_at, expires_at, revoked_at, member_id) VALUES (?, ?, ?, ?, NULL, NULL)",
+    )
+    .run(
+      hashWebSessionToken("unbound-session"),
+      now,
+      now,
+      "2026-01-05T00:00:00.000Z",
+    );
   old.close();
 
   const store = Store.open({ dataDir, clock });
@@ -121,6 +132,12 @@ test("upgrading keeps the owner's password, sessions and history owner", () => {
       expect(store.verifyWebLogin(login, PASSWORD)).toBe("M-1");
     expect(store.verifyWebLogin(undefined, OTHER)).toBeUndefined();
     expect(store.webSession("old-session")?.member_id).toBe("M-1");
+    expect(
+      store.database
+        .prepare("SELECT member_id FROM web_sessions WHERE id_hash = ?")
+        .get(hashWebSessionToken("unbound-session"))?.member_id,
+    ).toBe("M-1");
+    expect(store.webSession("unbound-session")?.member_id).toBe("M-1");
     expect(
       store.database
         .prepare("SELECT value FROM member_settings WHERE key = ?")

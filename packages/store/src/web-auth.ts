@@ -41,7 +41,7 @@ export interface WebCredential {
 }
 
 export interface WebSession {
-  readonly member_id: MemberId | null;
+  readonly member_id: MemberId;
   readonly created_at: string;
   readonly last_seen_at: string;
   readonly expires_at: string;
@@ -314,7 +314,7 @@ export function findWebSession(
     )
     .get(id_hash) as
     | {
-        member_id: MemberId | null;
+        member_id: MemberId;
         created_at: string;
         last_seen_at: string;
         expires_at: string;
@@ -338,22 +338,11 @@ export function findWebSession(
   ) {
     return undefined;
   }
-  let member_id = session.member_id;
-  if (member_id === null) {
-    // Sessions from before members existed belong to the owner (V11a).
-    member_id = owner(db)?.id ?? null;
-    if (member_id !== null) {
-      db.prepare(
-        "UPDATE web_sessions SET member_id = ? WHERE id_hash = ? AND member_id IS NULL",
-      ).run(member_id, id_hash);
-    }
-  }
   // C-986 (ADR 0013 §4.3): re-read the member on every request; a session of
-  // an inactive or unknown member is no session.
-  if (
-    member_id === null ||
-    createMemberRepository(db, "read").get(member_id)?.status !== "active"
-  ) {
+  // an inactive or unknown member is no session. The upgrade assigned every
+  // older session to the owner, so the column is never empty.
+  const member_id = session.member_id;
+  if (createMemberRepository(db, "read").get(member_id)?.status !== "active") {
     return undefined;
   }
   const staleBefore = new Date(

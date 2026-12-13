@@ -73,6 +73,9 @@ export interface MemberEffect {
 /** Default lifetime of an invitation or reset link (ADR 0013 §4.2). */
 export const DEFAULT_INVITATION_HOURS = 72;
 export const MAX_INVITATION_HOURS = 168;
+/** C-991 review: a reset link lives shorter than an invitation. */
+export const DEFAULT_PASSWORD_RESET_HOURS = 24;
+export const MAX_PASSWORD_RESET_HOURS = 48;
 
 /**
  * C-986 (ADR 0013 §4.2): a one-time link. `invite` creates a new member when

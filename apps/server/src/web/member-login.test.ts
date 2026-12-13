@@ -224,40 +224,53 @@ test("a reset link sets a new password and signs out the member's other sessions
   ).toBe(401);
 });
 
-test("until project grants exist, a member reaches only their own identity", async () => {
+test("until command tiers and project grants exist, a member or observer reaches only session, me and logout", async () => {
   const harness = await start();
   harness.store.createProject({ id: "p" });
-  const alice = await join(harness, "alice");
-  expect(
-    (await call(harness.port, "/api/projects", { cookie: alice.cookie })).json,
-  ).toEqual({ projects: [] });
-  for (const [path, code] of [
-    ["/api/projects/p/cards", "project_forbidden"],
-    ["/api/projects/nope/cards", "project_forbidden"],
-    ["/api/projects/p/stream", "project_forbidden"],
-    ["/api/run-mode", "owner_required"],
-    ["/api/shared-files", "owner_required"],
-    ["/api/refs/resolve?id=X-C-1", "owner_required"],
-    ["/api/me/feishu", "owner_required"],
+  for (const [login, role] of [
+    ["alice", "member"],
+    ["olive", "observer"],
   ] as const) {
-    const response = await call(harness.port, path, { cookie: alice.cookie });
-    expect(response.status, path).toBe(403);
-    expect(response.json, path).toMatchObject({ error: { code } });
+    const { cookie } = await join(harness, login, role);
+    expect((await me(harness, cookie)).json).toMatchObject({ role });
+    // Only /api/session, /api/me and /api/logout answer them (C-991 V-3807).
+    expect(
+      (await call(harness.port, "/api/session", { cookie })).json,
+    ).toMatchObject({ authenticated: true });
+    for (const [path, code] of [
+      ["/api/projects", "owner_required"],
+      ["/api/avatars/library/liu-bei", "owner_required"],
+      ["/api/projects/p/cards", "project_forbidden"],
+      ["/api/projects/p/needs-you", "project_forbidden"],
+      ["/api/projects/nope/cards", "project_forbidden"],
+      ["/api/projects/p/stream", "project_forbidden"],
+      ["/api/run-mode", "owner_required"],
+      ["/api/shared-files", "owner_required"],
+      ["/api/refs/resolve?id=X-C-1", "owner_required"],
+      ["/api/me/feishu", "owner_required"],
+    ] as const) {
+      const response = await call(harness.port, path, { cookie });
+      expect(response.status, `${role} ${path}`).toBe(403);
+      expect(response.json, `${role} ${path}`).toMatchObject({
+        error: { code },
+      });
+    }
+    for (const [path, body] of [
+      ["/api/projects/p/cards", { title: "x", goal: "x" }],
+      ["/api/projects/p/comments", { card_id: "C-1", body: "x" }],
+      ["/api/run-mode", { mode: "paused" }],
+    ] as const) {
+      const response = await post(harness, path, body, cookie);
+      expect(response.status, `${role} POST ${path}`).toBe(403);
+    }
+    expect(
+      harness.store.database
+        .prepare("SELECT COUNT(*) AS n FROM cards WHERE project_id = 'p'")
+        .get()?.n,
+    ).toBe(0);
+    expect((await post(harness, "/api/logout", {}, cookie)).status).toBe(200);
+    expect((await me(harness, cookie)).status).toBe(401);
   }
-  expect(
-    (
-      await post(
-        harness,
-        "/api/projects/p/cards",
-        { title: "x", goal: "x" },
-        alice.cookie,
-      )
-    ).status,
-  ).toBe(403);
-  expect((await post(harness, "/api/logout", {}, alice.cookie)).status).toBe(
-    200,
-  );
-  expect((await me(harness, alice.cookie)).status).toBe(401);
 });
 
 test("in local mode only the owner signs in; links and member sessions are refused", async () => {

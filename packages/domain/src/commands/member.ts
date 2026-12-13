@@ -6,10 +6,12 @@ import { type MemberId, parseId } from "../ids.js";
 import {
   activeOwner,
   DEFAULT_INVITATION_HOURS,
+  DEFAULT_PASSWORD_RESET_HOURS,
   INVITABLE_MEMBER_ROLES,
   type InvitableMemberRole,
   invitationOpen,
   MAX_INVITATION_HOURS,
+  MAX_PASSWORD_RESET_HOURS,
   MEMBER_INVITATION_ID_PATTERN,
   MEMBER_LOGIN_PATTERN,
   MEMBER_ROLES,
@@ -289,12 +291,20 @@ export function deactivateMember(
 /** One message for every unusable link, so a caller learns nothing more. */
 export const INVITATION_UNUSABLE = "链接无效或已失效";
 
-function lifetime(hours: number | undefined, now: Timestamp): Timestamp {
-  const value = hours ?? DEFAULT_INVITATION_HOURS;
+function lifetime(
+  kind: MemberInvitation["kind"],
+  hours: number | undefined,
+  now: Timestamp,
+): Timestamp {
+  const [fallback, max] =
+    kind === "invite"
+      ? [DEFAULT_INVITATION_HOURS, MAX_INVITATION_HOURS]
+      : [DEFAULT_PASSWORD_RESET_HOURS, MAX_PASSWORD_RESET_HOURS];
+  const value = hours ?? fallback;
   ensure(
-    Number.isInteger(value) && value >= 1 && value <= MAX_INVITATION_HOURS,
+    Number.isInteger(value) && value >= 1 && value <= max,
     "validation_failed",
-    `有效期须为 1～${MAX_INVITATION_HOURS} 的整数小时`,
+    `有效期须为 1～${max} 的整数小时`,
   );
   return new Date(Date.parse(now) + value * 3_600_000).toISOString();
 }
@@ -358,7 +368,7 @@ export function inviteMember(
       kind: "invite",
       member_id: null,
       role: input.role,
-      expires_at: lifetime(input.hours, now),
+      expires_at: lifetime("invite", input.hours, now),
       used_at: null,
       revoked_at: null,
       created_by: by,
@@ -395,7 +405,7 @@ export function issuePasswordReset(
       kind: "reset",
       member_id,
       role: null,
-      expires_at: lifetime(input.hours, now),
+      expires_at: lifetime("reset", input.hours, now),
       used_at: null,
       revoked_at: null,
       created_by: by,

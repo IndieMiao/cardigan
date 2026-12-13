@@ -774,24 +774,15 @@ async function handleApi(context: RequestContext): Promise<void> {
   // Everything below needs a session; an MCP Bearer token does not count.
   const session = requireSession(context);
   const member = sessionMember(context, session);
-  // C-986: until project grants and command tiers exist (C-987/C-988), a
-  // member other than the administrator reaches nothing but their own
-  // identity — every route below treats any session as the administrator.
-  if (member.role !== "owner") {
-    if (path === "/api/projects") {
-      if (req.method !== "GET") methodNotAllowed(["GET"]);
-      sendJson(res, 200, { projects: [] });
-      return;
-    }
-    if (
-      path !== "/api/me" &&
-      path !== "/api/logout" &&
-      !path.startsWith("/api/avatars/")
-    )
-      throw PROJECT_ROUTE.test(path)
-        ? new HttpRejection(403, "project_forbidden", "无权访问该项目")
-        : new HttpRejection(403, "owner_required", "仅管理员可以访问");
-  }
+  // C-986 (C-991 review V-3807): until command tiers and project grants exist
+  // (C-987/C-988), every route below treats any session as the administrator.
+  // So a member or observer reaches only `/api/session` (above), `/api/me`
+  // and `/api/logout`; everything else is refused here, in code, with no
+  // preference or option to widen it.
+  if (member.role !== "owner" && path !== "/api/me" && path !== "/api/logout")
+    throw PROJECT_ROUTE.test(path)
+      ? new HttpRejection(403, "project_forbidden", "无权访问该项目")
+      : new HttpRejection(403, "owner_required", "仅管理员可以访问");
 
   if (
     path === "/api/feishu-settings" ||
@@ -1841,12 +1832,9 @@ function sessionToken(req: IncomingMessage): string | undefined {
  */
 /** C-986: the session's member, re-read on every request (ADR 0013 §4.3). */
 function sessionMember(context: RequestContext, session: WebSession): Member {
-  const member =
-    session.member_id === null
-      ? undefined
-      : context.store.uow.read((tx) =>
-          tx.members.get(session.member_id as MemberId),
-        );
+  const member = context.store.uow.read((tx) =>
+    tx.members.get(session.member_id),
+  );
   if (member === undefined || member.status !== "active")
     unauthorized("session expired or revoked");
   if (member.role !== "owner" && !context.allowMembers)
