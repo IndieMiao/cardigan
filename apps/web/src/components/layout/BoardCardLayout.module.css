@@ -34,6 +34,18 @@
   .card :global(.card-tile-head) > [data-template-tag] {
     margin-inline-start: calc(var(--ui-space-2) - var(--ui-space-3));
   }
+  /* C-983: the favorite star follows the number and keeps the head row's
+     height; it takes the click above the whole-card link's ::after. */
+  .card :global(.card-tile-head) > .favorite {
+    position: relative;
+    z-index: 1;
+    margin-block: calc((var(--ui-leading) - var(--ui-control)) / 2);
+    margin-inline: calc(var(--ui-space-1) - var(--ui-space-3)) auto;
+  }
+  /* Without the number the star's glyph lines up with the card's text. */
+  .card :global(.card-tile-head) > .favorite:first-child {
+    margin-inline-start: calc((var(--ui-icon) - var(--ui-control)) / 2);
+  }
   .card > :global(.template-marker) {
     position: absolute;
     top: calc(var(--ui-space-3) + (var(--ui-leading) - var(--ui-control)) / 2);

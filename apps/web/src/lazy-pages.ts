@@ -19,6 +19,11 @@ export const ExecutionPage = lazy(() =>
     default: m.ExecutionPage,
   })),
 );
+export const FavoritesPage = lazy(() =>
+  import("./views/FavoritesPage.js").then((m) => ({
+    default: m.FavoritesPage,
+  })),
+);
 export const HelpPage = lazy(() =>
   import("./views/HelpPage.js").then((m) => ({ default: m.HelpPage })),
 );

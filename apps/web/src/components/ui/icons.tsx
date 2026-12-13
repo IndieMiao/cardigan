@@ -15,6 +15,7 @@ export {
   Pause as PauseIcon,
   Play as PlayIcon,
   Scan as FitIcon,
+  Star as StarIcon,
   TriangleAlert as AlertIcon,
   X as CloseIcon,
   ZoomIn as ZoomInIcon,

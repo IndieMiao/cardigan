@@ -228,7 +228,7 @@ test("U1 rendered content beyond six lines folds, expands and responds to resize
   expect(page.container.querySelector(".collapsed")).toBeTruthy();
 });
 
-test("U1/C-209 shell orders Needs You first with its count, then 卡片, 观察 and tools", async () => {
+test("U1/C-209 shell orders Needs You first with its count, then 卡片, 收藏 (C-983), 观察 and tools", async () => {
   const needs = await fakeClient().needsYou("p-1");
   const withIncident = {
     ...needs,
@@ -258,6 +258,7 @@ test("U1/C-209 shell orders Needs You first with its count, then 卡片, 观察 
   ).toEqual([
     "Needs You 1",
     "卡片",
+    "收藏",
     "执行视图",
     "项目动态",
     "拍板记录",
@@ -285,7 +286,7 @@ test("U1/C-209 shell orders Needs You first with its count, then 卡片, 观察 
   ).toEqual(["记忆", "共享文件", "设置", "帮助"]);
   expect(within(tools).getByRole("button", { name: "登出" })).toBeTruthy();
   expect(needsLink.className).toContain("needs-link");
-  expect(sidebar.querySelectorAll("a svg.nav-icon")).toHaveLength(11);
+  expect(sidebar.querySelectorAll("a svg.nav-icon")).toHaveLength(12);
   expect(await screen.findByRole("heading", { name: /卡片/u })).toBeTruthy();
 });
 

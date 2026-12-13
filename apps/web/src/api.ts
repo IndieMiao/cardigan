@@ -311,6 +311,8 @@ export interface CardListItem
   readonly open_questions?: number;
   /** C-955: a finished design card whose follow-up is still undecided. */
   readonly design_undecided?: boolean;
+  /** C-982: whether the signed-in member favorited the card; older servers omit it. */
+  readonly favorited?: boolean;
   readonly updated_at: string;
   readonly roles: readonly string[];
 }
@@ -837,6 +839,31 @@ export interface CardDetail {
     readonly reviews: number;
     readonly open_decisions: number;
   };
+  /** C-982: whether the signed-in member favorited the card; older servers omit it. */
+  readonly favorited?: boolean;
+}
+
+/** C-982: one card of the member's favorites, the most recent first. */
+export interface FavoriteCard {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly priority: number | null;
+  readonly updated_at: string;
+  readonly favorited_at: string;
+}
+
+export interface FavoriteCardsView {
+  readonly project_id: string;
+  readonly cards: readonly FavoriteCard[];
+}
+
+/** C-982: the state the server stored; `favorited_at` is null when not favorited. */
+export interface CardFavoriteState {
+  readonly project_id: string;
+  readonly card_id: string;
+  readonly favorited: boolean;
+  readonly favorited_at: string | null;
 }
 
 export interface CommentInput {
@@ -3032,6 +3059,14 @@ export interface CardiganClient {
   subscribe(projectId: string, callbacks: StreamCallbacks): () => void;
   activity(projectId: string, filters: ActivityFilter): Promise<ActivityData>;
   snapshot(projectId: string): Promise<SnapshotData>;
+  /** C-983: the member's favorite cards in the project; absent in older fakes. */
+  favoriteCards?(projectId: string): Promise<FavoriteCardsView>;
+  /** C-983: favorite or unfavorite one card; repeating a state changes nothing. */
+  setCardFavorite?(
+    projectId: string,
+    cardId: string,
+    favorited: boolean,
+  ): Promise<CardFavoriteState>;
   /** C-713: every published version and its release note, newest first. */
   releaseNotes(projectId: string): Promise<ReleaseNotesData>;
   writeReleaseNote(
@@ -3794,6 +3829,21 @@ export class HttpCardiganClient implements CardiganClient {
   snapshot(projectId: string): Promise<SnapshotData> {
     return this.request(
       `/api/projects/${encodeURIComponent(projectId)}/snapshot`,
+    );
+  }
+  favoriteCards(projectId: string): Promise<FavoriteCardsView> {
+    return this.request(
+      `/api/projects/${encodeURIComponent(projectId)}/favorites`,
+    );
+  }
+  setCardFavorite(
+    projectId: string,
+    cardId: string,
+    favorited: boolean,
+  ): Promise<CardFavoriteState> {
+    return this.request(
+      `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}/favorite`,
+      { method: "POST", body: JSON.stringify({ favorited }) },
     );
   }
   releaseNotes(projectId: string): Promise<ReleaseNotesData> {

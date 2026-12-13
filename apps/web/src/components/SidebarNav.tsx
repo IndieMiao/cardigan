@@ -8,9 +8,9 @@ import { Tooltip } from "./Tooltip.js";
  * C-209 sidebar navigation (design D-700 structure, D-709 dark palette).
  *
  * The same body renders in the wide-screen sidebar and in the narrow-screen
- * drawer. Groups: Needs You and 卡片 on top without a heading, the 观察 group
- * for read-mostly project views, and the tools (设置, then C-206's 帮助, then
- * 登出) at the bottom. Icons are hand-drawn inline SVGs that share one line
+ * drawer. Groups: Needs You, 卡片 and 收藏 (C-983) on top without a heading,
+ * the 观察 group for read-mostly project views, and the tools (设置, then
+ * C-206's 帮助, then 登出) at the bottom. Icons are hand-drawn inline SVGs that share one line
  * style; colours come from the theme variables only.
  */
 
@@ -26,6 +26,10 @@ const iconPaths = {
       <rect x="3" y="4" width="18" height="16" rx="2" />
       <path d="M9 4v16M15 4v16" />
     </>
+  ),
+  // C-983: the favorites page.
+  star: (
+    <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9L12 3Z" />
   ),
   execution: <path d="M4 20V4M4 20h16M8 15l4-6 4 4 4-8" />,
   activity: <path d="M3 12h4l3-7 4 14 3-7h4" />,
@@ -87,6 +91,7 @@ export function NavIcon({ name }: { readonly name: NavIconName }) {
 
 type ViewKind =
   | "cards"
+  | "favorites"
   | "execution"
   | "activity"
   | "decision-history"
@@ -182,6 +187,7 @@ export function SidebarNav({
               </a>
             </Tooltip>
             {link("cards", "卡片", "cards")}
+            {link("favorites", "收藏", "star")}
           </div>
           <div className="nav-group">
             <h2>观察</h2>

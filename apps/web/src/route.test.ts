@@ -19,6 +19,8 @@ test("board, list and card routes round-trip", () => {
     { kind: "list", projectId: "p-fictional" },
     { kind: "needs-you", projectId: "p-fictional" },
     { kind: "snapshot", projectId: "p-fictional" },
+    // C-983: the favorites page, `#/p/<project>/favorites`.
+    { kind: "favorites", projectId: "p-fictional" },
     { kind: "execution", projectId: "p-fictional" },
     { kind: "activity", projectId: "p-fictional" },
     { kind: "release-notes", projectId: "p-fictional" },

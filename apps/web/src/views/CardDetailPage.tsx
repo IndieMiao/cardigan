@@ -17,6 +17,7 @@ import {
   describeError,
   type PostedComment,
 } from "../api.js";
+import { favoriteMarks } from "../card-favorites.js";
 import { AdoptExperimentButton } from "../components/AdoptExperiment.js";
 import { AttachmentGrid } from "../components/AttachmentGrid.js";
 import { AuthorPrechecks } from "../components/AuthorPrechecks.js";
@@ -47,6 +48,7 @@ import {
   DistillAction,
   DistillationProgress,
 } from "../components/Distillation.js";
+import { FavoriteButton } from "../components/FavoriteButton.js";
 import {
   EmptyState,
   IdTag,
@@ -189,6 +191,9 @@ export function CardDetailPage(props: CardDetailPageProps) {
       const request = ++loadGeneration.current;
       const options = { ...query.current };
       const key = historyKey(projectId, cardId, options);
+      // C-983: what this read says about the favorite mark wins over a star
+      // click only when the read started after the click's answer.
+      const favoriteRead = favoriteMarks(client).readStarted();
       // Explicit deep links retain the complete anchor window and its lookups.
       const detail = await client.card(
         projectId,
@@ -203,6 +208,7 @@ export function CardDetailPage(props: CardDetailPageProps) {
       // C-688: an unchanged head (304) keeps the shown history as it is.
       if (previous && history.current?.head === detail) {
         if (request === loadGeneration.current) setPagerReady(true);
+        favoriteMarks(client).noteRead([previous], favoriteRead);
         return previous;
       }
       // A disconnected refresh can skip an entire page. Keep cached history only
@@ -222,6 +228,7 @@ export function CardDetailPage(props: CardDetailPageProps) {
         history.current = { key, detail: merged, head: detail };
         setPagerReady(true);
       }
+      favoriteMarks(client).noteRead([detail, merged], favoriteRead);
       return merged;
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) return null;
@@ -825,6 +832,11 @@ function CardContent({
                   <IdTag id={card.id} label="" /> {card.title}
                 </>
               }
+            />
+            <FavoriteButton
+              projectId={projectId}
+              cardId={card.id}
+              source={detail}
             />
             <TemplateMarker card={card} info={detail.template} force />
           </CardDetailHeading>
