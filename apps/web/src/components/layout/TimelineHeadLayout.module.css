@@ -41,6 +41,13 @@
     margin: 0;
     white-space: nowrap;
   }
+  /* C-995: the entry's actions close the row, as tall as the speaker row. */
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-height: var(--ui-avatar-size);
+  }
 
   /* C-962: the signed-in person's own comment: an accent leading line and a
      faint accent tint. The line is drawn inside the border box, so the

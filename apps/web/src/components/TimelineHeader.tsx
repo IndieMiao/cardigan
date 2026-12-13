@@ -122,10 +122,16 @@ export function TimelineHeader({
   entry,
   action,
   conclusion,
+  edited,
+  actions,
 }: {
   entry: TimelineEntryView;
   action: string;
   conclusion?: ReactNode;
+  /** C-995: the “已编辑” mark of an edited comment, before the time. */
+  edited?: ReactNode;
+  /** C-995: the entry's own actions after the time. */
+  actions?: ReactNode;
 }) {
   return (
     <TimelineHead
@@ -134,10 +140,14 @@ export function TimelineHeader({
       }
       conclusion={conclusion}
       marks={
-        entry.retracted && (
-          <span className="timeline-retracted-label">已撤回</span>
-        )
+        <>
+          {entry.retracted && (
+            <span className="timeline-retracted-label">已撤回</span>
+          )}
+          {edited}
+        </>
       }
+      actions={actions}
       time={
         <>
           <span className="visually-hidden">{action}于 </span>

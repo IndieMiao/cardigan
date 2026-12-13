@@ -16,12 +16,15 @@ export function TimelineHead({
   conclusion,
   marks,
   time,
+  actions,
 }: {
   actor: ReactNode;
   conclusion?: ReactNode;
   /** Short marks kept beside the time, e.g. “已撤回”. */
   marks?: ReactNode;
   time: ReactNode;
+  /** C-995: the entry's own actions after the time, e.g. “编辑”. */
+  actions?: ReactNode;
 }) {
   return (
     <IdentityRow as="header" className={cn("timeline-head", styles.head)}>
@@ -32,6 +35,7 @@ export function TimelineHead({
           {marks}
           {time}
         </p>
+        {actions && <div className={styles.actions}>{actions}</div>}
       </div>
     </IdentityRow>
   );

@@ -352,3 +352,47 @@ export function numberPendingRefs(
   });
   return { body: next, missing: [...missing] };
 }
+
+/**
+ * C-995: the highest `attachment-new-N` an existing comment uses, in its body
+ * or as a file's slot. Files added while editing take the slots above it, so
+ * the comment's own `attachment-new-N` keep naming the files they named.
+ */
+export function usedRefSlots(
+  body: string,
+  entryId: string,
+  attachments: readonly AttachmentView[],
+): number {
+  let used = 0;
+  replaceAttachmentRefs(body, (match) => {
+    if (match.pending) used = Math.max(used, match.number);
+    return undefined;
+  });
+  for (const a of attachments)
+    if (
+      a.ref_slot !== undefined &&
+      a.attach_to.kind === "timeline_entry" &&
+      a.attach_to.id === entryId
+    )
+      used = Math.max(used, a.ref_slot);
+  return used;
+}
+
+/**
+ * C-995: the references of an edited body to files that are neither the
+ * comment's own (slots up to `used`) nor in the edit box (`drafts`, each
+ * file's draft number being its slot).
+ */
+export function missingEditedRefs(
+  body: string,
+  used: number,
+  drafts: readonly number[],
+): readonly string[] {
+  const missing = new Set<string>();
+  replaceAttachmentRefs(body, (match) => {
+    if (match.pending && match.number > used && !drafts.includes(match.number))
+      missing.add(match.token);
+    return undefined;
+  });
+  return [...missing];
+}
