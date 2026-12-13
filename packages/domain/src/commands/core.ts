@@ -219,7 +219,8 @@ type CommandName =
   | "record_readonly_checkout"
   | "record_git_identity_cleanup"
   | "record_delivery_rejection"
-  | "claim_delivery_rejection";
+  | "claim_delivery_rejection"
+  | "edit_comment";
 export function ensure(
   condition: unknown,
   code: ErrorCode,

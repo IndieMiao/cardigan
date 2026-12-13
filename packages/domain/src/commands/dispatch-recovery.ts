@@ -63,7 +63,7 @@ export function unreadableCommentTrigger(state: CommandState, run: Run) {
   while (!visited.has(source.id)) {
     visited.add(source.id);
     const event = eventById(state.events, source.trigger_event_id);
-    if (event?.type === "comment_posted")
+    if (event?.type === "comment_posted" || event?.type === "comment_edited")
       return event.card_id &&
         !assignmentCanReadCard(a, event.card_id, state.work_items)
         ? event

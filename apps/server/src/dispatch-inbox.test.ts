@@ -1,4 +1,4 @@
-import { postComment, queueRun } from "@cardigan/domain";
+import { editComment, postComment, queueRun } from "@cardigan/domain";
 import * as router from "@cardigan/router";
 import {
   beginBellAttempt,
@@ -321,4 +321,42 @@ test("stream pages commit independently and preserve seq order inside each strea
     expect(seqs).toEqual([...seqs].sort((x, y) => x - y));
     expect(f.store.routerCursor(f.project, card.id)).toBe(seqs.at(-1));
   }
+});
+
+test("C-994: an edited comment rings whoever the notifications table says received it, once per edit", () => {
+  const target = f.create();
+  while (routeProjectEvents(f.store, f.project)) {
+    /* drain */
+  }
+  const entry = comment(target, "Please check");
+  routeProjectEvents(f.store, f.project);
+  const edit = (body: string) =>
+    f.apply((s, a, p) =>
+      editComment(
+        s,
+        a,
+        { card_id: target.card.id, entry_id: entry.id, body },
+        p,
+      ),
+    );
+  const byEvent = (seq: number) =>
+    notes()
+      .filter((n) => n.card_id === target.card.id && n.seq === seq)
+      .map((n) =>
+        n.recipient.kind === "assignment"
+          ? n.recipient.assignment_id
+          : n.recipient.kind,
+      );
+  expect(byEvent(entry.event_seq)).toEqual([target.assignment.id]);
+  const first = edit("Please check the logs");
+  routeProjectEvents(f.store, f.project);
+  expect(byEvent(first.edited?.event_seq ?? -1)).toEqual([
+    target.assignment.id,
+  ]);
+  // A second edit still reaches the original recipient exactly once.
+  const second = edit(`@${target.assignment.id} please check the logs`);
+  routeProjectEvents(f.store, f.project);
+  expect(byEvent(second.edited?.event_seq ?? -1)).toEqual([
+    target.assignment.id,
+  ]);
 });
