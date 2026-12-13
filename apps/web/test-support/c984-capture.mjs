@@ -37,9 +37,16 @@ const CSP = [
 // index.html and main.tsx do; the base checkout has neither.
 const shell = (fixture) =>
   `<!doctype html><html lang="zh-CN"><head><meta name="viewport" content="width=device-width, initial-scale=1">${before ? "" : '<script src="/theme.js"></script>'}</head><body><div id="root"></div>${before ? "" : '<script type="module">import { watchThemePreference } from "/src/theme-preference.ts"; watchThemePreference();</script>'}<script type="module" src="/test-support/${fixture}-fixture.tsx"></script></body></html>`;
+// Same font configuration as the page skeleton visual baseline.
+process.env.FONTCONFIG_FILE ??= resolve(
+  root,
+  "test-support/page-skeleton-fonts.conf",
+);
 const server = await createServer({
   root,
-  server: { host: "127.0.0.1", port: 0 },
+  // fs.strict off: a base checkout may link node_modules (fonts) from another
+  // worktree. Local evidence server only.
+  server: { host: "127.0.0.1", port: 0, fs: { strict: false } },
   plugins: [
     {
       name: "c984-fixtures",
