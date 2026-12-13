@@ -434,8 +434,49 @@ export interface WriteContext {
   readonly clock: Clock;
   readonly dataDir: string;
   readonly mergeGate?: ProjectMergeGate | undefined;
-  /** Recheck the session after body/file IO and inside the command transaction. */
+  /**
+   * Recheck the session after body/file IO and inside the command
+   * transaction. C-988: the administrator only, for every route not listed
+   * in `MEMBER_OPERATIONS` (default deny).
+   */
   readonly authorize: () => unknown;
+  /**
+   * C-988 (ADR 0013 §7.1): the session check of the member-level routes:
+   * any member or owner granted this project. The command's tier table and
+   * `adminOnlyReason` decide again inside the write transaction. Absent:
+   * member routes fall back to `authorize`.
+   */
+  readonly authorizeMember?: () => unknown;
+  /** C-988: any role granted this project (observer-level commands). */
+  readonly authorizeReader?: () => unknown;
+  /** C-988: the viewer's granted projects (employee list); undefined = all. */
+  readonly visibleProjects?: () => ReadonlySet<string> | undefined;
+}
+
+/**
+ * C-988 (ADR 0013 §7.1): the write routes a member may reach, per group. A
+ * route missing here keeps the administrator's `authorize`, so a new route
+ * never widens access by being forgotten. Inside, the command tier table and
+ * `adminOnlyReason` still refuse the administrator-only branches (cancelling
+ * a card, sensitive flags, the five categories…).
+ */
+const MEMBER_OPERATIONS: Readonly<Record<string, readonly string[]>> = {
+  cards: [
+    "comments",
+    "comment-edit",
+    "instructions",
+    "attachments",
+    "update",
+    "mark-done",
+    "story-confirm",
+  ],
+  decisions: ["comments", "resolve", "source-unrelated"],
+  "human-actions": ["complete", "cancel", "merge-blocking"],
+};
+
+/** The context of a member-level route (see `MEMBER_OPERATIONS`). */
+function memberRoute(c: WriteContext): WriteContext {
+  return c.authorizeMember ? { ...c, authorize: c.authorizeMember } : c;
 }
 interface CommandContext extends WriteContext {
   readonly idempotency?: { readonly key: string; readonly request: unknown };
@@ -815,9 +856,11 @@ const routes =
   /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)$/u;
 /** Returns false for read routes, leaving M5.1's handlers and method checks intact. */
 export async function serveWrite(
-  c: WriteContext,
+  admin: WriteContext,
   rest: string,
 ): Promise<boolean> {
+  // C-988: rebound to the member check for the routes in MEMBER_OPERATIONS.
+  let c = admin;
   const exportId = /^\/roles\/([a-z0-9][a-z0-9._-]*)\/export$/u.exec(rest)?.[1];
   if (exportId) {
     if (c.req.method !== "GET") methodNotAllowed(["GET"]);
@@ -901,6 +944,8 @@ export async function serveWrite(
   }
   if (await serveEmployees(c, rest)) return true;
   if (rest === "/cards" && c.req.method === "POST") {
+    // ADR 0013 §7.1: `create_card` is member level.
+    c = memberRoute(admin);
     c.authorize();
     const body = await readJsonBody(c.req);
     const key = parsed(
@@ -1421,6 +1466,9 @@ export async function serveWrite(
   }
   if (rest === "/notices/read") {
     if (c.req.method !== "POST") methodNotAllowed(["POST"]);
+    // ADR 0013 §7.1: observer level — only one's own read marks; the session
+    // check is the project grant, the command tier admits every role.
+    c = { ...admin, authorize: admin.authorizeReader ?? admin.authorize };
     c.authorize();
     const body = await readJsonBody(c.req);
     const input = parsed(
@@ -1472,6 +1520,8 @@ export async function serveWrite(
         ? ["comments", "resolve", "source-unrelated"]
         : ["complete", "cancel", "reassign", "merge-blocking"];
   if (!supported.includes(operation ?? "")) return false;
+  if (MEMBER_OPERATIONS[group ?? ""]?.includes(operation ?? ""))
+    c = memberRoute(admin);
   if (c.req.method !== "POST") methodNotAllowed(["POST"]);
   c.authorize();
   const body =

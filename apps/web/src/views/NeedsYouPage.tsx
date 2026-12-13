@@ -6,8 +6,15 @@ import {
   reviewImpactLabel,
 } from "@cardigan/domain";
 import { mergeOverrideReasonError } from "@cardigan/domain/merge-override";
-import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  type AdminOnlyFields,
   type CardiganClient,
   type DecisionView,
   describeDecisionWriteError,
@@ -58,6 +65,7 @@ import {
   NeedsNotice,
   NeedsOpenAction,
   NeedsRow,
+  NeedsRowReadOnly,
 } from "../components/layout/NeedsRowLayout.js";
 import { MergeBlockingControl } from "../components/MergeBlockingControl.js";
 import { MergeStatusLine } from "../components/MergeStatusLine.js";
@@ -93,6 +101,7 @@ import * as Dialog from "../components/ui/dialog.js";
 import { SelectControl } from "../components/ui/select-control.js";
 import { Skeleton } from "../components/ui/skeleton.js";
 import { Textarea } from "../components/ui/textarea.js";
+import { readOnlyReason, useProjectRole } from "../current-member.js";
 import { decisionTitle, delegableCategories } from "../decision-labels.js";
 import type { MemoryClient } from "../memory-api.js";
 import { PLAIN_SUMMARY_COPY } from "../plain-summary-copy.js";
@@ -2274,6 +2283,26 @@ function NeedsLoader({ client, projectId, revision = 0, memory }: Props) {
     />
   );
 }
+/**
+ * C-988 (ADR 0013 §8): one row as this person sees it. A row the person
+ * cannot act on keeps showing, with every control disabled and the reason on
+ * hover; the administrator's rows are unchanged.
+ */
+function Gate({
+  item,
+  children,
+}: {
+  item: AdminOnlyFields;
+  children: ReactNode;
+}) {
+  const role = useProjectRole();
+  return (
+    <NeedsRowReadOnly.Provider value={readOnlyReason(role, item)}>
+      {children}
+    </NeedsRowReadOnly.Provider>
+  );
+}
+
 function NeedsContent({
   client,
   projectId,
@@ -2348,6 +2377,25 @@ function NeedsContent({
       (data.attention?.length ?? 0) +
       (data.system_rule_attention?.length ?? 0)
     : 0;
+  // C-988 (ADR 0013 §8): the heading counts only what this person can act
+  // on (an observer nothing); the lists still show every row.
+  const role = useProjectRole();
+  const actionable = (rows: readonly AdminOnlyFields[]) =>
+    role === "observer"
+      ? 0
+      : rows.filter((row) => readOnlyReason(role, row) === undefined).length;
+  const pendingCount = data
+    ? actionable([
+        ...data.decisions,
+        ...proposals,
+        ...distillations,
+        ...mine,
+        ...toClose,
+        ...data.incidents,
+        ...(data.attention ?? []),
+        ...(data.system_rule_attention ?? []),
+      ])
+    : 0;
   const blocking = (data?.decisions ?? []).filter(
     (q) => q.blocking && !q.followup_notice && !isMergeConfirmation(q),
   );
@@ -2366,7 +2414,7 @@ function NeedsContent({
       {!embedded && (
         <PageTitle
           title="Needs You"
-          count={total > 0 ? `${total} 件事等你处理` : undefined}
+          count={pendingCount > 0 ? `${pendingCount} 件事等你处理` : undefined}
         />
       )}
       <Feedback
@@ -2451,13 +2499,15 @@ function NeedsContent({
               title={`运行异常（${data.incidents.length}）`}
             >
               {data.incidents.map((incident) => (
-                <Incident
-                  key={incident.id}
-                  incident={incident}
-                  handling={data.incident_handling}
-                  projectId={projectId}
-                  elapsed={elapsed}
-                />
+                <Gate key={incident.id} item={incident}>
+                  <Incident
+                    key={incident.id}
+                    incident={incident}
+                    handling={data.incident_handling}
+                    projectId={projectId}
+                    elapsed={elapsed}
+                  />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2507,7 +2557,9 @@ function NeedsContent({
               title={`阻塞拍板（${blocking.length}）`}
             >
               {blocking.map((q) => (
-                <Decision key={q.id} q={q} {...props} />
+                <Gate key={q.id} item={q}>
+                  <Decision q={q} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2517,11 +2569,9 @@ function NeedsContent({
               title={`确认拆解（${proposals.length}）`}
             >
               {proposals.map((item) => (
-                <StoryProposalRow
-                  key={`${item.card_id}@${item.version}`}
-                  item={item}
-                  {...props}
-                />
+                <Gate key={`${item.card_id}@${item.version}`} item={item}>
+                  <StoryProposalRow item={item} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2531,28 +2581,31 @@ function NeedsContent({
               title={`确认提炼（${distillations.length}）`}
             >
               {distillations.map((item) => (
-                <DistillationRow
-                  key={`${item.card_id}#${item.number}`}
-                  item={item}
-                  client={client}
-                  projectId={projectId}
-                  memory={memory}
-                  cardRef={
-                    <RowCard
-                      projectId={projectId}
-                      id={item.card_id}
-                      label={item.card_title}
-                    />
-                  }
-                  done={reload}
-                />
+                <Gate key={`${item.card_id}#${item.number}`} item={item}>
+                  <DistillationRow
+                    item={item}
+                    client={client}
+                    projectId={projectId}
+                    memory={memory}
+                    cardRef={
+                      <RowCard
+                        projectId={projectId}
+                        id={item.card_id}
+                        label={item.card_title}
+                      />
+                    }
+                    done={reload}
+                  />
+                </Gate>
               ))}
             </NeedsList>
           )}
           {!!merges.length && (
             <NeedsList label="合并确认" title={`合并确认（${merges.length}）`}>
               {merges.map((q) => (
-                <MergeConfirmation key={q.id} q={q} {...props} />
+                <Gate key={q.id} item={q}>
+                  <MergeConfirmation q={q} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2562,12 +2615,9 @@ function NeedsContent({
               title={`系统合并确认未决（${data.stalled_system_merges.length}）`}
             >
               {data.stalled_system_merges.map((q) => (
-                <MergeConfirmation
-                  key={q.id}
-                  q={q}
-                  {...props}
-                  confirmPmTakeover
-                />
+                <Gate key={q.id} item={q}>
+                  <MergeConfirmation q={q} {...props} confirmPmTakeover />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2577,19 +2627,18 @@ function NeedsContent({
               title={`PM 代确认中的合并（${data.pm_held_merges.length}）`}
             >
               {data.pm_held_merges.map((q) => (
-                <MergeConfirmation
-                  key={q.id}
-                  q={q}
-                  {...props}
-                  confirmPmTakeover
-                />
+                <Gate key={q.id} item={q}>
+                  <MergeConfirmation q={q} {...props} confirmPmTakeover />
+                </Gate>
               ))}
             </NeedsList>
           )}
           {!!other.length && (
             <NeedsList label="其他拍板" title={`其他拍板（${other.length}）`}>
               {other.map((q) => (
-                <Decision key={q.id} q={q} {...props} />
+                <Gate key={q.id} item={q}>
+                  <Decision q={q} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2599,14 +2648,18 @@ function NeedsContent({
               title={`拍板落实（${followups.length}）`}
             >
               {followups.map((q) => (
-                <Decision key={q.id} q={q} {...props} />
+                <Gate key={q.id} item={q}>
+                  <Decision q={q} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
           {!!mine.length && (
             <NeedsList label="待你执行" title={`待你执行（${mine.length}）`}>
               {mine.map((item) => (
-                <HumanAction key={item.id} item={item} {...props} />
+                <Gate key={item.id} item={item}>
+                  <HumanAction item={item} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2616,12 +2669,13 @@ function NeedsContent({
               title={`待你标记完成（${toClose.length}）`}
             >
               {toClose.map((item) => (
-                <CardToCloseRow
-                  key={item.card_id}
-                  item={item}
-                  projectId={projectId}
-                  elapsed={elapsed}
-                />
+                <Gate key={item.card_id} item={item}>
+                  <CardToCloseRow
+                    item={item}
+                    projectId={projectId}
+                    elapsed={elapsed}
+                  />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2631,7 +2685,9 @@ function NeedsContent({
               title={`交给张良（${operator.length}）`}
             >
               {operator.map((item) => (
-                <HumanAction key={item.id} item={item} {...props} />
+                <Gate key={item.id} item={item}>
+                  <HumanAction item={item} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2641,7 +2697,9 @@ function NeedsContent({
               title={`待主机操作（${host.length}）`}
             >
               {host.map((item) => (
-                <HumanAction key={item.id} item={item} {...props} />
+                <Gate key={item.id} item={item}>
+                  <HumanAction item={item} {...props} />
+                </Gate>
               ))}
             </NeedsList>
           )}
@@ -2662,50 +2720,51 @@ function NeedsContent({
                 </NeedsListFooter>
               )}
               {later.map((item) => (
-                <NeedsRow
-                  key={item.id}
-                  label={`稍后 ${item.id}`}
-                  muted
-                  ids={
-                    <>
-                      <RowCard projectId={projectId} id={item.card_id} />
-                      <IdTag
-                        id={item.id}
-                        label={item.kind === "decision" ? "拍板" : "操作"}
-                        href={
-                          item.card_id
-                            ? routeHash({
-                                kind: "card",
-                                projectId,
-                                cardId: item.card_id,
-                                anchor: `${item.kind === "decision" ? "decision" : "human-action"}-${item.id}`,
-                              })
-                            : undefined
-                        }
-                      />
-                    </>
-                  }
-                  title={
-                    <>
-                      {item.triage === "host" ? "主机操作：" : ""}
-                      {item.title}
-                    </>
-                  }
-                  status={
-                    <StatusTag status="snoozed" label={item.waiting_for} />
-                  }
-                  action={
-                    item.kind === "human_action" && (
-                      <CloseLaterAction
-                        item={item}
-                        client={client}
-                        projectId={projectId}
-                        closed={closed}
-                        opened={() => setClosedMessage("")}
-                      />
-                    )
-                  }
-                />
+                <Gate key={item.id} item={{}}>
+                  <NeedsRow
+                    label={`稍后 ${item.id}`}
+                    muted
+                    ids={
+                      <>
+                        <RowCard projectId={projectId} id={item.card_id} />
+                        <IdTag
+                          id={item.id}
+                          label={item.kind === "decision" ? "拍板" : "操作"}
+                          href={
+                            item.card_id
+                              ? routeHash({
+                                  kind: "card",
+                                  projectId,
+                                  cardId: item.card_id,
+                                  anchor: `${item.kind === "decision" ? "decision" : "human-action"}-${item.id}`,
+                                })
+                              : undefined
+                          }
+                        />
+                      </>
+                    }
+                    title={
+                      <>
+                        {item.triage === "host" ? "主机操作：" : ""}
+                        {item.title}
+                      </>
+                    }
+                    status={
+                      <StatusTag status="snoozed" label={item.waiting_for} />
+                    }
+                    action={
+                      item.kind === "human_action" && (
+                        <CloseLaterAction
+                          item={item}
+                          client={client}
+                          projectId={projectId}
+                          closed={closed}
+                          opened={() => setClosedMessage("")}
+                        />
+                      )
+                    }
+                  />
+                </Gate>
               ))}
             </NeedsList>
           )}

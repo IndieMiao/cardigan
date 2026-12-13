@@ -36,6 +36,8 @@ import {
   isOperatorIdentity,
 } from "../human-action-executor.js";
 import {
+  adminAuthored,
+  humanMemberOf,
   isAdminActor,
   isHumanDecider,
   memberAuthorOf,
@@ -71,6 +73,12 @@ import {
   workerAgentToolsAction,
   workerHelperAction,
 } from "../worker-helper-action.js";
+import {
+  adminOnlyMessage,
+  decisionAdminOnlyReason,
+  humanActionAdminOnlyReason,
+  humanMayHandle,
+} from "./admin-only.js";
 import { requireCardDependencyStart } from "./card-dependencies.js";
 import {
   decisionAttachments,
@@ -1320,11 +1328,29 @@ export function recordDecision(
     );
     const held = d.get("decisions", input.decision_id);
     let p = input;
+    // C-988 (ADR 0013 §7.2, §5.3): a person handles this decision only when
+    // its administrator-only reason allows their project role, and a
+    // decision named to a member only by that member or the administrator.
+    const adminReason = decisionAdminOnlyReason(state, held);
+    const person = actor.kind === "human";
+    if (actor.kind === "human") {
+      ensure(
+        humanMayHandle(actor, adminReason),
+        "unauthorized",
+        adminOnlyMessage(adminReason),
+      );
+      const named = humanMemberOf(held.decider);
+      ensure(
+        named === undefined || named === actor.member_id || isAdminActor(actor),
+        "unauthorized",
+        "这条拍板已指名给其他成员",
+      );
+    }
     // C-682: "其他" is the human's own words; it binds no preset effect.
     const other = isDecisionOther(p.option);
     if (other) {
       ensure(
-        isAdminActor(actor),
+        person,
         "forbidden_tool",
         "“其他”只能由人亲自填写，Agent 和 PM 不能代选",
       );
@@ -1383,7 +1409,7 @@ export function recordDecision(
     let waivedVerifiers: DecisionResolution["waived_verifiers"];
     if (p.via_suggestion) {
       ensure(
-        isAdminActor(actor),
+        person,
         "forbidden_tool",
         "按建议处理只能由人亲自操作，Agent 不能代人提交",
       );
@@ -1432,7 +1458,7 @@ export function recordDecision(
     // §7.4 (C-65): the human may answer a merge confirmation PM Ops still
     // holds without turning delegation off; it becomes the human's answer.
     const takenOver =
-      isAdminActor(actor) &&
+      person &&
       (held.decider === "role:pm" || held.decider === "system") &&
       (held.decider === "role:pm" || held.trigger === "merge_confirmation") &&
       ["open", "provisional", "snoozed"].includes(held.status);
@@ -1489,8 +1515,7 @@ export function recordDecision(
       });
     }
     ensure(
-      (isAdminActor(actor) &&
-        (isHumanDecider(decision.decider) || returningConfirmed)) ||
+      (person && (isHumanDecider(decision.decider) || returningConfirmed)) ||
         (actor.kind === "assignment" &&
           actor.role_id === "pm" &&
           d.assignment?.scope === "standing" &&
@@ -1507,7 +1532,7 @@ export function recordDecision(
     // §7.4: a sensitive or PM-escalated merge needs a human Actor; PM Office
     // transcription would record resolved_by=human without one.
     ensure(
-      isAdminActor(actor) ||
+      person ||
         (!mergeRequiresHuman(state, decision) &&
           (decision.trigger !== "merge_confirmation" ||
             !humanDecidedMergeQuestions(state, decision.card_id).length) &&
@@ -1523,7 +1548,7 @@ export function recordDecision(
     // C-104: a human-required decision (e.g. a template's human completion
     // review) also needs a human Actor; PM Office may not transcribe it.
     ensure(
-      isAdminActor(actor) ||
+      person ||
         !decision.human_required_reason ||
         (!decision.trigger &&
           !highRiskCategories.includes(decision.category ?? "general")),
@@ -1535,8 +1560,9 @@ export function recordDecision(
     // C-987 (ADR 0013 §7.2, §12 #3): PM Office records a person's answer only
     // from that person's comment on this card, checked like an owner record;
     // the answer is the commenter's and the quote is the comment itself.
-    // Until C-988 introduces administrator-only reasons, it must be the
-    // administrator's comment.
+    // C-988: for an administrator-only decision it must be the
+    // administrator's comment; a decision named to a member takes that
+    // member's or the administrator's.
     let source: import("../entities.js").OwnerEvidence | undefined;
     if (actor.kind === "assignment" && isHumanDecider(decision.decider)) {
       ensure(
@@ -1554,7 +1580,15 @@ export function recordDecision(
         decision,
         p.option,
         { timeline_entry_id: p.source_entry },
-        true,
+        !!decisionAdminOnlyReason(state, decision),
+      );
+      const named = humanMemberOf(decision.decider);
+      ensure(
+        named === undefined ||
+          humanMemberOf(source.author) === named ||
+          adminAuthored(state, source.author),
+        "unauthorized",
+        "这条拍板已指名给某位成员，只认该成员或管理员的答复",
       );
       p = {
         ...p,
@@ -1589,7 +1623,7 @@ export function recordDecision(
     // D12 permits human CLI confirmation; scope changes retain the browser-only rule.
     ensure(
       decision.category !== "scope_change" ||
-        (isAdminActor(actor) && ports.human_confirmation === "workbench"),
+        (person && ports.human_confirmation === "workbench"),
       "unauthorized",
       "未授权的需求范围变化只能由人在 Workbench 确认",
     );
@@ -1634,11 +1668,7 @@ export function recordDecision(
     }
     if (p.delegate_future) grantDecisionCategory(d, decision);
     if (returningConfirmed) {
-      ensure(
-        isAdminActor(actor),
-        "forbidden_tool",
-        "只有人可以退回已确认的合并",
-      );
+      ensure(person, "forbidden_tool", "只有人可以退回已确认的合并");
       return returnConfirmedMerge(
         d,
         decision,
@@ -2560,11 +2590,27 @@ export function triageHumanAction(
 ) {
   return command(state, actor, "triage_human_action", ports, (d) => {
     ensure(
-      (isPmOps(d) && isRoleActive(state.roles, "pm")) || isAdminActor(actor),
+      (isPmOps(d) && isRoleActive(state.roles, "pm")) || actor.kind === "human",
       "forbidden_tool",
       "Only the human or PM Ops can triage human actions",
     );
     let action = d.get("human_actions", p.human_action_id);
+    // C-988 (ADR 0013 §7.2): a member triages ordinary actions only, and
+    // only the administrator hands an action to the host.
+    if (actor.kind === "human") {
+      const reason = humanActionAdminOnlyReason(state, action);
+      ensure(
+        humanMayHandle(actor, reason),
+        "unauthorized",
+        adminOnlyMessage(reason),
+      );
+      ensure(
+        isAdminActor(actor) ||
+          (p.disposition !== "host" && p.prerequisite === undefined),
+        "unauthorized",
+        "改为主机交接、设置凭据或外部账号前置仅限管理员",
+      );
+    }
     if (action.card_id)
       ensure(
         d.card(action.card_id).status !== "cancelled",

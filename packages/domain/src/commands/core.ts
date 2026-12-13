@@ -458,7 +458,7 @@ export class CommandDraft {
       "Only the human can create a standing host_ops Assignment",
     );
     ensure(
-      tool !== "cancel_human_action" || isAdminActor(actor),
+      tool !== "cancel_human_action" || actor.kind === "human",
       "unauthorized",
       "Only the human can close a human action",
     );

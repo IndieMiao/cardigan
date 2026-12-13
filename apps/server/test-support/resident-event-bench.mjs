@@ -92,7 +92,7 @@ function generate(path, audits, business, auditType) {
   // Interleave like production: audits arrive between ordinary events.
   const total = audits + business;
   const ratio = total ? audits / total : 0;
-  let written = { audits: 0, business: 0 };
+  const written = { audits: 0, business: 0 };
   for (let start = 0; start < total; start += 2000)
     store.uow.run((tx) => {
       for (let i = start; i < Math.min(total, start + 2000); i++) {

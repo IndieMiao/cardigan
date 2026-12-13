@@ -1,5 +1,6 @@
 import { waitsOnOwner } from "@cardigan/domain";
 import type { CardView } from "./api.js";
+import type { ProjectRole } from "./current-member.js";
 
 export const SNAPSHOT_GROUPS = [
   { value: "human", label: "等你处理" },
@@ -9,18 +10,35 @@ export const SNAPSHOT_GROUPS = [
   { value: "blocked", label: "阻塞" },
 ] as const;
 
+/**
+ * C-988 (ADR 0013 §8): whether "等你处理" can mean this person for this card:
+ * never for an observer; for a member not on a sensitive card (its items are
+ * the administrator's).
+ */
+export function waitsOnViewer(
+  card: Pick<CardView, "sensitive">,
+  role: ProjectRole,
+): boolean {
+  return role === "owner" || (role === "member" && !card.sensitive);
+}
+
 /** Match the existing snapshot read model; these groups may overlap. */
 export function inSnapshotGroup(
-  card: Pick<CardView, "status" | "next_owners" | "waiting_on" | "hold">,
+  card: Pick<
+    CardView,
+    "status" | "next_owners" | "waiting_on" | "hold" | "sensitive"
+  >,
   group: string,
+  role: ProjectRole = "owner",
 ): boolean {
   if (card.hold && ["human", "agent", "progress", "review"].includes(group))
     return false;
   switch (group) {
     case "human":
       return (
-        card.next_owners.some((o) => o.kind === "human") ||
-        card.waiting_on.some(waitsOnOwner)
+        waitsOnViewer(card, role) &&
+        (card.next_owners.some((o) => o.kind === "human") ||
+          card.waiting_on.some(waitsOnOwner))
       );
     case "agent":
       return card.next_owners.some(

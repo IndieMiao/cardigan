@@ -7,9 +7,16 @@ import type {
   WorkItem,
 } from "../entities.js";
 import { isMergePrerequisite } from "../human-action.js";
-import { adminAuthored, isAdminActor } from "../human-identity.js";
+import { isAdminActor } from "../human-identity.js";
 import type { DecisionId, HumanActionId } from "../ids.js";
 import { isRoleActive } from "../role.js";
+import {
+  adminOnlyMessage,
+  decisionAdminOnlyReason,
+  humanActionAdminOnlyReason,
+  humanEvidenceFor,
+  humanMayHandle,
+} from "./admin-only.js";
 import {
   type CommandDraft,
   type CommandPorts,
@@ -57,12 +64,20 @@ export function ownerMergeBlockingBasis(
   decision_id: DecisionId,
 ): MergeBlockingBasis {
   const q = d.get("decisions", decision_id);
+  // C-988 (plan appendix C.1): an action with a credential or account
+  // prerequisite, or an administrator-only decision, takes only the
+  // administrator's answer; otherwise any person's answer counts.
+  const reason = action.prerequisite
+    ? "credential_prerequisite"
+    : decisionAdminOnlyReason({ ...d.state, cards: d.list("cards") }, q);
   ensure(
     q.status === "resolved" &&
       q.resolution !== undefined &&
-      adminAuthored(d.state, q.resolution.resolved_by),
+      humanEvidenceFor(d.state, q.resolution.resolved_by, reason),
     "unauthorized",
-    `拍板 ${q.id} 不是管理员已作出的决定，不能作为依据`,
+    reason
+      ? `拍板 ${q.id} 不是管理员已作出的决定，不能作为依据`
+      : `拍板 ${q.id} 不是人已作出的决定，不能作为依据`,
   );
   const related = action.card_id
     ? q.card_id === action.card_id || q.affected_cards.includes(action.card_id)
@@ -266,7 +281,7 @@ export function setHumanActionMergeBlocking(
 ) {
   return command(state, actor, "triage_human_action", ports, (d) => {
     ensure(
-      isAdminActor(actor) || (isPmOps(d) && isRoleActive(state.roles, "pm")),
+      actor.kind === "human" || (isPmOps(d) && isRoleActive(state.roles, "pm")),
       "forbidden_tool",
       "只有人或后台项目经理能修改待办的合并前置",
     );
@@ -277,6 +292,24 @@ export function setHumanActionMergeBlocking(
     );
     text(p.reason, "reason");
     const action = d.get("human_actions", p.human_action_id);
+    // C-988 (ADR 0013 §7.2): a member changes only ordinary actions and never
+    // sets a credential or account prerequisite.
+    if (actor.kind === "human") {
+      const reason = humanActionAdminOnlyReason(
+        { ...d.state, cards: d.list("cards") },
+        action,
+      );
+      ensure(
+        humanMayHandle(actor, reason),
+        "unauthorized",
+        adminOnlyMessage(reason),
+      );
+      ensure(
+        isAdminActor(actor) || p.prerequisite === undefined,
+        "unauthorized",
+        "凭据或外部账号前置只能由管理员设置",
+      );
+    }
     ensure(
       action.status === "open",
       "illegal_transition",

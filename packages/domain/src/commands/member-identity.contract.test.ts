@@ -291,9 +291,6 @@ describe("tier table (ADR 0013 §7.1)", () => {
   const memberTools = Object.entries(humanCommandTier)
     .filter(([, tier]) => tier === "member")
     .map(([tool]) => tool as CommandName);
-  // Plan appendix A, H rows: until C-988 adds adminOnlyReason, closing a
-  // human action stays with the administrator although the tier admits it.
-  const strictUntilC988: readonly CommandName[] = ["cancel_human_action"];
   const observerTools = Object.entries(humanCommandTier)
     .filter(([, tier]) => tier === "observer")
     .map(([tool]) => tool as CommandName);
@@ -340,7 +337,8 @@ describe("tier table (ADR 0013 §7.1)", () => {
   test.each(memberTools)(
     "%s: a member passes the tier, an observer does not",
     (tool) => {
-      expect(draft(member, tool).ok).toBe(!strictUntilC988.includes(tool));
+      // C-988: cancel_human_action is graded by adminOnlyReason inside.
+      expect(draft(member, tool).ok).toBe(true);
       expect(error(draft(observer, tool))).toMatchObject({
         code: "unauthorized",
         message: "观察者只能查看，不能执行这项操作",
@@ -524,7 +522,11 @@ describe("administrator-only branches inside member-level commands (plan §2.2 s
         } as never,
         io,
       );
-    expect(error(triage(member))).toMatchObject({ code: "forbidden_tool" });
+    // C-988: handing an action to the host is the administrator's.
+    expect(error(triage(member))).toMatchObject({
+      code: "unauthorized",
+      message: "改为主机交接、设置凭据或外部账号前置仅限管理员",
+    });
   });
 
   test("a sensitive card's action is the administrator's to complete", () => {
@@ -590,14 +592,32 @@ describe("administrator-only branches inside member-level commands (plan §2.2 s
       });
   });
 
-  test("record_decision: until C-988 a member answers no person-decided question, forced merges included", () => {
+  test("record_decision: a member answers an ordinary question (C-988), an observer does not", () => {
     const f = setup(false);
     const q = f.ask();
+    const before = f.state;
+    f.commit(
+      recordDecision(
+        before,
+        member,
+        {
+          decision_id: q.id,
+          option: "split",
+          rationale: "拆",
+          raw_quote: "拆",
+        },
+        io,
+      ),
+    );
+    expect(
+      f.state.decisions.find((x) => x.id === q.id)?.resolution?.resolved_by,
+    ).toBe("human:M-2");
+    f.state = before;
     expect(
       error(
         recordDecision(
           f.state,
-          member,
+          observer,
           {
             decision_id: q.id,
             option: "split",
@@ -607,7 +627,7 @@ describe("administrator-only branches inside member-level commands (plan §2.2 s
           io,
         ),
       ),
-    ).toMatchObject({ code: "forbidden_tool" });
+    ).toMatchObject({ code: "unauthorized" });
     expect(
       recordDecision(
         f.state,
@@ -694,9 +714,22 @@ describe("evidence for administrator-only matters (plan appendix C.1)", () => {
         at: "2026-01-01T00:00:00.000Z",
       },
     });
-    expect(personallyResolved(answered("human:M-2"), members)).toBe(false);
-    expect(personallyResolved(answered("human:M-1"), members)).toBe(true);
-    expect(personallyResolved(answered("human"), members)).toBe(true);
+    // Without cards to grade the decision, only the administrator counts.
+    expect(personallyResolved(answered("human:M-2"), { members })).toBe(false);
+    expect(personallyResolved(answered("human:M-1"), { members })).toBe(true);
+    expect(personallyResolved(answered("human"), { members })).toBe(true);
+    // C-988: an ordinary decision takes a member's answer; on a sensitive
+    // card it does not.
+    const state = { ...f.state, members };
+    expect(personallyResolved(answered("human:M-2"), state)).toBe(true);
+    const sensitive = {
+      ...state,
+      cards: state.cards.map((c) =>
+        c.id === q.card_id ? { ...c, sensitive: true } : c,
+      ),
+    };
+    expect(personallyResolved(answered("human:M-2"), sensitive)).toBe(false);
+    expect(personallyResolved(answered("human:M-1"), sensitive)).toBe(true);
   });
 
   test("the owner's words for PM Ops are the administrator's comment only", () => {
@@ -752,7 +785,27 @@ describe("PM Office transcription (ADR 0013 §7.2)", () => {
     const said = f.say(`${q.id} 选 split`, member, {
       refs: [{ kind: "decision", id: q.id }],
     });
+    // C-988: the card turns sensitive, so the answer is the administrator's.
+    f.state = {
+      ...f.state,
+      cards: f.state.cards.map((c) =>
+        c.id === q.card_id ? { ...c, sensitive: true } : c,
+      ),
+    };
     expect(error(f.transcribe(q, said.id))?.message).toContain("管理员本人");
+  });
+
+  test("C-988: a member's comment carries an ordinary answer as the member's", () => {
+    const f = setup(false);
+    const q = f.ask();
+    const said = f.say(`${q.id} 选 split`, member, {
+      refs: [{ kind: "decision", id: q.id }],
+    });
+    f.commit(f.transcribe(q, said.id));
+    expect(
+      f.state.decisions.find((x) => x.id === q.id)?.resolution?.resolved_by,
+    ).toBe(said.author);
+    expect(said.author).toMatch(/^human:M-/u);
   });
 
   test.each([

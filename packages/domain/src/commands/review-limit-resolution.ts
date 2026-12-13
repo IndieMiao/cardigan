@@ -5,7 +5,6 @@ import {
 } from "../decision-other.js";
 import type { Decision, ReviewPauseInput, WorkItem } from "../entities.js";
 import { eventById, eventsForDecision } from "../event-index.js";
-import { isAdminActor } from "../human-identity.js";
 import type { DecisionId } from "../ids.js";
 import { highRiskCategories } from "../preferences.js";
 import { pauseOwners, pendingPause } from "../review-pause.js";
@@ -255,7 +254,8 @@ export function recordDecisionResolution(
       : {}),
   };
   const paused = pendingPause(q);
-  if (paused && !isAdminActor(d.actor))
+  // C-988: record_decision has already graded the person (adminOnlyReason).
+  if (paused && d.actor.kind !== "human")
     ensure(
       !pauseOwners(paused).length,
       "illegal_transition",
@@ -282,7 +282,7 @@ export function recordDecisionResolution(
     if (resolution.option !== "raise_limit") {
       const changesScope = resolution.option !== "change_approach";
       ensure(
-        isAdminActor(d.actor) ||
+        d.actor.kind === "human" ||
           (q.card_id &&
             delegationAllowed(d, {
               card_id: q.card_id,

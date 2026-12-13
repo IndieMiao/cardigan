@@ -2,6 +2,7 @@ import type {
   CardId,
   CommandState,
   Machine,
+  MemberId,
   NeedsYouSection,
   ProjectId,
 } from "@cardigan/domain";
@@ -34,6 +35,7 @@ import { HttpRejection } from "./http.js";
 import { memoryConfirmations } from "./memory.js";
 import { readNeedsState } from "./needs-state.js";
 import { needsVersionInputs } from "./needs-version.js";
+import { qualifiedReferenceResolver } from "./qualified-refs.js";
 import {
   decisionAttachmentViews,
   type ExecutionContexts,
@@ -68,6 +70,12 @@ export type WorkbenchReadOp =
       readonly now: string;
       /** C-982: the member whose favorite mark the detail carries. */
       readonly member?: string | undefined;
+      /**
+       * C-988 (ADR 0013 §6.1): the viewer's granted projects, sorted; full
+       * numbers of any other project resolve as nonexistent. Absent: every
+       * project (the administrator).
+       */
+      readonly visible?: readonly string[] | undefined;
       /** C-688: the client's `If-None-Match`; a match answers `notModified`. */
       readonly ifNoneMatch?: string | undefined;
       /** C-688: the client accepts a gzip-encoded body. */
@@ -91,11 +99,15 @@ export type WorkbenchReadOp =
       readonly hostOpsPatrolIntervalMs?: number | undefined;
       readonly hcSession?: string | undefined;
       readonly runtimeUnknownGraceMs?: number | undefined;
+      /** C-988 (ADR 0013 §8): whose read marks the notices carry. */
+      readonly member?: string | undefined;
     }
   | {
       readonly kind: "notices";
       readonly project: ProjectId;
       readonly before?: string | undefined;
+      /** C-988: whose read marks the notices carry. */
+      readonly member?: string | undefined;
     }
   | {
       readonly kind: "execution";
@@ -295,6 +307,10 @@ async function readOp(
             recordTiming,
             mergeGateStatus: op.mergeGateStatus,
             now: op.now,
+            qualifiedReferences: qualifiedReferenceResolver(
+              store,
+              op.visible === undefined ? undefined : new Set(op.visible),
+            ),
             ...(at ? { timelineAnchor: at } : {}),
           });
           if (detail === undefined)
@@ -374,6 +390,7 @@ async function readOp(
           op.now,
           op.mergeGateStatus,
           op.runtimeUnknownGraceMs,
+          op.member as MemberId | undefined,
         );
         const extra = distillations.length;
         return json({
@@ -409,6 +426,7 @@ async function readOp(
               : undefined;
           },
           (_project, machine) => facts[machine.id]?.tools,
+          op.member as MemberId | undefined,
         ),
         memory_confirmations: memory,
         distillation_confirmations:
@@ -418,7 +436,13 @@ async function readOp(
       });
     }
     case "notices":
-      return json(noticePage(readNeedsState(store, op.project), op.before));
+      return json(
+        noticePage(
+          readNeedsState(store, op.project),
+          op.before,
+          op.member as MemberId | undefined,
+        ),
+      );
     case "execution":
       return json(
         readExecution(

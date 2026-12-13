@@ -22,6 +22,7 @@ import {
   uploadFilename,
 } from "../attachment-refs.js";
 import { measureAudio } from "../audio-probe.js";
+import { useProjectRole } from "../current-member.js";
 import { useResource } from "../useResource.js";
 import { type MeasuredVideo, measureVideo } from "../video-probe.js";
 import { uploadPercent } from "./CommentBox.js";
@@ -82,6 +83,9 @@ interface PendingFile {
 /** C-684: the cards page's standing entry; a person opens a story by default. */
 export function CreateCardButton(props: CreateCardProps) {
   const [open, setOpen] = useState(false);
+  // C-988 (ADR 0013 §7.1): an observer only reads.
+  const role = useProjectRole();
+  if (role === "observer") return null;
   return (
     <CreateCardDialog {...props} open={open} setOpen={setOpen} showTrigger />
   );

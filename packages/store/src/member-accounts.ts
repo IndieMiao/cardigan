@@ -16,14 +16,22 @@ import {
   type MemberId,
   type MemberInvitation,
   type MemberInvitationEffect,
+  type MemberProjectGrant,
+  type ProjectGrantInput,
+  type ProjectId,
   type Result,
   revokeInvitation,
+  setMemberGrants,
 } from "@cardigan/domain";
 import {
   createGlobalIdAllocator,
   createGlobalRepositories,
 } from "./employees.js";
-import { persistMemberEffect } from "./members.js";
+import {
+  memberProjectGrants,
+  persistMemberEffect,
+  persistMemberGrants,
+} from "./members.js";
 import { prepare } from "./statements.js";
 import {
   assertWebPassword,
@@ -68,6 +76,13 @@ export function hashInvitationToken(token: string): string {
 
 function ports(db: DatabaseSync, now: () => string): MemberCommandPorts {
   return { clock: { now }, ids: createGlobalIdAllocator(db) };
+}
+
+/** C-988: the registered projects a grant may name. */
+function projectIds(db: DatabaseSync): ProjectId[] {
+  return prepare(db, "SELECT id FROM projects ORDER BY id")
+    .all()
+    .map((row) => String(row.id) as ProjectId);
 }
 
 function nextInvitationId(db: DatabaseSync): string {
@@ -146,6 +161,9 @@ function persist(
         "UPDATE member_invitations SET member_id = ?, doc = ? WHERE id = ?",
       ).run(invitation.member_id, JSON.stringify(invitation), invitation.id);
   }
+  const member = effect.members[0];
+  if (effect.grants?.length && member)
+    persistMemberGrants(db, member.id, effect.grants, []);
   for (const event of effect.events) repos.global_events.append(event);
 }
 
@@ -163,12 +181,17 @@ function issue(
 export function issueMemberInvitation(
   db: DatabaseSync,
   actor: MemberActor,
-  input: { readonly role: InvitableMemberRole; readonly hours?: number },
+  input: {
+    readonly role: InvitableMemberRole;
+    readonly hours?: number;
+    /** C-988: projects the new member may access. */
+    readonly grants?: readonly ProjectGrantInput[];
+  },
   now: () => string,
 ): IssuedMemberInvitation {
   const members = createGlobalRepositories(db, "read").members.list();
   return issue(db, (id) =>
-    inviteMember(members, actor, id, input, ports(db, now)),
+    inviteMember(members, actor, id, input, ports(db, now), projectIds(db)),
   );
 }
 
@@ -231,6 +254,7 @@ export function acceptMemberInvitation(
       byToken(db, token),
       { name: input.name, login: input.login },
       ports(db, now),
+      projectIds(db),
     ),
   );
   persist(db, effect);
@@ -306,4 +330,32 @@ export function activateMemberAccount(
   );
   persistMemberEffect(createGlobalRepositories(db, "write"), effect);
   return effect;
+}
+
+/**
+ * C-988 (ADR 0013 §3.2): the administrator replaces a member's project
+ * grants; the `member_grants_changed` event records before and after.
+ */
+export function setMemberProjectGrants(
+  db: DatabaseSync,
+  actor: MemberActor,
+  member_id: MemberId,
+  grants: readonly ProjectGrantInput[],
+  now: () => string,
+): readonly MemberProjectGrant[] {
+  const repos = createGlobalRepositories(db, "write");
+  const effect = value(
+    setMemberGrants(
+      repos.members.list(),
+      actor,
+      member_id,
+      memberProjectGrants(db, member_id),
+      grants,
+      projectIds(db),
+      ports(db, now),
+    ),
+  );
+  persistMemberGrants(db, member_id, effect.put, effect.removed);
+  for (const event of effect.events) repos.global_events.append(event);
+  return effect.data;
 }

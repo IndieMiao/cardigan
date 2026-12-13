@@ -71,6 +71,7 @@ import {
   TableHeader,
   TableRow,
 } from "../components/ui/table.js";
+import { type ProjectRole, useProjectRole } from "../current-member.js";
 import { fullIdHref } from "../full-id-jump.js";
 import { CardDetailPage } from "../lazy-pages.js";
 import { guardLeave } from "../leave-guard.js";
@@ -123,6 +124,7 @@ function filteredCards(
   cards: readonly CardListItem[],
   filters: Readonly<Record<string, string>>,
   view: "board" | "list",
+  role: ProjectRole,
 ): readonly CardListItem[] {
   // C-816: the board's columns are the statuses; only the list filters them.
   const selected = new Set(view === "list" ? statusesOf(filters.status) : []),
@@ -133,7 +135,7 @@ function filteredCards(
     (card) =>
       (parent === "" || card.id === parent || card.parent_card_id === parent) &&
       (selected.size === 0 || selected.has(cardLane(card))) &&
-      inSnapshotGroup(card, filters.overview ?? "") &&
+      inSnapshotGroup(card, filters.overview ?? "", role) &&
       (template === "" ||
         templateFilterOption(card, card.template_info).value === template) &&
       `${card.id} ${card.title}`.toLocaleLowerCase().includes(q),
@@ -202,6 +204,8 @@ export function CardListPage({
     filters: { view: fallbackView },
   });
   const view = filters.view === "list" ? "list" : "board";
+  // C-988: "等你处理" never means an observer.
+  const role = useProjectRole();
   const openCardId = filters.card;
   const [loadedTitle, setLoadedTitle] = useState<{
     projectId: string;
@@ -408,7 +412,7 @@ export function CardListPage({
     : error
       ? { kind: "error", message: error }
       : { kind: "loading" };
-  const cards = data ? filteredCards(data.cards, filters, view) : [];
+  const cards = data ? filteredCards(data.cards, filters, view, role) : [];
   const pageSize = ["10", "20", "50"].includes(filters.count ?? "")
     ? Number(filters.count)
     : 10;

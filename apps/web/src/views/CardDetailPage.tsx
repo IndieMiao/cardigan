@@ -65,6 +65,7 @@ import {
   DetailNextStepForms,
   DetailStatusRow,
 } from "../components/layout/CardDetailLayout.js";
+import { ReadOnlyGate } from "../components/layout/NeedsRowLayout.js";
 import { CardBatchChecks } from "../components/MergeBatch.js";
 import { MergeBlockers } from "../components/MergeBlockers.js";
 import { MergeBlockingControl } from "../components/MergeBlockingControl.js";
@@ -83,6 +84,7 @@ import {
   TimelinePager,
 } from "../components/TimelineControls.js";
 import { Skeleton } from "../components/ui/skeleton.js";
+import { readOnlyReason, useProjectRole } from "../current-member.js";
 import { routeHash, useRouteFilters } from "../route.js";
 import { useAttachmentRefsState } from "../useAttachmentRefs.js";
 import { usePageVisible } from "../usePageVisible.js";
@@ -507,6 +509,10 @@ function CardContent({
     cardId,
   });
   const [activeAction, setActiveAction] = useState<"card" | "completion">();
+  // C-988 (ADR 0013 §8): an observer only reads; a member does not see the
+  // administrator's card tools.
+  const role = useProjectRole();
+  const writer = role !== "observer";
   // C-955: the implementation card opened here is written into the design
   // card's follow-ups; then the page moves to the new card.
   const designLink = useDesignLink({
@@ -885,14 +891,16 @@ function CardContent({
                       />
                     )
                   )}
-                  <DistillAction
-                    card={card}
-                    client={client}
-                    projectId={projectId}
-                    disabled={!!activeAction}
-                    onSaved={reload}
-                    onReveal={() => revealTarget("distillation")}
-                  />
+                  {role === "owner" && (
+                    <DistillAction
+                      card={card}
+                      client={client}
+                      projectId={projectId}
+                      disabled={!!activeAction}
+                      onSaved={reload}
+                      onReveal={() => revealTarget("distillation")}
+                    />
+                  )}
                 </>
               }
             />
@@ -917,16 +925,17 @@ function CardContent({
           inDrawer={inDrawer}
           dock={dock}
           mergePanel={(q, { title, mine, dockFor }) => (
-            <MergePanel
-              key={q.id}
-              q={q}
-              client={client}
-              projectId={projectId}
-              done={reload}
-              title={title}
-              mine={mine}
-              dockFor={dockFor}
-            />
+            <ReadOnlyGate key={q.id} reason={readOnlyReason(role, q)}>
+              <MergePanel
+                q={q}
+                client={client}
+                projectId={projectId}
+                done={reload}
+                title={title}
+                mine={mine}
+                dockFor={dockFor}
+              />
+            </ReadOnlyGate>
           )}
           markDone={(emphasis) => (
             <CardTemplate
@@ -998,12 +1007,14 @@ function CardContent({
                     <IdTag id={a.id} label="" />{" "}
                     {a.handoff?.title ?? a.instructions.split(/\r?\n/u)[0]}
                   </h3>
-                  <MergeBlockingControl
-                    client={client}
-                    projectId={projectId}
-                    action={a}
-                    done={reload}
-                  />
+                  <ReadOnlyGate reason={readOnlyReason(role, a)}>
+                    <MergeBlockingControl
+                      client={client}
+                      projectId={projectId}
+                      action={a}
+                      done={reload}
+                    />
+                  </ReadOnlyGate>
                 </article>
               ))}
             </section>
@@ -1114,23 +1125,27 @@ function CardContent({
           {detail.card.story && (
             <StoryDiscussion
               story={detail.card.story}
-              closed={["done", "cancelled"].includes(detail.card.status)}
+              closed={
+                !writer || ["done", "cancelled"].includes(detail.card.status)
+              }
               client={client}
               projectId={projectId}
               cardId={cardId}
               reload={reload}
             />
           )}
-          <CommentBox
-            client={client}
-            projectId={projectId}
-            cardId={cardId}
-            hasPmOps={detail.card.story ? undefined : detail.has_pm_ops}
-            attachments={detail.attachments}
-            referencedAttachments={referencedAttachments}
-            onPosted={onPosted}
-            onConflict={onCommentConflict}
-          />
+          {writer && (
+            <CommentBox
+              client={client}
+              projectId={projectId}
+              cardId={cardId}
+              hasPmOps={detail.card.story ? undefined : detail.has_pm_ops}
+              attachments={detail.attachments}
+              referencedAttachments={referencedAttachments}
+              onPosted={onPosted}
+              onConflict={onCommentConflict}
+            />
+          )}
           {anchor && (filters.type || filters.author) && (
             <p className="hint">
               已保留链接指向的条目，便于定位；重新筛选后恢复只显示匹配项。

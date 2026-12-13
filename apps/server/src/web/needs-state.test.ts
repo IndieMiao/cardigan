@@ -68,7 +68,10 @@ function legacyProjection(view: ReturnType<typeof needsYou>) {
         key === "thumbnail_path" ||
         key === "preview_path" ||
         key === "blocking_human_actions" ||
-        key === "optional_pending"
+        key === "optional_pending" ||
+        // C-988 adds each item's administrator-only reason and hover text.
+        key === "admin_only_reason" ||
+        key === "admin_only_text"
           ? undefined
           : value,
     ),

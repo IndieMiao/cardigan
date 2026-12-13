@@ -1,6 +1,8 @@
 import {
   type ComponentProps,
+  createContext,
   type ReactNode,
+  useContext,
   useId,
   useRef,
   useState,
@@ -56,6 +58,38 @@ export function NeedsNotice({ className, ...props }: ComponentProps<"div">) {
   return <div {...props} className={cn(styles.notice, className)} />;
 }
 
+/**
+ * C-988 (ADR 0013 §8): hover text when the person cannot act on the row
+ * around it (administrator-only item, or an observer). Lists set it per row;
+ * every control in the row's action and details is then disabled, the row
+ * itself still opens.
+ */
+export const NeedsRowReadOnly = createContext<string | undefined>(undefined);
+
+/**
+ * Disables every form control inside (a native `fieldset disabled`), with the
+ * reason on hover; renders its children untouched when `reason` is absent.
+ */
+export function ReadOnlyGate({
+  reason,
+  children,
+}: {
+  reason: string | undefined;
+  children: ReactNode;
+}) {
+  if (reason === undefined) return children;
+  return (
+    <fieldset
+      disabled
+      title={reason}
+      data-read-only=""
+      className={styles.readOnly}
+    >
+      {children}
+    </fieldset>
+  );
+}
+
 export interface NeedsRowProps {
   /** Accessible name of the article, e.g. "拍板 Q-1". */
   readonly label: string;
@@ -99,6 +133,7 @@ export function NeedsRow({
   bodyClassName,
   className,
 }: NeedsRowProps) {
+  const readOnly = useContext(NeedsRowReadOnly);
   const id = useId();
   const [open, setOpen] = useState(defaultOpen);
   return (
@@ -144,8 +179,12 @@ export function NeedsRow({
           {time && <span className={styles.time}>{time}</span>}
           {status && <span className={styles.status}>{status}</span>}
           {action && (
-            <span className={styles.action} data-needs-row-action="">
-              {action}
+            <span
+              className={styles.action}
+              data-needs-row-action=""
+              title={readOnly}
+            >
+              <ReadOnlyGate reason={readOnly}>{action}</ReadOnlyGate>
             </span>
           )}
         </div>
@@ -157,7 +196,7 @@ export function NeedsRow({
           className={cn(styles.body, bodyClassName)}
           data-open={open ? "" : undefined}
         >
-          {children}
+          <ReadOnlyGate reason={readOnly}>{children}</ReadOnlyGate>
         </div>
       )}
     </article>

@@ -1,8 +1,8 @@
 import type { Actor, Card, Decision, Event } from "../entities.js";
 import { eventsOfTypes } from "../event-index.js";
-import { adminAuthored } from "../human-identity.js";
 import type { CardId } from "../ids.js";
 import { autoMergePaused } from "../preferences.js";
+import { decisionAdminOnlyReason, humanEvidenceFor } from "./admin-only.js";
 import {
   type CommandPorts,
   type CommandState,
@@ -41,9 +41,14 @@ export function automaticMergeReasons(
   )
     return [];
   // Personal consent already granted is not an automatic-confirmation wait.
+  // C-988 (plan appendix C.1): the same rule as the merge itself.
   if (
     q.status === "resolved" &&
-    adminAuthored(state, q.resolution?.resolved_by)
+    humanEvidenceFor(
+      state,
+      q.resolution?.resolved_by,
+      decisionAdminOnlyReason(state, q),
+    )
   )
     return [];
   const reasons = [...systemMergeBlockers(state, q)];

@@ -665,6 +665,8 @@ const MEMBER_CARD_EDITS: ReadonlySet<string> = new Set([
   "priority",
   "deadline",
   "pre_merge_check",
+  // C-988 (ADR 0013 §7.1): graded inside by the card's adminOnlyReason.
+  "merge_classification",
 ]);
 export function updateCard(
   state: CommandState,

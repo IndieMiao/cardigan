@@ -115,6 +115,7 @@ export class ExecutionCapacityCache {
       readonly build: (
         project: string | undefined,
         now: string,
+        visible?: ReadonlySet<string>,
       ) => ExecutionCapacityView;
       readonly now: () => string;
       readonly refreshMs?: number;
@@ -122,14 +123,25 @@ export class ExecutionCapacityCache {
     },
   ) {}
 
-  read(project: string | undefined): {
+  /**
+   * C-988 (ADR 0013 §6.1): `visible` is the viewer's granted projects
+   * (undefined: all); a holder outside it reads "其它项目". One entry per
+   * project and visible set.
+   */
+  read(
+    project: string | undefined,
+    visible?: ReadonlySet<string>,
+  ): {
     view: ExecutionCapacityView;
     revision: string;
   } {
     const now = this.options.now();
     const at = this.options.monotonicMs?.() ?? performance.now();
     const inputs = this.options.inputs(now);
-    const key = project ?? "";
+    const key = JSON.stringify([
+      project ?? "",
+      visible === undefined ? null : [...visible].sort(),
+    ]);
     const cached = this.#entries.get(key);
     if (
       cached &&
@@ -137,7 +149,7 @@ export class ExecutionCapacityCache {
       at - cached.builtAt < (this.options.refreshMs ?? CAPACITY_REFRESH_MS)
     )
       return cached;
-    const view = this.options.build(project, now);
+    const view = this.options.build(project, now, visible);
     const entry = {
       inputs,
       builtAt: at,
@@ -163,6 +175,8 @@ export function executionCapacity(
   resourceLimits?: ReadResourceLimits,
   project?: string,
   now = new Date().toISOString(),
+  /** C-988: the viewer's granted projects; undefined for every project. */
+  visible?: ReadonlySet<string>,
 ) {
   return store.uow.read((tx) => {
     const projects = store.listProjects();
@@ -229,7 +243,7 @@ export function executionCapacity(
         snapshot,
       ).map((machine) => ({
         ...machine,
-        ...leaseDetails(store, tx, project, machine.machine_id, now),
+        ...leaseDetails(store, tx, project, machine.machine_id, now, visible),
         resources: [...snapshot.resourcesForMachine(machine.machine_id)]
           .map(([key, slot]) => ({
             key,
@@ -252,7 +266,15 @@ function leaseDetails(
   project: string | undefined,
   machine: string,
   now: string,
+  visible?: ReadonlySet<string>,
 ) {
+  // C-988 (ADR 0013 §6.1): never name a project the viewer was not granted.
+  const holderLabel = (holder: string) =>
+    holder === project
+      ? "本项目"
+      : visible === undefined || visible.has(holder)
+        ? `项目 ${holder}`
+        : "其它项目";
   const rows = store.database
     .prepare(
       `SELECT generation,machine,resource,project,source,starts_at,ends_at,binding,verified_at,run_id FROM machine_resource_leases WHERE machine=? AND (ends_at>? OR (binding IS NOT NULL AND verified_at IS NULL)) ORDER BY starts_at,generation`,
@@ -263,7 +285,7 @@ function leaseDetails(
     // C-800: name the holder project, source and id, never its cards.
     if (row.ends_at && String(row.ends_at) > now && !row.run_id) {
       const r = reservationOf(row);
-      return `${key}：${r.holder_project === project ? "本项目" : `项目 ${r.holder_project}`}，${RESERVATION_SOURCE_LABELS[r.source]}，${r.starts_at} — ${r.ends_at}，预约 ${r.reservation_id}`;
+      return `${key}：${holderLabel(r.holder_project)}，${RESERVATION_SOURCE_LABELS[r.source]}，${r.starts_at} — ${r.ends_at}，预约 ${r.reservation_id}`;
     }
     return `${key}：${row.run_id && tx.runs.get(String(row.project), row.run_id as RunId)?.status === "running" ? "已占用" : "等待释放核验"}`;
   });
@@ -274,7 +296,7 @@ function leaseDetails(
     strays.set(e.project, [...(strays.get(e.project) ?? []), e]);
   for (const [holder, rows] of strays)
     details.push(
-      `${EMULATOR_RESOURCE}：未登记的模拟器 ${emulatorInstances(rows)} 个（${holder === project ? "本项目" : `项目 ${holder}`}${rows.some((e) => e.stop_failed_at) ? "，停止失败" : ""}）`,
+      `${EMULATOR_RESOURCE}：未登记的模拟器 ${emulatorInstances(rows)} 个（${holderLabel(holder)}${rows.some((e) => e.stop_failed_at) ? "，停止失败" : ""}）`,
     );
   if (project)
     for (const row of store.database

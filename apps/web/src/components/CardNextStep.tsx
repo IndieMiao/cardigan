@@ -12,6 +12,7 @@ import {
   useState,
 } from "react";
 import type {
+  AdminOnlyFields,
   AuthorView,
   CardDetail,
   CardiganClient,
@@ -25,6 +26,11 @@ import {
   MERGE_CHECK_LABEL,
   PRECHECK_LABEL,
 } from "../card-checking.js";
+import {
+  type ProjectRole,
+  readOnlyReason,
+  useProjectRole,
+} from "../current-member.js";
 import { routeHash } from "../route.js";
 import { useCardDecision } from "./CardDecision.js";
 import { CardFormOutlet } from "./CardFormOutlet.js";
@@ -117,7 +123,14 @@ const failedCheck = (q: NeedsDecision) => {
  * from: merge confirmation, decision, human action, questions, the split
  * proposal, marking done. The panel shows the first; the rest are counted.
  */
-export function cardNextSteps(detail: CardDetail): {
+export function cardNextSteps(
+  detail: CardDetail,
+  /**
+   * C-988 (ADR 0013 §8): only what this person can act on is "yours": an
+   * observer nothing, a member no administrator-only item.
+   */
+  role: ProjectRole = "owner",
+): {
   readonly current: NextStepState;
   readonly more: number;
   /** Marking done also waits on you, behind a more urgent item. */
@@ -143,9 +156,12 @@ export function cardNextSteps(detail: CardDetail): {
   // C-920: a question an answer may have outdated does not lead the panel
   // while a current one of the card waits too; both stay in their order.
   const asked: Extract<NextStepState, { kind: "decision" }>[] = [];
+  const can = (item: AdminOnlyFields | undefined) =>
+    readOnlyReason(role, item ?? {}) === undefined;
   for (const q of confirmations) {
     if (
       isHumanDecider(q.decider) &&
+      can(q) &&
       (q.status !== "resolved" || failedCheck(q))
     )
       mine.push({ kind: "merge", q, failed: failedCheck(q) });
@@ -157,6 +173,7 @@ export function cardNextSteps(detail: CardDetail): {
     )
       continue;
     const q = detail.decisions.find((d) => d.id === item.ref);
+    if (!can(q)) continue;
     if (
       item.handler
         ? item.handler === "owner"
@@ -171,6 +188,7 @@ export function cardNextSteps(detail: CardDetail): {
   for (const q of detail.decisions)
     if (
       isHumanDecider(q.decider) &&
+      can(q) &&
       q.trigger !== "merge_confirmation" &&
       ["open", "provisional", "snoozed"].includes(q.status) &&
       !asked.some((step) => step.ref === q.id) &&
@@ -185,18 +203,31 @@ export function cardNextSteps(detail: CardDetail): {
   // actions are shown below as someone else's step.
   if (!generalDone)
     for (const item of waiting)
-      if (item.kind === "human_action" && handlerOf(item) === "owner")
+      if (
+        item.kind === "human_action" &&
+        handlerOf(item) === "owner" &&
+        can(detail.human_actions.find((action) => action.id === item.ref))
+      )
         mine.push({ kind: "human-action", item });
   const open = (card.story?.question_groups ?? []).reduce(
     (n, group) => n + group.questions.filter((q) => !q.resolution).length,
     0,
   );
-  if (card.story && open) mine.push({ kind: "questions", open });
-  if (card.story && storyProposalConfirmable(card))
+  const writer = role !== "observer";
+  if (writer && card.story && open) mine.push({ kind: "questions", open });
+  if (writer && card.story && storyProposalConfirmable(card))
     mine.push({ kind: "proposal" });
   const progress = card.story_progress;
   const childrenOpen = !!progress && progress.finished < progress.total;
-  if (detail.template?.completion.mode === "human_mark_done")
+  // Marking a sensitive or five-category card done is the administrator's.
+  if (
+    detail.template?.completion.mode === "human_mark_done" &&
+    can({
+      admin_only_reason:
+        detail.mark_done?.admin_only_reason ??
+        (card.sensitive ? "sensitive_card" : null),
+    })
+  )
     if (!card.story || !childrenOpen) mine.push({ kind: "mark-done" });
   const [first, ...rest] = mine;
   if (first)
@@ -324,7 +355,7 @@ export function CardNextStep({
     markDoneLater,
     sameCard = [],
     later = [],
-  } = cardNextSteps(detail);
+  } = cardNextSteps(detail, useProjectRole());
   const panel = useRef<HTMLElement>(null);
   const resume = useCardResume({ card, client, projectId, onSaved });
   const humanAction = useCardHumanAction({

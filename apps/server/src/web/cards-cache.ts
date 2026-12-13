@@ -20,6 +20,8 @@ export interface CardsCacheOptions {
   readonly epoch?: string;
   /** C-982: the member whose favorite marks the page's cards carry. */
   readonly member?: string;
+  /** C-988: the viewer's role in the project ("needs me" counts). */
+  readonly viewerRole?: "owner" | "member" | "observer";
 }
 
 /**
@@ -65,6 +67,7 @@ function cardsQuery(project: ProjectId, url: URL, options: CardsCacheOptions) {
     maxQueries,
     options.readScope,
     options.member ?? null,
+    options.viewerRole ?? "owner",
   ]);
   return { query, since, key, ttlMs, maxQueries };
 }
@@ -157,7 +160,14 @@ export function readCachedCardsPage(
         store,
         project,
         options.member,
-        readCardsPage(store, project, query, tx, recordTiming),
+        readCardsPage(
+          store,
+          project,
+          query,
+          tx,
+          recordTiming,
+          options.viewerRole,
+        ),
       ),
     };
   });

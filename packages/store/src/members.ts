@@ -4,6 +4,7 @@ import type {
   Member,
   MemberEffect,
   MemberId,
+  MemberProjectGrant,
   MemberRepository,
 } from "@cardigan/domain";
 import { ReadOnlyTransactionError } from "./read-only.js";
@@ -40,6 +41,7 @@ export function createMemberRepository(
       ).get();
       return row ? (String(row.value) as MemberId) : null;
     },
+    grants: (member_id) => memberProjectGrants(db, member_id),
     put: (member) => {
       if (mode === "read") throw new ReadOnlyTransactionError("members.put");
       prepare(
@@ -61,4 +63,76 @@ export function persistMemberEffect(
 ): void {
   for (const member of effect.members) tx.members.put(member);
   for (const event of effect.events) tx.global_events.append(event);
+}
+
+/** Databases opened before C-988's migration have no grants table. */
+function hasGrants(db: DatabaseSync): boolean {
+  return (
+    prepare(
+      db,
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'member_project_grants'",
+    ).get() !== undefined
+  );
+}
+
+const grantOf = (row: Record<string, unknown>): MemberProjectGrant => ({
+  member_id: String(row.member_id) as MemberId,
+  project_id: String(row.project_id) as MemberProjectGrant["project_id"],
+  role: String(row.role) as MemberProjectGrant["role"],
+  granted_at: String(row.granted_at),
+  granted_by:
+    row.granted_by === null ? null : (String(row.granted_by) as MemberId),
+});
+
+/** C-988 (ADR 0013 §3.2): one member's project grants, by project. */
+export function memberProjectGrants(
+  db: DatabaseSync,
+  member_id: MemberId,
+): readonly MemberProjectGrant[] {
+  if (!hasGrants(db)) return [];
+  return prepare(
+    db,
+    "SELECT member_id, project_id, role, granted_at, granted_by FROM member_project_grants WHERE member_id = ? ORDER BY project_id",
+  )
+    .all(member_id)
+    .map(grantOf);
+}
+
+/** C-988: one member's grant in one project, if any. */
+export function memberProjectGrant(
+  db: DatabaseSync,
+  member_id: MemberId,
+  project_id: string,
+): MemberProjectGrant | undefined {
+  if (!hasGrants(db)) return undefined;
+  const row = prepare(
+    db,
+    "SELECT member_id, project_id, role, granted_at, granted_by FROM member_project_grants WHERE member_id = ? AND project_id = ?",
+  ).get(member_id, project_id);
+  return row ? grantOf(row) : undefined;
+}
+
+/** C-988: write the rows of a grants effect (inside a write transaction). */
+export function persistMemberGrants(
+  db: DatabaseSync,
+  member_id: MemberId,
+  put: readonly MemberProjectGrant[],
+  removed: readonly string[],
+): void {
+  for (const project_id of removed)
+    prepare(
+      db,
+      "DELETE FROM member_project_grants WHERE member_id = ? AND project_id = ?",
+    ).run(member_id, project_id);
+  for (const grant of put)
+    prepare(
+      db,
+      "INSERT INTO member_project_grants (member_id, project_id, role, granted_at, granted_by) VALUES (?, ?, ?, ?, ?) ON CONFLICT(member_id, project_id) DO UPDATE SET role = excluded.role, granted_at = excluded.granted_at, granted_by = excluded.granted_by",
+    ).run(
+      grant.member_id,
+      grant.project_id,
+      grant.role,
+      grant.granted_at,
+      grant.granted_by,
+    );
 }
