@@ -7,6 +7,7 @@ import type {
   Event,
 } from "@cardigan/domain";
 import {
+  agentTimelineEntry,
   authorView,
   CROSS_CARD_REFERENCE_NOTICE,
   cardDependencyView,
@@ -364,7 +365,8 @@ export const getCardTool = defineTool({
         state.timeline
           .filter((entry) => entry.card_id === cardId)
           .map((entry) => ({
-            ...entry,
+            // C-994: the latest text and the "已编辑" marker, not the history.
+            ...agentTimelineEntry(entry),
             // C-615: a comment's `attachment-new-N` reads as the number it got.
             body: resolvePendingAttachmentRefs(
               entry.body,

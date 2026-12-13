@@ -301,7 +301,13 @@ export function routeStreamEvents(
     const announced = new Set<string>();
     for (const event of events) {
       routeQueueHandoff(store, snapshot, event, at);
-      const routed = routeEvent({ event, snapshot });
+      const routed = routeEvent({
+        event,
+        snapshot,
+        // C-994: an edited comment reaches whoever its revisions reached.
+        notified: (event_ids) =>
+          store.listNotifications({ project_id: project, event_ids }),
+      });
       // C-212: a host action wakes host_ops once it is shown, unless it names
       // an external operator; a deferred one wakes it when it becomes ready.
       const named = (event.payload as { human_action_id?: string })

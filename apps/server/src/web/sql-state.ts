@@ -162,7 +162,7 @@ const NON_RESIDENT = [...NON_RESIDENT_EVENT_TYPES]
  * LIKE ignores case and `_` matches any one character, so `run_%` is "starts
  * with run, at least four characters" (it also drops e.g. `runtime_*`).
  */
-const SCOPED_EVENT_TYPES = `type NOT IN ('comment_posted', 'comment_added') AND type NOT LIKE 'run_%' AND type NOT LIKE 'bell_%'`;
+const SCOPED_EVENT_TYPES = `type NOT IN ('comment_posted', 'comment_added', 'comment_edited') AND type NOT LIKE 'run_%' AND type NOT LIKE 'bell_%'`;
 const likePrefix = (type: string, prefix: string) =>
   type.length > prefix.length &&
   type.slice(0, prefix.length).toLowerCase() === prefix;
@@ -170,6 +170,7 @@ const likePrefix = (type: string, prefix: string) =>
 export const scopedEventType = (type: string) =>
   type !== "comment_posted" &&
   type !== "comment_added" &&
+  type !== "comment_edited" &&
   !likePrefix(type, "run") &&
   !likePrefix(type, "bell");
 

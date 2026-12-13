@@ -191,6 +191,61 @@ afterEach(async () => {
 });
 
 describe("get_card", () => {
+  test("C-994: an edited comment reads as its latest text with the marker, not the history", async () => {
+    const [entry] = fixture.timeline;
+    if (!entry) throw new Error("Missing seeded comment");
+    const edited = {
+      ...entry,
+      body: "latest text",
+      edited: {
+        revision: 2,
+        at: "2026-01-02T00:00:00.000Z",
+        by: "human",
+        event_seq: 9,
+      },
+      revisions: [
+        {
+          revision: 1,
+          body: entry.body,
+          mentions: [],
+          author: "human",
+          created_at: entry.created_at,
+        },
+        {
+          revision: 2,
+          body: "latest text",
+          mentions: [],
+          author: "human",
+          created_at: "2026-01-02T00:00:00.000Z",
+        },
+      ],
+    } as const;
+    fixture.store.uow.run((tx) => tx.timeline.put(project_id, edited as never));
+    const client = await connect(fixture.token);
+    const card = textOf(
+      await client.callTool({ name: "get_card", arguments: { card_id } }),
+    ) as { timeline: Record<string, unknown>[] };
+    const updates = textOf(
+      await client.callTool({
+        name: "get_updates",
+        arguments: { card_id, since_seq: 3 },
+      }),
+    ) as { timeline: Record<string, unknown>[] };
+    for (const view of [
+      card.timeline.find((e) => e.id === entry.id),
+      // Edited after the cursor: read again although posted before it.
+      ...updates.timeline,
+    ]) {
+      expect(view).toMatchObject({
+        id: entry.id,
+        body: "latest text",
+        edited: { revision: 2, event_seq: 9 },
+      });
+      expect(view).not.toHaveProperty("revisions");
+    }
+    expect(updates.timeline).toHaveLength(1);
+  });
+
   test("returns the card with derived status, work items and review matrix", async () => {
     seedCardRelations();
     const client = await connect(fixture.token);

@@ -170,6 +170,76 @@ test("human comments preserve Markdown, mentions and resolved reference metadata
   expect(snapshot()).toBe(before);
 });
 
+test("C-994: the human edits their own comment in place, keeping every revision", async () => {
+  const posted = await request(cardPath("comments"), { body: "原文" });
+  expect(posted.status).toBe(200);
+  const entry_id = String(posted.body.id);
+  const seq = s.store().getUpdates({
+    project_id: s.project.project_id,
+    card_id: s.card.id,
+  }).latest_seq;
+  const edited = await request(cardPath("comment-edit"), {
+    entry_id,
+    body: `改过 @${s.primary.owner.id}`,
+  });
+  expect(edited).toMatchObject({
+    status: 200,
+    body: {
+      id: entry_id,
+      body: `改过 @${s.primary.owner.id}`,
+      mentions: [`@${s.primary.owner.id}`],
+      edited: { revision: 2, by: "human" },
+      revisions: [
+        { revision: 1, body: "原文" },
+        { revision: 2, body: `改过 @${s.primary.owner.id}` },
+      ],
+    },
+  });
+  expect(s.state().timeline.filter((e) => e.id === entry_id)).toHaveLength(1);
+  // get_updates after the original reads the edit event and the latest entry.
+  const updates = s.store().getUpdates({
+    project_id: s.project.project_id,
+    card_id: s.card.id,
+    since_seq: seq,
+  });
+  expect(updates.events.map((e) => e.type)).toEqual(["comment_edited"]);
+  expect(updates.events[0]?.payload).toMatchObject({
+    entry_id,
+    body: `改过 @${s.primary.owner.id}`,
+    added_mentions: [`@${s.primary.owner.id}`],
+  });
+  expect(updates.timeline.map((e) => [e.id, e.body])).toEqual([
+    [entry_id, `改过 @${s.primary.owner.id}`],
+  ]);
+  // The card page reads the latest text, the marker and the history.
+  const read = await fetch(web.url + path(`/cards/${s.card.id}`), {
+    headers: { cookie },
+  });
+  const detail = (await read.json()) as {
+    timeline: { id: string; body: string; revisions?: unknown[] }[];
+  };
+  expect(detail.timeline.find((e) => e.id === entry_id)).toMatchObject({
+    body: `改过 @${s.primary.owner.id}`,
+    revisions: [{ body: "原文" }, { body: `改过 @${s.primary.owner.id}` }],
+  });
+  // Unknown fields, unchanged text and structured entries (an instruction)
+  // are refused atomically.
+  const instruction = await request(cardPath("instructions"), {
+    work_item_id: s.primary.owner.work_item_id,
+    body: "Please implement",
+  });
+  const before = snapshot();
+  for (const [body, status] of [
+    [{ entry_id, body: "x", author: "assignment:forged" }, 400],
+    [{ entry_id, body: `改过 @${s.primary.owner.id}` }, 400],
+    [{ entry_id: String(instruction.body.id), body: "x" }, 409],
+  ] as const)
+    expect(await request(cardPath("comment-edit"), body)).toMatchObject({
+      status,
+    });
+  expect(snapshot()).toBe(before);
+});
+
 test("human instruction commits one typed event and rejects a closed card without partial writes", async () => {
   const p = {
     work_item_id: s.primary.owner.work_item_id,

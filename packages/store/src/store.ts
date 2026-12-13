@@ -2070,9 +2070,10 @@ export class Store {
   ): readonly TimelineEntry[] {
     return this.#db
       .prepare(
-        "SELECT doc FROM timeline WHERE project_id = ? AND card_id = ? AND event_seq > ? ORDER BY event_seq, id",
+        // C-994: a comment edited after the cursor is read again, latest text.
+        "SELECT doc FROM timeline WHERE project_id = ? AND card_id = ? AND (event_seq > ? OR json_extract(doc, '$.edited.event_seq') > ?) ORDER BY event_seq, id",
       )
-      .all(project_id, card_id, since_seq)
+      .all(project_id, card_id, since_seq, since_seq)
       .map((row) => JSON.parse((row as { doc: string }).doc) as TimelineEntry);
   }
 
