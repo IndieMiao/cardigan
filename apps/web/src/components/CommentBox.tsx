@@ -16,6 +16,7 @@ import {
   type CardiganClient,
   describeError,
   describeWriteError,
+  type EditedComment,
   type MentionCandidate,
   type PostedComment,
 } from "../api.js";
@@ -32,6 +33,7 @@ import {
   formatMiB,
   insertAttachmentRef,
   isVideoType,
+  missingEditedRefs,
   numberPendingRefs,
   pendingToken,
   UPLOAD_ACCEPT,
@@ -43,6 +45,7 @@ import type { MeasuredVideo } from "../video-probe.js";
 import { AttachmentRefBody } from "./AttachmentRefBody.js";
 import { EmployeeFace } from "./EmployeeIdentity.js";
 import { LargeFileRoute } from "./LargeFileRoute.js";
+import { DialogFeedback } from "./layout/DialogFeedbackLayout.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { Button } from "./ui/button.js";
 import { FileChip, FileChipList, FileProblems } from "./ui/file-chip.js";
@@ -54,6 +57,7 @@ import {
   SuggestionStatus,
 } from "./ui/suggestion-list.js";
 import { Textarea } from "./ui/textarea.js";
+import { useDraftLeaveGuard } from "./useDraftLeaveGuard.js";
 
 /**
  * The comment box (M5 plan §3.7, §4 M5.3; the write endpoints arrive with M5.2).
@@ -90,6 +94,29 @@ export interface CommentBoxProps {
   readonly onPosted?: (comment: PostedComment) => void | Promise<void>;
   /** Refresh the timeline when a previous comment was accepted with different text. */
   readonly onConflict?: () => void | Promise<void>;
+  /** C-995: edit this existing comment instead of writing a new one. */
+  readonly edit?: CommentEditTarget | undefined;
+}
+
+/**
+ * C-995: one of the person's own comments, edited in place with the same box
+ * (mentions, `#` references and files). Saving sends the text once through
+ * `POST /cards/:card/comment-edit`, then adds the new files to the comment.
+ */
+export interface CommentEditTarget {
+  readonly entryId: string;
+  /** The comment's text as shown now. */
+  readonly body: string;
+  /**
+   * The highest `attachment-new-N` the comment uses (usedRefSlots); a file
+   * added here takes its draft number, above it, as its slot.
+   */
+  readonly usedSlots: number;
+  /** The comment's author: the files they uploaded fill its `attachment-new-N`. */
+  readonly author: string;
+  /** The save went through; `comment` is the server's latest version (none when only files were added). */
+  readonly onSaved: (comment: EditedComment | undefined) => void;
+  readonly onCancel: () => void;
 }
 
 export interface CommentBoxHandle {
@@ -138,13 +165,14 @@ export function CommentBox({
   referencedAttachments,
   onPosted,
   onConflict,
+  edit,
 }: CommentBoxProps) {
   const routingHintId = useId();
   const listId = useId();
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(edit?.body ?? "");
   const [tab, setTab] = useState<"write" | "preview">("write");
   const [files, setFiles] = useState<readonly PendingFile[]>([]);
-  const nextDraft = useRef(1);
+  const nextDraft = useRef((edit?.usedSlots ?? 0) + 1);
   const [problems, setProblems] = useState<readonly FileProblem[]>([]);
   const [dragging, setDragging] = useState(false);
   // The comment of this draft was accepted but some files are not uploaded:
@@ -202,7 +230,25 @@ export function CommentBox({
   };
   // C-717: the file chooser takes focus while open; the picker must stay.
   const [choosing, setChoosing] = useState(false);
+  // C-995: the edit that the server accepted while some files are still unsent.
+  const [saved, setSaved] = useState<EditedComment>();
+  // One key per text sent: a retry of the same text is the same edit.
+  const editKey = useRef<{ readonly body: string; readonly key: string }>(
+    undefined,
+  );
+  const editDirty =
+    edit !== undefined && (body !== edit.body || files.length > 0);
+  const editRef = useRef(edit);
+  editRef.current = edit;
+  const leave = useDraftLeaveGuard(
+    editDirty,
+    projectId,
+    cardId,
+    () => editRef.current?.onCancel(),
+    "放弃未保存的修改？",
+  );
   const expanded =
+    edit !== undefined ||
     focused ||
     choosing ||
     body.length > 0 ||
@@ -229,6 +275,8 @@ export function CommentBox({
     afterFocus.current = undefined;
   }, [focusRequest]);
 
+  const editEntry = edit?.entryId;
+  const editAuthor = edit?.author;
   const ownRefs = useMemo(() => {
     const refs = new Map<string, AttachmentRefTarget>(
       [...attachments, ...(referencedAttachments ?? [])].map((a) => [
@@ -236,6 +284,16 @@ export function CommentBox({
         attachmentTarget(a, cardId),
       ]),
     );
+    // C-995: the edited comment's own `attachment-new-N`, as the timeline shows them.
+    if (editEntry)
+      for (const a of attachments)
+        if (
+          a.ref_slot !== undefined &&
+          a.attach_to.kind === "timeline_entry" &&
+          a.attach_to.id === editEntry &&
+          a.uploaded_by === editAuthor
+        )
+          refs.set(pendingToken(a.ref_slot), attachmentTarget(a, cardId));
     for (const file of files)
       refs.set(pendingToken(file.draft), {
         id: pendingToken(file.draft),
@@ -245,7 +303,14 @@ export function CommentBox({
         kind: attachmentRefKind(file.mime),
       });
     return refs;
-  }, [attachments, referencedAttachments, files, cardId]);
+  }, [
+    attachments,
+    referencedAttachments,
+    files,
+    cardId,
+    editEntry,
+    editAuthor,
+  ]);
   const knownIds = useMemo(() => new Set(ownRefs.keys()), [ownRefs]);
   // Numbers the page has not seen yet (another card's file named for the
   // first time) are read when the preview shows them.
@@ -274,7 +339,8 @@ export function CommentBox({
         : "",
     [body, previewRefs, tab],
   );
-  const canSubmit = body.trim().length > 0 && !submitting;
+  const canSubmit =
+    body.trim().length > 0 && !submitting && (edit === undefined || editDirty);
 
   const loaded = candidates?.cardId === cardId ? candidates : undefined;
   const ordered = useMemo(
@@ -573,18 +639,16 @@ export function CommentBox({
     }
   }
 
-  async function submit(): Promise<void> {
-    if (!canSubmit || sending.current) return;
+  /** Why the box's files cannot be sent as they are. */
+  function filesError(): string | undefined {
     if (
       files.some(
         (file) =>
           [...file.note].length > 200 ||
           /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(file.note),
       )
-    ) {
-      setError("附件说明最多 200 字符，不能包含控制字符或换行。");
-      return;
-    }
+    )
+      return "附件说明最多 200 字符，不能包含控制字符或换行。";
     // Refuse before posting: the comment is created first, attachments follow.
     if (
       attachmentLimit !== undefined &&
@@ -592,18 +656,25 @@ export function CommentBox({
         (pending) =>
           !isVideoType(pending.mime) && pending.file.size > attachmentLimit,
       )
-    ) {
-      setError(`附件不能超过 ${formatMiB(attachmentLimit)}。`);
-      return;
-    }
+    )
+      return `附件不能超过 ${formatMiB(attachmentLimit)}。`;
     if (
       videoLimit !== undefined &&
       files.some(
         (pending) =>
           isVideoType(pending.mime) && pending.file.size > videoLimit,
       )
-    ) {
-      setError(`视频不能超过 ${formatMiB(videoLimit)}。`);
+    )
+      return `视频不能超过 ${formatMiB(videoLimit)}。`;
+    return undefined;
+  }
+
+  async function submit(): Promise<void> {
+    if (!canSubmit || sending.current) return;
+    if (edit) return saveEdit(edit);
+    const invalid = filesError();
+    if (invalid) {
+      setError(invalid);
       return;
     }
     const sent = numberPendingRefs(
@@ -709,11 +780,98 @@ export function CommentBox({
     }
   }
 
+  /**
+   * C-995: send the edited text once, then add the new files to the comment.
+   * A failure keeps everything in the box; a retry skips what went through.
+   */
+  async function saveEdit(target: CommentEditTarget): Promise<void> {
+    const invalid = filesError();
+    const missing = missingEditedRefs(
+      body,
+      target.usedSlots,
+      files.map((file) => file.draft),
+    );
+    if (invalid || missing.length) {
+      setError(invalid ?? `正文引用的文件已移除：${missing.join("、")}`);
+      return;
+    }
+    const editComment = client.editComment?.bind(client);
+    if (!editComment) return;
+    sending.current = true;
+    setSubmitting(true);
+    setError(undefined);
+    let comment = saved;
+    try {
+      if (body !== (comment?.body ?? target.body)) {
+        if (editKey.current?.body !== body)
+          editKey.current = { body, key: crypto.randomUUID() };
+        const mentions = mentionsIn(body);
+        comment = await editComment(
+          projectId,
+          cardId,
+          {
+            entry_id: target.entryId,
+            body,
+            ...(mentions.length > 0 ? { mentions } : {}),
+          },
+          editKey.current.key,
+        );
+        setSaved(comment);
+        if (files.length) setPosted(true);
+      }
+      for (const file of files) {
+        if (file.uploaded) continue;
+        const uploaded = await uploadChosenFile(
+          client,
+          projectId,
+          cardId,
+          file,
+          {
+            note: file.note,
+            attach_to: { kind: "timeline_entry", id: target.entryId },
+            ref_slot: file.draft,
+          },
+          file.idempotencyKey,
+          (progress) =>
+            setFiles((current) =>
+              current.map((item) =>
+                item.id === file.id ? { ...item, ...progress } : item,
+              ),
+            ),
+        );
+        setFiles((current) =>
+          current.map((item) =>
+            item.id === file.id ? { ...item, uploaded } : item,
+          ),
+        );
+      }
+      target.onSaved(comment);
+    } catch (failure) {
+      setError(
+        comment
+          ? `评论已保存，附件上传失败：${describeWriteError(failure, "上传可能已经成功，保留原内容重试不会重复上传。")}`
+          : describeWriteError(failure, "保存可能已经成功，重试不会重复保存"),
+      );
+    } finally {
+      sending.current = false;
+      setSubmitting(false);
+    }
+  }
+
+  const feedback = (
+    <RequestFeedback
+      interactive
+      pending={submitting}
+      pendingMessage={edit ? "保存中…" : "发表中…"}
+      error={edit ? undefined : error}
+    />
+  );
+
   return (
     <section
       ref={section}
       className="comment-box ui-drop-target"
-      aria-label="写评论"
+      aria-label={edit ? "修改评论" : "写评论"}
       data-dragging={dragging ? "" : undefined}
       onFocus={() => {
         setFocused(true);
@@ -747,7 +905,7 @@ export function CommentBox({
         addFiles(Array.from(event.dataTransfer.files));
       }}
     >
-      {hasPmOps === false && (
+      {!edit && hasPmOps === false && (
         <p id={routingHintId} className="hint" role="status">
           这张卡目前没有人负责
         </p>
@@ -938,24 +1096,34 @@ export function CommentBox({
         oversize={<LargeFileRoute projectId={projectId} />}
       />
 
-      <RequestFeedback
-        interactive
-        pending={submitting}
-        pendingMessage="发表中…"
-        error={error}
-      />
+      {feedback}
+      {edit && (
+        <DialogFeedback>
+          <RequestFeedback error={error} />
+        </DialogFeedback>
+      )}
 
       {expanded && (
         <div className="comment-actions">
+          {edit && (
+            <Button
+              type="button"
+              disabled={submitting}
+              onClick={() => leave.ask(edit.onCancel)}
+            >
+              取消
+            </Button>
+          )}
           <Button
             type="button"
             disabled={!canSubmit}
             onClick={() => void submit()}
           >
-            发表评论
+            {edit ? "保存" : "发表评论"}
           </Button>
         </div>
       )}
+      {edit && leave.dialog}
     </section>
   );
 }

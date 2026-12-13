@@ -1,7 +1,10 @@
 import { isHumanAuthor } from "@cardigan/domain";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AttachmentView,
   CardDetail,
+  CardiganClient,
+  EditedComment,
   PendingHandler,
   ReferencedAttachment,
   TimelineEntryView,
@@ -10,6 +13,7 @@ import {
   type AttachmentRefs,
   attachmentTarget,
   entryAttachmentRefs,
+  usedRefSlots,
 } from "../attachment-refs.js";
 import { useCurrentMemberId } from "../current-member.js";
 import { eventLabel, markedDoneLabel } from "../events.js";
@@ -21,16 +25,20 @@ import { AttachmentList, splitSuperseded } from "./AttachmentGrid.js";
 import { AttachmentPreview, isBitmap } from "./AttachmentPreview.js";
 import { AttachmentRefBody } from "./AttachmentRefBody.js";
 import { AudioPreview, isAudio } from "./AudioPreview.js";
+import { CommentBox } from "./CommentBox.js";
+import { CommentHistory, lastNotified } from "./CommentHistory.js";
 import { EmptyState, LongContent, Time } from "./Foundation.js";
 import { timelineOwnEntryClassName } from "./layout/TimelineHeadLayout.js";
 import { mergeBlockerMessage } from "./MergeBlockers.js";
 import { MergeCheck } from "./MergeCheck.js";
+import { RequestFeedback } from "./RequestFeedback.js";
 import { TimelineContent } from "./TimelineContent.js";
 import {
   TimelineActor,
   TimelineHeader,
   TimelineIcon,
 } from "./TimelineHeader.js";
+import { Button } from "./ui/button.js";
 import { Prose } from "./ui/prose.js";
 import { isVideo, VideoPreview } from "./VideoPreview.js";
 
@@ -96,7 +104,51 @@ export interface TimelineProps {
    * `detail.referenced_attachments`.
    */
   readonly referencedAttachments?: readonly ReferencedAttachment[];
+  /** C-995: edits the person's own comments; without it there is no “编辑”. */
+  readonly client?: CardiganClient | undefined;
+  /** C-995: a comment was edited; refresh the card. */
+  readonly onEdited?: (() => void) | undefined;
 }
+
+/** C-995: how long the save notice stays. */
+export const EDIT_NOTICE_MS = 4000;
+const NO_EDITS: ReadonlyMap<string, EditedComment> = new Map();
+
+/**
+ * C-995: the entry at the version the server returned for the person's own
+ * edit, until a read brings that version or a newer one.
+ */
+export function withSavedEdit(
+  entry: TimelineEntryView,
+  saved: EditedComment | undefined,
+): TimelineEntryView {
+  if (!saved?.edited || (entry.edited?.revision ?? 1) >= saved.edited.revision)
+    return entry;
+  return {
+    ...entry,
+    body: saved.body,
+    mentions: saved.mentions,
+    edited: saved.edited,
+    ...(saved.revisions ? { revisions: saved.revisions } : {}),
+  };
+}
+
+/**
+ * C-995: the person's own plain comment, which the server lets them edit;
+ * comments bound to a decision, an action or a delivery, retracted or
+ * replaced ones keep their words.
+ */
+export const editableComment = (
+  entry: TimelineEntryView,
+  entries: readonly TimelineEntryView[],
+  memberId?: string,
+) =>
+  ownComment(entry, memberId) &&
+  !entry.retracted &&
+  entry.decision_id === undefined &&
+  entry.human_action_id === undefined &&
+  entry.delivery_id === undefined &&
+  !entries.some((other) => other.supersedes === entry.id);
 
 export const timelineCategory = (entry: TimelineEntryView) =>
   entry.type.startsWith("decision_")
@@ -181,22 +233,54 @@ export function Timeline({
   authorFilter = "",
   anchor,
   referencedAttachments,
+  client,
+  onEdited,
 }: TimelineProps) {
   const memberId = useCurrentMemberId();
-  const groups = timelineGroups(entries)
+  const [editing, setEditing] = useState<string>();
+  const [savedEdits, setSavedEdits] = useState(NO_EDITS);
+  const [notice, setNotice] = useState<string>();
+  // After the box closes, focus goes back to the comment's “编辑”.
+  const returnFocus = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), EDIT_NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => {
+    if (editing !== undefined || returnFocus.current === undefined) return;
+    document
+      .getElementById(`entry-${returnFocus.current}`)
+      ?.querySelector<HTMLElement>("[data-comment-edit]")
+      ?.focus();
+    returnFocus.current = undefined;
+  }, [editing]);
+  const shown = useMemo(
+    () =>
+      entries.map((entry) => withSavedEdit(entry, savedEdits.get(entry.id))),
+    [entries, savedEdits],
+  );
+  const canEdit = !!client?.editComment;
+  const closeEdit = (id: string) => {
+    returnFocus.current = id;
+    setEditing(undefined);
+  };
+  const groups = timelineGroups(shown)
     .map((group) =>
       group.filter(
         (entry) =>
           ((!typeFilter || timelineCategory(entry) === typeFilter) &&
             (!authorFilter || timelineAuthor(entry) === authorFilter)) ||
-          targetsEntry(entry, anchor),
+          targetsEntry(entry, anchor) ||
+          // A comment being edited stays, so a filter change keeps its draft.
+          entry.id === editing,
       ),
     )
     .filter((group) => group.length);
   if (!groups.length)
     return (
       <EmptyState>
-        {entries.length
+        {shown.length
           ? "没有符合筛选条件的条目。调整筛选后继续查看。"
           : "还没有时间线条目。评论、交付和审核会记录在这里。"}
       </EmptyState>
@@ -262,39 +346,100 @@ export function Timeline({
           />
         ) : (
           <>
-            <TimelineHeader entry={entry} action={entryLabel(entry)} />
-            <LongContent
-              lines={["comment", "instruction"].includes(entry.type) ? 15 : 6}
-            >
-              <Prose text={entry.body}>
-                {entry.event_type === "card_marked_done" ? (
-                  <div className="timeline-body completion-result">
-                    {entry.body}
-                  </div>
-                ) : (
-                  <AttachmentRefBody
-                    className="timeline-body markdown"
-                    html={renderMarkdown(
-                      linkifyReferences(
-                        entry.merge_check_blocker
-                          ? mergeBlockerMessage(entry.merge_check_blocker)
-                          : entry.body,
-                        linkableReferences(entry.references ?? []),
-                        projectId,
-                        cardId,
-                      ),
-                      {
-                        attachments: entryAttachmentRefs(
-                          known,
-                          entry,
-                          attachments,
-                        ),
-                      },
-                    )}
+            <TimelineHeader
+              entry={entry}
+              action={entryLabel(entry)}
+              edited={
+                entry.edited &&
+                (entry.revisions?.length ? (
+                  <CommentHistory
+                    entry={entry}
+                    attachments={entryAttachmentRefs(known, entry, attachments)}
                   />
-                )}
-              </Prose>
-            </LongContent>
+                ) : (
+                  <span>已编辑</span>
+                ))
+              }
+              actions={
+                canEdit &&
+                editing === undefined &&
+                editableComment(entry, shown, memberId) && (
+                  <Button
+                    variant="ghost"
+                    data-comment-edit=""
+                    aria-label={`编辑评论 ${entry.id}`}
+                    onClick={() => setEditing(entry.id)}
+                  >
+                    编辑
+                  </Button>
+                )
+              }
+            />
+            {editing === entry.id && client ? (
+              <CommentBox
+                client={client}
+                projectId={projectId}
+                cardId={cardId}
+                attachments={attachments}
+                referencedAttachments={
+                  referencedAttachments ?? detail?.referenced_attachments
+                }
+                edit={{
+                  entryId: entry.id,
+                  body: entry.body,
+                  usedSlots: usedRefSlots(entry.body, entry.id, attachments),
+                  author: entry.author,
+                  onSaved: (comment) => {
+                    if (comment)
+                      setSavedEdits((current) =>
+                        new Map(current).set(entry.id, comment),
+                      );
+                    const notified = lastNotified(comment?.revisions);
+                    setNotice(
+                      notified.length
+                        ? `已保存，已通知 ${notified.join("、")}`
+                        : "已保存",
+                    );
+                    closeEdit(entry.id);
+                    onEdited?.();
+                  },
+                  onCancel: () => closeEdit(entry.id),
+                }}
+              />
+            ) : (
+              <LongContent
+                lines={["comment", "instruction"].includes(entry.type) ? 15 : 6}
+              >
+                <Prose text={entry.body}>
+                  {entry.event_type === "card_marked_done" ? (
+                    <div className="timeline-body completion-result">
+                      {entry.body}
+                    </div>
+                  ) : (
+                    <AttachmentRefBody
+                      className="timeline-body markdown"
+                      html={renderMarkdown(
+                        linkifyReferences(
+                          entry.merge_check_blocker
+                            ? mergeBlockerMessage(entry.merge_check_blocker)
+                            : entry.body,
+                          linkableReferences(entry.references ?? []),
+                          projectId,
+                          cardId,
+                        ),
+                        {
+                          attachments: entryAttachmentRefs(
+                            known,
+                            entry,
+                            attachments,
+                          ),
+                        },
+                      )}
+                    />
+                  )}
+                </Prose>
+              </LongContent>
+            )}
           </>
         )}
         {!!current.length && (
@@ -322,6 +467,8 @@ export function Timeline({
   }
   return (
     <div className="timeline-days">
+      {/* Mounted at the first save only: a timeline keeps no idle live region. */}
+      {notice !== undefined && <RequestFeedback message={notice} />}
       {[...days].map(([key, day]) => (
         <section
           className="timeline-day"

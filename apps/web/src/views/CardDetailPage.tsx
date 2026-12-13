@@ -1152,6 +1152,8 @@ function CardContent({
                 typeFilter={filters.type ?? ""}
                 authorFilter={filters.author ?? ""}
                 anchor={anchor}
+                client={client}
+                onEdited={reload}
               />
             )}
             <TimelinePager
