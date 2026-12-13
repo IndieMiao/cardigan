@@ -21,6 +21,7 @@ import { bindRequiredVerifier } from "./late-verifier.js";
 import { syncRiskTagMerge } from "./merge.js";
 import { projectPreferences } from "./preferences.js";
 import { commandWithReadyVerifiers as command } from "./system-rules.js";
+import { SYSTEM_INDEPENDENT_REVIEW_KEY } from "./system-verifiers.js";
 
 /** Host-only, idempotent, add-only risk classification of a persisted product delivery. */
 export function applyAutoRiskTags(
@@ -181,7 +182,7 @@ function addIndependentReviewer(
     role_id: "independent_reviewer",
     title: "独立复核",
     // Like the fast-patch upgrade: a template key keeps it from being made optional.
-    template_key: "independent_review",
+    template_key: SYSTEM_INDEPENDENT_REVIEW_KEY,
     required: true,
     status: "todo",
     depends_on: [],

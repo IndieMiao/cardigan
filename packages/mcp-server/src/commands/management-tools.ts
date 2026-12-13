@@ -1022,6 +1022,11 @@ const schemas = {
     card_id: id("card"),
     template_key: text,
     reason: text,
+    replacement_work_item_id: id("work_item")
+      .describe(
+        "Independent review only: an existing required independent review on the same card and target that takes over instead of a new item; it keeps its Assignment and reviews.",
+      )
+      .optional(),
   },
   replace_primary_work_item: {
     work_item_id: id("work_item").describe(
@@ -1483,7 +1488,7 @@ export function managementTools(
     ),
     wire(
       "replace_verification_work_item",
-      "PM Ops: replace a cancelled or released template verifier with a new unassigned item on the same card and template key. Inherits its target and requirements; invalidates affected deliveries and completion requests, which must be submitted again.",
+      "PM Ops: replace a cancelled or released template verifier, or a system-added required independent review (template_key independent_review), with a new unassigned item on the same card and template key. Inherits its target and requirements; invalidates affected deliveries and completion requests, which must be submitted again. For an independent review, replacement_work_item_id instead registers an existing required independent review on the same card and target as the replacement; deliveries already bound to it stay valid.",
       replaceVerificationWorkItem,
     ),
     wire(
