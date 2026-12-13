@@ -3430,15 +3430,6 @@ body[data-lightbox="open"] .drawer-overlay {
 }
 /* End C-202 plain summary. */
 
-/* C-208: distinguish controls from decorative dividers in the dark palette.
- * Override component border colours without adding borders to borderless actions.
- */
-@media (prefers-color-scheme: dark) {
-  :root :is(input, select, textarea, button, .filter) {
-    border-color: var(--control-border);
-  }
-}
-
 /* C-204: shared person/number/status rows, in document reading order. */
 .identity-row {
   display: flex;

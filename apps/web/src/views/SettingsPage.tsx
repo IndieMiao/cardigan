@@ -26,6 +26,7 @@ import { categoryLabels, defaultDelegation } from "../decision-labels.js";
 import { employeeCopy } from "../employee-copy.js";
 import { useRouteFilters } from "../route.js";
 import { useResource } from "../useResource.js";
+import { AppearanceSettings } from "./AppearanceSettings.js";
 import { EmployeesSettings } from "./EmployeesSettings.js";
 import { FeishuSettings } from "./FeishuSettings.js";
 import { HumanCardTemplatesSetting } from "./HumanCardTemplatesSetting.js";
@@ -45,6 +46,7 @@ import {
 type SettingsTab =
   | "feishu"
   | "preferences"
+  | "appearance"
   | "authorization"
   | "roles"
   | "templates"
@@ -54,6 +56,7 @@ type SettingsTab =
 const settingsTabs: readonly SettingsTab[] = [
   "feishu",
   "preferences",
+  "appearance",
   "authorization",
   "roles",
   "templates",
@@ -173,6 +176,12 @@ export function SettingsPage({
             偏好
           </SettingsNavItem>
           <SettingsNavItem
+            current={tab === "appearance"}
+            onClick={() => setTab("appearance")}
+          >
+            外观
+          </SettingsNavItem>
+          <SettingsNavItem
             current={tab === "authorization"}
             onClick={() => setTab("authorization")}
           >
@@ -225,6 +234,7 @@ export function SettingsPage({
         </>
       }
     >
+      <AppearanceSettings hidden={tab !== "appearance"} />
       <RequestFeedbackScope hidden={tab !== "feishu"}>
         <SettingPlaceContext.Provider value={feishuPlace}>
           <FeishuSettings key={projectId} client={client} />

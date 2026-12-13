@@ -419,8 +419,11 @@ test("every tip shares the avatar card's edge with AA text contrast in both them
     expect(rule).toContain(selector);
     expect(rule).not.toMatch(/background|border|box-shadow/);
   }
-  const themes = [...css.matchAll(/:root\s*\{([^}]+)\}/g)];
-  expect(themes).toHaveLength(2);
+  // Light, system dark and (C-984) the dark picked in 设置 → 外观.
+  const themes = [
+    ...css.matchAll(/:root(?::where\([^{]*\))?\s*\{([^}]+)\}/g),
+  ].filter((theme) => theme[1]?.includes("--surface:"));
+  expect(themes).toHaveLength(3);
   for (const theme of themes) {
     const luminance = (token: string) => {
       const hex = new RegExp(`--${token}: #([0-9a-f]{6});`).exec(
