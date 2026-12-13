@@ -38,18 +38,59 @@ export function workerHelperDigests() {
 export const digestMismatch = "worker helper 与当前部署的 SHA-256 不一致";
 export const protocolMismatch = (installed: number) =>
   `worker helper 落后（已装 ${installed}，需要 ${workerPublicationProtocol}）` as const;
+/**
+ * C-997: the helpers every Git fetch and delivery of a worker goes through
+ * (worker-git.py loads worker-primitives.py). Their drift is not described as
+ * protocol compatible, whatever the publication protocol says.
+ */
+export const gitHelpers = ["worker-git.py", "worker-primitives.py"] as const;
+/** C-997: suffix of a drift on a machine without the restricted upgrade entry. */
+const manual = "，需手动升级";
+/** Only the release's own Git helper names, never worker output. */
+export const gitHelperMismatch = (names: readonly string[]) =>
+  `worker helper ${gitHelpers.filter((n) => names.includes(n)).join("、")} 与当前部署的 SHA-256 不一致，影响拉取与交付`;
+const gitName = `(?:${gitHelpers.map((n) => n.replaceAll(".", "\\.")).join("|")})`;
+const gitPattern = new RegExp(
+  `^worker helper ${gitName}(?:、${gitName})* 与当前部署的 SHA-256 不一致，影响拉取与交付(${manual})?$`,
+  "u",
+);
+/**
+ * C-997: the same drift on a machine that cannot upgrade itself: the reason
+ * never promises an automatic upgrade. A non-Git drift stays a warning; a Git
+ * helper drift stops new launches until the helper is upgraded.
+ */
+export function manualHelperMismatch(reason: string) {
+  return reason === digestMismatch || gitPattern.test(reason)
+    ? `${reason}${manual}`
+    : reason;
+}
+/** C-997: the Git helper drift of a machine that cannot upgrade itself. */
+export const manualGitHelperMismatch = (reason: string) =>
+  gitPattern.exec(reason)?.[1] === manual;
 export function helperMismatch(reason: string) {
   return (
     reason === digestMismatch ||
+    reason === `${digestMismatch}${manual}` ||
+    gitPattern.test(reason) ||
     /^worker helper 落后（已装 [0-9]+，需要 [0-9]+）$/u.test(reason)
   );
 }
+/** C-997: whether the reason is a drift of the Git helpers (automatic or manual route). */
+export const gitHelperDrift = (reason: string) => gitPattern.test(reason);
+/** C-997: whether the reason says the machine has to be upgraded by hand. */
+export const manualUpgradeReason = (reason: string) =>
+  helperMismatch(reason) && reason.endsWith(manual);
 /**
  * AGENTS.md: an incompatible helper change must raise the publication
  * protocol. A same-protocol helper with a different digest is therefore
- * compatible: it is upgraded, but never stops dispatch (C-608).
+ * compatible: it is upgraded, but never stops dispatch (C-608). C-997: a
+ * drifted Git helper on a machine without the restricted upgrade entry is not:
+ * nothing would upgrade it, and every fetch would go through it.
  */
-export const softHelperMismatch = (reason: string) => reason === digestMismatch;
+export const softHelperMismatch = (reason: string) =>
+  reason === digestMismatch ||
+  reason === `${digestMismatch}${manual}` ||
+  (gitPattern.test(reason) && !manualGitHelperMismatch(reason));
 export interface SplitCheck {
   readonly blockers: readonly string[];
   readonly warnings?: readonly string[];

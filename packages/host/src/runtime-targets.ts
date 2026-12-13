@@ -71,6 +71,7 @@ import { patrolHelperUpgrade } from "./worker-auto-upgrade.js";
 import {
   hasHelperMismatch,
   helperMismatch,
+  manualHelperMismatch,
   softHelperMismatch,
 } from "./worker-helper-release.js";
 import {
@@ -80,7 +81,10 @@ import {
 } from "./worker-mcp.js";
 import { WorkerPathHistory } from "./worker-path-history.js";
 import { workerReadiness } from "./worker-readiness.js";
-import { enrolledUpgradeIdentity } from "./worker-upgrade-enrollment.js";
+import {
+  enrolledUpgradeIdentity,
+  manualWorkerUpgradeAllowed,
+} from "./worker-upgrade-enrollment.js";
 import {
   upgradeHeld,
   upgradeHold,
@@ -603,9 +607,21 @@ export class RuntimeTargets implements Runtime {
   private async workerBlockers(target: Target): Promise<readonly string[]> {
     const { execution } = target;
     if (execution.mode !== "agent-ssh") return rejected();
-    const blockers = await (this.options.workerReadiness ?? workerReadiness)(
+    const found = await (this.options.workerReadiness ?? workerReadiness)(
       execution,
     );
+    // C-997: a machine without the restricted upgrade entry is never promised
+    // an automatic upgrade, and its drifted Git helper stops new launches.
+    const blockers =
+      found.some(helperMismatch) &&
+      execution.target &&
+      manualWorkerUpgradeAllowed(
+        dirname(runtimeWorkersPath(this.options.env)),
+        execution.target.project_id,
+        execution.target.machine_id,
+      )
+        ? found.map(manualHelperMismatch)
+        : found;
     if (blockers.length) return blockers;
     try {
       await (this.options.workerMcpReachability ?? checkWorkerMcpReachability)(

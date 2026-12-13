@@ -28,7 +28,12 @@ import {
   resetLaunchRefreshes,
 } from "./runtime-targets.js";
 import type { RuntimeWorker } from "./runtime-workers-config.js";
-import { digestMismatch, protocolMismatch } from "./worker-helper-release.js";
+import {
+  digestMismatch,
+  gitHelperMismatch,
+  manualHelperMismatch,
+  protocolMismatch,
+} from "./worker-helper-release.js";
 import { WorkerMcpError } from "./worker-mcp.js";
 import { upgradeIdentity } from "./worker-upgrade-enrollment.js";
 import { upgradeHold } from "./worker-upgrade-gate.js";
@@ -891,12 +896,14 @@ test.each([
 
 test("C-608: a same-protocol helper digest mismatch is a warning and launch proceeds", async () => {
   readiness.mockResolvedValue([digestMismatch]);
+  // C-997: this worker has no restricted upgrade entry; the warning says so.
   expect(value(await router.check("fixture", "worker-a"))).toEqual({
     machine_id: "worker-a",
     blockers: [],
-    warnings: [digestMismatch],
+    warnings: [manualHelperMismatch(digestMismatch)],
     launch_enabled: true,
   });
+  expect(manualHelperMismatch(digestMismatch)).not.toContain("自动升级");
   expect(
     (await router.forLaunch("fixture", assignment("worker-a"))).machine.id,
   ).toBe("worker-a");
@@ -947,6 +954,99 @@ test("C-608: an enrolled worker upgrades through the patrol path before launch, 
     enrolled.forLaunch("fixture", assignment("worker-a"), undefined, false),
   ).rejects.toThrow(protocolMismatch(1));
   expect(refresh).toHaveBeenCalledOnce();
+  resetLaunchRefreshes();
+});
+
+// C-997: worker-git.py carries every fetch and delivery. Without the
+// restricted upgrade entry nothing upgrades it, so new launches stop until it
+// is current again; an enrolled worker keeps dispatching and upgrades first.
+test("C-997: a drifted Git helper stops launches only on a machine that cannot upgrade itself", async () => {
+  resetLaunchRefreshes();
+  const drift = gitHelperMismatch(["worker-git.py"]);
+  const options = {
+    execution: { mode: "local" as const, dataDir: root },
+    store,
+    project: "fixture",
+    workers: () => workers,
+    factory,
+    workerReadiness: readiness,
+    workerMcpReachability: mcpReachability,
+    env: { CARDIGAN_CONFIG_DIR: root },
+  };
+  const manual = value(await RuntimeTargets.create(options));
+  const refresh = vi.spyOn(manual, "refreshMachine");
+  readiness.mockResolvedValue([drift]);
+  const stop = manualHelperMismatch(drift);
+  expect(stop).toBe(
+    "worker helper worker-git.py 与当前部署的 SHA-256 不一致，影响拉取与交付，需手动升级",
+  );
+  expect(stop).not.toContain("自动升级");
+  expect(stop).not.toContain("协议兼容");
+  expect(value(await manual.check("fixture", "worker-a"))).toEqual({
+    machine_id: "worker-a",
+    blockers: [stop],
+    launch_enabled: false,
+  });
+  await expect(
+    manual.forLaunch("fixture", assignment("worker-a")),
+  ).rejects.toThrow(stop);
+  expect(
+    await manual.provision(
+      assignment("worker-a"),
+      role,
+      machine("worker-a"),
+      launch,
+    ),
+  ).toMatchObject({ ok: false });
+  expect(calls.mock.calls.some((c) => c[1] === "provision")).toBe(false);
+  expect(refresh).not.toHaveBeenCalled();
+  // A non-Git drift on the same machine still dispatches.
+  readiness.mockResolvedValue([digestMismatch]);
+  expect(
+    (
+      await manual.forLaunch(
+        "fixture",
+        assignment("worker-a"),
+        undefined,
+        false,
+      )
+    ).machine.id,
+  ).toBe("worker-a");
+  // Once the helper is upgraded the next live check dispatches again.
+  readiness.mockResolvedValue([drift]);
+  await expect(
+    manual.forLaunch("fixture", assignment("worker-a"), undefined, false),
+  ).rejects.toThrow(stop);
+  readiness.mockResolvedValue([]);
+  expect(
+    (
+      await manual.forLaunch(
+        "fixture",
+        assignment("worker-a"),
+        undefined,
+        false,
+      )
+    ).machine.id,
+  ).toBe("worker-a");
+
+  await writeFile(upgradeIdentity(root, "fixture", "worker-a"), "fixture", {
+    mode: 0o600,
+  });
+  const enrolled = value(await RuntimeTargets.create(options));
+  const upgrade = vi
+    .spyOn(enrolled, "refreshMachine")
+    .mockResolvedValue({ capabilities: [], health: null });
+  readiness.mockResolvedValue([drift]);
+  expect(value(await enrolled.check("fixture", "worker-a"))).toEqual({
+    machine_id: "worker-a",
+    blockers: [],
+    warnings: [drift],
+    launch_enabled: true,
+  });
+  expect(
+    (await enrolled.forLaunch("fixture", assignment("worker-a"))).machine.id,
+  ).toBe("worker-a");
+  expect(upgrade).toHaveBeenCalledOnce();
   resetLaunchRefreshes();
 });
 
@@ -1614,7 +1714,7 @@ test("C-608: a manual helper confirmation still needs the current helper digest"
   );
   expect(observed.maintenance).toEqual({
     status: "failed",
-    failed_steps: [digestMismatch],
+    failed_steps: [manualHelperMismatch(digestMismatch)],
   });
 });
 
