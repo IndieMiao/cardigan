@@ -656,7 +656,7 @@ describe("design template flow (p2v-12 §2.4)", () => {
     });
     expect(
       approved.decisions.find((q) => q.id === decision.id)?.resolution,
-    ).toMatchObject({ resolved_by: "human" });
+    ).toMatchObject({ resolved_by: "human:M-1" });
     // Never eligible for timeout approval either.
     expect(
       autoMergeSchedule(

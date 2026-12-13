@@ -32,6 +32,7 @@ import {
   human,
   id,
   now,
+  ownerActor,
   ports,
   value,
 } from "./test-fixtures.js";
@@ -449,7 +450,7 @@ test("host_ops bootstrap is human-only and keeps a single standing identity with
     actor(),
     actor(4, "pm"),
     { kind: "system", project_id: base.project_id },
-    { kind: "human", project_id: "other" },
+    ownerActor("other"),
   ] as const)
     expect(createHostOpsAssignment(base, caller, {}, ports()).ok).toBe(false);
   const s = standing();

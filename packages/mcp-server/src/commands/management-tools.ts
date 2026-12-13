@@ -639,6 +639,11 @@ const schemas = {
     raw_quote: text,
     via_chain: z.array(viaAuthor).optional(),
     batch: text.optional(),
+    source_entry: entryId
+      .optional()
+      .describe(
+        "PM Office recording a person's answer: the timeline comment (on this decision's card, after it was raised, citing or replying to it, one explicit choice) the answer comes from. Required when the decider is a person; the answer is recorded as that person's and raw_quote is copied from the comment.",
+      ),
   },
   request_human_action: {
     category: z

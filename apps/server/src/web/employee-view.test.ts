@@ -365,7 +365,13 @@ test.each([
 
 test("all human read surfaces resolve the same owner, including legacy decision and attachment authors", () => {
   const p = ports();
-  const human = { kind: "human", project_id: fixture().project_id } as const;
+  const human = {
+    kind: "human" as const,
+    project_id: fixture().project_id,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  } as const;
   let state: CommandState = {
     ...fixture(),
     members: [

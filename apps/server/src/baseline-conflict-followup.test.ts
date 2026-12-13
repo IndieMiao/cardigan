@@ -197,7 +197,13 @@ test("PM clearance of general waits cannot make a consumed conflict automaticall
         seq: x.io.ids.nextEventSequence(x.state.project_id, id("card", 1)),
         card_id: id("card", 1),
         type: "work_item_updated",
-        actor: { kind: "human", project_id: x.state.project_id },
+        actor: {
+          kind: "human" as const,
+          project_id: x.state.project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: {
           work_item_id: id("work_item", 1),
           reported_blocker_cleared: true,

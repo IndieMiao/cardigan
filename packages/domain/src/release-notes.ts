@@ -1,5 +1,6 @@
 import type { Author, Card, Event } from "./entities.js";
 import { eventsOfType } from "./event-index.js";
+import { actorAuthor } from "./human-identity.js";
 import type { CardId, DecisionId } from "./ids.js";
 
 /**
@@ -98,9 +99,7 @@ const record = (value: unknown): Record<string, unknown> =>
     : {};
 
 export const authorOf = (event: Pick<Event, "actor">): Author =>
-  event.actor.kind === "assignment"
-    ? `assignment:${event.actor.assignment_id}`
-    : event.actor.kind;
+  actorAuthor(event.actor);
 
 /** A body error message, or undefined when the body can be saved. */
 export function releaseNoteBodyError(body: unknown): string | undefined {

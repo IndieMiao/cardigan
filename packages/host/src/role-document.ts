@@ -162,6 +162,7 @@ function evaluate(
     employees,
     profiles,
     preview,
+    actor,
   );
   const ids = new Map<string, string>();
   if (writer) {

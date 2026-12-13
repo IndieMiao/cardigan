@@ -14,9 +14,11 @@ import {
   type FormattedIdKind,
   formatId,
   formatTimelineEntryId,
+  type MemberId,
   parseEventId,
 } from "../ids.js";
 import type { MachinePlacement } from "../machine-placement.js";
+import type { Member } from "../member.js";
 import type { CommandEffect, CommandPorts, CommandState } from "./core.js";
 
 export function value<T>(result: Result<T>): T {
@@ -42,7 +44,45 @@ export const placement = (
   entries: readonly (readonly [string, MachinePlacement])[] = [],
 ) => ({ harness: "codex" as const, machines: new Map(entries) });
 export const subject = { kind: "git_head" as const, value: "a".repeat(40) };
-export const human: Actor = { kind: "human", project_id: "fixture-project" };
+/** C-987: the administrator (member M-1) acting through the local CLI. */
+export const human: Actor = {
+  kind: "human",
+  project_id: "fixture-project",
+  member_id: "M-1" as MemberId,
+  project_role: "owner",
+  via: "cli",
+};
+/** C-987: the administrator (M-1) acting in `project_id` through the CLI. */
+export const ownerActor = (project_id: string): Actor => ({
+  kind: "human",
+  project_id,
+  member_id: "M-1" as MemberId,
+  project_role: "owner",
+  via: "cli",
+});
+/** C-987: a person in the project below the administrator. */
+export const personAs = (
+  project_role: "owner" | "member" | "observer",
+  n = project_role === "owner" ? 1 : project_role === "member" ? 2 : 3,
+): Actor => ({
+  kind: "human",
+  project_id: human.project_id,
+  member_id: `M-${n}` as MemberId,
+  project_role,
+  via: "web",
+});
+/** C-987: M-1 administrator, M-2 member, M-3 observer. */
+export const fixtureMembers = (): Member[] =>
+  (["owner", "member", "observer"] as const).map((role, i) => ({
+    id: `M-${i + 1}` as MemberId,
+    name: ["邵杰", "成员甲", "观察者乙"][i] as string,
+    title: role,
+    avatar: null,
+    role,
+    status: "active" as const,
+    created_at: now,
+    updated_at: now,
+  }));
 export const role = (role_id: string): RoleReference => ({
   role_id,
   role_version: 1,
@@ -155,6 +195,7 @@ export function fixture(): CommandState {
   const standing: Assignment = { ...base, scope: "standing" };
   return {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [card(), card(2)],

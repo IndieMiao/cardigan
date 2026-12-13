@@ -11,7 +11,7 @@ import {
   resolveReferences,
 } from "../index.js";
 import { mergeFixture } from "./merge/test-fixtures.js";
-import { apply, human, value } from "./test-fixtures.js";
+import { apply, human, ownerActor, value } from "./test-fixtures.js";
 
 const TEST_PLAIN_SUMMARY = {
   changed: "测试用的改动说明",
@@ -99,14 +99,14 @@ test("§3.5: a human instruction is one typed event and timeline entry, and chan
   expect(effect.events[0]).toMatchObject({
     type: "instruction_issued",
     card_id: f.card.id,
-    actor: { kind: "human", project_id: before.project_id },
+    actor: ownerActor(before.project_id),
     // §6.2: a bell carries IDs only; the body stays in the timeline.
     payload: { work_item_id: ownedItem(f.coder) },
   });
   expect(effect.timeline).toHaveLength(1);
   expect(effect.timeline[0]).toMatchObject({
     type: "instruction",
-    author: "human",
+    author: "human:M-1",
     body,
     work_item_id: ownedItem(f.coder),
     retracted: false,
@@ -236,7 +236,7 @@ test("§4.4/§6.1: a human Needs You decision resumes the blocked work exactly o
     status: "resolved",
     resolution: {
       option: "go",
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       // §3.6: Workbench answers are always recorded as Needs You input.
       via: "needs_you",
       raw_quote: "我选 go",
@@ -313,7 +313,7 @@ test("§3.6: the merge confirmation a human resolves is the decision `cardigan m
   expect(resolved.resolution).toMatchObject({
     option: "merge",
     via: "needs_you",
-    resolved_by: "human",
+    resolved_by: "human:M-1",
   });
   expect(
     value(mergePlan(f.state, f.card.id)).deliveries.map((d) => d.delivery_id),

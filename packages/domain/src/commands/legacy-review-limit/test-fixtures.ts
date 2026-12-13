@@ -9,6 +9,7 @@ import { assignDecision } from "../delegation.js";
 import { endRun } from "../end-run.js";
 import type { mergeFixture } from "../merge/test-fixtures.js";
 import { REVIEW_LIMIT_PLAIN_SUMMARY } from "../plain-summary.js";
+import { ownerActor } from "../test-fixtures.js";
 
 /** A persisted pre-Flow-Lite question, used to test compatibility command entry points. */
 export function seedLegacyReviewLimit(
@@ -33,7 +34,7 @@ export function legacyReviewLimitEffect(
 ) {
   return command(
     state,
-    { kind: "human", project_id: state.project_id },
+    ownerActor(state.project_id),
     "upgrade_card_flow",
     io,
     (d) => {

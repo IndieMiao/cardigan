@@ -624,7 +624,7 @@ describe("project doctor", () => {
     try {
       runCommand(store, {
         project_id: "beta",
-        actor: humanActor("beta"),
+        actor: humanActor("beta", store),
         reduce: (state, actor, ports) =>
           createCard(
             state,

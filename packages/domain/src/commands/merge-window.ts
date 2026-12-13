@@ -4,7 +4,9 @@ import {
   cardEventsOfType,
   eventsOfType,
 } from "../event-index.js";
+import { adminAuthored, isAdminActor } from "../human-identity.js";
 import type { CardId } from "../ids.js";
+import type { Member } from "../member.js";
 import {
   type CommandDraft,
   type CommandPorts,
@@ -105,7 +107,7 @@ export function mergeWindowVersions(
 }
 function authority(d: CommandDraft, reason: string) {
   ensure(
-    d.actor.kind === "human" ||
+    isAdminActor(d.actor) ||
       (d.actor.kind === "assignment" &&
         d.actor.role_id === "pm" &&
         d.assignment?.scope === "standing" &&
@@ -174,12 +176,20 @@ function write(
  * human may close a sensitive card's window, so a sensitive card's window
  * yields only to a hold the human set.
  */
-export function windowYieldsToHold(card: Card) {
-  return !!card.hold && (!card.sensitive || card.hold.set_by === "human");
+export function windowYieldsToHold(
+  card: Card,
+  members: readonly Member[] = [],
+) {
+  // C-987 (plan appendix C.1): a sensitive card yields only to the
+  // administrator's hold.
+  return (
+    !!card.hold &&
+    (!card.sensitive || adminAuthored({ members }, card.hold.set_by))
+  );
 }
 /** C-677: close the card's open window in the same transaction as its hold. */
 export function closeHeldWindow(d: CommandDraft, card: Card) {
-  if (!windowYieldsToHold(card)) return;
+  if (!windowYieldsToHold(card, d.state.members)) return;
   const window = mergeWindows(appendEvents(d.state.events, d.events)).find(
     (w) => w.card_id === card.id && w.open,
   );
@@ -201,7 +211,7 @@ export function setMergeWindow(
       "Card is closed or window flag is invalid",
     );
     ensure(
-      p.open || !card.sensitive || actor.kind === "human",
+      p.open || !card.sensitive || isAdminActor(actor),
       "unauthorized",
       "Only the human may close a sensitive card's window",
     );
@@ -297,7 +307,7 @@ export function refreshMergeWindows(
           JSON.stringify(p.files) !== JSON.stringify(window.files),
       );
       // C-677: windows held before this rule shipped close on the first refresh.
-      if (windowYieldsToHold(card))
+      if (windowYieldsToHold(card, d.state.members))
         write(d, { ...window, open: false }, "卡片已暂停", true);
       else if (
         ["done", "cancelled"].includes(card.status) ||
@@ -379,7 +389,7 @@ export function mergeWindowHold(
       return (
         !!owner &&
         !["done", "cancelled"].includes(owner.status) &&
-        !windowYieldsToHold(owner)
+        !windowYieldsToHold(owner, state.members)
       );
     })
     .sort(

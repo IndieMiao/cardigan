@@ -2,6 +2,7 @@ import { employeeDisplayName, employeeTextError } from "../employee.js";
 import type { Timestamp } from "../entities.js";
 import type { Result } from "../errors.js";
 import type { GlobalEvent } from "../global.js";
+import { globalAdminError } from "../global.js";
 import { type MemberId, parseId } from "../ids.js";
 import {
   activeOwner,
@@ -45,6 +46,12 @@ function admin(
   members: readonly Member[],
 ): MemberId | null {
   ensure(actor.kind === "human", "forbidden_tool", "只有人可以管理成员");
+  // C-987: a session-built actor also carries its role; it must be owner.
+  ensure(
+    globalAdminError(actor) === undefined,
+    "forbidden_tool",
+    "只有管理员可以管理成员",
+  );
   const owner = activeOwner(members)?.id ?? null;
   if (!("member_id" in actor) || actor.member_id === undefined) return owner;
   ensure(

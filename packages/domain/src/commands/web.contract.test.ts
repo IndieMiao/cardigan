@@ -72,7 +72,7 @@ test("invariants 7, 10, 11: human and standing Ops instructions emit one typed e
       },
     ]);
     expect(e.timeline[0]?.author).toBe(
-      author.kind === "human" ? "human" : "assignment:A-20",
+      author.kind === "human" ? "human:M-1" : "assignment:A-20",
     );
     expect(e.timeline[0]?.refs).toContainEqual({
       kind: "work_item",
@@ -201,7 +201,7 @@ test.each([
       }),
     );
     expect(e.data.resolution).toMatchObject({
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       via: "needs_you",
       raw_quote: p.raw_quote,
     });

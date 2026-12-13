@@ -507,7 +507,13 @@ test("service journals before attempting transport; a second instance cannot byp
       const effect = unwrap(
         createHostOpsAssignment(
           loadCommandState(tx, project),
-          { kind: "human", project_id: project },
+          {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           {},
           { clock, ids: tx.ids },
         ),

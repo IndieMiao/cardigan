@@ -31,7 +31,13 @@ const project_id = "p-ack" as ProjectId;
 const SESSION_KEY = "fictional-session-key-0123456789";
 const SESSION_DIGEST = createHash("sha256").update(SESSION_KEY).digest("hex");
 const NOW = "2026-01-01T00:00:00.000Z";
-const human: Actor = { kind: "human", project_id };
+const human: Actor = {
+  kind: "human" as const,
+  project_id,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 const agent = (assignment_id: string): Actor => ({
   kind: "assignment",
   project_id,

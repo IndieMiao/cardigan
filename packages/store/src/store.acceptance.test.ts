@@ -71,7 +71,13 @@ function append(
     id: tx.ids.nextEventId(),
     seq: tx.ids.nextEventSequence(project_id, card_id),
     type: "acceptance_event",
-    actor: { kind: "human", project_id },
+    actor: {
+      kind: "human" as const,
+      project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     payload: { marker: project_id },
     created_at: now,
     ...(card_id === undefined ? {} : { card_id }),
@@ -199,7 +205,13 @@ test("S04: card and project streams have independent consecutive sequences and o
         id: tx.ids.nextEventId(),
         seq,
         type: "project_event",
-        actor: { kind: "human", project_id: project },
+        actor: {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: {},
         created_at: now,
       });
@@ -429,7 +441,7 @@ test("S12: concurrent connections allocate unique consecutive seq and commit eve
               const seq = tx.ids.nextEventSequence(workerData.project, workerData.card);
               tx.events.append(workerData.project, {
                 id: tx.ids.nextEventId(), card_id: workerData.card, seq, type: 'concurrent',
-                actor: { kind: 'human', project_id: workerData.project },
+                actor: { kind: 'human', project_id: workerData.project, member_id: 'M-1', project_role: 'owner', via: 'cli' },
                 payload: { writer: workerData.writer, i }, created_at: workerData.now,
               });
               return seq;

@@ -23,7 +23,15 @@ import {
   validateRole,
 } from "./role.js";
 import { finishRun } from "./runtime.js";
-import { actor, fixture, human, id, ports, value } from "./test-fixtures.js";
+import {
+  actor,
+  fixture,
+  human,
+  id,
+  ownerActor,
+  ports,
+  value,
+} from "./test-fixtures.js";
 
 function definition(patch: Partial<RoleDefinition> = {}): RoleDefinition {
   return {
@@ -119,7 +127,7 @@ describe("human-only role management", () => {
     actor(),
     actor(4, "pm"),
     { kind: "system", project_id: human.project_id },
-    { kind: "human", project_id: "another-project" },
+    ownerActor("another-project"),
   ])("rejects $kind without effects", (caller) => {
     const state = { ...empty, roles: [first()] };
     const commands = [

@@ -161,14 +161,13 @@ test("invariants 5, 10, 12: blocking decisions end Runs; resolving queues a new 
   const resolved = value(
     recordDecision(
       state,
-      office,
+      human,
       {
         decision_id: requested.data.id,
         option: "go",
         rationale: "Approved",
         raw_quote: "  go  ",
         batch: "batch-1",
-        via_chain: ["human"],
       },
       io,
     ),
@@ -177,7 +176,8 @@ test("invariants 5, 10, 12: blocking decisions end Runs; resolving queues a new 
   expect(resolved.data.resolution).toMatchObject({
     raw_quote: "  go  ",
     batch: "batch-1",
-    via_chain: ["human", "assignment:A-4"],
+    resolved_by: "human:M-1",
+    via_chain: ["human:M-1"],
   });
   expect(
     state.work_items.find((w) => w.id === id("work_item", 1))?.status,
@@ -389,7 +389,9 @@ test("invariant 11: decision inputs and PM Office authority are checked", () => 
   };
   expect(recordDecision(state, human, p, io)).toMatchObject({
     ok: true,
-    value: { data: { resolution: { via: "needs_you", resolved_by: "human" } } },
+    value: {
+      data: { resolution: { via: "needs_you", resolved_by: "human:M-1" } },
+    },
   });
   expect(recordDecision(state, actor(3, "pm"), p, io)).toMatchObject({
     ok: false,
@@ -413,7 +415,7 @@ test("invariants 10, 11: a second blocking decision prevents premature resumptio
     value(
       recordDecision(
         state,
-        office,
+        human,
         {
           decision_id: first.data.id,
           option: "go",
@@ -706,7 +708,7 @@ test("invariant 11: PM can update metadata and add a verifier; only Ops/human ma
   expect(
     apply(state, raised).runs.find((r) => r.id === id("run", 2))
       ?.review_limit_changes?.[0],
-  ).toMatchObject({ max_review_rounds: 5, actor: "human" });
+  ).toMatchObject({ max_review_rounds: 5, actor: "human:M-1" });
 });
 
 test("invariants 5, 8, 10, 12: heartbeat/finish affect only the caller's Run, not delivery or session success", () => {

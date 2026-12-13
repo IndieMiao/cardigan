@@ -1,6 +1,7 @@
 import type { Actor, Assignment, Event, Run, RuntimeRef } from "../entities.js";
 import type { Result } from "../errors.js";
 import { hostOpsPending } from "../host-ops.js";
+import { isAdminActor } from "../human-identity.js";
 import type { AssignmentId } from "../ids.js";
 import { retirementWaitReceipt } from "../retirement-session.js";
 import { transition } from "../transitions.js";
@@ -86,7 +87,7 @@ export function stopWorkItemAssignment(
 ): Result<CommandEffect<{ assignment: Assignment; cancelled: number }>> {
   return command(state, actor, "stop_assignment", ports, (d) => {
     ensure(
-      actor.kind === "human",
+      isAdminActor(actor),
       "unauthorized",
       "Only the human can stop an Assignment",
     );

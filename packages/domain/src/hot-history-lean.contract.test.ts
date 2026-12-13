@@ -6,6 +6,7 @@ import {
   fixture,
   id,
   now,
+  ownerActor,
   ports,
   run,
   value,
@@ -87,7 +88,7 @@ function scenario() {
     // Same fields from another actor kind: a different key, never a match.
     {
       ...backup("A-1", "b", "5"),
-      actor: { kind: "human", project_id } as Event["actor"],
+      actor: ownerActor(project_id) as Event["actor"],
     },
   ];
   const resolved = event("decision_resolved", c3, {

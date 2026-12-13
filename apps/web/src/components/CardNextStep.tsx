@@ -1,4 +1,6 @@
 import {
+  isHumanAuthor,
+  isHumanDecider,
   SYSTEM_MERGE_STALLED_MS,
   storyProposalConfirmable,
 } from "@cardigan/domain";
@@ -142,7 +144,10 @@ export function cardNextSteps(detail: CardDetail): {
   // while a current one of the card waits too; both stay in their order.
   const asked: Extract<NextStepState, { kind: "decision" }>[] = [];
   for (const q of confirmations) {
-    if (q.decider === "human" && (q.status !== "resolved" || failedCheck(q)))
+    if (
+      isHumanDecider(q.decider) &&
+      (q.status !== "resolved" || failedCheck(q))
+    )
       mine.push({ kind: "merge", q, failed: failedCheck(q) });
   }
   for (const item of waiting) {
@@ -156,7 +161,7 @@ export function cardNextSteps(detail: CardDetail): {
       item.handler
         ? item.handler === "owner"
         : q
-          ? q.decider === "human"
+          ? isHumanDecider(q.decider)
           : humanOwner
     )
       asked.push({ kind: "decision", ref: item.ref, q });
@@ -165,7 +170,7 @@ export function cardNextSteps(detail: CardDetail): {
   // you; it used to be answered in the overview's “待你拍板” section.
   for (const q of detail.decisions)
     if (
-      q.decider === "human" &&
+      isHumanDecider(q.decider) &&
       q.trigger !== "merge_confirmation" &&
       ["open", "provisional", "snoozed"].includes(q.status) &&
       !asked.some((step) => step.ref === q.id) &&
@@ -786,9 +791,11 @@ function askedBy(view: AuthorView | undefined) {
     view.author_display ??
     (view.author === "human"
       ? "所有者"
-      : view.author === "system"
-        ? "系统"
-        : undefined)
+      : isHumanAuthor(view.author ?? "")
+        ? "成员"
+        : view.author === "system"
+          ? "系统"
+          : undefined)
   );
 }
 /** C-920: one item behind “还有 N 件”: its number, title and who asked. */

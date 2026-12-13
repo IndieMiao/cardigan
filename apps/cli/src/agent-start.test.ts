@@ -159,7 +159,7 @@ describe.skipIf(process.platform !== "linux" || process.getgid?.() === 0)(
       registerTemplateRoles(store, project_id);
       const card = runCommand(store, {
         project_id,
-        actor: humanActor(project_id),
+        actor: humanActor(project_id, store),
         reduce: (s, a, p) =>
           createCard(
             s,
@@ -183,7 +183,7 @@ describe.skipIf(process.platform !== "linux" || process.getgid?.() === 0)(
       if (!item) throw new Error("Template produce work item missing");
       assignment = runCommand(store, {
         project_id,
-        actor: humanActor(project_id),
+        actor: humanActor(project_id, store),
         reduce: (s, a, p) =>
           assign(s, a, { work_item_id: item.id, role_id: "coder" }, p),
       });

@@ -1,4 +1,5 @@
 import type { Decision, ReviewPause } from "./entities.js";
+import { isHumanDecider } from "./human-identity.js";
 
 export function pendingPause(q: Decision) {
   return q.trigger === "review_limit" &&
@@ -15,7 +16,7 @@ export function pauseOwners(p: ReviewPause) {
 export function pauseLabel(p: ReviewPause, decider: Decision["decider"]) {
   if (!p.proposal) return "待方案";
   if (pauseOwners(p).length) return "待确认";
-  return decider === "human" ? "待你结案恢复" : "待 PM 结案恢复";
+  return isHumanDecider(decider) ? "待你结案恢复" : "待 PM 结案恢复";
 }
 
 const discussions = new WeakMap<readonly Decision[], Map<string, Decision>>();

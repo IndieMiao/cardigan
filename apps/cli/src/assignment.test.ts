@@ -202,7 +202,7 @@ function assignWorkItem(worktree: Role["worktree"]): Assignment {
   registerTemplateRoles(store, project_id);
   const card = runCommand(store, {
     project_id,
-    actor: humanActor(project_id),
+    actor: humanActor(project_id, store),
     reduce: (state, actor, ports) =>
       createCard(
         state,
@@ -226,7 +226,7 @@ function assignWorkItem(worktree: Role["worktree"]): Assignment {
   if (item === undefined) throw new Error("template item missing");
   return runCommand(store, {
     project_id,
-    actor: humanActor(project_id),
+    actor: humanActor(project_id, store),
     reduce: (state, actor, ports) =>
       assign(state, actor, { work_item_id: item.id, role_id: "coder" }, ports),
   });
@@ -1758,7 +1758,7 @@ describe("C-624 stop without a terminal", () => {
     // A later human start that had to wait for capacity left a queued Run.
     const queued = runCommand(store, {
       project_id,
-      actor: humanActor(project_id),
+      actor: humanActor(project_id, store),
       reduce: (state, actor, ports) =>
         queueRun(
           state,

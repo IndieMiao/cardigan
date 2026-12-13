@@ -109,7 +109,7 @@ test("C-192: the human applies a suggestion over HTTP; views show it fresh and w
       f.state().decisions.find((q) => q.id === decision.id)?.resolution,
     ).toMatchObject({
       option: "yes",
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       via: "needs_you",
       via_suggestion: true,
       raw_quote: "按建议处理：yes",
@@ -235,7 +235,7 @@ test("C-303: HTTP apply binds the displayed suggestion through same-option reaso
     expect(
       f.state().decisions.find((d) => d.id === q.id)?.resolution,
     ).toMatchObject({
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       via_suggestion: true,
       rationale: current.rationale,
     });

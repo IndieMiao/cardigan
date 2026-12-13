@@ -8,6 +8,7 @@ import {
   eventsForHumanAction,
 } from "./event-index.js";
 import { isOperatorAction } from "./human-action-executor.js";
+import { isHumanDecider, ownerViewActor } from "./human-identity.js";
 import type { CardId, EventId, ProjectId } from "./ids.js";
 import { qualifyId, qualifyText } from "./project-code.js";
 import { NEEDS_YOU_ITEM_READY, needsYouItemReady } from "./readiness.js";
@@ -236,7 +237,7 @@ export function extMessageItems(
 ): ExtMessageItem[] {
   const result = command(
     state,
-    { kind: "human", project_id: project },
+    ownerViewActor(project, state.members),
     "list_needs_you",
     undefined,
     (d) => {
@@ -256,7 +257,7 @@ export function extMessageItems(
     );
   const out: ExtMessageItem[] = [];
   for (const q of state.decisions) {
-    if (q.decider !== "human") continue;
+    if (!isHumanDecider(q.decider)) continue;
     const facts = itemHistory(
       state.events,
       eventsForDecision(state.events, q.id),

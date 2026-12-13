@@ -1,5 +1,6 @@
 import type { Actor, Event, HumanAction, TimelineEntry } from "../entities.js";
 import { eventById, eventsOfType } from "../event-index.js";
+import { actorAuthor } from "../human-identity.js";
 import type { TimelineEntryId } from "../ids.js";
 import { NEEDS_YOU_ITEM_READY } from "../readiness.js";
 import { extractReferences } from "../references.js";
@@ -56,11 +57,7 @@ function matchesResultQuote(body: string, quote: string, action: HumanAction) {
 }
 
 function matchesAuthor(actor: Actor, entry: TimelineEntry) {
-  return (
-    (actor.kind === "assignment"
-      ? `assignment:${actor.assignment_id}`
-      : actor.kind) === entry.author
-  );
+  return actorAuthor(actor) === entry.author;
 }
 
 function originalRequest(

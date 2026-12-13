@@ -27,7 +27,13 @@ import { loadRunCapacityConfig } from "./run-capacity-config.js";
 
 const start = "2032-02-01T00:00:00.000Z",
   end = "2032-02-01T02:00:00.000Z";
-const human = { kind: "human" as const, project_id: "first" };
+const human = {
+  kind: "human" as const,
+  project_id: "first",
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 let dir: string, store: Store;
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "cg-leases-"));

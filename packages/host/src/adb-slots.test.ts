@@ -1191,7 +1191,13 @@ test("C-844: on a machine whose emulator another project reserved, any stray emu
     probe,
   );
   const reservation = await l.reserve(
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "android.emulator",
     later(-60_000),

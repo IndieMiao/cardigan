@@ -1,5 +1,6 @@
 import type { Actor, Delivery, WorkItem } from "../entities.js";
 import type { Result } from "../errors.js";
+import { isAdminActor } from "../human-identity.js";
 import type { CardId, WorkItemId } from "../ids.js";
 import { isCompletionVerifier } from "../templates.js";
 import { transition } from "../transitions.js";
@@ -48,7 +49,7 @@ export function replacePrimaryWorkItem(
 ): Result<CommandEffect<WorkItem>> {
   return command(state, actor, "replace_primary_work_item", ports, (d) => {
     ensure(
-      actor.kind === "human" || isPmOps(d),
+      isAdminActor(actor) || isPmOps(d),
       "forbidden_tool",
       "只有常驻 PM Ops 或人可以替换主产出项",
     );

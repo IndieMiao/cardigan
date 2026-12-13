@@ -306,7 +306,13 @@ test("PM assign filters trusted machines but MCP cannot register or widen author
     const effect = unwrap(
       saveMachine(
         loadCommandState(tx, project),
-        { kind: "human", project_id: project },
+        {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         {
           operation: "register",
           machine: {
@@ -518,6 +524,31 @@ test("collaboration tools use domain commands and preserve reviewable identities
   });
   // C-132: new decisions are Q-n; the legacy q(n) spelling resolves the same one.
   expect(decision.id).toMatch(/^Q-[1-9][0-9]*$/u);
+  // C-987: the Office transcribes the person's own comment on the card.
+  const said = store.uow.run((tx) => {
+    const effect = unwrap(
+      postComment(
+        loadCommandState(tx, project),
+        {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "web" as const,
+        },
+        {
+          card_id: card.id,
+          body: `${decision.id} 选 go`,
+          refs: [{ kind: "decision", id: decision.id }],
+        },
+        { clock: { now: () => "2026-01-03T00:00:00.000Z" }, ids: tx.ids },
+      ),
+    );
+    persistEffect(tx, project, effect);
+    const entry = effect.timeline[0];
+    if (!entry) throw new Error("Missing comment");
+    return entry;
+  });
   const recordArgs = {
     decision_id: decision.id.replace(/^Q-(\d+)$/u, "q($1)"),
     option: "go",
@@ -525,6 +556,7 @@ test("collaboration tools use domain commands and preserve reviewable identities
     raw_quote: "  go  ",
     via_chain: ["human"],
     batch: "fixture-batch",
+    source_entry: said.id,
   };
   const resolved = await ok<Decision>(
     office,
@@ -602,8 +634,10 @@ test("collaboration tools use domain commands and preserve reviewable identities
     "idempotency_conflict",
   );
   expect(resolved.resolution).toMatchObject({
-    raw_quote: "  go  ",
-    via_chain: ["human", "assignment:A-1"],
+    raw_quote: said.body,
+    resolved_by: "human:M-1",
+    source_entry_id: said.id,
+    via_chain: ["human:M-1", "assignment:A-1"],
     batch: "fixture-batch",
   });
   store.uow.run((tx) => {
@@ -1146,12 +1180,39 @@ test.each(
         summary: "Review limit",
       });
     });
+    // C-987: the Office transcribes the person's own comment on the card.
+    const say = (option: string) =>
+      store.uow.run((tx) => {
+        const effect = unwrap(
+          postComment(
+            loadCommandState(tx, project),
+            {
+              kind: "human" as const,
+              project_id: project,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "web" as const,
+            },
+            {
+              card_id: card.id,
+              body: `${q.id} 选 ${option}`,
+              refs: [{ kind: "decision", id: q.id }],
+            },
+            { clock: { now: () => new Date().toISOString() }, ids: tx.ids },
+          ),
+        );
+        persistEffect(tx, project, effect);
+        const entry = effect.timeline[0];
+        if (!entry) throw new Error("Missing comment");
+        return entry;
+      });
     if (paused) {
       await ok(office, "record_decision", {
         decision_id: q.id,
         option: "pause",
         rationale: "Check first",
         raw_quote: "Wait",
+        source_entry: say("pause").id,
         pause_plan: {
           owner: work("coder").assignment_id,
           confirmers: [assignment.id],
@@ -1170,11 +1231,13 @@ test.each(
         review_plan: { decision_id: q.id, step: "confirm" },
       });
     }
+    const said = say("raise_limit");
     const params = {
       decision_id: q.id,
       option: "raise_limit",
       rationale: "Confirmed",
       raw_quote: "One more round",
+      source_entry: said.id,
     };
     const result = await ok<Decision>(
       office,
@@ -1184,7 +1247,11 @@ test.each(
     );
     expect(result).toMatchObject({
       status: "resolved",
-      resolution: { via: "pm_office_chat", raw_quote: params.raw_quote },
+      resolution: {
+        via: "pm_office_chat",
+        raw_quote: said.body,
+        resolved_by: "human:M-1",
+      },
     });
     expect(work("reviewer")).toMatchObject({
       max_review_rounds: 2,
@@ -1519,7 +1586,13 @@ test("C-617: PM Ops links the owner's comment to a PM-routed decision over MCP, 
       const effect = unwrap(
         postComment(
           loadCommandState(tx, project),
-          { kind: "human", project_id: project },
+          {
+            kind: "human" as const,
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           { card_id: card.id, body },
           { clock: { now: () => "2026-01-03T00:00:00.000Z" }, ids: tx.ids },
         ),
@@ -1568,7 +1641,7 @@ test("C-617: PM Ops links the owner's comment to a PM-routed decision over MCP, 
     raw_quote: p.rationale,
     rationale: p.rationale,
     owner_record: {
-      author: "human",
+      author: "human:M-1",
       timeline_entry_id: answer.id,
       quote: answer.body,
       at: "2026-01-03T00:00:00.000Z",
@@ -2487,7 +2560,13 @@ test("PM reads all trusted inventories through get_card and confirms a mapped bo
     const effect = unwrap(
       recordDecision(
         loadCommandState(tx, project),
-        { kind: "human", project_id: project },
+        {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         {
           decision_id: source.id,
           option: "chinese",

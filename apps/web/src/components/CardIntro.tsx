@@ -1,3 +1,4 @@
+import { isHumanAuthor } from "@cardigan/domain";
 import type { CardDetail, RiskTag } from "../api.js";
 import { decisionOption } from "../decision-labels.js";
 import { routeHash } from "../route.js";
@@ -108,7 +109,7 @@ export function RecentConclusions({
       const label = review
         ? `${review.id} ${summary?.work_title ?? work?.title ?? entry.author_role ?? "审核者"} ${statusLabel(review.verdict)} ${review.delivery_id} ${(summary?.delivery_kind ?? delivery?.kind) === "card_completion" ? "完成申请" : "交付"}${(summary?.delivery_status ?? delivery?.status) === "superseded" ? "（旧版本）" : ""}`
         : decision
-          ? `${decision.id} ${entry.author_display ?? (entry.author === "human" ? "所有者" : (entry.author_role ?? "PM"))} ${entry.decision_option ? decisionOption(decision, entry.decision_option) : "已记录拍板结果"}`
+          ? `${decision.id} ${entry.author_display ?? (isHumanAuthor(entry.author) ? "所有者" : (entry.author_role ?? "PM"))} ${entry.decision_option ? decisionOption(decision, entry.decision_option) : "已记录拍板结果"}`
           : undefined;
       return label
         ? [{ entry, label, tone: review?.verdict ?? decision?.status }]

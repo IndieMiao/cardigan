@@ -1,39 +1,36 @@
-import type {
-  Assignment,
-  CardId,
-  CommandState,
-  DeviceRegistration,
-  HumanActionId,
-  Machine,
-  MergeClassificationInput,
-  ProjectId,
-  RiskTag,
-  UiStateAndSave,
-  WorkItemId,
-} from "@cardigan/domain";
 import {
+  type Assignment,
   applyStandingMode,
   assignOrDefer,
   autoMergeSchedule,
+  type CardId,
+  type CommandState,
   completeHumanAction,
   createHostOpsAssignment,
   createHumanCard,
   createWorkItem,
+  type DeviceRegistration,
   EXTERNAL_ASSIGNMENT_START_ERROR,
   getWorkItem,
+  type HumanActionId,
   hasVerifiedMergeNoop,
+  isAdminActor,
   isRoleActive,
   listNeedsYou,
+  type Machine,
+  type MergeClassificationInput,
   markNoticesRead,
   mergeClassificationView,
   mergeShadowComparisons,
   notices,
+  type ProjectId,
   parseCardPriority,
   parseId,
   parseRuntimeUnknownGraceMs,
   projectPreferences,
   projectSnapshot,
   qualifyId,
+  type RiskTag,
   reassignHumanAction,
   replacePrimaryWorkItem,
   runtimeUnknownDeferred,
@@ -43,8 +40,10 @@ import {
   setHumanActionMergeBlocking,
   standingTools,
   supersedeCard,
+  type UiStateAndSave,
   updateCard,
   updateWorkItem,
+  type WorkItemId,
   type WorkItemRequirements,
 } from "@cardigan/domain";
 import {
@@ -1115,7 +1114,7 @@ function machineReservationCommand(args: readonly string[], io: CliIo): number {
     const holder = findMachineReservation(store.database, reservation_id);
     if (!holder) throw new CliError("取消预约失败：预约不存在", EXIT.failure);
     const actor = resolveActor(io, holder.holder_project, store);
-    if (actor.kind !== "human")
+    if (!isAdminActor(actor))
       throw new CliError("预约管理仅限人类操作", EXIT.usage);
     let result: ReturnType<typeof cancelMachineReservation>;
     try {
@@ -1179,7 +1178,7 @@ async function machineDeviceCommand(
       io,
       optional(parsed.flags, "project"),
     );
-    if (resolveActor(io, project_id, store).kind !== "human")
+    if (!isAdminActor(resolveActor(io, project_id, store)))
       throw new CliError("机器管理仅限人类操作", EXIT.usage);
     const registry = new DeviceRegistry(store);
     if (sub === "list") {
@@ -1349,7 +1348,7 @@ async function machineCommand(
       optional(parsed.flags, "project"),
     );
     const actor = resolveActor(io, project_id, store);
-    if (actor.kind !== "human")
+    if (!isAdminActor(actor))
       throw new CliError("机器管理仅限人类操作", EXIT.usage);
     const limit = (machine: string) =>
       effectiveRunLimit(
@@ -1625,7 +1624,7 @@ async function assignWorkItem(
       // `--start` issues the only token inside `startAssignment`, into the run
       // directory; issuing one here would print a token that is revoked at once.
       after: (tx, created) => {
-        if (start || caller.kind !== "human" || "deferred" in created) return;
+        if (start || !isAdminActor(caller) || "deferred" in created) return;
         issued = issueTokenForAssignment(
           tx,
           project_id,

@@ -112,7 +112,15 @@ function liveChains(tx: McpReadContext, scope: SigningScope) {
     .sort((a, b) =>
       (b.resolution?.at ?? "").localeCompare(a.resolution?.at ?? ""),
     )
-    .map((q) => approvedReleaseChain(p, q, prefs, projectEvents))
+    .map((q) =>
+      approvedReleaseChain(
+        p,
+        q,
+        prefs,
+        projectEvents,
+        tx.members?.list() ?? [],
+      ),
+    )
     .filter((c) => c !== undefined);
 }
 

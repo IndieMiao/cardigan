@@ -1,6 +1,11 @@
 import { reviewPassed } from "../derived.js";
 import type { Actor, Decision } from "../entities.js";
 import { appendEvents, eventsOfType } from "../event-index.js";
+import {
+  adminEventActor,
+  isAdminActor,
+  isHumanDecider,
+} from "../human-identity.js";
 import type { DeliveryId, ReviewId, WorkItemId } from "../ids.js";
 import { transition } from "../transitions.js";
 import {
@@ -50,13 +55,13 @@ function humanScopeAuthority(
   const source = d.list("decisions").find((q) => q.id === sourceId);
   return (
     source?.category === "scope_change" &&
-    personallyResolved(source) &&
+    personallyResolved(source, d.state.members) &&
     eventsOfType(
       appendEvents(d.state.events, d.events),
       "decision_resolved",
     ).some(
       (e) =>
-        e.actor.kind === "human" &&
+        adminEventActor(e.actor) &&
         e.actor.project_id === d.state.project_id &&
         (e.payload as { decision_id?: string; option?: string }).decision_id ===
           source.id &&
@@ -304,7 +309,7 @@ export function resolveDeliveryRework(
   option: string,
 ): void {
   ensure(
-    ((d.actor.kind === "human" && q.decider === "human") ||
+    ((isAdminActor(d.actor) && isHumanDecider(q.decider)) ||
       (isPmOps(d) &&
         q.decider === "role:pm" &&
         !!q.card_id &&

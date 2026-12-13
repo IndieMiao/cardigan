@@ -142,8 +142,8 @@ test("C-684: a person is limited to opened templates; an Office Token is not", a
       .read((tx) => tx.cards.list(project))
       .map((c) => [c.template, c.created_by]),
   ).toEqual([
-    ["dev", "human"],
-    ["story", "human"],
+    ["dev", "human:M-1"],
+    ["story", "human:M-1"],
     ["general", expect.stringMatching(/^assignment:/u)],
     ["dev", expect.stringMatching(/^assignment:/u)],
   ]);
@@ -343,6 +343,9 @@ test("resolveActor matches MCP identity and authenticates the token's tool scope
   expect(resolveActor(io, project, store)).toEqual({
     kind: "human",
     project_id: project,
+    member_id: "M-1",
+    project_role: "owner",
+    via: "cli",
   });
 });
 
@@ -389,7 +392,7 @@ test("valid token writes assignment authors; no token keeps human authors", asyn
     store
       .getUpdates({ project_id: project, card_id: "C-1" as never })
       .timeline.at(-1)?.author,
-  ).toBe("human");
+  ).toBe("human:M-1");
 });
 
 test("risk tags reuse the update_card PM gate for tokens", async () => {
@@ -482,7 +485,13 @@ test("inbox is restricted to exact Assignment recipients, excluding logical PM a
         seq: tx.ids.nextEventSequence(project, "C-1" as never),
         card_id: "C-1" as never,
         type: "comment_posted",
-        actor: { kind: "human" as const, project_id: project },
+        actor: {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: {},
         created_at: new Date().toISOString(),
       };
@@ -570,7 +579,7 @@ test("C-383 Token human-action done checks the exact host owner and result", asy
       id,
       key: id,
       card_id: "C-1" as never,
-      requested_by: "human" as const,
+      requested_by: "human:M-1" as const,
       category: "general" as const,
       instructions: "Read evidence",
       why_human: "Host access",
@@ -625,7 +634,7 @@ function externalHostAction(protectedSetup = false) {
       id,
       key: id,
       card_id: item.card_id,
-      requested_by: "human" as const,
+      requested_by: "human:M-1" as const,
       category: protectedSetup ? ("account" as const) : ("general" as const),
       instructions: protectedSetup
         ? "Synthetic host prerequisite"

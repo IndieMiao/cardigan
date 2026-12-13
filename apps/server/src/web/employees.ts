@@ -322,6 +322,7 @@ export async function serveEmployees(
     tx: Pick<ReadRepositories, "roles" | "employees">,
     ids: EmployeeCommandPorts["ids"],
     avatar: string | undefined,
+    ownerId: MemberId,
   ) => {
     const role = getRoleVersion(tx, c.project_id, fields.role_id);
     if (!role || role.status === "inactive")
@@ -335,7 +336,8 @@ export async function serveEmployees(
     return must(
       createEmployee(
         tx.employees.list(),
-        { kind: "human" },
+        // C-987: the session's administrator is recorded on the event.
+        { kind: "human", member_id: ownerId, role: "owner" },
         {
           name: fields.name,
           title: fields.title,
@@ -352,7 +354,7 @@ export async function serveEmployees(
     );
   };
   c.store.uow.read((tx) => {
-    requireEmployeeOwner(c, tx);
+    const ownerId = requireEmployeeOwner(c, tx);
     // Preview the same domain command before blob IO. Discard its effect and
     // use synthetic IDs: failed forms must not allocate IDs or write events.
     prepare(
@@ -363,6 +365,7 @@ export async function serveEmployees(
         nextEventSequence: () => 1,
       },
       requestedAvatar,
+      ownerId,
     );
   });
 
@@ -389,10 +392,10 @@ export async function serveEmployees(
       );
     }
   }
-  const created = execute((tx) => {
+  const created = execute((tx, ownerId) => {
     // Recheck after asynchronous IO: BEGIN IMMEDIATE serializes the fresh
     // snapshot with CLI and other requests; the preview cannot authorize writes.
-    const effect = prepare(tx, tx.global_ids, avatar);
+    const effect = prepare(tx, tx.global_ids, avatar, ownerId);
     persistEmployeeEffect(tx, effect);
     const { id, name, role_id } = effect.data;
     return { id, name, role_id, projects: effect.data.projects ?? [] };

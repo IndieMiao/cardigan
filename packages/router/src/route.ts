@@ -35,6 +35,7 @@ import {
   humanDecisionGroupKey,
   isCompletionVerifier,
   isDecisionOther,
+  isHumanDecider,
   isOperatorAction,
   isPrecheckConflict,
   isReviewStale,
@@ -1416,7 +1417,7 @@ function routeDecisionRequested(input: RouteInput, draft: Draft): void {
   )
     return;
   if (decision.decider === "system") return;
-  if (decision.decider === "human") {
+  if (isHumanDecider(decision.decider)) {
     if (
       decision.pm_triage &&
       payloadString(input.event.payload, "routed_to") === "role:pm"
@@ -2063,7 +2064,7 @@ function routeReadiness(input: RouteInput, draft: Draft): void {
     notifyHumanAction(input, draft, action, "6.4/needs you item ready");
   const decision = input.snapshot.decisions.find((q) => q.id === decision_id);
   if (
-    decision?.decider === "human" &&
+    isHumanDecider(decision?.decider) &&
     ["open", "provisional", "snoozed"].includes(decision.status)
   )
     notifyHumanDecision(input, draft, decision, "6.4/needs you item ready");
@@ -2585,7 +2586,7 @@ export function routeEvent(input: RouteInput): RouteResult {
         payloadString(input.event.payload, "audience") === "pm_office"
           ? recipient.pm_office()
           : (input.event.payload as { closure?: boolean }).closure &&
-              q.decider === "human"
+              isHumanDecider(q.decider)
             ? recipient.needs_you()
             : recipient.pm_ops(),
         "decision",

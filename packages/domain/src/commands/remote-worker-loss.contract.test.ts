@@ -273,7 +273,7 @@ const sameMachine = {
 };
 
 test.each([
-  ["main", human, "human"],
+  ["main", human, "human:M-1"],
   ["backup", actor(4, "pm"), "assignment:A-4"],
 ] as const)(
   "one worker: confirmed %s recovery creates and starts one audited successor",

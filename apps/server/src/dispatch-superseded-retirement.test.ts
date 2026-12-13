@@ -28,6 +28,9 @@ afterEach(() => {
 const human = (f: ReturnType<typeof dispatchFixture>) => ({
   kind: "human" as const,
   project_id: f.project,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
 });
 
 function setup() {

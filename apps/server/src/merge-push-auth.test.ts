@@ -155,7 +155,13 @@ function fixture() {
         const effect = unwrap(
           (acceptHold ? acceptMergePushHold : completeHumanAction)(
             s,
-            { kind: "human", project_id },
+            {
+              kind: "human" as const,
+              project_id,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
             { human_action_id: action.id, text: "已修复测试故障" },
             { clock, ids: tx.ids },
           ),

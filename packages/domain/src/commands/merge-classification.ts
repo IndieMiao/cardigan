@@ -4,6 +4,7 @@ import type {
   PreMergeCheckedVersion,
 } from "../entities.js";
 import { fullEventHistory } from "../event-index.js";
+import { adminAuthored, isAdminActor } from "../human-identity.js";
 import { type CommandDraft, type CommandState, ensure } from "./core.js";
 import { currentPreMergeVersions } from "./pre-merge-checks.js";
 
@@ -50,7 +51,7 @@ export function applyMergeClassification(
   input: MergeClassificationInput,
 ): Card {
   ensure(
-    d.actor.kind === "human" ||
+    isAdminActor(d.actor) ||
       (d.assignment?.scope === "standing" && d.assignment.role_id === "pm"),
     "forbidden_tool",
     "只有常驻 PM 或人可以记录合并前分类确认",
@@ -122,7 +123,7 @@ export function applyMergeClassification(
             (q) =>
               q.id === id &&
               q.status === "resolved" &&
-              q.resolution?.resolved_by === "human",
+              adminAuthored(d.state, q.resolution?.resolved_by),
           ),
       ),
     "validation_failed",

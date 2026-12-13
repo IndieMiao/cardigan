@@ -36,6 +36,7 @@ import { mergeFixture } from "./merge/test-fixtures.js";
 import {
   apply,
   assignment,
+  fixtureMembers,
   human,
   id,
   machine,
@@ -83,6 +84,7 @@ const officeActor: Actor = {
 function setup(withOps = true, policy: "confirm" | "auto" = "confirm") {
   const empty: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],
@@ -1266,7 +1268,7 @@ test("only the human can mark or unmark a card sensitive, and both are on the ti
   );
   expect(entries).toHaveLength(2);
   for (const entry of entries) {
-    expect(entry.author).toBe("human");
+    expect(entry.author).toBe("human:M-1");
     expect(entry.created_at).toEqual(expect.any(String));
   }
   expect(entries[0]?.body).toContain("标为敏感");
@@ -1335,7 +1337,7 @@ test("a sensitive card's merge confirmation is the human's: no PM Ops, no PM Off
     ),
   );
   expect(confirmation().resolution).toMatchObject({
-    resolved_by: "human",
+    resolved_by: "human:M-1",
     via: "needs_you",
   });
   expect(mergePlan(f.state, f.card.id).ok).toBe(true);
@@ -1456,12 +1458,15 @@ test.each(["merge", "hold", "request_changes"] as const)(
       decider: "human",
       plain_summary: TEST_PLAIN_SUMMARY,
       ...(option === "hold"
-        ? { status: "snoozed", snooze: { reason: "我直接处理", by: "human" } }
+        ? {
+            status: "snoozed",
+            snooze: { reason: "我直接处理", by: "human:M-1" },
+          }
         : {
             status: "resolved",
             resolution: {
               option,
-              resolved_by: "human",
+              resolved_by: "human:M-1",
               via: "needs_you",
               taken_over_from: "role:pm",
             },
@@ -2394,9 +2399,9 @@ function legacyHolds(state: CommandState): CommandState {
                 option: "hold",
                 rationale: "Legacy hold",
                 raw_quote: "Legacy hold",
-                resolved_by: "human",
+                resolved_by: "human:M-1",
                 via: "needs_you",
-                via_chain: ["human"],
+                via_chain: ["human:M-1"],
                 at: now,
               },
             }

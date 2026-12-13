@@ -1,5 +1,6 @@
 import type { Actor, Event, HumanAction } from "../entities.js";
 import { eventById, eventsOfType } from "../event-index.js";
+import { isAdminActor } from "../human-identity.js";
 import type { CardId, DeliveryId, EventId, HumanActionId } from "../ids.js";
 import {
   type CommandDraft,
@@ -813,7 +814,7 @@ export function acceptMergePushHold(
 ) {
   return command(state, actor, "accept_merge_push_hold", ports, (d) => {
     ensure(
-      actor.kind === "human",
+      isAdminActor(actor),
       "unauthorized",
       "Only the human can accept foreign commits",
     );

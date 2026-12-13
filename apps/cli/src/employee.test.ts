@@ -116,6 +116,12 @@ test("human CLI creates, lists, updates, deactivates and activates global employ
       .events.filter((e) => e.type.startsWith("employee_"))
       .every((e) => e.actor.kind === "human"),
   ).toBe(true);
+  // C-987: each event names the operator, the active administrator.
+  expect(
+    snapshot()
+      .events.filter((e) => e.type.startsWith("employee_"))
+      .map((e) => e.actor),
+  ).toEqual(Array(4).fill({ kind: "human", member_id: "M-1" }));
 });
 
 test("avatar list exposes all bundled names and employee add/update persist library references", async () => {

@@ -279,7 +279,7 @@ test("C-303: soft confirmation rejects unseen evidence and never overrides hard 
           label: "验证",
           status: "pending",
           updated_at: now,
-          updated_by: "human",
+          updated_by: "human:M-1",
         },
       ],
     })),
@@ -429,7 +429,7 @@ test.each(["reason", "soft", "hard"])(
       value(decide({ ...payload, suggestion_version: current.version })).data
         .resolution,
     ).toMatchObject({
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       rationale: current.rationale,
       via_suggestion: true,
     });

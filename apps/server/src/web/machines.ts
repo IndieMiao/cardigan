@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { MemberId } from "@cardigan/domain";
 import {
   activeOwner,
   type Clock,
@@ -26,6 +27,7 @@ import {
 } from "./http.js";
 import { type MachineChecks, machineAudit } from "./machine-checks.js";
 import { type MachineViewOptions, machineView } from "./machine-view.js";
+import { ownerWebActor } from "./session-actor.js";
 import { emptyState } from "./sql-state.js";
 
 interface Context extends MachineViewOptions {
@@ -69,7 +71,7 @@ async function cancelReservation(
   try {
     result = cancelMachineReservation(
       c.store,
-      { kind: "human", project_id: project },
+      c.store.uow.read((tx) => ownerWebActor(project, ownerMember(c, tx))),
       { reservation_id, reason: body.reason, machine },
       () => c.clock.now(),
       (tx) => {
@@ -172,7 +174,7 @@ export async function serveMachines(c: Context, project: string, rest: string) {
         );
       const effect = saveMachine(
         { ...emptyState(tx, p.id), machines: [m] },
-        { kind: "human", project_id: p.id },
+        ownerWebActor(p.id, member as MemberId),
         {
           machine: { ...m, status },
           operation: action === "drain" ? "drain" : "update",

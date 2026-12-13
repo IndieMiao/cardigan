@@ -32,7 +32,13 @@ const T0 = Date.parse(NOW);
 const INTERVAL = DEFAULT_ACTIVITY_WRITE_INTERVAL_MS;
 const WAKE = ACTIVITY_WAKE_DELAY_MS;
 const SESSION_KEY_DIGEST = "d".repeat(64);
-const human: Actor = { kind: "human", project_id };
+const human: Actor = {
+  kind: "human" as const,
+  project_id,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 
 const role: Role = {
   role_id: "coder" as never,

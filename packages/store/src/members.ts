@@ -3,6 +3,7 @@ import type {
   GlobalRepositories,
   Member,
   MemberEffect,
+  MemberId,
   MemberRepository,
 } from "@cardigan/domain";
 import { ReadOnlyTransactionError } from "./read-only.js";
@@ -24,6 +25,21 @@ export function createMemberRepository(
       )
         .all()
         .map((row) => JSON.parse(row.doc as string) as Member),
+    legacyHuman: () => {
+      // Databases opened before C-986's migration have no member settings.
+      if (
+        !prepare(
+          db,
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'member_settings'",
+        ).get()
+      )
+        return null;
+      const row = prepare(
+        db,
+        "SELECT value FROM member_settings WHERE key = 'legacy_human_member_id'",
+      ).get();
+      return row ? (String(row.value) as MemberId) : null;
+    },
     put: (member) => {
       if (mode === "read") throw new ReadOnlyTransactionError("members.put");
       prepare(

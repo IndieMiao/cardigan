@@ -303,7 +303,7 @@ test.each(["general", "permission", "scope_change"] as const)(
     expect(humanResult.data).toMatchObject({
       decider: "human",
       status: "resolved",
-      resolution: { resolved_by: "human", via: "needs_you" },
+      resolution: { resolved_by: "human:M-1", via: "needs_you" },
     });
   },
 );

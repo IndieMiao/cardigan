@@ -262,7 +262,13 @@ test("C-881 get_updates: a pinned entry changed during the session gives the cha
 test("C-881 get_capability_guide: sensen project notes read the same text before and after migration", async () => {
   const f = await fixture();
   try {
-    const human = { kind: "human", project_id } as const;
+    const human = {
+      kind: "human" as const,
+      project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    } as const;
     const signing =
       "受管签名：签名文件在 $CARDIGAN_SIGNING_DIR/sensen.jks。\n\n用 request_signature 送签，不要自己签。";
     const builds =

@@ -22,6 +22,7 @@ import {
   fixture,
   id,
   now,
+  ownerActor,
   ports as projectPorts,
   value,
 } from "./test-fixtures.js";
@@ -198,7 +199,7 @@ test("active names are globally unique after trimming and full-width space norma
   rejects(
     createEmployee(
       [first],
-      { kind: "human", project_id: "another-project" },
+      ownerActor("another-project"),
       { ...input, name: " 诸葛 亮　" },
       p,
     ),

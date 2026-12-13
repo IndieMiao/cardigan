@@ -2,6 +2,7 @@ import type { Clock } from "../clock.js";
 import type { Machine } from "../entities.js";
 import type { Result } from "../errors.js";
 import type { GlobalActor, GlobalEvent, GlobalIdAllocator } from "../global.js";
+import { globalAdminError } from "../global.js";
 import type { MemberId } from "../ids.js";
 import {
   DEFAULT_MAX_RUN_LIMIT,
@@ -39,6 +40,12 @@ export function setRunLimit(
       "forbidden_tool",
       "只有人可以修改 Agent 并发上限",
     );
+    // C-987: only the administrator changes host capacity.
+    ensure(
+      globalAdminError(actor) === undefined,
+      "forbidden_tool",
+      "只有管理员可以修改 Agent 并发上限",
+    );
     ensure(
       context.machines.some((machine) => machine.id === input.machine_id),
       "not_found",
@@ -72,7 +79,7 @@ export function setRunLimit(
         id: context.ids.nextEventId(),
         seq: context.ids.nextEventSequence(),
         type: "run_capacity_updated",
-        actor: { kind: "human" },
+        actor: { kind: "human", member_id: context.member_id },
         created_at: now,
         payload: {
           machine_id: input.machine_id,

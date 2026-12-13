@@ -273,7 +273,13 @@ function fixture(
     writeRole(tx, "fixture", role, { mode: "add" });
     tx.assignments.put("fixture", assignment);
   });
-  const actor = { kind: "human" as const, project_id: "fixture" };
+  const actor = {
+    kind: "human" as const,
+    project_id: "fixture",
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const run = applyCommand(store, {
     project: "fixture",
     actor,
@@ -486,7 +492,13 @@ test.each(["slot", "no slot"] as const)(
       {
         project: "fixture",
         assignment_id: "A-1",
-        actor: { kind: "human", project_id: "fixture" },
+        actor: {
+          kind: "human" as const,
+          project_id: "fixture",
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         run: f.run,
         worktree: {
           path: "/independent-worker/worktrees/fixture/A-1",
@@ -549,7 +561,13 @@ test.each(["local size limit", "remote Git refusal"])(
         launchRun(f.host, {
           project: "fixture",
           assignment_id: "A-1",
-          actor: { kind: "human", project_id: "fixture" },
+          actor: {
+            kind: "human" as const,
+            project_id: "fixture",
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           run: f.run,
           reuse_session: true,
           ...(remote
@@ -620,7 +638,13 @@ test.each(["prepared", "given", "unstarted"] as const)(
       const launched = launchRun(f.host, {
         project: "fixture",
         assignment_id: "A-1",
-        actor: { kind: "human", project_id: "fixture" },
+        actor: {
+          kind: "human" as const,
+          project_id: "fixture",
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         run: f.run,
         reuse_session: true,
         ...(mode === "given"

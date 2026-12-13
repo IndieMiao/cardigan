@@ -76,7 +76,13 @@ function noticeState(readCount: number, unreadCount: number): CommandState {
     id: "read-event" as Event["id"],
     seq: events.length + 1,
     type: "notices_read",
-    actor: { kind: "human", project_id: "fixture-project" },
+    actor: {
+      kind: "human" as const,
+      project_id: "fixture-project",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     payload: { notice_ids: events.slice(unreadCount).map((e) => e.id) },
     created_at: "2026-01-02T00:00:00.000Z",
   });

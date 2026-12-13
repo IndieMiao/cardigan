@@ -280,7 +280,13 @@ export async function generateFixture({
           card_id: "C-14",
           seq: tx.ids.nextEventSequence(FIXTURE_PROJECT, "C-14"),
           type: "decision_requested",
-          actor: { kind: "human", project_id: FIXTURE_PROJECT },
+          actor: {
+            kind: "human",
+            project_id: FIXTURE_PROJECT,
+            member_id: "M-1",
+            project_role: "owner",
+            via: "cli",
+          },
           payload: { decision_id: decision.id },
           created_at: FIXTURE_NOW,
         });

@@ -687,7 +687,13 @@ test("placement reads current project opt-in and unexpired observations in the c
         value(
           assignOrDefer(
             loadCommandState(tx, project),
-            { kind: "human", project_id: project },
+            {
+              kind: "human" as const,
+              project_id: project,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
             {
               work_item_id: id("work_item", 1),
               role_id: "coder",
@@ -746,7 +752,13 @@ test("placement reads current project opt-in and unexpired observations in the c
           value(
             saveMachine(
               loadCommandState(tx, project),
-              { kind: "human", project_id: project },
+              {
+                kind: "human" as const,
+                project_id: project,
+                member_id: "M-1",
+                project_role: "owner" as const,
+                via: "cli" as const,
+              },
               { operation: "update", machine: { ...machine, ...platform } },
               { clock: ports().clock, ids: tx.ids },
             ),
@@ -837,7 +849,13 @@ test("placement reads current project opt-in and unexpired observations in the c
         throw new Error("unused probe");
       }) as never,
     ).reserve(
-      { kind: "human", project_id: "other" },
+      {
+        kind: "human" as const,
+        project_id: "other",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       "worker-a",
       "godot",
       now,

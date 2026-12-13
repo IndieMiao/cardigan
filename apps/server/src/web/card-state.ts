@@ -57,6 +57,7 @@ function cardState(
     card_templates: tx.card_templates.list(project_id),
     employees: tx.employees.list(),
     members: tx.members.list(),
+    legacy_human_member_id: tx.members.legacyHuman?.() ?? null,
     work_items: tx.work_items.list(project_id),
     assignments: tx.assignments.list(project_id),
     deliveries: tx.deliveries.list(project_id),

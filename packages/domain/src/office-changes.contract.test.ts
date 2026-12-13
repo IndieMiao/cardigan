@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { ownerActor } from "./commands/test-fixtures.js";
 import type {
   Assignment,
   Cursor,
@@ -398,7 +399,7 @@ describe("C-740 office resolution recipient", () => {
     project: ProjectId = P,
   ): Event => ({
     ...event(type, { payload: { decision_id: "Q-1" }, project }),
-    actor: { kind: "human", project_id: project },
+    actor: ownerActor(project),
   });
   const question = (
     fields: Record<string, unknown> = {},

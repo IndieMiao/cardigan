@@ -901,8 +901,11 @@ export function settleMemoryProposalsAsOwner(
     readonly note?: string;
   },
   now: string,
+  /** C-987: the administrator settling them, recorded on each revision. */
+  member_id?: string,
 ): MemoryWriteResult[] {
-  const principal: MemoryPrincipal = { kind: "owner" };
+  const principal: MemoryPrincipal =
+    member_id === undefined ? { kind: "owner" } : { kind: "owner", member_id };
   const one = (revision_id: string, verdict: "confirm" | "reject") => {
     const row = store.database
       .prepare(

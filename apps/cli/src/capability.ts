@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { CapabilityGuideTarget } from "@cardigan/domain";
+import { type CapabilityGuideTarget, isAdminActor } from "@cardigan/domain";
 import {
   CapabilityGuideError,
   deleteCapabilityGuide,
@@ -141,7 +141,7 @@ export async function runCapabilityCommand(
   try {
     const project = resolveProject(store, io, p.flags.project);
     const actor = resolveActor(io, project, store);
-    if (actor.kind !== "human")
+    if (!isAdminActor(actor))
       throw new CliError("此命令仅限人类操作，Token 模式不可用。", EXIT.usage);
     if (action === "list") {
       io.stdout(JSON.stringify(listCapabilityGuides(store, project)));

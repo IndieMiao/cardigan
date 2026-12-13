@@ -261,7 +261,13 @@ test.each(["pause", "human condition"])(
           if (change === "pause") {
             const result = setProjectPreferences(
               loadCommandState(tx, f.project),
-              { kind: "human", project_id: f.project },
+              {
+                kind: "human" as const,
+                project_id: f.project,
+                member_id: "M-1",
+                project_role: "owner" as const,
+                via: "cli" as const,
+              },
               { auto_merge_paused: true },
               { clock: f.clock, ids: tx.ids },
             );
@@ -304,7 +310,13 @@ test.each(["pause", "human condition"])(
         f.store.uow.run((tx) => {
           const result = setProjectPreferences(
             loadCommandState(tx, f.project),
-            { kind: "human", project_id: f.project },
+            {
+              kind: "human" as const,
+              project_id: f.project,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
             { auto_merge_paused: false },
             { clock: f.clock, ids: tx.ids },
           );
@@ -335,7 +347,13 @@ test.each(["pending", "failed", "stale"] as const)(
         if (!card) throw new Error("Missing fixture card");
         const result = updateCard(
           state,
-          { kind: "human", project_id: f.project },
+          {
+            kind: "human" as const,
+            project_id: f.project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           {
             card_id: card.id,
             pre_merge_check: { label: "上线前人工核对", status },
@@ -413,7 +431,13 @@ test.each([1, 4])(
         (state, _actor, ports) =>
           setProjectPreferences(
             state,
-            { kind: "human", project_id: f.project },
+            {
+              kind: "human" as const,
+              project_id: f.project,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
             { auto_merge: "on" },
             ports,
           ),
@@ -456,7 +480,13 @@ test.each(["open", "resolved"] as const)(
           (s, _a, p) =>
             setProjectPreferences(
               s,
-              { kind: "human", project_id: f.project },
+              {
+                kind: "human" as const,
+                project_id: f.project,
+                member_id: "M-1",
+                project_role: "owner" as const,
+                via: "cli" as const,
+              },
               { auto_merge: "on" },
               p,
             ),
@@ -516,7 +546,13 @@ test("C-405: loop records pending checks once across restart and reminds PM with
     const pending = f.store.uow.run((tx) => {
       const result = updateCard(
         loadCommandState(tx, f.project),
-        { kind: "human", project_id: f.project },
+        {
+          kind: "human" as const,
+          project_id: f.project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         {
           card_id: card.id,
           pre_merge_check: { label: "三次远程验证", status: "pending" },

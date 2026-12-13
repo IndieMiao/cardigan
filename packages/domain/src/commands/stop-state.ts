@@ -1,5 +1,6 @@
 import type { Assignment, Event, Run, RuntimeRef } from "../entities.js";
 import { eventsOfTypes, fullEventHistory } from "../event-index.js";
+import { actorAuthor } from "../human-identity.js";
 import type { AssignmentId, CardId } from "../ids.js";
 import type { CommandDraft } from "./core.js";
 
@@ -48,10 +49,6 @@ export interface HeldPause {
   /** Event id of that `assignment_stopped`. */
   readonly event_id: string;
 }
-const authorOf = (actor: Event["actor"]) =>
-  actor.kind === "assignment"
-    ? `assignment:${actor.assignment_id}`
-    : actor.kind;
 // One index per immutable event snapshot. Array order (not timestamps or
 // per-card sequence numbers) remains the authority, exactly as in the scan.
 // C-671: only these types change the index; the type index keeps their order
@@ -93,7 +90,7 @@ function stopIndex(events: readonly Event[]): StopIndex {
         state.set(id, next);
         if (next === "held")
           paused.set(id, {
-            by: authorOf(event.actor),
+            by: actorAuthor(event.actor),
             at: event.created_at,
             event_id: event.id,
           });

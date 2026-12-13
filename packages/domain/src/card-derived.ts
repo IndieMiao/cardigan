@@ -19,6 +19,7 @@ import {
   humanActionHandler,
   type PendingHandler,
 } from "./human-action-executor.js";
+import { isHumanDecider } from "./human-identity.js";
 import { pauseLabel, pauseOwners, pendingPause } from "./review-pause.js";
 import type { CardStatus, DecisionStatus } from "./states.js";
 import { type CardTemplate, cardTemplate } from "./templates.js";
@@ -313,7 +314,7 @@ export function deriveWaitingOn(input: CardDerivedInput): WaitingOnItem[] {
 
 function deciderOwner(decider: Decider): NextOwnerItem {
   if (decider === "system") return { kind: "system", ref: "system" };
-  return decider === "human"
+  return isHumanDecider(decider)
     ? { kind: "human", ref: "human" }
     : { kind: "role", ref: decider.slice("role:".length) };
 }

@@ -14,7 +14,13 @@ import type {
 import { appendEvents, eventsForDecision } from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
 import { highRiskProducts } from "../high-risk.js";
+import {
+  adminAuthored,
+  isAdminActor,
+  isHumanDecider,
+} from "../human-identity.js";
 import type { CardId } from "../ids.js";
+import type { Member } from "../member.js";
 import {
   type DecisionCategory,
   decisionDelegation,
@@ -23,13 +29,20 @@ import {
   pmMergeConfirmation,
 } from "../preferences.js";
 import { type CommandDraft, type CommandState, ensure } from "./core.js";
-import { mergeContentDecisions } from "./human-decided-merge.js";
+import {
+  mergeContentDecisions,
+  mergeUnrelatedConfirmed,
+} from "./human-decided-merge.js";
+
 import {
   INDEPENDENT_REVIEW_LIMIT_HUMAN_REASON,
   independentReviewLimitItem,
 } from "./independent-review-limit-delegation.js";
 import { systemHandoffPlainSummary } from "./plain-summary.js";
 import type { RoleRuleState } from "./role-rule-implementation.js";
+
+/** C-987: kept here for existing importers; defined beside its callers. */
+export { mergeUnrelatedConfirmed };
 
 export function hasActivePmOps(d: CommandDraft, tool?: ToolName) {
   return d
@@ -57,20 +70,13 @@ export function isPmOps(d: CommandDraft) {
   );
 }
 export const SENSITIVE_CARD_REASON = "卡片已被人标为敏感，合并须由人亲自确认。";
-/** Only the human can declare a business question unrelated to merge content.
- * Source exclusions require separate card-bound human consent.
- */
-export function mergeUnrelatedConfirmed(
-  q: Pick<Decision, "merge_related" | "raised_by">,
-): boolean {
-  return q.merge_related === false && q.raised_by === "human";
-}
 export function mergeNeedsHuman(
   decisions: readonly Decision[],
   cards: readonly Pick<Card, "id" | "source" | "sensitive">[],
   card_id: CardId,
   preferences?: ProjectPreferences,
   events: readonly Event[] = [],
+  members: readonly Member[] = [],
 ): string | undefined {
   const card = cards.find((c) => c.id === card_id);
   // C-65: the human's own flag wins over any category; agents cannot set it.
@@ -79,7 +85,7 @@ export function mergeNeedsHuman(
   const sourceId =
     card?.source.kind === "decision" ? card.source.decision_id : undefined;
   const sensitive = (
-    card ? mergeContentDecisions(decisions, card, events) : []
+    card ? mergeContentDecisions(decisions, card, events, members) : []
   ).find(
     (q) =>
       !!q.category &&
@@ -116,6 +122,7 @@ export function mergeRequiresHuman(
         q.card_id,
         state.project_preferences?.find((p) => p.id === state.project_id),
         state.events,
+        state.members,
       ))
   );
 }
@@ -142,7 +149,12 @@ type MergeRiskState = Pick<
   CommandState,
   "cards" | "decisions" | "work_items" | "deliveries" | "reviews"
 > &
-  Partial<Pick<CommandState, "project_id" | "project_preferences" | "events">>;
+  Partial<
+    Pick<
+      CommandState,
+      "project_id" | "project_preferences" | "events" | "members"
+    >
+  >;
 
 /** Compatibility predicate for authorization callers; both gates must pass. */
 export function riskTagAutoMergeAllowed(
@@ -165,6 +177,7 @@ export function mergeRiskBlockers(state: MergeRiskState, card: Card): string[] {
     card.id,
     state.project_preferences?.find((p) => p.id === state.project_id),
     state.events,
+    state.members,
   );
   const blockers = human ? [human] : [];
   const items = state.work_items.filter((w) => w.card_id === card.id);
@@ -263,6 +276,7 @@ export function delegationAllowed(d: CommandDraft, q: DelegationSubject) {
         q.card_id,
         projectPreference(d),
         appendEvents(d.state.events, d.events),
+        d.state.members,
       ) &&
       riskTagAutoMergeAllowed(
         {
@@ -274,6 +288,7 @@ export function delegationAllowed(d: CommandDraft, q: DelegationSubject) {
           deliveries: d.list("deliveries"),
           reviews: d.list("reviews"),
           events: appendEvents(d.state.events, d.events),
+          ...(d.state.members ? { members: d.state.members } : {}),
         },
         q,
       )
@@ -331,7 +346,7 @@ export function delegationAuthority(
 }
 export function assignDecision(d: CommandDraft, q: Decision): Decision {
   if (
-    (q.decider === "human" || q.decider === "role:pm") &&
+    (isHumanDecider(q.decider) || q.decider === "role:pm") &&
     delegationAllowed(d, q) &&
     hasActivePmOps(
       d,
@@ -465,7 +480,7 @@ export function handoffIndependentReviewLimits(
 }
 export function grantDecisionCategory(d: CommandDraft, q: Decision) {
   ensure(
-    d.actor.kind === "human" &&
+    isAdminActor(d.actor) &&
       q.category &&
       q.trigger !== "merge_confirmation" &&
       q.trigger !== "accepted_delivery_rework" &&
@@ -506,7 +521,7 @@ export function routeDelegatedWorktreeCleanups(
   for (const q of d.list("decisions")) {
     if (
       q.trigger !== "worktree_cleanup" ||
-      q.decider !== "human" ||
+      !isHumanDecider(q.decider) ||
       q.human_required_reason ||
       !["open", "provisional", "snoozed"].includes(q.status) ||
       escalatedByPm(d, q)

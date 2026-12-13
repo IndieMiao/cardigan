@@ -135,7 +135,13 @@ export function dispatchFixture(
       actor: Actor,
       ports: CommandPorts,
     ) => Result<CommandEffect<T>>,
-    actor: Actor = { kind: "human", project_id: project },
+    actor: Actor = {
+      kind: "human" as const,
+      project_id: project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
   ): T {
     return store.uow.run((tx) => {
       const effect = unwrap(

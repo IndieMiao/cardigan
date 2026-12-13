@@ -31,6 +31,7 @@ import { main as cli } from "@cardigan/cli";
 import type {
   Actor,
   CommandState,
+  MemberId,
   ProjectId,
   RuntimeRef,
 } from "@cardigan/domain";
@@ -697,4 +698,10 @@ export async function createHarness(
   return harness;
 }
 
-export const human = (): Actor => ({ kind: "human", project_id: PROJECT });
+export const human = (): Actor => ({
+  kind: "human",
+  project_id: PROJECT,
+  member_id: "M-1" as MemberId,
+  project_role: "owner",
+  via: "cli",
+});

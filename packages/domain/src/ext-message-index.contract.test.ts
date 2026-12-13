@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { type CommandState, command } from "./commands/core.js";
 import { notices } from "./commands/notices.js";
 import { selectNeedsYouDecisions } from "./commands/queries.js";
-import { fixture, id, value } from "./commands/test-fixtures.js";
+import { fixture, id, ownerActor, value } from "./commands/test-fixtures.js";
 import type {
   Decision,
   Event,
@@ -53,7 +53,7 @@ function legacyExtMessageItems(
 ): ExtMessageItem[] {
   const result = command(
     state,
-    { kind: "human", project_id: project },
+    ownerActor(project),
     "list_needs_you",
     undefined,
     (d) => {
@@ -420,17 +420,11 @@ function historyVisits(
 test("C-653: on a Store history the projection reads events only through keyed lookups", () => {
   // Everything else the projection consults scans as before (另卡).
   const dependencies = (state: CommandState, project: ProjectId) => {
-    command(
-      state,
-      { kind: "human", project_id: project },
-      "list_needs_you",
-      undefined,
-      (d) => {
-        d.pm();
-        d.projectAccess();
-        return selectNeedsYouDecisions(d);
-      },
-    );
+    command(state, ownerActor(project), "list_needs_you", undefined, (d) => {
+      d.pm();
+      d.projectAccess();
+      return selectNeedsYouDecisions(d);
+    });
     for (const item of [...state.decisions, ...state.human_actions])
       needsYouItemReady(state, item);
     notices(state);

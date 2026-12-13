@@ -79,7 +79,7 @@ function issuedToken(): string {
 function dispatchFor(store: Store, assignmentId: string): string {
   runCommand(store, {
     project_id,
-    actor: humanActor(project_id),
+    actor: humanActor(project_id, store),
     reduce: (state, actor, ports) =>
       queueRun(
         state,
@@ -104,7 +104,7 @@ function dispatchFor(store: Store, assignmentId: string): string {
   if (run === undefined) throw new Error(`no queued run for ${assignmentId}`);
   runCommand(store, {
     project_id,
-    actor: humanActor(project_id),
+    actor: humanActor(project_id, store),
     reduce: (state, actor, ports) =>
       dispatchRun(
         state,

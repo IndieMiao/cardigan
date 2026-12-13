@@ -43,7 +43,16 @@ test("C-405: a current stalled merge goes only to PM; stale and user-authored ob
     ).toEqual([]);
   expect(
     routeEvent({
-      event: { ...reminder, actor: { kind: "human", project_id } },
+      event: {
+        ...reminder,
+        actor: {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
+      },
       snapshot: state,
     }).notifications,
   ).toEqual([]);

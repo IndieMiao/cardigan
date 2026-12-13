@@ -77,6 +77,9 @@ test.each([
       expect(audit?.actor).toMatchObject({
         kind: "human",
         project_id: f.project.project_id,
+        member_id: "M-1",
+        project_role: "owner",
+        via: "web",
       });
       const make = () =>
         f.command((s, a, p) =>
@@ -190,7 +193,7 @@ test("C-304: explicit reason survives storage and reaches authenticated Needs Yo
     expect(f.state().decisions.find((d) => d.id === q.id)).toMatchObject({
       status: "resolved",
       human_required_reason: reason,
-      resolution: { resolved_by: "human" },
+      resolution: { resolved_by: "human:M-1" },
     });
   } finally {
     await f.close();
@@ -324,7 +327,7 @@ test("Workbench answers and grants atomically, enforces fixed risks and filters 
     expect(
       (await history("decider=human")).decisions[0]?.resolution,
     ).toMatchObject({
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       author_display: "所有者",
       member: { id: "M-1", name: "所有者", title: "所有者", avatar: null },
     });
@@ -791,7 +794,7 @@ async function humanAuthorizationAcross(
         f.state().decisions.find((q) => q.id === confirmation.id)?.resolution,
       ).toMatchObject({
         option: "merge",
-        resolved_by: "human",
+        resolved_by: "human:M-1",
         via: "needs_you",
       });
       expect(mergePlan(f.state(), f.card.id).ok).toBe(true);
@@ -1109,7 +1112,7 @@ test("C-617: an owner comment posted in Workbench closes the PM-routed decision 
     });
     expect(posted.status).toBe(200);
     const owner = posted.json as { id: string; author: string; body: string };
-    expect(owner.author).toBe("human");
+    expect(owner.author).toBe("human:M-1");
     const ops = f
       .state()
       .assignments.find(
@@ -1151,7 +1154,7 @@ test("C-617: an owner comment posted in Workbench closes the PM-routed decision 
       resolved_by: `assignment:${ops.id}`,
       raw_quote: "所有者已在卡上选择放在标题旁",
       owner_record: {
-        author: "human",
+        author: "human:M-1",
         timeline_entry_id: owner.id,
         quote: owner.body,
       },

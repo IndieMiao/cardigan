@@ -27,6 +27,7 @@ import type {
   UnitOfWork,
 } from "@cardigan/domain";
 import {
+  activeOwner,
   SLIM_RESIDENT_EVENT_TYPES,
   suggestProjectCode,
   validateProjectCode,
@@ -2044,6 +2045,14 @@ export class Store {
    */
   sessionMember(member_id: MemberId): Member | undefined {
     return createMemberRepository(this.#db, "read").get(member_id);
+  }
+
+  /**
+   * C-987: the active administrator, read straight from the connection like
+   * `sessionMember` (the local CLI operator outside or inside a command).
+   */
+  ownerMember(): Member | undefined {
+    return activeOwner(createMemberRepository(this.#db, "read").list());
   }
 
   /** Live session for a cookie value; `undefined` when unknown/expired/revoked. */

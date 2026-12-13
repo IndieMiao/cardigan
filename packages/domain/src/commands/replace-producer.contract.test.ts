@@ -29,6 +29,7 @@ import {
   actor,
   apply,
   fixture,
+  fixtureMembers,
   human,
   id,
   machine,
@@ -45,6 +46,7 @@ function harness(template: CardTemplate, roles: readonly string[]) {
   const io: CommandPorts = { ...ports(), templates: [template] };
   let state: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: roles.map(role),
     cards: [],
@@ -321,7 +323,7 @@ describe("C-778: replace a mis-assigned primary producer", () => {
       },
     });
     const entry = h.state.timeline.at(-1);
-    expect(entry).toMatchObject({ type: "status_change", author: "human" });
+    expect(entry).toMatchObject({ type: "status_change", author: "human:M-1" });
     for (const fact of ["人", "production", old.id, redo.id, params.reason])
       expect(entry?.body).toContain(fact);
 

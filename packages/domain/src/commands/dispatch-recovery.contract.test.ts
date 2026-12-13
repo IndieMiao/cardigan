@@ -34,6 +34,7 @@ import {
   system,
 } from "./launch/test-fixtures.js";
 import { conflictRepairEvent } from "./review-round.js";
+import { ownerActor } from "./test-fixtures.js";
 
 let run: Run;
 let now: number;
@@ -168,7 +169,7 @@ test("host cancellation retains a dispatch stop target and capacity until confir
   expect(
     releaseAssignment(
       f.state,
-      { kind: "human", project_id: f.state.project_id },
+      ownerActor(f.state.project_id),
       {
         assignment_id: run.assignment_id,
       },

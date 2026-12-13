@@ -262,7 +262,7 @@ describe("C-160 pre-merge checks via update_card", () => {
       { card_id, pre_merge_check: { label: "截图核对", status: "passed" } },
       io,
     );
-    expect(value(byHuman).timeline[0]?.author).toBe("human");
+    expect(value(byHuman).timeline[0]?.author).toBe("human:M-1");
   });
 
   it("validates input and refuses mixing with other card edits", () => {

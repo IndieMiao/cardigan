@@ -14,7 +14,14 @@ import {
   standingTools,
 } from "../index.js";
 import { mergeFixture } from "./merge/test-fixtures.js";
-import { assignment, human, machine, ports, role } from "./test-fixtures.js";
+import {
+  assignment,
+  fixtureMembers,
+  human,
+  machine,
+  ports,
+  role,
+} from "./test-fixtures.js";
 
 const { work_item_id: _work, ...base } = assignment(900, "pm");
 const ops: Assignment = { ...base, scope: "standing", standing_mode: "ops" };
@@ -38,6 +45,7 @@ async function setup(
   const state: CommandState = {
     project_settings: { merge_gate_enabled: true },
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],

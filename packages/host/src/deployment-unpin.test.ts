@@ -29,7 +29,13 @@ async function fixture(sideBranch = false) {
       ])
     ).stdout.trim();
   const store = Store.open({ dataDir });
-  const human = { kind: "human", project_id: "cardigan" } as const;
+  const human = {
+    kind: "human" as const,
+    project_id: "cardigan",
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  } as const;
   store.createProject({ id: "cardigan" });
   await chmod(dataDir, 0o700);
   await mkdir(join(dataDir, "self-deploy"), { mode: 0o700 });
@@ -262,7 +268,15 @@ test.each(
       if (fault !== "missing")
         await f.certify("merge", from, to, {
           ...(fault === "actor"
-            ? { actor: { kind: "human", project_id: "cardigan" } as const }
+            ? {
+                actor: {
+                  kind: "human" as const,
+                  project_id: "cardigan",
+                  member_id: "M-1",
+                  project_role: "owner" as const,
+                  via: "cli" as const,
+                } as const,
+              }
             : {}),
           ...(fault === "tree" ? { tree: "a".repeat(40) } : {}),
           checked: fault !== "check",

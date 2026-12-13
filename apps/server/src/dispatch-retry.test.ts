@@ -436,6 +436,9 @@ test("successful send without run_started times out once; second timeout creates
   const result = listNeedsYou(f.state(), {
     kind: "human",
     project_id: f.project,
+    member_id: "M-1",
+    project_role: "owner",
+    via: "cli",
   });
   expect(result.ok && result.value.data.human_actions).toHaveLength(1);
   expect(f.state().human_actions[0]?.instructions).toContain(f.target.card.id);
@@ -1240,6 +1243,9 @@ test.each([false, true])(
       const needs = listNeedsYou(f.state(), {
         kind: "human",
         project_id: f.project,
+        member_id: "M-1",
+        project_role: "owner",
+        via: "cli",
       });
       expect(needs.ok && needs.value.data.human_actions).toHaveLength(1);
       expect(f.state().human_actions[0]).toMatchObject({ status: "open" });

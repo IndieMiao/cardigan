@@ -52,7 +52,7 @@ afterEach(() => {
 function ask(store: Store, question: string): Decision {
   return runCommand(store, {
     project_id: project,
-    actor: humanActor(project),
+    actor: humanActor(project, store),
     reduce: (s, a, p) =>
       requestDecision(
         s,
@@ -81,7 +81,13 @@ function ask(store: Store, question: string): Decision {
 const answer = (decision_id: Decision["id"], option: string) =>
   ({
     project_id: project,
-    actor: humanActor(project),
+    actor: {
+      kind: "human" as const,
+      project_id: project,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     reduce: (s, a, p) =>
       recordDecision(
         s,

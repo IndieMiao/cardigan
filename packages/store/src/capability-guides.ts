@@ -5,6 +5,7 @@ import {
   type CapabilityGuideTarget,
   capabilityMemoryKey,
   type DomainError,
+  isHumanAuthor,
   type MergedCapabilityGuides,
   mergeCapabilityGuides,
   validateCapabilityGuideTarget,
@@ -39,7 +40,12 @@ function entryOf(row: Row): CapabilityGuideEntry {
     machine_id: scope === "machine" ? String(row.machine_id) : null,
     usage_note: String(row.usage_note),
     updated_at: String(row.updated_at),
-    updated_by: row.updated_by === "system" ? "system" : "human",
+    updated_by:
+      row.updated_by === "system"
+        ? "system"
+        : isHumanAuthor(String(row.updated_by))
+          ? (String(row.updated_by) as CapabilityGuideEntry["updated_by"])
+          : "human",
   };
 }
 

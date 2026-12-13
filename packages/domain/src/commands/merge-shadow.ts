@@ -10,6 +10,7 @@ import {
   eventsForDecision,
   eventsOfTypes,
 } from "../event-index.js";
+import { actorAuthor } from "../human-identity.js";
 import type { CardId, DecisionId, DeliveryId } from "../ids.js";
 import {
   displayChangedPath,
@@ -180,7 +181,7 @@ export function evaluateMergeShadow(
       other.trigger !== "held_assignment_resume" &&
       ((card.source.kind === "decision" &&
         card.source.decision_id === other.id) ||
-        (!mergeUnrelatedConfirmed(other) &&
+        (!mergeUnrelatedConfirmed(other, state.members) &&
           other.status !== "withdrawn" &&
           (other.card_id === card.id ||
             other.affected_cards.includes(card.id)))),
@@ -220,7 +221,14 @@ export function evaluateMergeShadow(
       !q.human_required_reason &&
       pmMergeConfirmation(preferences) &&
       activeOps &&
-      !mergeNeedsHuman(state.decisions, state.cards, card.id),
+      !mergeNeedsHuman(
+        state.decisions,
+        state.cards,
+        card.id,
+        undefined,
+        undefined,
+        state.members,
+      ),
     "须为仍委托给活跃 PM Ops 的未处理确认，且偏好允许",
   );
   conditions.push(
@@ -533,10 +541,7 @@ export function mergeShadowComparisons(
           seq: actual.seq,
           at: actual.created_at,
           type: actual.type,
-          author:
-            actual.actor.kind === "assignment"
-              ? (`assignment:${actual.actor.assignment_id}` as const)
-              : actual.actor.kind,
+          author: actorAuthor(actual.actor),
           payload: actual.payload,
         })),
       evaluated_seq: e.seq,

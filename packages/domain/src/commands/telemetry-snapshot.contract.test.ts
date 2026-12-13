@@ -11,6 +11,7 @@ import {
   verificationActivity,
 } from "../index.js";
 import { mergeFixture } from "./merge/test-fixtures.js";
+import { ownerActor } from "./test-fixtures.js";
 
 /** Same shape as loadCommandState: telemetry only in the journal. */
 const split = (state: CommandState): CommandState => ({
@@ -47,7 +48,7 @@ test("C-643: PM project views match the complete plain history", async () => {
   const f = mergeFixture();
   await f.deliver();
   f.start(f.reviewer);
-  const human: Actor = { kind: "human", project_id: f.state.project_id };
+  const human: Actor = ownerActor(f.state.project_id);
   const views = (s: CommandState) => {
     const snapshot = projectSnapshot(s, human);
     const needs = listNeedsYou(s, human);

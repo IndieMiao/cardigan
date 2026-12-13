@@ -113,7 +113,13 @@ test("human controls validate central history, audit adoption and persist a pin 
       ])
     ).stdout.trim();
   const store = Store.open({ dataDir });
-  const human = { kind: "human", project_id: "cardigan" } as const;
+  const human = {
+    kind: "human" as const,
+    project_id: "cardigan",
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  } as const;
   try {
     store.createProject({ id: "cardigan" });
     await chmod(dataDir, 0o700);
@@ -214,7 +220,7 @@ test("human controls validate central history, audit adoption and persist a pin 
         { kind: "system", project_id: "cardigan" },
         { action: "unpin", reason: "No authority" },
       ),
-    ).rejects.toThrow("人类");
+    ).rejects.toThrow("管理员");
     expect(events()).toHaveLength(count);
     await changeDeployment(store, dataDir, human, {
       action: "unpin",

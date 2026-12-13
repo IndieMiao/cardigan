@@ -3,6 +3,7 @@ import {
   type Actor,
   controlDeployment,
   type DeploymentControl,
+  isAdminActor,
 } from "@cardigan/domain";
 import { CentralGitTransport } from "@cardigan/git-transport";
 import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
@@ -26,8 +27,9 @@ export async function changeDeployment(
   actor: Actor,
   request: DeploymentControlRequest,
 ) {
-  if (actor.kind !== "human" || actor.project_id !== "cardigan")
-    throw new Error("部署托底仅限本项目人类操作");
+  // C-987: the administrator only, still limited to the cardigan project.
+  if (!isAdminActor(actor) || actor.project_id !== "cardigan")
+    throw new Error("部署托底仅限本项目管理员操作");
   const release = acquireDeploymentCapacity(store);
   if (!release) throw new Error("部署或检查正在运行，请结束后重试部署托底操作");
   try {

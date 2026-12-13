@@ -49,7 +49,13 @@ test("C-968 host launch: install for the declared capability, nothing otherwise,
   const store = Store.open({ dataDir });
   const project = "skill-launch";
   const clock = { now: () => "2026-12-11T00:00:00.000Z" };
-  const actor = { kind: "human" as const, project_id: project };
+  const actor = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const role: Role = {
     role_id: "coder",
     version: 1,

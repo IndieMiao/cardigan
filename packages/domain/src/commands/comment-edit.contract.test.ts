@@ -188,9 +188,9 @@ test("INV versions: every edit keeps the original and each revision; the entry s
   expect(latest.event_seq).toBe(entry.event_seq);
   expect(latest.created_at).toBe(entry.created_at);
   expect(latest.revisions?.map((r) => [r.revision, r.body, r.author])).toEqual([
-    [1, "原文", "human"],
-    [2, "第二版", "human"],
-    [3, "第三版", "human"],
+    [1, "原文", "human:M-1"],
+    [2, "第二版", "human:M-1"],
+    [3, "第三版", "human:M-1"],
   ]);
   const events = s2.events.filter((e) => e.type === "comment_edited");
   expect(events).toHaveLength(2);
@@ -202,7 +202,7 @@ test("INV versions: every edit keeps the original and each revision; the entry s
   expect(latest.edited).toEqual({
     revision: 3,
     at: now,
-    by: "human",
+    by: "human:M-1",
     event_seq: events[1]?.seq,
   });
   // No new timeline entry: the edit updates the comment in place.

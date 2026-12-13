@@ -178,7 +178,13 @@ test.each([false, true])(
         }
       : initial;
     expect(autoMergePauseView(state).waiting_count).toBe(1);
-    const actor = { kind: "human" as const, project_id: state.project_id };
+    const actor = {
+      kind: "human" as const,
+      project_id: state.project_id,
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    };
     const q = state.decisions[0];
     if (!q?.card_id) throw new Error("Missing merge confirmation");
     const io = ports();
@@ -270,7 +276,13 @@ test("Flow Lite: paused old cards are counted when the switch is on", async () =
   f.commit(
     setProjectPreferences(
       f.state,
-      { kind: "human", project_id: f.state.project_id },
+      {
+        kind: "human" as const,
+        project_id: f.state.project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       { auto_merge: "on", auto_merge_paused: true },
       f.io,
     ),
@@ -282,7 +294,13 @@ test("Flow Lite: paused old cards are counted when the switch is on", async () =
   f.commit(
     setProjectPreferences(
       f.state,
-      { kind: "human", project_id: f.state.project_id },
+      {
+        kind: "human" as const,
+        project_id: f.state.project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       { auto_merge: "off" },
       f.io,
     ),

@@ -462,7 +462,13 @@ test("an earlier android.any waiter held on both options does not hold a later R
   const reserved = await capacity({ "android.emulator": 1, [TYPE]: 1 });
   store.createProject({ id: "second" });
   await leases(reserved).reserve(
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "android.emulator",
     at,

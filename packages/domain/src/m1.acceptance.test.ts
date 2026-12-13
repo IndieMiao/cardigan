@@ -9,7 +9,11 @@
  * (the real provisioning lives outside the domain).
  */
 import { describe, expect, expectTypeOf, test } from "vitest";
-import { machine } from "./commands/test-fixtures.js";
+import {
+  fixtureMembers,
+  machine,
+  ownerActor,
+} from "./commands/test-fixtures.js";
 import {
   type Actor,
   type Assignment,
@@ -135,6 +139,7 @@ interface Harness {
 function emptyState(roles: readonly RoleReference[]): CommandState {
   return {
     project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles,
     project_preferences: [],
@@ -237,7 +242,7 @@ const roles: readonly RoleReference[] = [
   },
 ];
 
-const human: Actor = { kind: "human", project_id };
+const human: Actor = ownerActor(project_id);
 
 function newHarness(): Harness {
   return {
@@ -2113,10 +2118,7 @@ describe("blockers, human actions and Run limits", () => {
 
   test("invariant 11: another project's actor is unauthorized", () => {
     const s = scenario();
-    const outsider: Actor = {
-      kind: "human",
-      project_id: "p-other" as ProjectId,
-    };
+    const outsider: Actor = ownerActor("p-other" as ProjectId);
     const result = postComment(
       s.h.state,
       outsider,
@@ -2304,7 +2306,33 @@ describe("PM tool boundaries and decision recording", () => {
     );
     expect(errorOf(byOps).code).toBe("forbidden_tool");
 
-    // The Office records it with the original words.
+    // C-987: the Office records it only from the person's comment on the card.
+    const unsourced = recordDecision(
+      s.h.state,
+      s.pmOfficeActor,
+      {
+        decision_id: decision.id as never,
+        option: "a",
+        rationale: "fictional rationale",
+        raw_quote: "fictional quote",
+      },
+      s.h.ports,
+    );
+    expect(errorOf(unsourced).code).toBe("validation_failed");
+    const said = commit(
+      s.h,
+      postComment(
+        s.h.state,
+        human,
+        {
+          card_id: s.card,
+          body: `${decision.id} 选 a`,
+          mentions: [],
+          refs: [{ kind: "decision", id: decision.id as never }],
+        },
+        s.h.ports,
+      ),
+    );
     const recorded = commit(
       s.h,
       recordDecision(
@@ -2315,14 +2343,17 @@ describe("PM tool boundaries and decision recording", () => {
           option: "a",
           rationale: "fictional rationale",
           raw_quote: "fictional quote",
+          source_entry: said?.id as never,
         },
         s.h.ports,
       ),
     );
     expect(recorded.status).toBe("resolved");
-    expect(recorded.resolution?.raw_quote).toBe("fictional quote");
-    // The decider is the human; the Office only records the words.
-    expect(recorded.resolution?.resolved_by).toBe("human");
+    // The quote is the comment itself, not what the Office typed.
+    expect(recorded.resolution?.raw_quote).toBe(`${decision.id} 选 a`);
+    // The decider is the commenter; the Office only records the words.
+    expect(recorded.resolution?.resolved_by).toBe("human:M-1");
+    expect(recorded.resolution?.source_entry_id).toBe(said?.id);
   });
 
   test("record_decision requires the human's original words", () => {

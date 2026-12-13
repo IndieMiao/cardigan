@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import { mergeFixture } from "./commands/merge/test-fixtures.js";
 import {
   assignment,
+  fixtureMembers,
   human,
   machine,
   ports,
@@ -111,6 +112,7 @@ test("every role kind holds the shared-library tools; there is no delete tool", 
 test("only the human narrows shared_files_access, validated and audited", () => {
   const empty: CommandState = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],

@@ -6,7 +6,9 @@ import type {
   TimelineEntry,
 } from "../entities.js";
 import { eventsAtSeq } from "../event-index.js";
+import { humanAuthor } from "../human-identity.js";
 import type { CardId, EventId, TimelineEntryId } from "../ids.js";
+import { activeOwner } from "../member.js";
 import { commentMentions } from "../mentions.js";
 import { extractReferences } from "../references.js";
 import {
@@ -68,12 +70,20 @@ export function commentRevisions(
 
 /**
  * Whether `editor` wrote the entry. Compared by the stored author identity,
- * never by "the actor is a human": once human authors carry their member
- * (`human:M-n`, ADR 0013 / C-987), another member's comment stays refused.
- * The legacy bare `human` author maps to the migrated owner there.
+ * never by "the actor is a human": human authors carry their member
+ * (`human:M-n`, ADR 0013 / C-987), so another member's comment stays refused.
+ * A legacy bare `human` comment was the owner's at migration
+ * (`legacy_human_member_id`, else the current owner).
  */
-export function sameCommentAuthor(author: Author, editor: Author): boolean {
-  return author === editor;
+export function sameCommentAuthor(
+  state: Pick<CommandState, "members" | "legacy_human_member_id">,
+  author: Author,
+  editor: Author,
+): boolean {
+  if (author === editor) return true;
+  if (author !== "human") return false;
+  const owner = state.legacy_human_member_id ?? activeOwner(state.members)?.id;
+  return owner !== undefined && editor === humanAuthor(owner);
 }
 
 /** A comment the card's story, distillation or invariants are bound to. */
@@ -148,7 +158,7 @@ export function editComment(
     );
     ensure(entry, "not_found", `${p.card_id} 上没有评论 ${p.entry_id}`);
     ensure(
-      sameCommentAuthor(entry.author, d.author),
+      sameCommentAuthor(state, entry.author, d.author),
       "unauthorized",
       "只能修改自己发的评论",
     );

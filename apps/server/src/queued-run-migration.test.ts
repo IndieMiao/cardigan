@@ -150,7 +150,13 @@ test.each([false, true])(
       fx.store.createProject({ id: "priority" });
       const at = fx.clock.now();
       await leases.reserve(
-        { kind: "human", project_id: "priority" },
+        {
+          kind: "human" as const,
+          project_id: "priority",
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         "local",
         "godot",
         at,

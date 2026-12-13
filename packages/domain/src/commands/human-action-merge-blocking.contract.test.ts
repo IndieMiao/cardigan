@@ -76,10 +76,10 @@ function seedHumanDecision(
       option: "unblock",
       rationale: "改为合并后跟进",
       at: "2026-01-01T00:00:00.000Z",
-      resolved_by: "human",
+      resolved_by: "human:M-1",
       via: "needs_you",
       raw_quote: "Google 待办改为不挡合并",
-      via_chain: ["human"],
+      via_chain: ["human:M-1"],
     },
     ...overrides,
   } as Decision;
@@ -136,7 +136,7 @@ test("C-760: the owner turns a credential/account hold into a post-merge follow-
     ready_when: { kind: "card_merged", card_id: f.card.id },
     merge_blocking_changes: [
       {
-        by: "human",
+        by: "human:M-1",
         at: expect.any(String),
         blocks_merge: false,
         previous_blocks_merge: true,
@@ -377,7 +377,7 @@ test("C-760: “仍要合并” refuses to pass an open hold unless the human ti
     follow_up_work_items: hold.blocked_work_items,
     merge_blocking_changes: [
       {
-        by: "human",
+        by: "human:M-1",
         decision_id: q.id,
         raw_quote: "仍要合并",
         via: "merge_override",

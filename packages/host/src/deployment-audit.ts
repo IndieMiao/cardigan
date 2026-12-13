@@ -1,4 +1,5 @@
 import {
+  adminEventActor,
   type CardId,
   type DeliveryId,
   type DeploymentControl,
@@ -419,7 +420,7 @@ export async function deploymentMergeSegments(
     ])) {
       if (
         event.type === "host_deployment_controlled" &&
-        event.actor.kind === "human" &&
+        adminEventActor(event.actor) &&
         event.actor.project_id === project
       ) {
         const control = event.payload as DeploymentControl;

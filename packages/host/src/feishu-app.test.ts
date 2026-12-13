@@ -159,7 +159,13 @@ beforeEach(() => {
         card_id: "C-1",
         seq: tx.ids.nextEventSequence(project_id, "C-1"),
         type,
-        actor: { kind: "human", project_id },
+        actor: {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload,
         created_at: new Date(now).toISOString(),
       });
@@ -355,7 +361,13 @@ test("outbox activation and binding have independent watermarks; a new binding c
         card_id: "C-1",
         seq: tx.ids.nextEventSequence(project_id, "C-1"),
         type: "human_action_requested",
-        actor: { kind: "human", project_id },
+        actor: {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: { human_action_id: id },
         created_at: new Date(now).toISOString(),
       });

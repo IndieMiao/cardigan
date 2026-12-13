@@ -18,6 +18,7 @@ import {
 import { historyIndex } from "./event-log.js";
 import type { ExtMessageItem } from "./ext-message.js";
 import { isOperatorAction } from "./human-action-executor.js";
+import { isHumanDecider } from "./human-identity.js";
 import type { CardId, WorkItemId } from "./ids.js";
 
 /** The basis is host-only input to a digest. Never put it on an external card. */
@@ -126,7 +127,7 @@ export function extInteraction(s: CommandState, item: ExtMessageItem) {
   if (
     q &&
     (q.status !== "open" ||
-      q.decider !== "human" ||
+      !isHumanDecider(q.decider) ||
       (q.trigger && q.trigger !== "merge_confirmation") ||
       (target && target.status === "superseded"))
   )

@@ -25,7 +25,13 @@ test("C-800 upgrade backfills each reservation's source and classifies existing 
           JSON.stringify({ actor, payload: { generation } }),
         );
     store.createProject({ id: "p" });
-    reserved("p", "by-human", { kind: "human", project_id: "p" });
+    reserved("p", "by-human", {
+      kind: "human" as const,
+      project_id: "p",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    });
     reserved("p", "by-pm", { kind: "assignment", project_id: "p" });
     for (const generation of ["by-human", "by-pm", "unrecorded"])
       db.prepare(

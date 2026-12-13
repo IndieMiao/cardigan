@@ -55,6 +55,8 @@ export function activeOwner(
 export interface MemberRepository {
   get(id: MemberId): Member | undefined;
   list(): readonly Member[];
+  /** C-987 (ADR 0013 §5.2): the owner recorded when members arrived. */
+  legacyHuman?(): MemberId | null;
   put(member: Member): void;
 }
 export interface MemberCommandPorts {

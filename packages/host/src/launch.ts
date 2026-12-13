@@ -25,6 +25,7 @@ import {
   EXTERNAL_ASSIGNMENT_START_ERROR,
   hasRunTarget,
   idleWakeGuard,
+  isAdminActor,
   isRunCapacityExempt,
   preparationRetryWaiting,
   providerAdmission,
@@ -334,10 +335,8 @@ export async function scrubRunCredentials(
   }
 }
 
-export function projectActor(
-  kind: "human" | "system",
-  project: ProjectId,
-): Actor {
+/** The host acting on a project (C-987: a person needs a full HumanActor). */
+export function projectActor(kind: "system", project: ProjectId): Actor {
   return { kind, project_id: project };
 }
 
@@ -533,8 +532,9 @@ async function launchWithClaim(
       return undefined;
     }
     const preferred = host.leases?.config.preferred(assignment.machine_id);
+    // C-987: only the administrator's manual start may exceed capacity.
     const manual =
-      input.actor.kind === "human" &&
+      isAdminActor(input.actor) &&
       input.actor.project_id === input.project &&
       (!preferred || preferred === input.project);
     const limit = effectiveRunLimit(

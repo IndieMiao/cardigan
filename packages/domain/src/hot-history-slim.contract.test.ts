@@ -17,6 +17,7 @@ import {
   fixture,
   id,
   now,
+  ownerActor,
   ports,
   run,
   value,
@@ -56,7 +57,7 @@ import { remoteWorkerLosses } from "./remote-worker-loss.js";
 let serial = 0;
 const project_id = fixture().project_id;
 const system = { kind: "system", project_id } as const;
-const humanActor = { kind: "human", project_id } as const;
+const humanActor = ownerActor(project_id);
 const later = "2026-01-02T00:00:00.000Z";
 const event = (
   type: string,

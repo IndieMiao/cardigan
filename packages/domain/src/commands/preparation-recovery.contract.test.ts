@@ -19,6 +19,7 @@ import {
   setup,
   system,
 } from "./launch/test-fixtures.js";
+import { ownerActor } from "./test-fixtures.js";
 
 let run: Run;
 let now: number;
@@ -215,12 +216,7 @@ test("only a host system can supply preparation evidence", () => {
     ok: false,
   });
   expect(
-    recoverPreparation(
-      f.state,
-      { kind: "human", project_id: f.state.project_id },
-      params,
-      f.io,
-    ),
+    recoverPreparation(f.state, ownerActor(f.state.project_id), params, f.io),
   ).toMatchObject({ ok: false });
 });
 
@@ -230,7 +226,7 @@ test("card cancellation and a concurrent replacement defeat stale recovery", () 
   commit(
     updateCard(
       f.state,
-      { kind: "human", project_id: f.state.project_id },
+      ownerActor(f.state.project_id),
       { card_id: card.id, status: "cancelled" },
       f.io,
     ),
@@ -253,7 +249,7 @@ test("human stop prevents a delayed failure from restoring execution", () => {
   commit(
     stopWorkItemAssignment(
       f.state,
-      { kind: "human", project_id: f.state.project_id },
+      ownerActor(f.state.project_id),
       { assignment_id: f.coder.id, reason: "human stop" },
       f.io,
     ),
@@ -406,7 +402,7 @@ test("a human stop after the stall defeats the after-deployment retry", () => {
   commit(
     stopWorkItemAssignment(
       f.state,
-      { kind: "human", project_id: f.state.project_id },
+      ownerActor(f.state.project_id),
       { assignment_id: f.coder.id, reason: "human stop" },
       f.io,
     ),

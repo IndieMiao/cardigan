@@ -118,7 +118,13 @@ async function bothHeld() {
     await capacity({ "android.emulator": 1, "android.device": 1 }),
     vi.fn(),
   ).reserve(
-    { kind: "human", project_id: "priority" },
+    {
+      kind: "human" as const,
+      project_id: "priority",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "android.emulator",
     at,

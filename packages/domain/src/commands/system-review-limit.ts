@@ -41,7 +41,12 @@ function eligible(
   const humanOnlyContent =
     card &&
     (card.sensitive ||
-      mergeContentDecisions(d.list("decisions"), card).some(
+      mergeContentDecisions(
+        d.list("decisions"),
+        card,
+        undefined,
+        d.state.members,
+      ).some(
         (decision) =>
           decision.category === "scope_change" ||
           (!!decision.category &&

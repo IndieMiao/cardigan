@@ -6,6 +6,7 @@ import type {
   Delivery,
   Event,
   HumanAction,
+  MemberId,
   Review,
   Run,
   TimelineEntry,
@@ -144,7 +145,13 @@ export const entry = (
   }) as unknown as TimelineEntry;
 
 /** The human actor, or an Assignment acting through its token. */
-export const human = (): Actor => ({ kind: "human", project_id });
+export const human = (): Actor => ({
+  kind: "human",
+  project_id,
+  member_id: "M-1" as MemberId,
+  project_role: "owner",
+  via: "cli",
+});
 export const agent = (assignment_id: string): Actor =>
   ({
     kind: "assignment",

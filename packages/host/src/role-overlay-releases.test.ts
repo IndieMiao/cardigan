@@ -216,7 +216,13 @@ test("C-613 records are read from the project's own stream only: other projects,
             }),
           ),
         });
-      forge({ kind: "human", project_id: "sensen" });
+      forge({
+        kind: "human" as const,
+        project_id: "sensen",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      });
       forge({ kind: "system", project_id: "other" });
       forge({ kind: "system", project_id: "sensen" }, "C-1");
     });

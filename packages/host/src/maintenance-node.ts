@@ -4,7 +4,11 @@ import { open } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { currentDeploymentPin, type Event } from "@cardigan/domain";
+import {
+  activeOwner,
+  currentDeploymentPin,
+  type Event,
+} from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
 import { deploymentDirectory } from "./deployment-config.js";
 import type {
@@ -138,11 +142,21 @@ export function appendMaintenanceAudit(
 ) {
   if (!store.getProject(PROJECT)) return;
   store.uow.run((tx) => {
+    // C-987: maintenance is started by the host operator (the administrator).
+    const owner = activeOwner(tx.members.list());
     tx.events.append(PROJECT, {
       id: tx.ids.nextEventId(),
       seq: tx.ids.nextEventSequence(PROJECT),
       type: MAINTENANCE_AUDIT_EVENT,
-      actor: { kind: "human", project_id: PROJECT },
+      actor: owner
+        ? {
+            kind: "human",
+            project_id: PROJECT,
+            member_id: owner.id,
+            project_role: "owner",
+            via: "cli",
+          }
+        : { kind: "system", project_id: PROJECT },
       created_at: at,
       payload: {
         maintenance_id: record.id,

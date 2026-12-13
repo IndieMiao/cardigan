@@ -1,6 +1,7 @@
 import type { ContextObservation } from "./context-usage.js";
 import type { Event, Run, RuntimeRef, ToolName } from "./entities.js";
 import { eventsOfType, eventsOfTypes } from "./event-index.js";
+import { adminEventActor } from "./human-identity.js";
 import type { AssignmentId, CardId, RunId } from "./ids.js";
 import {
   remoteWorkerExitPending,
@@ -193,7 +194,7 @@ function pendingSets(events: readonly Event[]) {
 export function openRestartFailures(events: readonly Event[]): Event[] {
   const completed = new Set(
     eventsOfType(events, "human_action_completed")
-      .filter((e) => e.actor.kind === "human")
+      .filter((e) => adminEventActor(e.actor))
       .map((e) => (e.payload as { human_action_id?: string }).human_action_id),
   );
   // C-745: the system's one extra attempt on the same session, begun after

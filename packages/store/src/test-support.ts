@@ -95,7 +95,13 @@ export function withTempStore<T>(
 
 export const project_id = "p-fictional" as ProjectId;
 
-const human: Actor = { kind: "human", project_id };
+const human: Actor = {
+  kind: "human" as const,
+  project_id,
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+};
 
 export function card(overrides: Partial<Card> = {}): Card {
   return {

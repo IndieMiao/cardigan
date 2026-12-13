@@ -1,5 +1,6 @@
 import type { Actor, Decision } from "../entities.js";
 import { appendEvents } from "../event-index.js";
+import { isAdminActor } from "../human-identity.js";
 import type { CardId, DecisionId } from "../ids.js";
 import { sourceMergeBasis, sourceMergeConfirmation } from "../source-merge.js";
 import {
@@ -134,7 +135,7 @@ export function confirmSourceMergeUnrelated(
 ) {
   return command(state, actor, "record_decision", ports, (d) => {
     ensure(
-      actor.kind === "human" && ports.human_confirmation === "workbench",
+      isAdminActor(actor) && ports.human_confirmation === "workbench",
       "forbidden_tool",
       "来源无关标记只能由人在 Workbench 亲自确认",
     );

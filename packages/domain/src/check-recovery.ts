@@ -1,4 +1,5 @@
 import type { Actor } from "./entities.js";
+import { isAdminActor } from "./human-identity.js";
 
 // C-329 / Q-618: human-approved lightweight safety inspection cadence.
 export const DEFAULT_CHECK_RECOVERY_INSPECTION_MS = 300_000;
@@ -57,6 +58,6 @@ export function sameCheckRecoveryOutcome(
 export function canRecheckRecovery(actor: Actor, project: string): boolean {
   return (
     actor.project_id === project &&
-    (actor.kind === "human" || actor.kind === "system")
+    (isAdminActor(actor) || actor.kind === "system")
   );
 }

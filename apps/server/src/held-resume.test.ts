@@ -111,7 +111,7 @@ test("a paused Assignment with an instruction waiting past 30 minutes is offered
     decider: "role:pm",
     category: "permission",
     assignment_id: a.id,
-    held_pause: { by: "human" },
+    held_pause: { by: "human:M-1" },
   });
   await dispatcher.tick();
   const toOps = f.store
@@ -135,7 +135,7 @@ test("a paused Assignment with an instruction waiting past 30 minutes is offered
     );
   expect(stall?.payload).toMatchObject({
     restart_blocked: "human_stopped",
-    paused_by: "human",
+    paused_by: "human:M-1",
     handled_by: "pm_ops",
   });
   const stallNotes = f.store

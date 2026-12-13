@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { ownerActor } from "./commands/test-fixtures.js";
 import type { Actor } from "./entities.js";
 import {
   applyMemoryPlan,
@@ -262,9 +263,7 @@ describe("permissions (§3)", () => {
       memoryPrincipal(assignmentActor, { scope: "work_item", role_id: "pm" })
         .kind,
     ).toBe("agent");
-    expect(memoryPrincipal({ kind: "human", project_id: "sensen" }).kind).toBe(
-      "owner",
-    );
+    expect(memoryPrincipal(ownerActor("sensen")).kind).toBe("owner");
   });
 
   test("Agents only propose, with sources and a reason", () => {

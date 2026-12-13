@@ -106,7 +106,7 @@ test("one note per project and version: a second write revises it and keeps ever
   expect(second.data.note).toMatchObject({
     revision: 2,
     body: "新增登录页和设置页",
-    author: "human",
+    author: "human:M-1",
     created_by: `assignment:${id("assignment", 4)}`,
     decision_id: id("decision", 1),
   });
@@ -125,7 +125,7 @@ test("one note per project and version: a second write revises it and keeps ever
       `assignment:${id("assignment", 4)}`,
       "write_release_note",
     ],
-    [2, "新增登录页和设置页", "human", "workbench"],
+    [2, "新增登录页和设置页", "human:M-1", "workbench"],
   ]);
   // The same content again is not a new revision.
   const same = value(

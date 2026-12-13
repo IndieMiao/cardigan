@@ -12,6 +12,7 @@ import type {
 import { assign, createCard, dispatchRun, queueRun } from "../../index.js";
 import {
   apply,
+  fixtureMembers,
   human,
   machine,
   ports,
@@ -73,6 +74,7 @@ function setup() {
   f.io = ports();
   f.state = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     machines: [machine()],
     roles: [role("coder"), role("reviewer"), role("pm")],
     cards: [],

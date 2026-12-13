@@ -12,6 +12,7 @@ import type {
 import {
   clearReleasedRuntimeRefs,
   isDecisionOther,
+  isHumanDecider,
   releaseAssignment,
   requestWorktreeCleanup,
   routeWorktreeCleanupDecisions,
@@ -592,7 +593,7 @@ export class CleanupExecutor {
           .filter(
             (q) =>
               q.trigger === "worktree_cleanup" &&
-              q.decider === "human" &&
+              isHumanDecider(q.decider) &&
               ["open", "provisional", "snoozed"].includes(q.status),
           )
           .map((q) => q.id),

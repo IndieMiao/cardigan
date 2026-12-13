@@ -345,7 +345,13 @@ test("devices are per project account, narrowed by id or model, skip other proje
   // The other project reserved this tablet: a plain request skips it, a
   // request for exactly this device waits for the reservation.
   await l.reserve(
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     `${TYPE}:${TABLET.id}`,
     later(-60_000),
@@ -468,7 +474,13 @@ test("C-943 a device type reserved by another project is a persistent block", as
   const l = leases(cfg);
   observe([TABLET]);
   await l.reserve(
-    { kind: "human", project_id: "second" },
+    {
+      kind: "human" as const,
+      project_id: "second",
+      member_id: "M-1",
+      project_role: "owner" as const,
+      via: "cli" as const,
+    },
     "local",
     "android.device",
     at,

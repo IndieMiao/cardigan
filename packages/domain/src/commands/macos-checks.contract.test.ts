@@ -2,7 +2,14 @@ import { expect, test } from "vitest";
 import type { Delivery } from "../entities.js";
 import { authorizeMacosCheck, validMacosTestFiles } from "../macos-checks.js";
 import type { CommandState } from "./core.js";
-import { actor, fixture, id, now, subject } from "./test-fixtures.js";
+import {
+  actor,
+  fixture,
+  id,
+  now,
+  ownerActor,
+  subject,
+} from "./test-fixtures.js";
 
 const delivery = (n: number, patch: Partial<Delivery> = {}): Delivery => ({
   id: id("delivery", n),
@@ -54,9 +61,7 @@ test("the producer and a verifier targeting it address the producer's current Gi
 test("a verify item without a producer target, humans and inactive owners cannot request", () => {
   const s = state();
   expect(authorizeMacosCheck(s, actor(3, "pm")).ok).toBe(false);
-  expect(
-    authorizeMacosCheck(s, { kind: "human", project_id: s.project_id }).ok,
-  ).toBe(false);
+  expect(authorizeMacosCheck(s, ownerActor(s.project_id)).ok).toBe(false);
   const inactive = {
     ...s,
     assignments: s.assignments.map((a) =>

@@ -53,7 +53,7 @@ function setup(): CommandState {
         id: target,
         key: target,
         card_id: id("card", 1),
-        requested_by: "human",
+        requested_by: "human:M-1",
         category: "general",
         instructions: "Read host evidence",
         why_human: "Host access",
@@ -274,7 +274,7 @@ test("human close is distinct, rejects agents and blank reasons, and preserves o
   );
   expect(cancelled.data).toMatchObject({
     status: "cancelled",
-    cancellation: { source: "human", reason: "Duplicate", by: "human" },
+    cancellation: { source: "human", reason: "Duplicate", by: "human:M-1" },
   });
   expect(cancelled.data.result).toBeUndefined();
   const next = apply(held, cancelled);

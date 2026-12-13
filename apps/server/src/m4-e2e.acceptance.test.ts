@@ -373,7 +373,13 @@ async function harness(): Promise<Harness> {
     const start = async (assignment: Assignment) => {
       const run = runCommand(store, {
         project_id: project as never,
-        actor: { kind: "human", project_id: project as never },
+        actor: {
+          kind: "human" as const,
+          project_id: project as never,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         reduce: (s, a, p) =>
           queueRun(
             s,
@@ -388,7 +394,13 @@ async function harness(): Promise<Harness> {
       });
       runCommand(store, {
         project_id: project as never,
-        actor: { kind: "human", project_id: project as never },
+        actor: {
+          kind: "human" as const,
+          project_id: project as never,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         reduce: (s, a, p) =>
           dispatchRun(
             s,
@@ -469,7 +481,13 @@ async function harness(): Promise<Harness> {
         throw new Error("no worktree for a writing role");
       const run = runCommand(store, {
         project_id: project as never,
-        actor: { kind: "human", project_id: project as never },
+        actor: {
+          kind: "human" as const,
+          project_id: project as never,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         reduce: (s, a, p) =>
           queueRun(
             s,
@@ -484,7 +502,13 @@ async function harness(): Promise<Harness> {
       });
       runCommand(store, {
         project_id: project as never,
-        actor: { kind: "human", project_id: project as never },
+        actor: {
+          kind: "human" as const,
+          project_id: project as never,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         reduce: (s, a, p) =>
           dispatchRun(
             s,

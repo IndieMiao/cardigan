@@ -5,6 +5,7 @@ import type {
   HumanActionExecutor,
   RoleReference,
 } from "./entities.js";
+import { isHumanDecider } from "./human-identity.js";
 import { isRoleActive } from "./role.js";
 
 /**
@@ -115,7 +116,7 @@ export function decisionHandler(
 ): PendingHandler {
   if (!["open", "provisional", "snoozed"].includes(decision.status))
     return "done";
-  return decision.decider === "human"
+  return isHumanDecider(decision.decider)
     ? "owner"
     : decision.decider === "system"
       ? "system"

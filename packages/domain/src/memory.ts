@@ -2,6 +2,7 @@ import { credentialLikeContent } from "./capability-guide.js";
 import type { Actor, ToolName } from "./entities.js";
 import type { DomainError, Result } from "./errors.js";
 import { validationFailed } from "./errors.js";
+import { isAdminActor } from "./human-identity.js";
 
 /**
  * C-880: layered memory, M1 (project layer). Pure rules only (§20.2): the
@@ -134,7 +135,8 @@ export interface MemoryContent {
 }
 
 export type MemoryAuthor =
-  | { readonly kind: "human" }
+  /** C-987: `member_id` names the administrator; absent before C-987. */
+  | { readonly kind: "human"; readonly member_id?: string }
   | { readonly kind: "system" }
   | {
       readonly kind: "assignment";
@@ -201,7 +203,8 @@ export interface MemorySnapshot {
 
 /** Who is acting, in memory terms. Derived from the token or session only. */
 export type MemoryPrincipal =
-  | { readonly kind: "owner" }
+  /** C-987: the administrator; `member_id` is recorded when known. */
+  | { readonly kind: "owner"; readonly member_id?: string }
   | { readonly kind: "system" }
   | {
       readonly kind: "pm_office";
@@ -218,7 +221,10 @@ export type MemoryPrincipal =
     };
 
 export function memoryAuthorOf(principal: MemoryPrincipal): MemoryAuthor {
-  if (principal.kind === "owner") return { kind: "human" };
+  if (principal.kind === "owner")
+    return principal.member_id
+      ? { kind: "human", member_id: principal.member_id }
+      : { kind: "human" };
   if (principal.kind === "system") return { kind: "system" };
   return {
     kind: "assignment",
@@ -241,7 +247,11 @@ export function memoryPrincipal(
     readonly employee_id?: string | undefined;
   },
 ): MemoryPrincipal {
-  if (actor.kind === "human") return { kind: "owner" };
+  if (actor.kind === "human") {
+    // C-987: only the administrator approves memory (plan appendix A).
+    if (!isAdminActor(actor)) throw new Error("仅管理员可以审批记忆");
+    return { kind: "owner", member_id: actor.member_id };
+  }
   if (actor.kind !== "assignment") return { kind: "system" };
   const ids = {
     assignment_id: actor.assignment_id,

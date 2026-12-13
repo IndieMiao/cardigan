@@ -4,6 +4,7 @@ import {
   projectFlowVersion,
   validFlowVersion,
 } from "../flow.js";
+import { isAdminActor, isHumanDecider } from "../human-identity.js";
 import {
   autoMergePaused,
   contextUsageThresholds,
@@ -128,7 +129,7 @@ export function setProjectPreferences(
 ) {
   return command(state, actor, "set_project_preferences", ports, (d) => {
     ensure(
-      actor.kind === "human",
+      isAdminActor(actor),
       "unauthorized",
       "Only the human can change project preferences",
     );
@@ -803,7 +804,7 @@ export function setProjectPreferences(
         if (
           q.trigger !== "merge_confirmation" ||
           q.status !== "open" ||
-          q.decider !== "human" ||
+          !isHumanDecider(q.decider) ||
           !q.card_id ||
           !mergeNeedsHuman(
             d.list("decisions"),
@@ -811,6 +812,7 @@ export function setProjectPreferences(
             q.card_id,
             old,
             d.state.events,
+            d.state.members,
           )
         )
           continue;

@@ -28,7 +28,13 @@ function setup() {
   store.uow.run((tx) => {
     const effect = saveMachine(
       loadCommandState(tx, "cardigan"),
-      { kind: "human", project_id: "cardigan" },
+      {
+        kind: "human" as const,
+        project_id: "cardigan",
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       {
         operation: "register",
         machine: {

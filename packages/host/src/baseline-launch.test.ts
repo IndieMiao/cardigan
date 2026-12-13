@@ -198,7 +198,13 @@ async function fixture() {
       secrets: {},
     },
   };
-  const actor = { kind: "human" as const, project_id: project };
+  const actor = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const run = applyCommand(store, {
     project,
     actor,

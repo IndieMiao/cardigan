@@ -57,7 +57,8 @@ export function readPagedCard(
     }
     if (author) {
       where.push(
-        "CASE WHEN json_extract(doc, '$.author') IN ('human','system') THEN json_extract(doc, '$.author') WHEN json_extract(doc, '$.author') IN (SELECT 'assignment:' || id FROM assignments WHERE project_id = ? AND json_extract(doc, '$.role_id') = 'pm') THEN 'pm' ELSE 'agent' END = ?",
+        // C-987 (plan appendix D): `human:M-n` is a person like the legacy `human`.
+        "CASE WHEN json_extract(doc, '$.author') = 'human' OR json_extract(doc, '$.author') LIKE 'human:%' THEN 'human' WHEN json_extract(doc, '$.author') = 'system' THEN 'system' WHEN json_extract(doc, '$.author') IN (SELECT 'assignment:' || id FROM assignments WHERE project_id = ? AND json_extract(doc, '$.role_id') = 'pm') THEN 'pm' ELSE 'agent' END = ?",
       );
       args.push(project, author);
     }

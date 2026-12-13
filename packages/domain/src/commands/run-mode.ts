@@ -1,6 +1,11 @@
 import type { Clock } from "../clock.js";
 import type { Result } from "../errors.js";
-import type { GlobalActor, GlobalEvent, GlobalIdAllocator } from "../global.js";
+import {
+  type GlobalActor,
+  type GlobalEvent,
+  type GlobalIdAllocator,
+  globalAdminError,
+} from "../global.js";
 import type { MemberId } from "../ids.js";
 import { attempt, ensure } from "./core.js";
 
@@ -104,7 +109,11 @@ function changed(
     id: ids.nextEventId(),
     seq: ids.nextEventSequence(),
     type: RUN_MODE_CHANGED_EVENT,
-    actor: { kind: actor },
+    // C-987: a person's switch names the member (the setting's updated_by).
+    actor:
+      actor === "human" && setting.updated_by
+        ? { kind: "human", member_id: setting.updated_by as MemberId }
+        : { kind: actor },
     created_at: setting.updated_at,
     payload: {
       member_id: setting.updated_by,
@@ -134,6 +143,12 @@ export function setRunMode(
 ): Result<RunModeEffect> {
   return attempt(() => {
     ensure(actor.kind === "human", "forbidden_tool", "只有人可以切换运行模式");
+    // C-987: only the administrator switches the run mode.
+    ensure(
+      globalAdminError(actor) === undefined,
+      "forbidden_tool",
+      "只有管理员可以切换运行模式",
+    );
     const mode = input.mode;
     ensure(
       isRunMode(mode),

@@ -1,9 +1,10 @@
 import type { Decision } from "./entities.js";
+import { isHumanDecider } from "./human-identity.js";
 
 /** Group presentation only: no shared resolution, option mapping or lost blockers. */
 export function humanDecisionGroupKey(q: Decision): string | undefined {
   return q.handoff_group &&
-    q.decider === "human" &&
+    isHumanDecider(q.decider) &&
     ["open", "provisional", "snoozed"].includes(q.status)
     ? q.handoff_group
     : undefined;

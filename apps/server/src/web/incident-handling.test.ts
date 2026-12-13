@@ -111,7 +111,13 @@ test("C-153 / V-504 the PM Office mention in the steps reaches the Office, not P
       const result = f.store.uow.run((tx) =>
         postComment(
           s,
-          { kind: "human", project_id: f.project },
+          {
+            kind: "human" as const,
+            project_id: f.project,
+            member_id: "M-1",
+            project_role: "owner" as const,
+            via: "cli" as const,
+          },
           { card_id: target.card.id, body },
           { clock: f.clock, ids: tx.ids },
         ),

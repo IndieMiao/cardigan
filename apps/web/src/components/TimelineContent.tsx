@@ -1,6 +1,6 @@
 // biome-ignore-all lint/suspicious/noArrayIndexKey: delivery and review arrays are immutable record snapshots with no item IDs.
 
-import { reviewImpactLabel } from "@cardigan/domain";
+import { isHumanDecider, reviewImpactLabel } from "@cardigan/domain";
 import type { ReactNode } from "react";
 import type { CardDetail, TimelineEntryView } from "../api.js";
 import { decisionOption, decisionTitle } from "../decision-labels.js";
@@ -242,7 +242,7 @@ export function TimelineContent({
         <span>
           {resolved ? (
             "已记录拍板原话"
-          ) : decision.decider === "human" ? (
+          ) : isHumanDecider(decision.decider) ? (
             <>
               由{" "}
               <EmployeeIdentity

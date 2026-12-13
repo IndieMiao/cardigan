@@ -257,6 +257,9 @@ describe("C-740 Office hears about questions the human closed", () => {
     const foreign = resolved("decision_resolved", {
       kind: "human",
       project_id: "p-other",
+      member_id: "M-1",
+      project_role: "owner",
+      via: "cli",
     } as never);
     const routed = routeEvent({
       event: foreign,

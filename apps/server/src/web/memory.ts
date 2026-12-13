@@ -106,15 +106,18 @@ const STATUS: Record<string, number> = {
 /** base64 of the largest image plus JSON framing. */
 const MAX_UPLOAD_BODY = Math.ceil(MEMORY_ASSET_MAX_BYTES / 3) * 4 + 64 * 1024;
 
-const OWNER: MemoryPrincipal = { kind: "owner" };
-
-function owner(c: Context) {
+/**
+ * The active administrator behind this session as the memory principal;
+ * C-987: it names the member, so revisions record `human:M-n`.
+ */
+function owner(c: Context): MemoryPrincipal {
   const member = c.authorize().member_id;
   if (
     !member ||
     activeOwner(c.store.uow.read((tx) => tx.members.list()))?.id !== member
   )
     throw new HttpRejection(403, "unauthorized", "需要有效的人成员身份");
+  return { kind: "owner", member_id: member };
 }
 
 function only(body: Record<string, unknown>, allowed: readonly string[]) {
@@ -272,14 +275,14 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       if (c.req.method !== "PUT") methodNotAllowed(["PUT"]);
       const body = await readJsonBody(c.req);
       only(body, ["delegated"]);
-      owner(c);
+      const principal = owner(c);
       return sendJson(
         c.res,
         200,
         setMemoryOwnerDelegation(
           c.store,
           project,
-          OWNER,
+          principal,
           decode(delegation[1] ?? ""),
           body.delegated,
           now,
@@ -296,7 +299,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       if (c.req.method !== "POST") methodNotAllowed(["POST"]);
       const body = await readJsonBody(c.req);
       only(body, ["verdict", "note"]);
-      owner(c);
+      const principal = owner(c);
       if (body.verdict !== "confirm" && body.verdict !== "reject")
         throw new HttpRejection(
           400,
@@ -309,7 +312,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
         decideMemory(
           c.store,
           project,
-          OWNER,
+          principal,
           {
             revision_id: decode(decision[1] ?? ""),
             verdict: body.verdict,
@@ -332,7 +335,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
       if (c.req.method !== "PUT") methodNotAllowed(["GET", "PUT"]);
       const body = await readJsonBody(c.req);
       only(body, EDIT_FIELDS);
-      owner(c);
+      const principal = owner(c);
       const { base_revision: base, ...input } = body;
       if (
         base !== undefined &&
@@ -350,7 +353,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
         editMemoryEntry(
           c.store,
           project,
-          OWNER,
+          principal,
           { ...input, key },
           now,
           base === undefined
@@ -377,14 +380,14 @@ export async function serveMemory(c: Context, project: string, rest: string) {
     const body = await readJsonBody(c.req);
     if (action === "/retire" || action === "/restore") {
       only(body, action === "/retire" ? ["reason"] : []);
-      owner(c);
+      const principal = owner(c);
       return sendJson(
         c.res,
         200,
         retireMemoryEntry(
           c.store,
           project,
-          OWNER,
+          principal,
           key,
           action === "/retire",
           body.reason,
@@ -395,7 +398,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
     }
     if (action === "/rollback") {
       only(body, ["target_revision_id", "reason"]);
-      owner(c);
+      const principal = owner(c);
       if (typeof body.target_revision_id !== "string")
         throw new HttpRejection(
           400,
@@ -408,7 +411,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
         rollbackMemoryEntry(
           c.store,
           project,
-          OWNER,
+          principal,
           key,
           { target_revision_id: body.target_revision_id, reason: body.reason },
           now,
@@ -418,7 +421,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
     }
     if (action === "/owner-confirm") {
       only(body, ["owner_confirm"]);
-      owner(c);
+      const principal = owner(c);
       if (typeof body.owner_confirm !== "boolean")
         throw new HttpRejection(
           400,
@@ -431,7 +434,7 @@ export async function serveMemory(c: Context, project: string, rest: string) {
         setMemoryEntryOwnerConfirm(
           c.store,
           project,
-          OWNER,
+          principal,
           key,
           body.owner_confirm,
           now,
@@ -474,7 +477,7 @@ async function upload(
     "polarity",
     "reason",
   ]);
-  owner(c);
+  const principal = owner(c);
   if (typeof body.file !== "string")
     throw new HttpRejection(400, "validation_failed", "file 须为 base64");
   const content = Buffer.from(body.file, "base64");
@@ -520,7 +523,7 @@ async function upload(
   const asset = addMemoryAsset(
     c.store,
     project,
-    OWNER,
+    principal,
     key,
     parsed.value,
     now,
@@ -533,7 +536,7 @@ async function upload(
   const edited = editMemoryEntry(
     c.store,
     project,
-    OWNER,
+    principal,
     {
       key,
       assets: current.assets.map((ref) =>

@@ -104,7 +104,13 @@ function appendEvent(
       ...(card_id === undefined ? {} : { card_id: card_id as never }),
       seq,
       type,
-      actor: { kind: "human", project_id },
+      actor: {
+        kind: "human" as const,
+        project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "cli" as const,
+      },
       payload: {},
       created_at: new Date().toISOString(),
     });

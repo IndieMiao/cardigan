@@ -1,4 +1,5 @@
 import type { Actor, Card } from "../entities.js";
+import { isAdminActor } from "../human-identity.js";
 import type { CardId } from "../ids.js";
 import {
   type CommandPorts,
@@ -29,7 +30,7 @@ export function setCardSensitive(
 ) {
   return command(state, actor, "set_card_sensitive", ports, (d) => {
     ensure(
-      actor.kind === "human",
+      isAdminActor(actor),
       "forbidden_tool",
       "只有人能设置或取消卡片的敏感标记",
     );

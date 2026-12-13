@@ -1,5 +1,6 @@
 import type { Decision, Timestamp } from "../entities.js";
 import { cardEventsOfType, eventsForDecision } from "../event-index.js";
+import { isHumanDecider } from "../human-identity.js";
 import type { CardId, DecisionId } from "../ids.js";
 import { needsYouItemReady } from "../readiness.js";
 import type { CommandState } from "./core.js";
@@ -33,7 +34,7 @@ export function ownerPendingDecisions(
     .filter(
       (q) =>
         q.card_id === card &&
-        q.decider === "human" &&
+        isHumanDecider(q.decider) &&
         PENDING.includes(q.status) &&
         needsYouItemReady(state, q) &&
         (q.trigger !== "merge_confirmation" || current(q)),
@@ -98,7 +99,7 @@ export function decisionPossiblyStale(
   const card = q.card_id;
   if (
     !card ||
-    q.decider !== "human" ||
+    !isHumanDecider(q.decider) ||
     !PENDING.includes(q.status) ||
     !decisionRevisable(q)
   )

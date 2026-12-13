@@ -6,6 +6,7 @@ import {
   eventsOfType,
   eventsOfTypes,
 } from "../event-index.js";
+import { isHumanAuthor } from "../human-identity.js";
 import type { DecisionId } from "../ids.js";
 import { requesterNotificationRecipient } from "../notification.js";
 import { pauseLabel, pendingPause } from "../review-pause.js";
@@ -139,7 +140,7 @@ function decisionImplementationEvidence(
   let ops = false;
   for (const entry of commentIndex(state.timeline).get(q.id) ?? []) {
     if (entry.created_at < at) continue;
-    const durable = entry.author === q.raised_by || entry.author === "human";
+    const durable = entry.author === q.raised_by || isHumanAuthor(entry.author);
     if (
       !durable &&
       (ops ||

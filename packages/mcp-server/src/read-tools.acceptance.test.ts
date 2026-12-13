@@ -109,7 +109,13 @@ function seed(
         card_id,
         seq,
         type: "comment_added",
-        actor: { kind: "human", project_id: project },
+        actor: {
+          kind: "human" as const,
+          project_id: project,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         payload: { marker: `${project}/${card_id}/${i}` },
         created_at: now,
       });

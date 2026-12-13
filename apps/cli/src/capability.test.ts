@@ -67,7 +67,7 @@ test("human sets, merges, lists and deletes all three kinds of entry", async () 
     scope: "capability",
     key: "android.emulator",
     machine_id: null,
-    updated_by: "human",
+    updated_by: "human:M-1",
   });
   expect(
     await run([

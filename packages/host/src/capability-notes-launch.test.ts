@@ -30,7 +30,13 @@ test("C-726 host launch appends required capabilities' notes to core.md and noth
   const store = Store.open({ dataDir });
   const project = "notes-launch";
   const clock = { now: () => "2026-11-25T00:00:00.000Z" };
-  const actor = { kind: "human" as const, project_id: project };
+  const actor = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const role: Role = {
     role_id: "coder",
     version: 1,

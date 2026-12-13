@@ -7,7 +7,7 @@ import {
   type CommandState,
   ensure,
 } from "./core.js";
-import { apply, human, now } from "./test-fixtures.js";
+import { apply, fixtureMembers, human, now } from "./test-fixtures.js";
 
 /**
  * C-230: `CommandDraft.get` uses a per-snapshot key index instead of
@@ -72,6 +72,7 @@ function randomState(seed: number): CommandState {
   const pick = rng(seed);
   const state: Record<string, unknown> = {
     project_id: human.project_id,
+    members: fixtureMembers(),
     roles: [],
     events: [],
     timeline: [],

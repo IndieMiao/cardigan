@@ -1,5 +1,6 @@
 import type { Card, Event } from "./entities.js";
 import { eventsOfType } from "./event-index.js";
+import { actorAuthor } from "./human-identity.js";
 import type { AssignmentId, CardId, EventId } from "./ids.js";
 
 /**
@@ -70,11 +71,6 @@ export const sameCardWatchRecipient = (
   b: CardWatchRecipient,
 ) => recipientKey(a) === recipientKey(b);
 
-const authorOf = (e: Event) =>
-  e.actor.kind === "assignment"
-    ? `assignment:${e.actor.assignment_id}`
-    : e.actor.kind;
-
 /** Every watch of this project in registration order, with its settlement. */
 export function cardWatches(
   events: readonly Event[],
@@ -107,7 +103,7 @@ export function cardWatches(
       ...(p.note ? { note: p.note } : {}),
       id: e.id,
       card_id: e.card_id as CardId,
-      registered_by: authorOf(e),
+      registered_by: actorAuthor(e.actor),
       registered_at: e.created_at,
       ...(settled_by ? { settled_by } : {}),
     };

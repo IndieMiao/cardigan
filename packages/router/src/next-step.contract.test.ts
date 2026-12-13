@@ -166,7 +166,13 @@ test.each(["in_progress", "delivered", "accepted", "changes_requested"])(
       expect(
         recipients(
           wake({
-            actor: { kind: "human", project_id },
+            actor: {
+              kind: "human" as const,
+              project_id,
+              member_id: "M-1",
+              project_role: "owner" as const,
+              via: "cli" as const,
+            },
           } as Parameters<typeof event>[2]),
         ),
       ).toEqual([]);

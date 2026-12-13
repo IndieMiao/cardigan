@@ -1,5 +1,6 @@
 import type { Actor, WorkItem } from "../entities.js";
 import type { Result } from "../errors.js";
+import { isAdminActor } from "../human-identity.js";
 import type { CardId, WorkItemId } from "../ids.js";
 import { transition } from "../transitions.js";
 import {
@@ -32,7 +33,7 @@ export function replaceVerificationWorkItem(
 ): Result<CommandEffect<WorkItem>> {
   return command(state, actor, "replace_verification_work_item", ports, (d) => {
     ensure(
-      actor.kind === "human" || isPmOps(d),
+      isAdminActor(actor) || isPmOps(d),
       "forbidden_tool",
       "只有常驻 PM Ops 或人可以替换验证项",
     );

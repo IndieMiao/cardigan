@@ -1,5 +1,6 @@
 import type { Actor, Event, TimelineEntry } from "../entities.js";
 import { eventsOfType } from "../event-index.js";
+import { isHumanAuthor } from "../human-identity.js";
 import { officeForEmployeeMention } from "../mentions.js";
 import { needsYouItemReady } from "../readiness.js";
 import { type CommandPorts, type CommandState, command } from "./core.js";
@@ -168,7 +169,7 @@ export function maintainPmCoordination(
       );
     }
     for (const entry of state.timeline) {
-      const fromHuman = entry.author === "human";
+      const fromHuman = isHumanAuthor(entry.author);
       if (
         entry.created_at < start.created_at ||
         entry.type !== "comment" ||
@@ -216,7 +217,7 @@ export function maintainPmCoordination(
         replies.some(
           (t) =>
             // The owner adding to their own request does not answer it.
-            (t.author === "human" && !fromHuman) ||
+            (isHumanAuthor(t.author) && !fromHuman) ||
             officeAuthors.has(t.author) ||
             (t.author === entry.author && t.supersedes === entry.id),
         );
@@ -262,7 +263,7 @@ export function maintainPmCoordination(
       const replied = (repliesBySource.get(action.id) ?? []).some(
         (t) =>
           t.created_at >= (handoff?.rewritten_at ?? d.now) &&
-          (officeAuthors.has(t.author) || t.author === "human"),
+          (officeAuthors.has(t.author) || isHumanAuthor(t.author)),
       );
       const pending =
         !replied &&

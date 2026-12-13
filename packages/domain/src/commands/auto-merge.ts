@@ -1,6 +1,7 @@
 import type { Actor, Decision } from "../entities.js";
 import type { Result } from "../errors.js";
 import { flowAtLeast } from "../flow.js";
+import { isHumanDecider } from "../human-identity.js";
 import type { DecisionId } from "../ids.js";
 import { validAutoMergeMinutes } from "../preferences.js";
 import { transition } from "../transitions.js";
@@ -45,7 +46,7 @@ export function autoMergeSchedule(
     ensure(
       decision?.trigger === "merge_confirmation" &&
         decision.status === "open" &&
-        decision.decider === "human" &&
+        isHumanDecider(decision.decider) &&
         decision.category === "general" &&
         decision.card_id &&
         decision.kind === "approve" &&

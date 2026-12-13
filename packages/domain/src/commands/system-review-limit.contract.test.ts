@@ -505,7 +505,7 @@ test.each(answeredContentCases)(
     };
     expect(state.decisions.find((q) => q.id === question.id)).toMatchObject({
       status: "resolved",
-      resolution: { resolved_by: "human", via: "needs_you", option: "yes" },
+      resolution: { resolved_by: "human:M-1", via: "needs_you", option: "yes" },
     });
     // C-309 may allow a PM merge, but cannot authorize C-239 automatic rounds.
     expect(

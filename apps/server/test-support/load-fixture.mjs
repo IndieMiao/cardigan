@@ -42,7 +42,13 @@ export async function loadFixture(password = randomBytes(32).toString("hex")) {
           card_id: id,
           seq,
           type: "comment_posted",
-          actor: { kind: "human", project_id: project },
+          actor: {
+            kind: "human",
+            project_id: project,
+            member_id: "M-1",
+            project_role: "owner",
+            via: "cli",
+          },
           payload: { body: "合成评论内容。".repeat(40) },
           created_at: now,
         });

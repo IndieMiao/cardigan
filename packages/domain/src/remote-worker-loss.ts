@@ -1,5 +1,6 @@
 import type { Assignment, Event, Run, RuntimeRef } from "./entities.js";
 import { eventsOfType, eventsOfTypes } from "./event-index.js";
+import { adminEventActor } from "./human-identity.js";
 import type {
   AssignmentId,
   EventId,
@@ -31,7 +32,7 @@ export function remoteWorkerLosses(
     // C-671: type lookups, so losses on closed cards count in `slim` too.
     const corrected = new Set(
       eventsOfType(events, "remote_worker_loss_corrected")
-        .filter((e) => ["human", "system"].includes(e.actor.kind))
+        .filter((e) => e.actor.kind === "system" || adminEventActor(e.actor))
         .map((e) => (e.payload as { action_id: string }).action_id),
     );
     losses = eventsOfType(events, "remote_worker_lost")
@@ -118,7 +119,7 @@ export function exitCompletionConfirms(
   events: readonly Event[],
   completed: Event,
 ) {
-  return completed.actor.kind === "human"
+  return adminEventActor(completed.actor)
     ? [undefined, "exited"].includes(
         (completed.payload as { conclusion?: string }).conclusion,
       )

@@ -1,5 +1,6 @@
-import type { Actor } from "./entities.js";
+import type { Actor, HumanAuthor } from "./entities.js";
 import { type Result, validationFailed } from "./errors.js";
+import { humanAuthor, isAdminActor } from "./human-identity.js";
 
 /**
  * C-725: plain-text / Markdown usage notes for the machine capability
@@ -43,7 +44,8 @@ export interface CapabilityGuideTarget {
 export interface CapabilityGuideEntry extends CapabilityGuideTarget {
   readonly usage_note: string;
   readonly updated_at: string;
-  readonly updated_by: "human" | "system";
+  /** C-987: `human:M-n` for a person; a bare `human` only before C-987. */
+  readonly updated_by: "human" | HumanAuthor | "system";
 }
 
 /** One capability's notes as an Agent on one machine would read them. */
@@ -180,7 +182,7 @@ export function validateUsageNote(input: unknown): Result<string> {
 export function authorizeCapabilityGuideWrite(
   actor: Actor,
   project_id: string,
-): Result<"human" | "system"> {
+): Result<HumanAuthor | "system"> {
   if (actor.kind === "assignment")
     return {
       ok: false,
@@ -194,7 +196,16 @@ export function authorizeCapabilityGuideWrite(
       ok: false,
       error: { code: "unauthorized", message: "身份不属于该项目" },
     };
-  return { ok: true, value: actor.kind };
+  // C-987 (plan appendix A): among people, the administrator only.
+  if (actor.kind === "human" && !isAdminActor(actor))
+    return {
+      ok: false,
+      error: { code: "unauthorized", message: "能力使用说明仅限管理员修改" },
+    };
+  return {
+    ok: true,
+    value: actor.kind === "human" ? humanAuthor(actor.member_id) : "system",
+  };
 }
 
 const DEVICE_DIFFERENCES = [

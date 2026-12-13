@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type {
-  Actor,
-  Assignment,
-  DeviceObservation,
-  JsonValue,
-  Run,
-} from "@cardigan/domain";
 import {
+  type Actor,
+  type Assignment,
   awaitsStartPublication,
+  type DeviceObservation,
+  isAdminActor,
+  type JsonValue,
+  type Run,
   runOccupiesSlot,
   withAllAlternatives,
 } from "@cardigan/domain";
@@ -274,7 +273,8 @@ export class MachineLeases {
     const p = this.config.policies(machine)?.get(key),
       b = p?.bindings.get(project);
     const authorize = (tx: ReadRepositories) => {
-      if (actor.kind === "human") return;
+      // C-987: only the administrator reserves without a grant check.
+      if (isAdminActor(actor)) return;
       if (
         actor.kind !== "assignment" ||
         !request ||

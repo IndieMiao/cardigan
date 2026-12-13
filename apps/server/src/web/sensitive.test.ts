@@ -108,7 +108,7 @@ test("a PM-held merge is listed separately and the human can answer it directly"
     decider: "human",
     plain_summary: TEST_PLAIN_SUMMARY,
     status: "snoozed",
-    snooze: { reason: "等待核对", by: "human" },
+    snooze: { reason: "等待核对", by: "human:M-1" },
   });
   const after = (await read("/needs-you")).json as Record<string, unknown>;
   expect(ids(after.pm_held_merges)).toEqual([]);
@@ -129,7 +129,7 @@ test("the human marks and unmarks a card sensitive; a PM-held merge moves to the
     timeline: expect.arrayContaining([
       expect.objectContaining({
         event_type: "card_sensitivity_changed",
-        author: "human",
+        author: "human:M-1",
       }),
     ]),
   });
@@ -217,7 +217,13 @@ test("C-180: HTTP hold rejects missing reasons, reads the audited default and ex
   ).toContainEqual(
     expect.objectContaining({
       type: "project_preferences_updated",
-      actor: { kind: "human", project_id },
+      actor: {
+        kind: "human" as const,
+        project_id,
+        member_id: "M-1",
+        project_role: "owner" as const,
+        via: "web" as const,
+      },
       payload: {
         preference: "merge_confirm_snooze_default_minutes",
         old_value: 240,

@@ -30,6 +30,7 @@ import type {
 import { eventsForDecision, eventsOfType } from "../event-index.js";
 import { cardFlowVersion } from "../flow.js";
 import { humanActionHandler } from "../human-action-executor.js";
+import { isHumanDecider } from "../human-identity.js";
 import type { CardId, WorkItemId } from "../ids.js";
 import { effectiveWorkItemRequirements } from "../machine-requirements.js";
 import { mergeBatches } from "../merge-batch.js";
@@ -756,19 +757,18 @@ export function decisionActionView(
     opened && now ? Date.parse(now) - Date.parse(opened) : Number.NaN;
   // C-154: still with the human after the PM handed it over (pause, release
   // or withdrawn delegation); Needs You labels it "由 PM 转交".
-  const handoff =
-    q.decider === "human"
-      ? eventsForDecision(state.events, q.id).findLast(
-          (e) =>
-            e.type === "decision_requested" &&
-            typeof e.payload === "object" &&
-            e.payload !== null &&
-            "decision_id" in e.payload &&
-            e.payload.decision_id === q.id &&
-            "previous_decider" in e.payload &&
-            e.payload.previous_decider === "role:pm",
-        )
-      : undefined;
+  const handoff = isHumanDecider(q.decider)
+    ? eventsForDecision(state.events, q.id).findLast(
+        (e) =>
+          e.type === "decision_requested" &&
+          typeof e.payload === "object" &&
+          e.payload !== null &&
+          "decision_id" in e.payload &&
+          e.payload.decision_id === q.id &&
+          "previous_decider" in e.payload &&
+          e.payload.previous_decider === "role:pm",
+      )
+    : undefined;
   // C-192: expose the suggestion with `stale`, never its stored fingerprint.
   const suggestion = suggestionView(state, q);
   const {
@@ -957,7 +957,7 @@ export function selectNeedsYouDecisions(
       .filter((q) => !section || section === decisionSection(state, q))
       .filter(
         (q) =>
-          (q.decider === "human" &&
+          (isHumanDecider(q.decider) &&
             ["open", "provisional", "snoozed"].includes(q.status)) ||
           (failedConfirmedMergeCheck(state, q) &&
             // PM Ops handles it and syncs a notice (P2a-1 §2.6).
@@ -1007,7 +1007,7 @@ function selectNeedsYou<T>(
     .filter(
       (q) =>
         q.trigger === "merge_confirmation" &&
-        ((q.decider === "human" &&
+        ((isHumanDecider(q.decider) &&
           ["open", "provisional", "snoozed"].includes(q.status)) ||
           !!failedConfirmedMergeCheck(state, q)) &&
         mergeConfirmationWaitingForCheck(state, q),
@@ -1271,7 +1271,7 @@ function selectNeedsYou<T>(
             .list("decisions")
             .filter(
               (q) =>
-                q.decider === "human" &&
+                isHumanDecider(q.decider) &&
                 ["open", "provisional", "snoozed"].includes(q.status) &&
                 !ready(q),
             )

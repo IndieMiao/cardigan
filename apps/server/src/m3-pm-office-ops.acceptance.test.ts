@@ -264,7 +264,13 @@ async function pmFixture(automaticOps = false) {
     }
   }
   for (const output of pmOutput) remember(output);
-  const human = { kind: "human" as const, project_id: project };
+  const human = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const card = runCommand(store, {
     project_id: project,
     actor: human,
@@ -860,11 +866,16 @@ test("P07 §6.4/§7.3: decisions and human actions appear in needs-you, Office g
       }),
     ),
   ).toContain("forbidden_tool");
+  // C-987: the Office transcribes the person's own comment on the card.
+  const said = (
+    await s.cli("comment", "add", s.card.id, `--text=${decision.id} 选 stop`)
+  ).replace("已发表评论 ", "");
   await s.call(s.office, "record_decision", {
     decision_id: decision.id,
     option: "stop",
     rationale: "Protect data",
     raw_quote: "Stop release",
+    source_entry: said,
   });
   await s.cli("human-action", "done", String(action.id), "--text", "Checked");
   const after = await s.cli("needs-you");

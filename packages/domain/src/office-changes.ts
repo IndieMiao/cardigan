@@ -6,6 +6,7 @@ import type {
   Event,
   TimelineEntry,
 } from "./entities.js";
+import { isHumanDecider } from "./human-identity.js";
 import type { CardId, ProjectId } from "./ids.js";
 
 /**
@@ -115,7 +116,7 @@ export const OFFICE_RESOLUTION_EVENT_TYPES: ReadonlySet<string> = new Set([
 /** The question was the human's to answer, so Needs You listed it. */
 function shownInNeedsYou(decision: Decision): boolean {
   return (
-    decision.decider === "human" ||
+    isHumanDecider(decision.decider) ||
     decision.human_required_reason !== undefined ||
     decision.resolution?.taken_over_from !== undefined
   );

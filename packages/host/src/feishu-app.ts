@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Worker } from "node:worker_threads";
 
 import {
+  type Actor,
   type CommandState,
   completeHumanAction,
   type ExtMessageItem,
@@ -9,6 +10,8 @@ import {
   extInteraction,
   extMessageItems,
   extMessageUrl,
+  isHumanAuthor,
+  type MemberId,
   type ProjectId,
   recordDecision,
 } from "@cardigan/domain";
@@ -405,7 +408,15 @@ export class FeishuApp {
           ids: tx.ids,
           clock: { now: () => new Date(this.now()).toISOString() },
         },
-        actor = { kind: "human" as const, project_id: project };
+        // C-987: the binding (only the active administrator's, checked in
+        // this transaction) names the member acting through Feishu.
+        actor: Actor = {
+          kind: "human",
+          project_id: project,
+          member_id: b.member as MemberId,
+          project_role: "owner",
+          via: "feishu",
+        };
       const reason = job.text || "确认合并";
       const effect =
         item.kind === "human_action"
@@ -438,7 +449,7 @@ export class FeishuApp {
       persistEffect(tx, project, {
         ...effect.value,
         timeline: effect.value.timeline.map((t) =>
-          t.author !== "human"
+          !isHumanAuthor(t.author)
             ? t
             : {
                 ...t,

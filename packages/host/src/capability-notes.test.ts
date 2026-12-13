@@ -5,7 +5,13 @@ import { expect, test } from "vitest";
 import { launchCapabilityNotes } from "./capability-notes.js";
 
 const now = "2026-11-25T00:00:00.000Z";
-const human = { kind: "human", project_id: "a" } as const;
+const human = {
+  kind: "human" as const,
+  project_id: "a",
+  member_id: "M-1",
+  project_role: "owner" as const,
+  via: "cli" as const,
+} as const;
 
 /**
  * C-726: the launch reads usage notes only for the work item's required

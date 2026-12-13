@@ -1,6 +1,5 @@
 import {
   activateEmployee,
-  activeOwner,
   createEmployee,
   deactivateEmployee,
   type Employee,
@@ -23,7 +22,12 @@ import { persistEmployeeEffect, Store } from "@cardigan/store";
 import { uploadAvatarFile, validateLibraryAvatar } from "./avatar.js";
 import { loadConfig, loadSecrets } from "./config.js";
 import { CliError, EXIT, formatCommandError } from "./errors.js";
-import { announceDataDir, resolveGlobalActor, systemClock } from "./host.js";
+import {
+  announceDataDir,
+  globalActorIn,
+  resolveGlobalActor,
+  systemClock,
+} from "./host.js";
 import type { CliIo } from "./io.js";
 import { cliLaunchPaths, type LaunchPaths } from "./paths.js";
 
@@ -192,6 +196,8 @@ export async function runEmployeeCommand(
       ? await employeeProfileLookup(store, cliLaunchPaths(io, dataDir), io)
       : undefined;
     const employee = store.uow.run((tx) => {
+      // C-987: the token-free operator is the administrator's member.
+      const operator = { ...actor, ...globalActorIn(tx) };
       const profiles = lookup?.();
       const employees = tx.employees.list();
       const ports: EmployeeCommandPorts = {
@@ -223,7 +229,7 @@ export async function runEmployeeCommand(
         case "add":
           result = createEmployee(
             employees,
-            actor,
+            operator,
             {
               ...patch,
               name: flags.name as string,
@@ -234,21 +240,14 @@ export async function runEmployeeCommand(
           );
           break;
         case "update": {
-          const owner = activeOwner(tx.members.list());
-          result = updateEmployee(
-            employees,
-            owner ? { ...actor, member_id: owner.id } : actor,
-            id,
-            patch,
-            ports,
-          );
+          result = updateEmployee(employees, operator, id, patch, ports);
           break;
         }
         case "activate":
-          result = activateEmployee(employees, actor, id, ports);
+          result = activateEmployee(employees, operator, id, ports);
           break;
         default:
-          result = deactivateEmployee(employees, actor, id, ports);
+          result = deactivateEmployee(employees, operator, id, ports);
       }
       if (!result.ok)
         throw new CliError(

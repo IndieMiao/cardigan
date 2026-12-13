@@ -1,3 +1,4 @@
+import { isHumanAuthor } from "@cardigan/domain";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   AttachmentView,
@@ -79,9 +80,10 @@ const entryLabel = (entry: TimelineEntryView) =>
 
 export const decisionStatusLabel = statusLabel;
 
-/** `assignment:A-1` → `A-1`; `human` → 所有者; `system` → 系统. */
+/** `assignment:A-1` → `A-1`; `human` → 所有者; `human:M-n` → 成员; `system` → 系统. */
 export function authorLabel(author: string): string {
   if (author === "human") return "所有者";
+  if (isHumanAuthor(author)) return "成员";
   if (author === "system") return "系统";
   return author.startsWith("assignment:")
     ? author.slice("assignment:".length)
@@ -155,7 +157,7 @@ export const timelineCategory = (entry: TimelineEntryView) =>
       ? "system"
       : entry.type;
 export const timelineAuthor = (entry: TimelineEntryView) =>
-  entry.author === "human"
+  isHumanAuthor(entry.author)
     ? "human"
     : entry.author === "system"
       ? "system"
@@ -166,7 +168,7 @@ export const timelineAuthor = (entry: TimelineEntryView) =>
 export const ownComment = (entry: TimelineEntryView, memberId?: string) =>
   memberId !== undefined &&
   entry.type === "comment" &&
-  entry.author === "human" &&
+  isHumanAuthor(entry.author) &&
   entry.member?.id === memberId;
 const timelineAliases = (entry: TimelineEntryView) =>
   [

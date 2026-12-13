@@ -24,7 +24,13 @@ test("C-892 host launch hands a PM without a worktree the read-only base clone",
   const store = Store.open({ dataDir });
   const project = "pm-repo";
   const clock = { now: () => "2026-12-06T00:00:00.000Z" };
-  const actor = { kind: "human" as const, project_id: project };
+  const actor = {
+    kind: "human" as const,
+    project_id: project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   const roleFor = (role_id: "pm" | "coder"): Role => ({
     role_id,
     version: 1,

@@ -57,7 +57,13 @@ function decisionCopy(f: ReturnType<typeof fixture>) {
     const effect = unwrap(
       requestDecision(
         loadCommandState(tx, project_id),
-        { kind: "human", project_id },
+        {
+          kind: "human" as const,
+          project_id,
+          member_id: "M-1",
+          project_role: "owner" as const,
+          via: "cli" as const,
+        },
         {
           card_id: source,
           affected_cards: [serverCard.id, other],

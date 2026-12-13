@@ -5,7 +5,9 @@ import type {
   HumanDecidedMergeBasis,
   MergeDecisionEvidence,
 } from "../entities.js";
+import { adminAuthored } from "../human-identity.js";
 import type { CardId } from "../ids.js";
+import type { Member } from "../member.js";
 import {
   pmConfirmHumanDecidedMerges,
   pmMergeConfirmation,
@@ -13,10 +15,22 @@ import {
 import { sourceMergeConfirmation } from "../source-merge.js";
 import { type CommandState, ensure } from "./core.js";
 
+/** Only the human can declare a business question unrelated to merge content.
+ * Source exclusions require separate card-bound human consent.
+ */
+export function mergeUnrelatedConfirmed(
+  q: Pick<Decision, "merge_related" | "raised_by">,
+  members: readonly Member[] = [],
+): boolean {
+  // C-987 (plan appendix C.1): only the administrator's declaration counts.
+  return q.merge_related === false && adminAuthored({ members }, q.raised_by);
+}
 export function mergeContentDecisions(
   decisions: readonly Decision[],
   card: Pick<Card, "id" | "source"> & Partial<Pick<Card, "project_id">>,
   events: readonly Event[] = [],
+  /** C-987: whose "unrelated to merge" declaration counts (administrator). */
+  members: readonly Member[] = [],
 ) {
   const source =
     card.source.kind === "decision" ? card.source.decision_id : undefined;
@@ -27,30 +41,42 @@ export function mergeContentDecisions(
       q.trigger !== "held_assignment_resume" &&
       ((q.id === source && !sourceMergeConfirmation(card, q, events)) ||
         (q.id !== source &&
-          !(q.merge_related === false && q.raised_by === "human") &&
+          !mergeUnrelatedConfirmed(q, members) &&
           q.status !== "withdrawn" &&
           (q.card_id === card.id || q.affected_cards.includes(card.id)))),
   );
 }
 
-export function personallyResolved(q: Decision): boolean {
+/**
+ * C-987 (plan appendix C.1): the administrator's own answer; C-988 relaxes
+ * it to members for decisions without an administrator-only reason.
+ */
+export function personallyResolved(
+  q: Decision,
+  members: readonly Member[] = [],
+): boolean {
   return (
     q.status === "resolved" &&
     !q.superseded_by &&
-    q.resolution?.resolved_by === "human" &&
-    q.resolution.via === "needs_you" &&
+    adminAuthored({ members }, q.resolution?.resolved_by) &&
+    q.resolution?.via === "needs_you" &&
     q.options.some((o) => o.key === q.resolution?.option)
   );
 }
 
 export function humanDecidedMergeQuestions(
   state: Pick<CommandState, "cards" | "decisions"> &
-    Partial<Pick<CommandState, "events">>,
+    Partial<Pick<CommandState, "events" | "members">>,
   cardId: CardId | undefined,
 ) {
   const card = state.cards.find((c) => c.id === cardId);
   return card
-    ? mergeContentDecisions(state.decisions, card, state.events).filter(
+    ? mergeContentDecisions(
+        state.decisions,
+        card,
+        state.events,
+        state.members,
+      ).filter(
         (q) => q.category === "scope_change" || q.category === "permission",
       )
     : [];
@@ -108,7 +134,7 @@ export function buildHumanDecidedMergeBasis(
     "人已拍板的合并代确认授权已关闭",
   );
   ensure(
-    questions.every(personallyResolved),
+    questions.every((q) => personallyResolved(q, state.members)),
     "unauthorized",
     "范围或权限拍板须已由人亲自正式回答",
   );

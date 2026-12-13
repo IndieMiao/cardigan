@@ -1,6 +1,7 @@
 import { type ProjectId, setProjectPreferences } from "@cardigan/domain";
 import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
 import type { Store } from "@cardigan/store";
+import { humanActorIn } from "./host.js";
 
 /** Legacy launch/CLI fixtures must register every role referenced by dev. */
 export function registerTemplateRoles(store: Store, project: string): void {
@@ -32,7 +33,7 @@ export function openHumanCardTemplates(
     const effect = unwrap(
       setProjectPreferences(
         loadCommandState(tx, project as ProjectId),
-        { kind: "human", project_id: project as ProjectId },
+        humanActorIn(tx, project as ProjectId),
         {
           human_card_templates: Object.fromEntries(
             templates.map((id) => [id, true]),

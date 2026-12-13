@@ -52,7 +52,7 @@ test("C-682: decision answer --other closes any open decision with the human's w
   expect(cliTool("decision answer")).toBeNull();
   const decision = runCommand(store, {
     project_id: project,
-    actor: humanActor(project),
+    actor: humanActor(project, store),
     reduce: (s, a, p) =>
       requestDecision(
         s,
@@ -101,7 +101,7 @@ test("C-682: decision answer --other closes any open decision with the human's w
     resolution: {
       option: DECISION_OTHER_OPTION,
       raw_quote: "把仓库转为公开",
-      resolved_by: "human",
+      resolved_by: "human:M-1",
     },
   });
   expect(

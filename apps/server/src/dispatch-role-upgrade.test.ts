@@ -1094,7 +1094,13 @@ test("upgrade fences keep bells pending; human stop clears the old reference and
   await f.dispatcher.tick([f.project]);
   expect(f.runtime.release).not.toHaveBeenCalled();
   const ref = f.owner().runtime_ref!;
-  const human = { kind: "human" as const, project_id: f.project };
+  const human = {
+    kind: "human" as const,
+    project_id: f.project,
+    member_id: "M-1",
+    project_role: "owner" as const,
+    via: "cli" as const,
+  };
   f.apply(
     (s, a, p) =>
       stopWorkItemAssignment(
