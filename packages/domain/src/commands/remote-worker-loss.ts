@@ -152,6 +152,10 @@ export function releaseLostRemoteWorker(
       runtime_ref: null,
       released_at: d.now,
     });
+    // C-1015: a closed card has nothing left to recover.
+    const closed = ["done", "cancelled"].includes(
+      d.get("cards", item.card_id).status,
+    );
     // Preserve work state, delivery/review history and all other blockers. PM assigns explicitly.
     d.emit(
       "remote_worker_released",
@@ -162,10 +166,13 @@ export function releaseLostRemoteWorker(
         work_item_id: item.id,
         human_action_id: confirmation.human_action_id,
         ...(confirmation.basis ? { exit_basis: confirmation.basis } : {}),
+        ...(closed ? { card_closed: true } : {}),
       },
       {
         type: "system",
-        body: `${reason} 请 PM 选择恢复来源并指定机器；使用原机器须显式确认同机恢复。`,
+        body: closed
+          ? `${reason} 卡片已结束，无需恢复。`
+          : `${reason} 请 PM 选择恢复来源并指定机器；使用原机器须显式确认同机恢复。`,
       },
     );
     return a.id;
