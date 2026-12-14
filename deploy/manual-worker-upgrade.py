@@ -227,6 +227,15 @@ def upgrade_files(work, release, live, lib, gid, b, installed, run_installer, ac
     print('升级完成')
 
 
+def release_deploy(mac, root):
+    # C-1002: mirror workerReleaseRoot (packages/host/src/worker-directory-command.ts).
+    # A read-only root (SteamOS, C-709/C-846) keeps the work root under
+    # /home/cardigan-workers and the release under /home/cardigan-release.
+    if not mac and root.startswith('/home/cardigan-workers/'):
+        return Path('/home/cardigan-release/deploy')
+    return Path('/opt/cardigan/deploy')
+
+
 def upgrade(encoded):
     b = json.loads(base64.b64decode(encoded))
     mac = b['os'] == 'darwin'
@@ -240,12 +249,15 @@ def upgrade(encoded):
     release = work / 'deploy'
     installer = runpy.run_path(str(release / 'install-macos-worker.py'))
     native = runpy.run_path(str(release / 'worker-primitives.py'))
-    live = Path('/opt/cardigan/deploy')
     config_path, cfg = installer['select_binding'](installer['binding_inventory'](platform.system()), b['project'])
     account = pwd.getpwnam(cfg['account'])
     require(cfg['project'] == b['project'] and cfg['root'] == b['root'] and
             cfg['account'] == b['account'] and cfg['uid'] == account.pw_uid > 0 and
             b['gid'] == account.pw_gid, 'worker_binding_changed')
+    # The location follows the machine's own protected binding; the controller's
+    # value must agree, so neither side alone can point the upgrade elsewhere.
+    live = release_deploy(mac, cfg['root'])
+    require(b['deploy'] == str(live), 'worker_release_layout_changed')
     root = Path(cfg['root'])
     require(installer['trusted_json'](root / '.cardigan-worker') == {
         'project': b['project'], 'uid': account.pw_uid, 'home': account.pw_dir}, 'worker_marker_changed')
