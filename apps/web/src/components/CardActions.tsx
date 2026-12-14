@@ -17,7 +17,7 @@ import {
 import { useProjectRole } from "../current-member.js";
 import { routeHash } from "../route.js";
 import { CardFormOutlet } from "./CardFormOutlet.js";
-import { CreateCardDialog } from "./CreateCardButton.js";
+import { CreateCardDialog } from "./CreateCardDialog.js";
 import { IdBadge } from "./IdTag.js";
 import { DialogFeedback } from "./layout/DialogFeedbackLayout.js";
 import { Menu, type MenuItem } from "./Menu.js";

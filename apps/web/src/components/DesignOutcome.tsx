@@ -7,7 +7,7 @@ import {
 } from "../api.js";
 import { routeHash } from "../route.js";
 import { DraftCardButton, type DraftRecords } from "./AdoptExperiment.js";
-import type { CreateCardDraft } from "./CreateCardButton.js";
+import type { CreateCardDraft } from "./CreateCardDialog.js";
 import { IdTag } from "./IdTag.js";
 import {
   DetailFact,

@@ -296,3 +296,33 @@ test("U6c font imports are pinned, Noto keeps Unicode slices, and the distributi
   expect(noto.match(/unicode-range:/g)?.length).toBeGreaterThan(10);
   expect(noto).not.toMatch(/url\(https?:/);
 });
+
+test("C-1010 the theme puts installed Chinese fonts before the bundled Noto slices and keeps them as fallback", () => {
+  const theme = readFileSync(
+    new NodeURL("./ui/theme.css", import.meta.url),
+    "utf8",
+  );
+  const stack = (name: string) => {
+    const match = new RegExp(`\\n\\s*${name}:([^;]+);`).exec(theme);
+    expect(match, name).toBeTruthy();
+    return (match?.[1] ?? "").split(",").map((font) => font.trim());
+  };
+  const installed = [
+    '"Noto Sans CJK SC"',
+    '"Source Han Sans SC"',
+    '"Noto Sans SC"',
+    '"PingFang SC"',
+    '"Hiragino Sans GB"',
+    '"Microsoft YaHei"',
+  ];
+  for (const [name, first, last] of [
+    ["--font", '"Inter Variable"', "sans-serif"],
+    ["--font-code", '"JetBrains Mono Variable"', "monospace"],
+  ] as const) {
+    const fonts = stack(name);
+    expect(fonts[0]).toBe(first);
+    expect(fonts.slice(1, 1 + installed.length)).toEqual(installed);
+    expect(fonts[1 + installed.length]).toBe('"Noto Sans SC Variable"');
+    expect(fonts.at(-1)).toBe(last);
+  }
+});

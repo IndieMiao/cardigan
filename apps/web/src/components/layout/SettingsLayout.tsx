@@ -20,7 +20,7 @@ import {
 } from "../ui/dialog.js";
 import { ChevronRightIcon } from "../ui/icons.js";
 import { Input } from "../ui/input.js";
-import { cardDetailDrawerClassName } from "./CardDetailLayout.js";
+import { cardDetailDrawerClassName } from "./CardDetailDrawerLayout.js";
 import { DataTableLayout } from "./DataTableLayout.js";
 import styles from "./SettingsLayout.module.css";
 

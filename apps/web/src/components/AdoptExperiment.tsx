@@ -2,7 +2,7 @@ import { EXPERIMENT_PATCH_MIME } from "@cardigan/domain";
 import { useRef, useState } from "react";
 import { type CardDetail, type CardiganClient, describeError } from "../api.js";
 import { routeHash } from "../route.js";
-import { CreateCardDialog, type CreateCardDraft } from "./CreateCardButton.js";
+import { CreateCardDialog, type CreateCardDraft } from "./CreateCardDialog.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { Button } from "./ui/button.js";
 

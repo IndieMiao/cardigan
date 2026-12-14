@@ -11,7 +11,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
   ApiError,
   type CardFilter,
@@ -25,6 +25,12 @@ import { changeControl } from "../testing/controls.js";
 import { cardDetail, fakeClient } from "../testing/fixtures.js";
 import { selectMenu } from "../testing/menu.js";
 import { CardListPage } from "./CardListPage.js";
+
+// C-1010: the drawer loads the detail page on open; load it once up front so
+// the first drawer test does not race the module transform under load.
+beforeAll(async () => {
+  await import("./CardDetailPage.js");
+});
 
 if (!globalThis.ResizeObserver) {
   vi.stubGlobal(

@@ -14,6 +14,21 @@
 @layer theme {
   :root {
     color-scheme: light;
+    /*
+     * C-1010: replaces the legacy stacks in styles.css. Chinese comes from an
+     * installed font first (the same design as Noto Sans SC where available,
+     * then the system's own); the bundled Noto Sans SC slices only download
+     * when none of them is installed, so missing glyphs still fall back.
+     */
+    --font:
+      "Inter Variable", "Noto Sans CJK SC", "Source Han Sans SC",
+      "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "Segoe UI",
+      sans-serif;
+    --font-code:
+      "JetBrains Mono Variable", "Noto Sans CJK SC", "Source Han Sans SC",
+      "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+      "Noto Sans SC Variable", ui-monospace, Menlo, Consolas, monospace;
     --ui-control: 28px;
     --ui-control-regular: 32px;
     --ui-radius: 4px;

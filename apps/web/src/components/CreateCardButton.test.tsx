@@ -7,7 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import {
   ApiError,
   type CardiganClient,
@@ -18,6 +18,12 @@ import { httpSharedFiles } from "../shared-files-api.js";
 import { dropFiles, pasteFiles } from "../testing/files.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { CreateCardButton } from "./CreateCardButton.js";
+
+// C-1010: the form loads on first click; load it once up front so the first
+// test does not race the module transform under load.
+beforeAll(async () => {
+  await import("./CreateCardDialog.js");
+});
 
 vi.mock("../video-probe.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../video-probe.js")>()),

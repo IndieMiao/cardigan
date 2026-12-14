@@ -86,9 +86,12 @@ export function formatTime(value: string, now = Date.now()): string {
       : `${date.getFullYear()}-`;
   return `${year}${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
+// C-1010: building the formatter costs far more than formatting; the board
+// asks for two full times per card, so one instance serves the whole page.
+let fullTimeFormat: Intl.DateTimeFormat | undefined;
 export function fullTime(value: string): string {
   if (!Number.isFinite(Date.parse(value))) return "时间未知";
-  return new Intl.DateTimeFormat("zh-CN", {
+  fullTimeFormat ??= new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -97,7 +100,8 @@ export function fullTime(value: string): string {
     second: "2-digit",
     hourCycle: "h23",
     timeZoneName: "longOffset",
-  }).format(new Date(value));
+  });
+  return fullTimeFormat.format(new Date(value));
 }
 /** The current time, refreshed every minute, for relative times. */
 export function useNow(): number {
