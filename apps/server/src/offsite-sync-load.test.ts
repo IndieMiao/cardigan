@@ -15,8 +15,12 @@ import type { Attachment } from "@cardigan/domain";
 import {
   artifactKey,
   fileAttachmentStore,
+  LOOP_DELAY_LIMIT_MS,
+  type LoopDelay,
+  type LoopDelaySource,
   Offsite,
   type OssTransport,
+  processLoopDelay,
   registerOffsite,
   writeSyncStatus,
 } from "@cardigan/mcp-server";
@@ -27,6 +31,11 @@ import {
   startFakeOss,
   writeStorageConfig,
 } from "../../../packages/mcp-server/test-support/fake-oss.js";
+import {
+  calmLoop,
+  loopDelayOf,
+  stallEventLoop,
+} from "../../../packages/mcp-server/test-support/loop-delay.js";
 import {
   OFFSITE_TICK_MAX_FILES,
   OffsiteSync,
@@ -63,12 +72,13 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function offsite(transport?: OssTransport) {
+async function offsite(transport?: OssTransport, loopDelay?: LoopDelaySource) {
   const o = new Offsite({
     dataDir,
     storageDir: await writeStorageConfig(configDir, fake),
     role: "background",
     ...(transport ? { transport } : {}),
+    ...(loopDelay ? { loopDelay } : {}),
   });
   unregister = registerOffsite(o);
   return o;
@@ -192,16 +202,35 @@ test("one tick is capped in files and bytes, but always takes at least one objec
 
 test("the health page shows the event-loop delay and alerts above 200 ms", async () => {
   await attachment("measured");
-  const o = await offsite();
-  await new OffsiteSync({ offsite: o, store }).tick();
+  // C-1012: both processes' readings are injected, so the runner's own load
+  // never decides the alert; production reads the process monitor.
+  let server: LoopDelay = calmLoop();
+  const o = await offsite(undefined, () => server);
+  await new OffsiteSync({
+    offsite: o,
+    store,
+    loopDelay: () => loopDelayOf(150),
+  }).tick();
   const status = JSON.parse(await readFile(statusFile(), "utf8"));
-  // Give the monitor a sample in this process.
-  await new Promise((resolve) => setTimeout(resolve, 60));
-  expect(o.status().loop_delay?.server).toMatchObject({
-    p99_ms: expect.any(Number),
-    max_ms: expect.any(Number),
+  expect(status.loop_delay).toEqual(loopDelayOf(150));
+  expect(o.status().loop_delay).toEqual({
+    sync: loopDelayOf(150),
+    server: calmLoop(),
   });
+  // A stalled runner shows on the process monitor but not on this status.
+  await stallEventLoop();
+  expect(processLoopDelay().snapshot()?.max_ms).toBeGreaterThan(
+    LOOP_DELAY_LIMIT_MS,
+  );
   expect(o.status().alerts).not.toContain("loop_slow");
+  // This process: at 200 ms p99 no alert, above it an alert.
+  server = loopDelayOf(LOOP_DELAY_LIMIT_MS);
+  expect(o.status().alerts).not.toContain("loop_slow");
+  server = loopDelayOf(LOOP_DELAY_LIMIT_MS + 0.1);
+  expect(o.status().alerts).toContain("loop_slow");
+  server = calmLoop();
+  expect(o.status().alerts).not.toContain("loop_slow");
+  // The syncing process, through its status file.
   writeSyncStatus(dataDir, {
     ...status,
     loop_delay: { p99_ms: 350, max_ms: 900, window_ms: 60_000 },
@@ -212,6 +241,16 @@ test("the health page shows the event-loop delay and alerts above 200 ms", async
     window_ms: 60_000,
   });
   expect(o.status().alerts).toContain("loop_slow");
+  // Without an injected reading the process monitor is shown.
+  const measured = new Offsite({
+    dataDir,
+    storageDir: await writeStorageConfig(configDir, fake),
+    role: "web",
+  });
+  expect(measured.status().loop_delay?.server).toMatchObject({
+    p99_ms: expect.any(Number),
+    max_ms: expect.any(Number),
+  });
 });
 
 test("a backfill of 1000 small files and a 1 GiB artifact keeps the event loop under 200 ms p99 and health checks answering", {
