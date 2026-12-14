@@ -10,6 +10,7 @@ import {
   distillationOfMemoryRevision,
   distillationsAwaitingOwner,
   eventsOfTypes,
+  stalledSystemMerges,
   workerAgentToolsAction,
   workerHelperAction,
 } from "@cardigan/domain";
@@ -35,6 +36,12 @@ import { HttpRejection } from "./http.js";
 import { memoryConfirmations } from "./memory.js";
 import { readNeedsState } from "./needs-state.js";
 import { needsVersionInputs } from "./needs-version.js";
+import {
+  type NeedsViewer,
+  type ViewerActionable,
+  viewerActionable,
+  viewerCounts,
+} from "./needs-viewer.js";
 import { qualifiedReferenceResolver } from "./qualified-refs.js";
 import {
   decisionAttachmentViews,
@@ -101,6 +108,11 @@ export type WorkbenchReadOp =
       readonly runtimeUnknownGraceMs?: number | undefined;
       /** C-988 (ADR 0013 §8): whose read marks the notices carry. */
       readonly member?: string | undefined;
+      /**
+       * C-1008: counts only; a member's or observer's attention counts only
+       * what that person can act on (`needs-viewer.ts`). Absent: owner.
+       */
+      readonly viewer?: NeedsViewer | undefined;
     }
   | {
       readonly kind: "notices";
@@ -229,6 +241,33 @@ async function hostFacts(
   const machines = hostFactMachines(state);
   if (!host || !machines.length) return {};
   return host({ project, machines, purpose });
+}
+
+/**
+ * C-1008: a member's actionable counts need the full Needs You body. Keep the
+ * answer per command-state snapshot (a new write gives a new snapshot) and per
+ * everything else the body's counted rows depend on (`key`: request options,
+ * viewer, host facts and the stalled system merges, the one clock-driven row
+ * set), so repeated counts of an unchanged project do not rebuild it.
+ */
+const memberCounts = new WeakMap<CommandState, Map<string, ViewerActionable>>();
+const MEMBER_COUNTS_PER_SNAPSHOT = 32;
+function memberActionable(
+  snapshot: CommandState,
+  key: string,
+  compute: () => ViewerActionable,
+): ViewerActionable {
+  let entries = memberCounts.get(snapshot);
+  if (!entries) {
+    entries = new Map();
+    memberCounts.set(snapshot, entries);
+  }
+  const known = entries.get(key);
+  if (known) return known;
+  const value = compute();
+  if (entries.size >= MEMBER_COUNTS_PER_SNAPSHOT) entries.clear();
+  entries.set(key, value);
+  return value;
 }
 
 /** Mirrors MachineChecks.currentBinding's own guard on the record it is given. */
@@ -384,6 +423,32 @@ async function readOp(
           }),
         }),
       );
+      const fullBody = (
+        facts: HostFacts,
+        section: NeedsYouSection | undefined,
+      ) => ({
+        project_id: op.project,
+        ...needsYou(
+          state,
+          op.now,
+          op.mergeGateStatus,
+          op.hostOpsPatrolIntervalMs,
+          op.hcSession,
+          op.runtimeUnknownGraceMs,
+          section,
+          (_project, machine, binding) => {
+            const known = facts[machine.id];
+            return bound(machine) && known?.binding === binding
+              ? known.upgrade
+              : undefined;
+          },
+          (_project, machine) => facts[machine.id]?.tools,
+          op.member as MemberId | undefined,
+        ),
+        memory_confirmations: memory,
+        distillation_confirmations:
+          section === undefined || section === "decisions" ? distillations : [],
+      });
       if (op.counts) {
         const counts = needsYouCounts(
           state,
@@ -393,7 +458,7 @@ async function readOp(
           op.member as MemberId | undefined,
         );
         const extra = distillations.length;
-        return json({
+        const body = {
           project_id: op.project,
           ...counts,
           total_pending: counts.total_pending + extra,
@@ -406,34 +471,37 @@ async function readOp(
           },
           memory_confirmations: memory.length,
           distillation_confirmations: distillations.length,
-        });
+        };
+        const viewer = op.viewer;
+        if (!viewer || viewer.role === "owner") return json(body);
+        // C-988: what a member can act on comes from the full body's rows;
+        // C-1008: an observer acts on nothing, and a member's answer is kept
+        // per snapshot (see `memberActionable`).
+        if (viewer.role !== "member")
+          return json(
+            viewerCounts(body, viewerActionable(undefined, viewer), viewer),
+          );
+        const facts = await hostFacts(state, op.project, "needs", host);
+        const actionable = memberActionable(
+          source,
+          JSON.stringify([
+            op.projectSettings ?? null,
+            op.mergeGateStatus ?? null,
+            op.hostOpsPatrolIntervalMs ?? null,
+            op.hcSession ?? null,
+            op.runtimeUnknownGraceMs ?? null,
+            op.member ?? null,
+            viewer,
+            facts,
+            // The only clock-driven membership among the counted tabs.
+            stalledSystemMerges(state, op.now).map((q) => q.id),
+          ]),
+          () => viewerActionable(fullBody(facts, undefined), viewer),
+        );
+        return json(viewerCounts(body, actionable, viewer));
       }
       const facts = await hostFacts(state, op.project, "needs", host);
-      return json({
-        project_id: op.project,
-        ...needsYou(
-          state,
-          op.now,
-          op.mergeGateStatus,
-          op.hostOpsPatrolIntervalMs,
-          op.hcSession,
-          op.runtimeUnknownGraceMs,
-          op.section,
-          (_project, machine, binding) => {
-            const known = facts[machine.id];
-            return bound(machine) && known?.binding === binding
-              ? known.upgrade
-              : undefined;
-          },
-          (_project, machine) => facts[machine.id]?.tools,
-          op.member as MemberId | undefined,
-        ),
-        memory_confirmations: memory,
-        distillation_confirmations:
-          op.section === undefined || op.section === "decisions"
-            ? distillations
-            : [],
-      });
+      return json(fullBody(facts, op.section));
     }
     case "notices":
       return json(
