@@ -1,5 +1,5 @@
 import { ExternalLink } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   type CardDetail,
@@ -39,7 +39,7 @@ import {
 } from "../components/Foundation.js";
 import { GroupedTableBody } from "../components/GroupedTableBody.js";
 import { IdBadge } from "../components/IdTag.js";
-import { cardDetailDrawerClassName } from "../components/layout/CardDetailLayout.js";
+import { cardDetailDrawerClassName } from "../components/layout/CardDetailDrawerLayout.js";
 import { StoryFilterInline } from "../components/layout/StoryFilterLayout.js";
 import type { MenuItem } from "../components/Menu.js";
 import { MultiSelect } from "../components/MultiSelect.js";
@@ -189,6 +189,34 @@ function appendBoardPage(previous: CardPage, next: CardPage): CardPage {
     ],
     lanes: { ...previous.lanes, ...next.lanes },
   };
+}
+
+const sameJson = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+/**
+ * C-1010: a refresh that brings back what is already shown keeps the same
+ * objects, so unchanged cards (or the whole board) are not drawn again.
+ */
+export function reuseCardPage(
+  previous: CardPage | undefined,
+  next: CardPage,
+): CardPage {
+  if (!previous) return next;
+  const shown = new Map(previous.cards.map((card) => [card.id, card]));
+  let unchanged = previous.cards.length === next.cards.length;
+  const cards = next.cards.map((card, index) => {
+    const prior = shown.get(card.id);
+    if (prior === undefined || !sameJson(prior, card)) {
+      unchanged = false;
+      return card;
+    }
+    if (previous.cards[index] !== prior) unchanged = false;
+    return prior;
+  });
+  const { cards: _previousCards, ...previousRest } = previous;
+  const { cards: _nextCards, ...nextRest } = next;
+  if (unchanged && sameJson(previousRest, nextRest)) return previous;
+  return { ...next, cards };
 }
 
 export function CardListPage({
@@ -363,10 +391,12 @@ export function CardListPage({
       throw error;
     }
     favoriteMarks(client).noteRead(received.cards, favoriteRead);
-    const merged =
+    const merged = reuseCardPage(
+      previous?.page,
       received.server_filtered && previous && more
         ? appendBoardPage(previous.page, received)
-        : received;
+        : received,
+    );
     if (request === sequence.current && !document.hidden) {
       if (pendingPage.current === more) pendingPage.current = undefined;
       snapshot.current = {
@@ -412,7 +442,15 @@ export function CardListPage({
     : error
       ? { kind: "error", message: error }
       : { kind: "loading" };
-  const cards = data ? filteredCards(data.cards, filters, view, role) : [];
+  // C-1010: only the filters that pick cards; opening the drawer keeps the list.
+  const cardFilterKey = JSON.stringify(
+    filterKeys(view).map((key) => filters[key] ?? ""),
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cardFilterKey stands for the filters read here.
+  const cards = useMemo(
+    () => (data ? filteredCards(data.cards, filters, view, role) : []),
+    [data, cardFilterKey, view, role],
+  );
   const pageSize = ["10", "20", "50"].includes(filters.count ?? "")
     ? Number(filters.count)
     : 10;
@@ -475,10 +513,14 @@ export function CardListPage({
       checked: grouping === "status",
       onCheckedChange: (checked) => changeGrouping(checked ? "status" : "none"),
     });
-  const openCard = (cardId: string, trigger?: HTMLElement) => {
+  // C-1010: the board's callbacks keep their identity, so cards that did not
+  // change skip rendering; they read the current route when called.
+  const route = useRef({ filters, setFilters });
+  route.current = { filters, setFilters };
+  const openCard = useCallback((cardId: string, trigger?: HTMLElement) => {
     lastTrigger.current = trigger ?? null;
-    setFilters({ ...filters, card: cardId });
-  };
+    route.current.setFilters({ ...route.current.filters, card: cardId });
+  }, []);
   // C-879: narrow to one story and its children; clearing restores the view.
   const storyFilter = filters[STORY_FILTER] || undefined;
   const clearStory = () => setFilters(storyReturnFilters(projectId, filters));
@@ -502,7 +544,7 @@ export function CardListPage({
       )
     )?.focus();
   });
-  const filterStory = (storyId: string) => {
+  const toggleStory = (storyId: string) => {
     refocus.current = storyId;
     if (storyFilter === storyId) return clearStory();
     rememberStoryReturn(projectId, storyId, filters);
@@ -510,6 +552,12 @@ export function CardListPage({
       ...storyFilterRoute(projectId, storyId, filters).filters,
     });
   };
+  const latestToggleStory = useRef(toggleStory);
+  latestToggleStory.current = toggleStory;
+  const filterStory = useCallback(
+    (storyId: string) => latestToggleStory.current(storyId),
+    [],
+  );
   const closeCard = () => {
     const next = { ...filters };
     delete next.card;

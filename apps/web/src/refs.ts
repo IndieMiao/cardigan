@@ -1,5 +1,5 @@
 import type { Reference, ResolvedReference } from "./api.js";
-import { isHttpLink } from "./markdown.js";
+import { isHttpLink } from "./link-safety.js";
 import { routeHash } from "./route.js";
 
 /**

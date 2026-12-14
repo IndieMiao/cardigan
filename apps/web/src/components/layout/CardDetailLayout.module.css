@@ -22,45 +22,23 @@
     background: var(--surface);
     border-radius: var(--ui-panel-radius);
   }
-  /* Width belongs to the drawer itself, so loading and loaded frames match. */
-  .drawer {
-    width: min(var(--ui-detail-drawer-width), 100vw);
-  }
-  .heading,
-  .drawer :global(.drawer-header) {
+  .heading {
     display: flex;
     align-items: flex-start;
     gap: var(--ui-space-3);
   }
-  .heading > :first-child,
-  .drawer :global(.drawer-title) {
+  .heading > :first-child {
     flex: 1;
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  .heading :global(h1),
-  .drawer :global(.drawer-title) {
+  .heading :global(h1) {
     margin: 0;
     font-size: var(--ui-text-title);
     line-height: var(--ui-leading-title);
   }
-  .heading > :last-child,
-  .drawer :global(.drawer-actions) {
+  .heading > :last-child {
     flex: none;
-  }
-  .drawer :global(.drawer-header) {
-    padding: var(--ui-space-6) var(--ui-space-6) var(--ui-space-2);
-    border: 0;
-  }
-  .drawer :global(.drawer-actions) {
-    display: flex;
-    align-items: center;
-    gap: var(--ui-space-2);
-    margin: 0 0 0 auto;
-  }
-  .drawer :global(.drawer-body) {
-    padding: 0 var(--ui-space-6) var(--ui-space-6);
-    scrollbar-gutter: stable;
   }
   /* C-695: with the tab bar padding, space-6 between “下一步” and the tabs. */
   .page :global(.card-header) {
@@ -925,15 +903,6 @@
   @media (max-width: 760px) {
     .page:not(:global(.card-page-drawer)) {
       padding: 0;
-    }
-    .drawer :global(.drawer-header) {
-      padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-2);
-    }
-    .drawer :global(.drawer-body) {
-      padding: 0 var(--ui-space-3) var(--ui-space-3);
-    }
-    .drawer :global(.drawer-actions) {
-      gap: var(--ui-space-1);
     }
     .dock {
       margin-inline: calc(-1 * var(--ui-space-3));

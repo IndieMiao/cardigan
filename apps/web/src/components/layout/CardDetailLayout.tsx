@@ -11,7 +11,7 @@ import { ChevronRightIcon } from "../ui/icons.js";
 import { DetailProse } from "../ui/prose.js";
 import styles from "./CardDetailLayout.module.css";
 
-export const cardDetailDrawerClassName = styles.drawer;
+export { cardDetailDrawerClassName } from "./CardDetailDrawerLayout.js";
 export const CardDetailLayout = forwardRef<
   HTMLElement,
   ComponentProps<"article">

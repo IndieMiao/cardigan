@@ -1,5 +1,5 @@
 import { idType } from "../id-types.js";
-import { isHttpLink } from "../markdown.js";
+import { isHttpLink } from "../link-safety.js";
 import { Tooltip } from "./Tooltip.js";
 
 import { IdBadge } from "./ui/id-badge.js";

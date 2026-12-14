@@ -21,7 +21,7 @@ import {
 } from "../components/Foundation.js";
 import { IdentityRow } from "../components/IdentityRow.js";
 import { IdBadge } from "../components/IdTag.js";
-import { cardDetailDrawerClassName } from "../components/layout/CardDetailLayout.js";
+import { cardDetailDrawerClassName } from "../components/layout/CardDetailDrawerLayout.js";
 import {
   DataTableCell,
   DataTableLayout,

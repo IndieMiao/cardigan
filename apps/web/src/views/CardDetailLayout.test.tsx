@@ -531,14 +531,16 @@ test.each(["loaded", "missing", "failed"] as const)(
   async (outcome) => {
     const { ApiError } = await import("../api.js");
     const { cardDetailDrawerClassName } = await import(
-      "../components/layout/CardDetailLayout.js"
+      "../components/layout/CardDetailDrawerLayout.js"
     );
     const read = (path: string) =>
       readFileSync(new NodeURL(path, import.meta.url), "utf8").replaceAll(
         /\/\*[\s\S]*?\*\//g,
         "",
       );
-    const layout = read("../components/layout/CardDetailLayout.module.css");
+    const layout = read(
+      "../components/layout/CardDetailDrawerLayout.module.css",
+    );
     const start = layout.indexOf(".drawer {");
     expect(start).toBeGreaterThanOrEqual(0);
     expect(layout.slice(start, layout.indexOf("}", start))).toContain(

@@ -1,4 +1,17 @@
-import { type ReactElement, type ReactNode, useRef, useState } from "react";
+import {
+  cloneElement,
+  createContext,
+  type ReactElement,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  type SyntheticEvent,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import * as TooltipPrimitive from "./ui/tooltip.js";
 
 export interface TooltipProps {
@@ -21,8 +34,161 @@ export interface TooltipProps {
  */
 const OFFSET = 6 + 5;
 
+/**
+ * C-1010: tooltips below mount their hint machinery on first use. A board card
+ * has ~8 tooltips and mounting them all held up the board's first paint. The
+ * trigger element itself never changes, so focus and references stay valid.
+ */
+const Deferred = createContext(false);
+export function DeferredTooltips({ children }: { children: ReactNode }) {
+  return <Deferred value={true}>{children}</Deferred>;
+}
+
 /** Small text hint for icon buttons and metadata. */
-export function Tooltip({
+export function Tooltip(props: TooltipProps) {
+  const deferred = useContext(Deferred);
+  const { content, children } = props;
+  if (content === undefined || content === null || content === "")
+    return children;
+  return deferred ? (
+    <DeferredTooltip {...props} />
+  ) : (
+    <ArmedTooltip {...props} />
+  );
+}
+
+type Handler = (event: SyntheticEvent) => void;
+/** The trigger events Radix listens to; the element forwards them once armed. */
+const TRIGGER_EVENTS = [
+  "onPointerMove",
+  "onPointerLeave",
+  "onPointerDown",
+  "onFocus",
+  "onBlur",
+  "onClick",
+  "onKeyDown",
+] as const;
+interface Anchor {
+  /** The trigger element, rendered by `DeferredTooltip`. */
+  readonly target: RefObject<HTMLElement | null>;
+  /** Radix's trigger props, for the element to forward its events to. */
+  readonly sink: { current: Record<string, unknown> | undefined };
+  /** Armed by keyboard focus: open at once, as focusing a trigger does. */
+  readonly open: boolean;
+  /** Armed by a pointer move: Radix sees it after mounting. */
+  readonly replay: SyntheticEvent | undefined;
+  /** The element sets its own description; leave it alone. */
+  readonly ownDescription: boolean;
+}
+
+function setRef<T>(ref: Ref<T> | undefined, value: T | null) {
+  if (typeof ref === "function") ref(value);
+  else if (ref) ref.current = value;
+}
+
+function DeferredTooltip(props: TooltipProps) {
+  const { children } = props;
+  const own = children.props as Record<string, unknown> & {
+    ref?: Ref<HTMLElement>;
+  };
+  const target = useRef<HTMLElement | null>(null);
+  const sink = useRef<Record<string, unknown> | undefined>(undefined);
+  const pointerDown = useRef(false);
+  const [armed, setArmed] = useState<
+    { open: boolean; replay: SyntheticEvent | undefined } | undefined
+  >();
+  const handlers = Object.fromEntries(
+    TRIGGER_EVENTS.map((name) => [
+      name,
+      (event: SyntheticEvent) => {
+        (own[name] as Handler | undefined)?.(event);
+        const radix = sink.current?.[name] as Handler | undefined;
+        if (radix) return radix(event);
+        if (armed) return;
+        const pointer = event as SyntheticEvent & { pointerType?: string };
+        if (name === "onPointerMove" && pointer.pointerType !== "touch")
+          setArmed({ open: false, replay: event });
+        else if (name === "onPointerDown") {
+          // As Radix does: a press that focuses the element does not open it.
+          pointerDown.current = true;
+          document.addEventListener(
+            "pointerup",
+            () => {
+              pointerDown.current = false;
+            },
+            { once: true },
+          );
+        } else if (name === "onFocus")
+          setArmed({ open: !pointerDown.current, replay: undefined });
+      },
+    ]),
+  );
+  return (
+    <>
+      {cloneElement(children, {
+        ...handlers,
+        ref: (node: HTMLElement | null) => {
+          target.current = node;
+          setRef(own.ref, node);
+        },
+      } as Record<string, unknown>)}
+      {armed && (
+        <ArmedTooltip
+          {...props}
+          anchor={{
+            target,
+            sink,
+            open: armed.open,
+            replay: armed.replay,
+            ownDescription: own["aria-describedby"] !== undefined,
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * Stands in for the trigger element inside Radix: hands Radix the real element
+ * and its props back to `DeferredTooltip`; renders nothing itself.
+ */
+function TriggerProxy({
+  anchor,
+  ref,
+  ...props
+}: Record<string, unknown> & { anchor: Anchor; ref?: Ref<HTMLElement> }) {
+  useLayoutEffect(() => {
+    anchor.sink.current = props;
+  });
+  useLayoutEffect(() => {
+    setRef(ref, anchor.target.current);
+    return () => setRef(ref, null);
+  }, [ref, anchor.target]);
+  const description = props["aria-describedby"];
+  useLayoutEffect(() => {
+    const element = anchor.target.current;
+    if (!element || anchor.ownDescription) return;
+    if (typeof description === "string")
+      element.setAttribute("aria-describedby", description);
+    else element.removeAttribute("aria-describedby");
+  }, [description, anchor]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replay the arming move once, on mount.
+  useLayoutEffect(() => {
+    if (anchor.replay)
+      (anchor.sink.current?.onPointerMove as Handler | undefined)?.(
+        anchor.replay,
+      );
+  }, []);
+  useEffect(
+    () => () => {
+      anchor.sink.current = undefined;
+    },
+    [anchor.sink],
+  );
+  return null;
+}
+
+function ArmedTooltip({
   content,
   children,
   side = "top",
@@ -30,18 +196,43 @@ export function Tooltip({
   selectable = false,
   scrollable = false,
   clearAbove,
-}: TooltipProps) {
+  anchor,
+}: TooltipProps & { anchor?: Anchor }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const scrollArea = useRef<HTMLElement>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(anchor?.open ?? false);
   const [sideOffset, setSideOffset] = useState(OFFSET);
   const [collisionPadding, setCollisionPadding] = useState(0);
-  if (content === undefined || content === null || content === "")
-    return children;
+  const prepare = () => {
+    const element = trigger.current;
+    if (scrollable && element)
+      setCollisionPadding(
+        Number.parseFloat(
+          getComputedStyle(element).getPropertyValue("--ui-space-2"),
+        ) || 0,
+      );
+    const boundary = clearAbove && element?.closest(clearAbove);
+    setSideOffset(
+      OFFSET +
+        (side === "top" && element && boundary
+          ? Math.max(
+              0,
+              element.getBoundingClientRect().top -
+                boundary.getBoundingClientRect().top,
+            )
+          : 0),
+    );
+  };
+  // An instance armed by focus starts open, without an open change to measure in.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured once, on mount.
+  useLayoutEffect(() => {
+    if (anchor?.open) prepare();
+  }, []);
   return (
     <TooltipPrimitive.Provider delayDuration={1000} skipDelayDuration={0}>
       <TooltipPrimitive.Root
         open={scrollable ? open : undefined}
+        defaultOpen={anchor?.open}
         onOpenChange={(open) => {
           // Keep keyboard details open during pointer transit or focus scrolling.
           if (
@@ -52,25 +243,7 @@ export function Tooltip({
           )
             return;
           if (scrollable) setOpen(open);
-          if (!open) return;
-          const anchor = trigger.current;
-          if (scrollable && anchor)
-            setCollisionPadding(
-              Number.parseFloat(
-                getComputedStyle(anchor).getPropertyValue("--ui-space-2"),
-              ) || 0,
-            );
-          const boundary = clearAbove && anchor?.closest(clearAbove);
-          setSideOffset(
-            OFFSET +
-              (side === "top" && anchor && boundary
-                ? Math.max(
-                    0,
-                    anchor.getBoundingClientRect().top -
-                      boundary.getBoundingClientRect().top,
-                  )
-                : 0),
-          );
+          if (open) prepare();
         }}
       >
         <TooltipPrimitive.Trigger
@@ -132,7 +305,7 @@ export function Tooltip({
             event.preventDefault();
           }}
         >
-          {children}
+          {anchor ? <TriggerProxy anchor={anchor} /> : children}
         </TooltipPrimitive.Trigger>
         <TooltipPrimitive.Portal>
           <TooltipPrimitive.Content

@@ -7,7 +7,10 @@ import { resolveWebConfig } from "../dist/web/config.js";
 import { startWebServer } from "../dist/web/server.js";
 
 /** Synthetic data only. No dispatcher, external runtime or production files. */
-export async function loadFixture(password = randomBytes(32).toString("hex")) {
+export async function loadFixture(
+  password = randomBytes(32).toString("hex"),
+  { staticDir } = {},
+) {
   const dataDir = await mkdtemp(join(tmpdir(), "cardigan-load-"));
   const store = Store.open({ dbPath: join(dataDir, "fixture.sqlite") });
   const project = "load-fixture";
@@ -121,12 +124,15 @@ export async function loadFixture(password = randomBytes(32).toString("hex")) {
     store,
     dataDir,
     log: () => {},
-    config: resolveWebConfig({}, { port: 0 }),
+    config: resolveWebConfig(
+      {},
+      { port: 0, ...(staticDir ? { staticDir } : {}) },
+    ),
   });
   return {
     url: server.url,
     project,
-    token: store.createWebSession().token,
+    token: store.createWebSession({ member_id: store.ownerMember().id }).token,
     async close() {
       await server.close();
       store.close();
