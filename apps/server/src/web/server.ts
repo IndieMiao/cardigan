@@ -159,7 +159,7 @@ import { releaseNotesView } from "./release-notes.js";
 import { serveRunMode } from "./run-mode.js";
 import { serveSharedFiles } from "./shared-files.js";
 import { emptyState } from "./sql-state.js";
-import { serveStatic } from "./static.js";
+import { acceptsGzip, serveStatic } from "./static.js";
 import {
   CAPACITY_REVISION_HEADER,
   parseAfter,
@@ -1472,17 +1472,31 @@ async function serveProjectRoute(
       );
       return;
     }
-    const { body } = await context.read(
+    // C-1009: board and list pages are compressed for a client that accepts it.
+    const acceptGzip = acceptsGzip(req.headers["accept-encoding"]);
+    const { body, gzip } = await context.read(
       {
         kind: "cards",
         project: project_id,
         url: url.href,
         version: false,
         cache,
+        ...(acceptGzip ? { acceptGzip } : {}),
       },
       context.recordTiming,
     );
-    sendJsonText(res, 200, body ?? "null");
+    if (gzip) {
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Encoding": "gzip",
+        "Content-Length": gzip.byteLength,
+        "Cache-Control": "no-store",
+        Vary: "Accept-Encoding",
+      });
+      res.end(gzip);
+      return;
+    }
+    sendJsonText(res, 200, body ?? "null", { Vary: "Accept-Encoding" });
     return;
   }
 
