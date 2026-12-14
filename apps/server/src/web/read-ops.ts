@@ -29,6 +29,11 @@ import {
   readCardsVersion,
 } from "./cards-cache.js";
 import {
+  buildCapacityView,
+  type CapacityMachineConfig,
+  type CapacityMergeGate,
+} from "./execution-capacity.js";
+import {
   declaredCapabilities,
   readExecution,
   readExecutionRuns,
@@ -139,6 +144,19 @@ export type WorkbenchReadOp =
       readonly kind: "merge_check_attempt";
       readonly project: ProjectId;
       readonly attempt: string;
+    }
+  | {
+      /**
+       * C-1004: the shared capacity view. `project` only names "本项目" and
+       * picks the worker; machine configuration is asked from the Web thread
+       * (`purpose: "capacity"`).
+       */
+      readonly kind: "capacity";
+      readonly project: ProjectId;
+      readonly now: string;
+      /** C-988: the viewer's granted projects, sorted; absent: every project. */
+      readonly visible?: readonly string[] | undefined;
+      readonly mergeGates: Readonly<Record<string, CapacityMergeGate>>;
     };
 
 /** Smaller JSON bodies are not worth a compression pass (as the detail's). */
@@ -175,7 +193,7 @@ export interface WorkbenchReadResult {
 export interface HostFactsRequest {
   readonly project: ProjectId;
   readonly machines: readonly string[];
-  readonly purpose: "needs" | "needs_version";
+  readonly purpose: "needs" | "needs_version" | "capacity";
 }
 export interface HostMachineFacts {
   /** `currentBinding(project, machine)`; needs only. */
@@ -186,6 +204,8 @@ export interface HostMachineFacts {
   readonly manual?: string | null;
   /** `currentToolsCommand(project, machine)`. */
   readonly tools?: string | undefined;
+  /** C-1004: trusted capacity configuration; capacity only. */
+  readonly capacity?: CapacityMachineConfig | undefined;
 }
 export type HostFacts = Readonly<Record<string, HostMachineFacts>>;
 export type HostFactsReader = (request: HostFactsRequest) => Promise<HostFacts>;
@@ -508,6 +528,31 @@ async function readOp(
         value: hasMergeCheckAttempt(store, op.project, op.attempt),
         timings,
       };
+    case "capacity": {
+      const ask = host;
+      const body = await buildCapacityView(
+        store,
+        op,
+        ask
+          ? async (machines) => {
+              const facts = await ask({
+                project: op.project,
+                machines,
+                purpose: "capacity",
+              });
+              const configs: Record<string, CapacityMachineConfig> = {};
+              for (const machine of machines) {
+                const config = Object.hasOwn(facts, machine)
+                  ? facts[machine]?.capacity
+                  : undefined;
+                if (config) configs[machine] = config;
+              }
+              return configs;
+            }
+          : undefined,
+      );
+      return { body, timings };
+    }
   }
 }
 

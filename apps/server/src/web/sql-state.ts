@@ -2,6 +2,7 @@ import type { SQLInputValue } from "node:sqlite";
 import {
   attachmentRefMatches,
   type CommandState,
+  type Decision,
   type Event,
   extractReferences,
   type ProjectId,
@@ -75,17 +76,23 @@ export function emptyState(
 export const inIds = (column: string) =>
   `${column} IN (SELECT value FROM json_each(?))`;
 
-/** C-303: load only evidence after pending suggestions' per-card baselines. */
+/**
+ * C-303: load only evidence after pending suggestions' per-card baselines.
+ * C-1005: `shown` limits it to the decisions a page shows.
+ */
 export function withSuggestionProgress(
   store: Store,
   state: CommandState,
+  shown?: (decision: Decision) => boolean,
 ): CommandState {
   const baselines = new Map<string, number>();
+  const cardSet = new Set(state.cards.map((c) => c.id));
   for (const q of state.decisions) {
     if (!["open", "provisional", "snoozed", "resolved"].includes(q.status))
       continue;
+    if (shown && !shown(q)) continue;
     for (const id of new Set([q.card_id, ...q.affected_cards])) {
-      if (!id || !state.cards.some((c) => c.id === id)) continue;
+      if (!id || !cardSet.has(id)) continue;
       const seq = q.suggestion?.evidence_baseline?.[id];
       if (seq !== undefined)
         baselines.set(id, Math.min(seq, baselines.get(id) ?? seq));
@@ -103,8 +110,11 @@ export function withSuggestionProgress(
       'review_submitted','completion_reviewed','human_action_completed')`)
     .all(JSON.stringify(Object.fromEntries(baselines)), state.project_id)
     .map((r) => JSON.parse(String(r.doc))) as CommandState["events"];
+  // The first card with the id, as `find` took it, without a scan per event.
+  const cardById = new Map<string, CommandState["cards"][number]>();
+  for (const c of state.cards) if (!cardById.has(c.id)) cardById.set(c.id, c);
   const visible = events.filter(
-    (e) => !state.cards.find((c) => c.id === e.card_id)?.sensitive,
+    (e) => !(e.card_id && cardById.get(e.card_id))?.sensitive,
   );
   const timeline = store.database
     .prepare(`SELECT t.doc FROM json_each(?) e
@@ -1049,21 +1059,33 @@ export function withReferences(
   } as const;
   const refs = extractReferences(text);
   const next = { ...state };
+  // C-1005: rows already in `rows` are not read and parsed again (a detail's
+  // scope already holds most of them: SEN-C-741 read 855 deliveries here).
+  // Every collection holds each row's stored document, so `unique` keeps the
+  // same rows in the same order either way.
+  type Keyed = Exclude<Collection, "cursors">;
+  const query = <K extends Keyed>(
+    table: K,
+    ids: readonly string[],
+    rows: readonly { readonly id: string }[] = next[table],
+  ): CommandState[K] => {
+    const present = new Set(rows.map((r) => r.id));
+    const wanted = [...new Set(ids)].filter((id) => !present.has(id));
+    return wanted.length
+      ? readDocs(store, state.project_id, table, inIds("id"), [
+          JSON.stringify(wanted),
+        ])
+      : ([] as unknown as CommandState[K]);
+  };
   for (const [kind, table] of Object.entries(tables)) {
     const ids = refs
       .filter((r) => r.kind === kind && "id" in r)
       .map((r) => ("id" in r ? r.id : ""));
     if (ids.length) {
-      const found = readDocs(store, state.project_id, table, inIds("id"), [
-        JSON.stringify(ids),
-      ]);
+      const found = query(table, ids, state[table]);
       Object.assign(next, { [table]: unique([...state[table], ...found]) });
     }
   }
-  const query = <K extends Collection>(table: K, ids: readonly string[]) =>
-    readDocs(store, state.project_id, table, inIds("id"), [
-      JSON.stringify(ids),
-    ]);
   // C-615: `attachment-N` in a body, with the card it belongs to, so its
   // sensitivity can be checked before the browser gets its metadata.
   // `text` joins many bodies, so code is not masked here (one body's open
@@ -1129,9 +1151,7 @@ export function withReferences(
     .map((a) => a.slice(11));
   next.assignments = unique([
     ...next.assignments,
-    ...readDocs(store, state.project_id, "assignments", inIds("id"), [
-      JSON.stringify(authorIds),
-    ]),
+    ...query("assignments", authorIds),
   ]);
   return next;
 }

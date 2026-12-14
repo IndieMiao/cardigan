@@ -117,7 +117,9 @@ export {
 export {
   LOOP_DELAY_LIMIT_MS,
   type LoopDelay,
+  type LoopDelaySource,
   processLoopDelay,
+  processLoopDelaySource,
 } from "./offsite/loop-delay.js";
 export {
   artifactKey,

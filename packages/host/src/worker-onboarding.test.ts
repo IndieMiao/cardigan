@@ -28,6 +28,7 @@ import {
   WORKER_STEPS,
   type WorkerOnboardingOptions,
   type WorkerProbe,
+  workerCheckConfig,
   workerOnboardingStatus,
   workerProbeInput,
 } from "./worker-onboarding.js";
@@ -301,6 +302,113 @@ test.each([undefined, true, false])(
     expect(readOnboardingYaml(draftPath())).toEqual(next.runtime);
   },
 );
+
+function operatorEdited() {
+  const applied = input().runtime;
+  Object.assign(first(first(applied.machines).projects), {
+    path: "/opt/android/platform-tools:/opt/jdk/bin:/usr/local/bin:/usr/bin:/bin",
+    env: { ANDROID_HOME: "/opt/android", JAVA_HOME: "/opt/jdk" },
+    mcp_timeout_ms: 20000,
+    allow_remote_launch: true,
+  });
+  return applied;
+}
+
+test.each(["check", "bound"] as const)(
+  "C-1001 %s accepts operator edits to path, env, mcp_timeout_ms and allow_remote_launch after enrollment",
+  async (mode) => {
+    const o = options();
+    expect(await onboardWorker(o)).toBe(true);
+    const journal = readFileSync(journalPath());
+    const draft = readFileSync(draftPath());
+    const live = join(root, "runtime-workers.yaml");
+    const yaml = stringify(operatorEdited());
+    writeFileSync(live, yaml, { mode: 0o600 });
+
+    const check = workerCheckConfig(o.config, root, dataDir, mode);
+    expect(check.appliedEnvironment).toBe(true);
+    const execution = check.config.worker.execution;
+    expect(execution.path).toBe(
+      "/opt/android/platform-tools:/opt/jdk/bin:/usr/local/bin:/usr/bin:/bin",
+    );
+    expect(execution.env).toEqual({
+      ANDROID_HOME: "/opt/android",
+      JAVA_HOME: "/opt/jdk",
+    });
+    expect(execution.mcp?.timeoutMs).toBe(20000);
+    expect(await onboardWorker({ ...o, ...check, mode: "check" })).toBe(true);
+    expect(readFileSync(live, "utf8")).toBe(yaml);
+    expect(readFileSync(draftPath())).toEqual(draft);
+    expect(JSON.parse(readFileSync(journalPath(), "utf8")).digest).toBe(
+      JSON.parse(journal.toString("utf8")).digest,
+    );
+  },
+);
+
+test.each([
+  ["host", (m: Record<string, unknown>) => (m.host = "other.invalid")],
+  ["port", (m: Record<string, unknown>) => (m.port = 2222)],
+  [
+    "identity_file",
+    (m: Record<string, unknown>) => (m.identity_file = "/private/other"),
+  ],
+  ["user", (_m: unknown, p: Record<string, unknown>) => (p.user = "cg_other")],
+  ["gid", (_m: unknown, p: Record<string, unknown>) => (p.gid = 2299)],
+  [
+    "root",
+    (_m: unknown, p: Record<string, unknown>) => {
+      p.root = "/workers/other";
+      p.file_helper = "/workers/other/libexec/worker-files.py";
+      p.git_helper = "/workers/other/libexec/worker-git.py";
+    },
+  ],
+  ["session", (_m: unknown, p: Record<string, unknown>) => (p.session = "x")],
+] as const)(
+  "C-1001 applied and bound bindings still conflict on identity field %s",
+  async (_field, edit) => {
+    const o = options();
+    expect(await onboardWorker(o)).toBe(true);
+    const applied = operatorEdited();
+    const machine = first(applied.machines) as unknown as Record<
+      string,
+      unknown
+    >;
+    edit(machine, first(first(applied.machines).projects));
+    writeFileSync(join(root, "runtime-workers.yaml"), stringify(applied), {
+      mode: 0o600,
+    });
+    for (const source of ["applied", "bound"] as const)
+      expect(() =>
+        checkWorkerDraft(o.config, applied, dataDir, source),
+      ).toThrow("worker_config_conflict");
+    expect(() => workerCheckConfig(o.config, root, dataDir, "check")).toThrow(
+      "worker_config_conflict",
+    );
+  },
+);
+
+test("C-1001 drafts still compare path, env, mcp_timeout_ms and allow_remote_launch in full", () => {
+  const config = parseWorkerOnboarding(input(), dataDir);
+  expect(() =>
+    checkWorkerDraft(config, input().runtime, dataDir),
+  ).not.toThrow();
+  const edits: Record<string, unknown>[] = [
+    { path: "/opt/jdk/bin:/usr/bin:/bin" },
+    { env: { JAVA_HOME: "/opt/jdk" } },
+    { mcp_timeout_ms: 20000 },
+    { allow_remote_launch: false },
+  ];
+  for (const edit of edits) {
+    const draft = input().runtime;
+    Object.assign(first(first(draft.machines).projects), edit);
+    expect(() => checkWorkerDraft(config, draft, dataDir)).toThrow(
+      "worker_config_conflict",
+    );
+    expect(() =>
+      checkWorkerDraft(config, draft, dataDir, "applied"),
+    ).not.toThrow();
+  }
+});
 
 test("confirmation never bypasses physical or live binding conflicts, and failed rechecks clear passed steps", async () => {
   const o = options();

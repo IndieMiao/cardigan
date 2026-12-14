@@ -15,6 +15,7 @@ import {
   seedWebProject,
 } from "../../test-support/web-data.js";
 import { readsWarmed } from "../index.js";
+import { executionCapacity } from "./execution-capacity.js";
 import { HttpRejection } from "./http.js";
 import {
   hostFactMachines,
@@ -561,6 +562,48 @@ test("Workbench reads through the worker match the inline reads and never build 
   const changed = await get("/needs-you/version");
   expect((changed.json as { revision: string }).revision).not.toBe(
     (version.json as { revision: string }).revision,
+  );
+});
+
+test("C-1004: the capacity view is built in a read worker, matches the inline view, and builds no command state on the Web thread", async () => {
+  const f = await webHarness({
+    password: PASSWORD,
+    diskStore: true,
+    clock: { now: () => NOW },
+    workbenchReads: { workers: 1, maxQueue: 16, timeoutMs: 30_000 },
+  });
+  cleanups.push(() => f.close());
+  seedWebProject(f.store, f.dataDir);
+  const cookie = await f.login(PASSWORD);
+  let builds = 0;
+  f.store.observe({
+    stateBuild: () => {
+      builds++;
+    },
+  });
+  const path = `/api/projects/${encodeURIComponent(project_id)}/execution/capacity`;
+  const [first, second] = await Promise.all([
+    call(f.port, path, { cookie }),
+    call(f.port, path, { cookie }),
+  ]);
+  expect(first.status, first.body).toBe(200);
+  expect(second.body).toBe(first.body);
+  expect(builds).toBe(0);
+  expect(first.json).toEqual(
+    JSON.parse(
+      JSON.stringify(
+        executionCapacity(
+          f.store,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          project_id,
+          NOW,
+        ),
+      ),
+    ),
   );
 });
 
