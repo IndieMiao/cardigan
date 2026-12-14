@@ -105,6 +105,7 @@ import {
   type RequestLogTags,
   readJsonBody,
   requestRoute,
+  requestSection,
   requireHost,
   requireOrigin,
   SESSION_COOKIE,
@@ -550,6 +551,8 @@ export async function startWebServer(
         setImmediate(() => http.closeIdleConnections());
     });
     const startedAt = performance.now();
+    // C-1011: how busy the main thread was while this request was open.
+    const loopAtStart = performance.eventLoopUtilization();
     const requestId = randomUUID();
     let headersAt: number | undefined;
     const writeHead = res.writeHead;
@@ -560,12 +563,37 @@ export async function startWebServer(
       headersAt ??= performance.now();
       return writeHead.apply(this, args);
     } as typeof res.writeHead;
+    // C-1011: body bytes of a response without Content-Length (SSE, files
+    // streamed in chunks); the others report their header.
+    let streamedBytes = 0;
+    const countChunk = (chunk: unknown, encoding?: unknown) => {
+      if (typeof chunk === "string")
+        streamedBytes += Buffer.byteLength(
+          chunk,
+          typeof encoding === "string"
+            ? (encoding as BufferEncoding)
+            : undefined,
+        );
+      else if (chunk instanceof Uint8Array) streamedBytes += chunk.byteLength;
+    };
+    const write = res.write;
+    res.write = function (this: ServerResponse, ...args: unknown[]) {
+      if (!res.hasHeader("content-length")) countChunk(args[0], args[1]);
+      return (write as (...a: unknown[]) => boolean).apply(this, args);
+    } as typeof res.write;
+    const end = res.end;
+    res.end = function (this: ServerResponse, ...args: unknown[]) {
+      if (typeof args[0] !== "function" && !res.hasHeader("content-length"))
+        countChunk(args[0], args[1]);
+      return (end as (...a: unknown[]) => ServerResponse).apply(this, args);
+    } as typeof res.end;
     let code = "ok";
     let route = "unmatched";
+    let section: string | undefined;
     try {
-      route = requestRoute(
-        new URL(req.url ?? "/", "http://workbench.invalid").pathname,
-      );
+      const url = new URL(req.url ?? "/", "http://workbench.invalid");
+      route = requestRoute(url.pathname);
+      section = requestSection(route, url.searchParams);
     } catch {
       /* Invalid URLs are handled below. */
     }
@@ -581,6 +609,10 @@ export async function startWebServer(
       activity.end();
       if (logged) return;
       logged = true;
+      const finishedAt = performance.now();
+      const toHeaders = (headersAt ?? finishedAt) - startedAt;
+      const queue = phases.read_queue ?? 0;
+      const length = Number(res.getHeader("content-length"));
       log({
         event: "web_http",
         timestamp: new Date().toISOString(),
@@ -589,15 +621,30 @@ export async function startWebServer(
         request_id: requestId,
         phases_ms: {
           ...phases,
-          to_headers: (headersAt ?? performance.now()) - startedAt,
-          response: performance.now() - (headersAt ?? startedAt),
+          to_headers: toHeaders,
+          response: finishedAt - (headersAt ?? startedAt),
         },
         method: req.method,
         route,
+        ...(section === undefined ? {} : { section }),
         ...tags,
         code: res.writableFinished ? code : "aborted",
         status: res.statusCode,
-        duration_ms: performance.now() - startedAt,
+        duration_ms: finishedAt - startedAt,
+        // C-1011: queue (waiting for a read worker), compute (everything
+        // else before the headers) and send (headers to the last byte).
+        queue_ms: queue,
+        compute_ms: Math.max(0, toHeaders - queue),
+        send_ms: finishedAt - (headersAt ?? finishedAt),
+        main_thread_busy_ms:
+          performance.eventLoopUtilization(loopAtStart).active,
+        response_bytes: Number.isFinite(length) ? length : streamedBytes,
+        compressed: res.getHeader("content-encoding") !== undefined,
+        // C-1011: an event stream's duration is its lifetime; how long it
+        // took to open is a column of its own.
+        ...(route.endsWith("/stream") && headersAt !== undefined
+          ? { connect_ms: toHeaders }
+          : {}),
       });
     };
     res.once("finish", completed);
@@ -608,7 +655,10 @@ export async function startWebServer(
           req,
           res,
           (stage, ms) => {
-            phases[stage] = ms;
+            // C-1011: a request that reads twice (a member's Needs You
+            // counts) waited in the queue for both.
+            phases[stage] =
+              stage === "read_queue" ? (phases[stage] ?? 0) + ms : ms;
           },
           (fields) => Object.assign(tags, fields),
         ),
@@ -660,7 +710,18 @@ export async function startWebServer(
         tagLog,
         buildInfo,
         cardsCache: options.cardsCache,
-        read,
+        // C-1011: the read's worker thread and cache use, for this request's
+        // `web_http` line.
+        read: async (op, timing) => {
+          try {
+            const result = await read(op, timing);
+            if (result.cacheHit !== undefined)
+              tagLog({ cache_hit: result.cacheHit });
+            return result;
+          } finally {
+            if (pool) tagLog({ read_worker: pool.laneOf(op.project) });
+          }
+        },
         needsReadEpoch,
         versions,
         cardsEpoch,

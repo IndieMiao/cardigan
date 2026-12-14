@@ -10,6 +10,7 @@ import {
   agentProcessCommand,
   type ExecutionConfig,
 } from "@cardigan/runtime-herdr";
+import { workerReleaseRoot } from "./worker-directory-command.js";
 
 type Worker = Extract<ExecutionConfig, { mode: "agent-ssh" }>;
 const release = new URL("../../../deploy/", import.meta.url);
@@ -86,6 +87,10 @@ export function upgradeMaterials(worker: Worker, os: string) {
     throw new Error("worker_binding_unavailable");
   cached ??= readRelease();
   const { bundle, manifest, template, rev, bundleSha } = cached;
+  const mac = os === "darwin";
+  // C-1002: the release lives where the machine's layout put it (SteamOS keeps
+  // it under /home); the script re-derives it from the worker's own binding.
+  const releaseRoot = workerReleaseRoot(mac, worker.agentRoot);
   const binding = Buffer.from(
     JSON.stringify({
       project: target.project_id,
@@ -93,6 +98,7 @@ export function upgradeMaterials(worker: Worker, os: string) {
       root: worker.agentRoot,
       gid: worker.gid,
       os,
+      deploy: `${releaseRoot}/deploy`,
       manifest,
       rev,
       bundleSha,
@@ -104,13 +110,19 @@ export function upgradeMaterials(worker: Worker, os: string) {
   ]);
   const digests = [bundleSha, sha(script)];
   const dir = `/tmp/cardigan-upgrade-${sha(JSON.stringify([digests, target.fingerprint])).slice(0, 32)}`;
-  const mac = os === "darwin";
+  // A read-only root (SteamOS) has no writable /root; the release directory
+  // is root-owned and on the same writable volume as the release.
+  const privateParent = mac
+    ? "/private/var/root"
+    : releaseRoot === "/opt/cardigan"
+      ? "/root"
+      : releaseRoot;
   // Use a fresh root-only destination and fixed bytes, never a manifest or executable in /tmp.
   const shell = [
     "set -eu",
     "export PATH=/usr/bin:/bin:/usr/sbin:/sbin",
     "umask 077",
-    `work=$(mktemp -d ${mac ? "/private/var/root" : "/root"}/cardigan-upgrade.XXXXXXXX)`,
+    `work=$(mktemp -d ${privateParent}/cardigan-upgrade.XXXXXXXX)`,
     `cd "$work"`,
     `/usr/bin/python3 -IB -c ${quote(`exec(${JSON.stringify(copyInputs)})`)} ${dir} ${bundle.length} ${script.length}`,
     `printf '%s\\n' '${digests[0]}  deploy.tar.gz' '${digests[1]}  upgrade.py' | ${mac ? "/usr/bin/shasum -a 256" : "/usr/bin/sha256sum"} -c -`,

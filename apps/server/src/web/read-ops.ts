@@ -183,6 +183,8 @@ export interface WorkbenchReadResult {
   readonly notModified?: boolean;
   /** C-688: the body gzip-encoded (instead of `body`) for a client that accepts it. */
   readonly gzip?: Uint8Array;
+  /** C-1011: the answer came from the worker's cache (card detail, card page). */
+  readonly cacheHit?: boolean;
   readonly timings: Readonly<Record<string, number>>;
 }
 
@@ -317,6 +319,7 @@ async function readOp(
       const url = new URL(op.url);
       if (op.version)
         return json(readCardsVersion(store, op.project, url, op.cache));
+      let cacheHit = false;
       const page = readCachedCardsPage(
         store,
         op.project,
@@ -324,6 +327,9 @@ async function readOp(
         op.cache,
         (stage, ms) => {
           timings[stage] = ms;
+        },
+        (hit) => {
+          cacheHit = hit;
         },
       );
       // C-949: the last part of `read_query`.
@@ -335,16 +341,16 @@ async function readOp(
       }
       timings.read_query_serialize = performance.now() - started;
       if (!op.acceptGzip || answer.body.length < JSON_GZIP_MIN_BYTES)
-        return { body: answer.body, timings };
+        return { body: answer.body, cacheHit, timings };
       const zipping = performance.now();
       try {
         answer.gzip ??= gzipAsync(answer.body);
         const gzip = await answer.gzip;
         timings.read_query_gzip = performance.now() - zipping;
-        return { gzip, timings };
+        return { gzip, cacheHit, timings };
       } catch {
         answer.gzip = undefined;
-        return { body: answer.body, timings };
+        return { body: answer.body, cacheHit, timings };
       }
     }
     case "card": {
@@ -399,6 +405,7 @@ async function readOp(
         ...(answer.gzip === undefined ? {} : { gzip: answer.gzip }),
         etag: answer.etag,
         notModified: answer.notModified,
+        cacheHit: answer.cacheHit,
         timings,
       };
     }
