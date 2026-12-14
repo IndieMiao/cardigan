@@ -290,6 +290,8 @@ export interface DispatcherOptions {
   readonly mergeGateEnabled?: (project: ProjectId) => boolean;
   readonly frameworkWaitReminderMs?: number;
   readonly storySummaryHandoffMs?: number;
+  /** C-999: see `runSystemRules`. */
+  readonly officeHandoffMs?: number;
   /** Maximum automatic baseline synchronizations per work item and precheck HEAD. */
   readonly baselineConflictMaxResumes?: number;
   readonly authorPrecheckFailureLimit?: number;

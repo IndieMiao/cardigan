@@ -1068,6 +1068,8 @@ async function assembleServer(
         storySummaryHandoffMs =
           options.dispatcher.storySummaryHandoffMs ??
           config.storySummaryHandoffMs,
+        officeHandoffMs =
+          options.dispatcher.officeHandoffMs ?? config.officeHandoffMs,
         mergeBlockedReminderMs =
           options.dispatcher.mergeBlockedReminderMs ??
           config.mergeBlockedReminderMs,
@@ -1231,6 +1233,7 @@ async function assembleServer(
         ...(storySummaryHandoffMs === undefined
           ? {}
           : { storySummaryHandoffMs }),
+        ...(officeHandoffMs === undefined ? {} : { officeHandoffMs }),
         ...(mergeBlockedReminderMs === undefined
           ? {}
           : { mergeBlockedReminderMs }),
