@@ -1,4 +1,11 @@
-import type { Actor, Event, JsonValue, MergeCheckView } from "../entities.js";
+import { unrelatedFailureEvidence } from "../check-failure-class.js";
+import type {
+  Actor,
+  CheckFailureClass,
+  Event,
+  JsonValue,
+  MergeCheckView,
+} from "../entities.js";
 import { flowAtLeast } from "../flow.js";
 import type { MergeBatchId } from "../ids.js";
 import {
@@ -23,8 +30,13 @@ import {
 import { type MergePlan, mergePlan, prepareMergePlan } from "./merge.js";
 import {
   type CheckUpdate,
+  copyFailureClass,
+  hasAutoRerun,
+  latestAutoRerun,
+  queueBatchFlakyRerun,
   systemReturnFailedCheck,
   validateMergeCheckUpdate,
+  validHostClass,
 } from "./merge-check.js";
 import { latestMergeCheck } from "./merge-check-view.js";
 import { hasVerifiedMergeNoop } from "./merge-preparation.js";
@@ -406,6 +418,16 @@ export function recordMergeBatchCheck(
       ),
     );
     if (replay) return replay;
+    // C-1013: only a single-card batch or probe can attribute its failure.
+    const hostClass = "checks" in check ? check.failure_class : undefined;
+    if (hostClass !== undefined)
+      ensure(
+        (check.status === "failed" || check.status === "timed_out") &&
+          batch.members.length === 1 &&
+          validHostClass(state.events, hostClass),
+        "validation_failed",
+        "Invalid failure classification",
+      );
     const value: MergeCheckView = {
       ...check,
       batch_id: batch.id,
@@ -524,38 +546,72 @@ export function identifyMergeBatchCulprit(
         ...(probe.id === batch.id ? [] : batchFailures(state.events, probe.id)),
       ].map((e) => e.id),
     });
-    const check = probe.check as MergeCheckView;
+    const { failure_class: host, ...check } = probe.check as MergeCheckView;
+    const returns = flowAtLeast(d.card(member.card_id), 2);
+    // C-1013: a single-card probe whose located failing test files lie
+    // outside this card and the drift gets the completion's one automatic rerun.
+    const unrelated =
+      returns && !prefix
+        ? unrelatedFailureEvidence(check.checks, host?.unrelated_files)
+        : undefined;
+    const rerun =
+      unrelated !== undefined &&
+      !hasAutoRerun(state.events, member.card_id, member.completion_id);
+    const previous = rerun
+      ? undefined
+      : latestAutoRerun(state.events, member.card_id, member.completion_id);
+    const unknown = `批次二分只剩本卡（${probe.id}）仍失败，无法区分本卡改动与基线`;
+    // C-766: bisection is the evidence; the prefix without this card passed.
+    const failure_class: CheckFailureClass = prefix
+      ? {
+          label: "genuine",
+          basis: `批次二分：不含本卡的前缀 ${prefix.id} 已通过，加入本卡后 ${probe.id} 失败`,
+        }
+      : rerun
+        ? {
+            label: "flaky",
+            basis: `${unrelated}，自动重跑一次`,
+            unrelated_files: [...(host?.unrelated_files ?? [])],
+            rerun: { attempt_id: check.attempt_id, result: "queued" },
+          }
+        : {
+            label: "unknown",
+            basis: previous
+              ? `已按${previous.text}自动重跑一次（首次 ${previous.attempt_id}），重跑仍失败；${unknown}`
+              : unknown,
+            ...(previous
+              ? {
+                  rerun: {
+                    attempt_id: previous.attempt_id,
+                    result:
+                      check.status === "timed_out" ? "timed_out" : "failed",
+                  },
+                }
+              : {}),
+          };
+    const finished: MergeCheckView = {
+      ...check,
+      completion_id: member.completion_id,
+      level: "batch",
+      batch_id: batch.id,
+      checks: check.checks.map((c) => ({ ...c })),
+      ...(returns ? { failure_class: copyFailureClass(failure_class) } : {}),
+    };
     d.emit(
       "merge_check_finished",
       member.card_id,
-      {
-        ...check,
-        completion_id: member.completion_id,
-        level: "batch",
-        batch_id: batch.id,
-        checks: check.checks.map((c) => ({ ...c })),
-      },
+      { ...finished },
       {
         type: "status_change",
         body: `${batch.id} 定位到本卡检查失败：${check.summary ?? check.status}`,
       },
     );
-    if (flowAtLeast(d.card(member.card_id), 2))
+    if (rerun)
+      queueBatchFlakyRerun(d, member.card_id, finished, unrelated as string);
+    else if (returns)
       systemReturnFailedCheck(d, member.card_id, {
-        ...check,
-        completion_id: member.completion_id,
-        level: "batch",
-        batch_id: batch.id,
-        // C-766: bisection is the evidence; the prefix without this card passed.
-        failure_class: prefix
-          ? {
-              label: "genuine",
-              basis: `批次二分：不含本卡的前缀 ${prefix.id} 已通过，加入本卡后 ${probe.id} 失败`,
-            }
-          : {
-              label: "unknown",
-              basis: `批次二分只剩本卡（${probe.id}）仍失败，无法区分本卡改动与基线`,
-            },
+        ...finished,
+        failure_class,
       });
     return member.card_id;
   });

@@ -73,8 +73,20 @@ export class MergeBatches {
       state: (project: string) => CommandState;
       command: Command;
       fenced: (project: string) => boolean;
+      /** C-1013: after a culprit is named; records its automatic rerun. */
+      culprit?: (project: ProjectId, card: string, batch: string) => void;
     },
   ) {}
+
+  private identify(
+    id: ProjectId,
+    params: Parameters<typeof identifyMergeBatchCulprit>[2],
+  ) {
+    const card = this.options.command(id, (s, a, p) =>
+      identifyMergeBatchCulprit(s, a, params, p),
+    );
+    this.options.culprit?.(id, card, params.batch_id);
+  }
 
   async tick(registered: CentralProject, settings: Settings) {
     const { git, state, command, fenced } = this.options,
@@ -268,14 +280,7 @@ export class MergeBatches {
           continue;
         }
         if (batch.members.length === 1) {
-          command(id, (s, a, p) =>
-            identifyMergeBatchCulprit(
-              s,
-              a,
-              { batch_id: batch.id, failed_batch_id: batch.id },
-              p,
-            ),
-          );
+          this.identify(id, { batch_id: batch.id, failed_batch_id: batch.id });
           continue;
         }
         command(id, (s, a, p) =>
@@ -460,18 +465,11 @@ export class MergeBatches {
         );
         return;
       }
-      command(id, (s, a, p) =>
-        identifyMergeBatchCulprit(
-          s,
-          a,
-          {
-            batch_id: batch.id,
-            failed_batch_id: failed.id,
-            ...(prefix ? { passed_prefix_id: prefix.id } : {}),
-          },
-          p,
-        ),
-      );
+      this.identify(id, {
+        batch_id: batch.id,
+        failed_batch_id: failed.id,
+        ...(prefix ? { passed_prefix_id: prefix.id } : {}),
+      });
       return;
     }
     const capacity =

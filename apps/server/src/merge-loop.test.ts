@@ -1732,6 +1732,94 @@ test.each(
   20_000,
 );
 
+test.each([
+  [1, true],
+  [3, false],
+] as const)(
+  "C-1013: a batch failure at position %i in a test file no card changed reruns the bisected card once (%s)",
+  async (bad, rerun) => {
+    const cards = await queuedCards(4, bad);
+    f.store.uow.run((tx) => {
+      for (const card of tx.cards.list(f.project_id))
+        tx.cards.put(f.project_id, { ...card, flow_version: 2 });
+    });
+    const { options, errors } = await gated("test ! -f bad.txt", true);
+    const run: typeof runInTemporaryCheckout = async (input) => {
+      input.onReady?.();
+      const failed =
+        (input as typeof input & { mergeTier?: string }).mergeTier !== "card" &&
+        git(
+          central.repositoryPath(project),
+          "ls-tree",
+          "--name-only",
+          input.sha,
+        )
+          .split("\n")
+          .includes("bad.txt");
+      const status = failed ? ("failed" as const) : ("passed" as const);
+      if (failed)
+        input.onOutput?.(
+          input.checks[0]?.name ?? "test",
+          "FAIL apps/server/src/web/offsite.test.ts > case\nError: boom\n",
+        );
+      return {
+        status,
+        checks: input.checks.map((check) => ({
+          name: check.name,
+          status,
+          exit_code: failed ? 1 : 0,
+        })),
+        cleanup_errors: [],
+      };
+    };
+    const executor = new MergeExecutor({
+      ...options,
+      gate: { ...options.gate, run },
+    });
+    const returned = () =>
+      f.state().events.filter((e) => e.type === "merge_changes_requested");
+    for (let tick = 0; tick < 30 && !returned().length; tick++)
+      await executor.tick();
+    expect(errors).toEqual([]);
+    expect(returned()).toHaveLength(1);
+    expect(f.state().cards.find((c) => c.id === cards[bad - 1])?.status).toBe(
+      "in_progress",
+    );
+    const requeued = f
+      .state()
+      .events.filter(
+        (e) =>
+          e.type === "merge_check_requeued" &&
+          (e.payload as { via?: string }).via === "flaky_auto_rerun",
+      );
+    const ledger = f
+      .state()
+      .events.filter((e) => e.type === "check_case_recovered");
+    if (rerun) {
+      // Bisected to the first card alone: rerun once, then return as before.
+      expect(requeued.map((e) => e.card_id)).toEqual([cards[0]]);
+      expect(ledger.map((e) => e.payload)).toMatchObject([
+        {
+          key: "rerun:apps/server/src/web/offsite.test.ts",
+          file: "apps/server/src/web/offsite.test.ts",
+          count: 1,
+        },
+      ]);
+      expect(returned()[0]?.payload).toMatchObject({
+        failure_class: { basis: expect.stringContaining("重跑仍失败") },
+      });
+    } else {
+      // A passed prefix proves the card: returned at once, no rerun.
+      expect(requeued).toEqual([]);
+      expect(ledger).toEqual([]);
+      expect(returned()[0]?.payload).toMatchObject({
+        failure_class: { label: "genuine" },
+      });
+    }
+  },
+  40_000,
+);
+
 test("C-391: disabling the queue interrupts its batch and reruns single-card checks", async () => {
   await queuedCards(3);
   const { options, errors } = await gated("true", true);

@@ -5,6 +5,13 @@ import { recordNotification, type Store } from "@cardigan/store";
 const week = 7 * 24 * 60 * 60 * 1000;
 const eventType = "check_case_recovered";
 
+interface FlakeCase {
+  readonly key: string;
+  readonly file: string;
+  readonly name: string;
+  readonly signature: string;
+}
+
 /** One transaction across concurrent completions, summary replay and PM delivery. */
 export function recordCheckFlakes(
   store: Store,
@@ -15,15 +22,67 @@ export function recordCheckFlakes(
   recovered: readonly CheckFlakeId[] | undefined,
   thresholdSetting = process.env.CARDIGAN_FLAKE_WEEKLY_THRESHOLD,
 ) {
-  if (!recovered?.length) return "";
+  return recordFlakes(
+    store,
+    project,
+    card,
+    attempt,
+    at,
+    [...new Set(recovered ?? [])].map((key) => ({
+      key,
+      ...checkFlakeCases[key],
+    })),
+    thresholdSetting,
+  );
+}
+
+/**
+ * C-1013: a failed merge check whose located failing test files lie outside
+ * the card and the drift was rerun automatically. Each file joins the same
+ * weekly ledger and PM Ops threshold as the catalogued recovered cases.
+ */
+export function recordRerunFlakes(
+  store: Store,
+  project: ProjectId,
+  card: CardId,
+  attempt: string,
+  at: string,
+  files: readonly string[] | undefined,
+  thresholdSetting = process.env.CARDIGAN_FLAKE_WEEKLY_THRESHOLD,
+) {
+  return recordFlakes(
+    store,
+    project,
+    card,
+    attempt,
+    at,
+    [...new Set(files ?? [])].map((file) => ({
+      key: `rerun:${file}`,
+      file,
+      name: "合并检查失败后自动重跑",
+      signature: "失败文件不在改动内",
+    })),
+    thresholdSetting,
+  );
+}
+
+function recordFlakes(
+  store: Store,
+  project: ProjectId,
+  card: CardId,
+  attempt: string,
+  at: string,
+  cases: readonly FlakeCase[],
+  thresholdSetting: string | undefined,
+) {
+  if (!cases.length) return "";
   const configured = Number(thresholdSetting);
   const threshold =
     Number.isSafeInteger(configured) && configured > 0 ? configured : 3;
   const since = new Date(Date.parse(at) - week).toISOString();
   return store.uow.run((tx) =>
-    [...new Set(recovered)]
-      .map((key) => {
-        const { file, name, signature } = checkFlakeCases[key];
+    cases
+      .map(({ key, file, name, signature }) => {
         const rows = store.database
           .prepare(`SELECT json_extract(doc,'$.payload.attempt') AS attempt,
       json_extract(doc,'$.payload.count') AS count, json_extract(doc,'$.payload.notified') AS notified,

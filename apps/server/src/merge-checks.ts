@@ -22,6 +22,7 @@ import {
   classifyCheckFailure,
   currentMergeExecutionFailure,
   declineCardCheckReuse,
+  eventsOfType,
   flowAtLeast,
   hasPassedMergeCheck,
   latestMergeCheck,
@@ -122,7 +123,7 @@ import {
   type PrecheckSlotOccupant,
   runningSlotOccupant,
 } from "./author-prechecks.js";
-import { recordCheckFlakes } from "./check-flake-ledger.js";
+import { recordCheckFlakes, recordRerunFlakes } from "./check-flake-ledger.js";
 import { dispatchStateLoader, type StateLoader } from "./dispatch-state.js";
 import {
   CandidatePushNotStarted,
@@ -379,6 +380,8 @@ export class MergeChecks {
       state: (id) => this.state(id),
       command: (id, fn) => this.command(id, fn),
       fenced: (id) => this.abort.signal.aborted || this.fenced(id),
+      culprit: (project, card, batch) =>
+        this.recordBatchRerunFlakes(project, card, batch),
     });
     this.recovery = new CheckRecovery({
       store: options.store,
@@ -2517,8 +2520,9 @@ export class MergeChecks {
         log_ref: `${check.attempt_id}.log`,
       };
     }
+    // C-1013: a single-card batch or probe is located like a card check.
     const failure_class =
-      !task.batch &&
+      (!task.batch || task.batch.members.length === 1) &&
       (finished.status === "failed" || finished.status === "timed_out")
         ? await this.failureClass(task, check, finished.failure_points ?? [])
         : undefined;
@@ -2553,7 +2557,7 @@ export class MergeChecks {
       return;
     }
     const { failure_class: _previous, ...pending } = check;
-    this.check(task, {
+    const recorded = this.check(task, {
       ...pending,
       ...(bound ? { external_run: bound } : {}),
       status: finished.status,
@@ -2579,6 +2583,7 @@ export class MergeChecks {
           }
         : {}),
     });
+    if (!task.batch) this.recordRerunFlakes(task, recorded);
     this.githubActive.delete(check.attempt_id);
     this.seen.delete(check.attempt_id);
     if (
@@ -2587,6 +2592,61 @@ export class MergeChecks {
       this.valid(task)
     )
       await this.queue(task, check);
+  }
+  /**
+   * C-1013: a card check the domain rerun because its located failing test
+   * files lie outside the card joins the weekly flake ledger. The ledger is
+   * diagnostics only; a write failure never changes the recorded check.
+   */
+  private recordRerunFlakes(task: Task, recorded: MergeCheckView | undefined) {
+    this.rerunFlakes(
+      task.project.project_id as ProjectId,
+      task.plan.card_id,
+      recorded,
+    );
+  }
+  /** C-1013: the same ledger for a single-card probe the domain queued again. */
+  private recordBatchRerunFlakes(
+    project: ProjectId,
+    card: string,
+    batch: string,
+  ) {
+    const located = eventsOfType(
+      this.state(project).events,
+      "merge_check_finished",
+    ).findLast(
+      (e) =>
+        e.card_id === card &&
+        e.actor.kind === "system" &&
+        (e.payload as Partial<MergeCheckView> | null)?.batch_id === batch,
+    )?.payload as MergeCheckView | undefined;
+    this.rerunFlakes(project, card as CardId, located);
+  }
+  private rerunFlakes(
+    project: ProjectId,
+    card: CardId,
+    recorded: MergeCheckView | undefined,
+  ) {
+    const failure = recorded?.failure_class;
+    if (
+      !recorded ||
+      failure?.rerun?.result !== "queued" ||
+      failure.rerun.attempt_id !== recorded.attempt_id ||
+      !failure.unrelated_files
+    )
+      return;
+    try {
+      recordRerunFlakes(
+        this.options.store,
+        project,
+        card,
+        recorded.attempt_id,
+        this.options.clock.now(),
+        failure.unrelated_files,
+      );
+    } catch (error) {
+      this.options.onError(error);
+    }
   }
   /**
    * C-766: notification-only location of a failed check. Compares the files

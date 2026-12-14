@@ -9,6 +9,7 @@ import {
   failureModule,
   flakyEvidence,
   hasAutoRerun,
+  isTestFile,
   latestMergeCheck,
   type MergeCheckView,
   mergeChain,
@@ -546,4 +547,198 @@ test("C-766: only the attempt right after an automatic rerun reports the rerun r
     latestMergeCheck(state().events, f.card.id, identity.completion_id)
       ?.failure_class,
   ).toEqual({ label: "unknown", basis: "主机未提供失败定位证据" });
+});
+
+// C-1013: located failing test files outside this card and the drift.
+test("C-1013: unrelated files are only the located test files nobody here changed", () => {
+  const drift = [
+    {
+      card_id: "C-7" as CardId,
+      merge_sha: peerMerge,
+      paths: ["apps/web/src/components/Other.tsx"],
+    },
+  ];
+  const offsite = "apps/server/src/web/offsite.test.ts";
+  // C-999 shape: same package as this card, but neither the file nor its source.
+  expect(
+    classifyCheckFailure({
+      points: [offsite, `./${"apps/server/src/offsite-sync-load.test.ts"}`],
+      own: ["apps/server/src/dispatch.ts", "packages/router/src/route.ts"],
+      drift,
+    }),
+  ).toMatchObject({
+    label: "genuine",
+    unrelated_files: [offsite, "apps/server/src/offsite-sync-load.test.ts"],
+  });
+  expect(
+    classifyCheckFailure({ points: [offsite], own: ["a/b.ts"], drift }),
+  ).toMatchObject({ label: "unknown", unrelated_files: [offsite] });
+  const none = (points: string[], own: string[], d = drift) =>
+    expect(classifyCheckFailure({ points, own, drift: d })).not.toHaveProperty(
+      "unrelated_files",
+    );
+  // This card changed the failing test file, or the source it tests.
+  none([offsite], [offsite]);
+  none([offsite], ["apps/server/src/web/offsite.ts"]);
+  none(["packages/x/src/a.spec.tsx"], ["packages/x/src/a.tsx"]);
+  // A drift card changed it.
+  none([offsite], ["a/b.ts"], [{ ...drift[0]!, paths: [offsite] }]);
+  // Not located, not a test file, or possibly truncated at ten files.
+  none([], ["a/b.ts"]);
+  none(["apps/server/src/web/offsite.ts"], ["a/b.ts"]);
+  none([offsite, "apps/server/src/server.ts"], ["a/b.ts"]);
+  none(
+    Array.from({ length: 10 }, (_, i) => `apps/server/src/t${i}.test.ts`),
+    ["a/b.ts"],
+  );
+  expect(isTestFile("server/tests/water_test.gd")).toBe(true);
+  expect(isTestFile("tests/test_rules.py")).toBe(true);
+  expect(isTestFile("packages/host/test-support/worker-upgrade.py")).toBe(
+    false,
+  );
+});
+
+const unrelated = {
+  label: "genuine",
+  basis:
+    "失败位置 apps/server/src/web/offsite.test.ts；失败模块在本卡改动范围内",
+  unrelated_files: ["apps/server/src/web/offsite.test.ts"],
+};
+
+test("C-1013: an unrelated test failure reruns once without returning; the rerun failure returns", async () => {
+  const { f, state, start, failed, identity } = await fixture();
+  start("attempt-1");
+  const first = value(
+    recordMergeCheck(
+      state(),
+      system,
+      failed("attempt-1", steps("test"), { failure_class: unrelated }),
+      f.io,
+    ),
+  );
+  f.commit({ ok: true, value: first });
+  expect(first.events.map((e) => e.type)).toEqual([
+    "merge_check_finished",
+    "merge_check_requeued",
+  ]);
+  expect(first.events[0]?.payload).toMatchObject({
+    auto_rerun: true,
+    failure_class: {
+      label: "flaky",
+      basis:
+        "失败的测试文件 apps/server/src/web/offsite.test.ts 不在本卡和期间合入的卡的改动里，自动重跑一次",
+      unrelated_files: ["apps/server/src/web/offsite.test.ts"],
+      rerun: { attempt_id: "attempt-1", result: "queued" },
+    },
+  });
+  expect(first.events[1]?.payload).toMatchObject({ via: FLAKY_AUTO_RERUN });
+  expect(returned(first.events)).toBeUndefined();
+  expect(
+    latestMergeCheck(state().events, f.card.id, identity.completion_id),
+  ).toMatchObject({ status: "queued", recheck_requested: true });
+  start("attempt-2");
+  const second = value(
+    recordMergeCheck(
+      state(),
+      system,
+      failed("attempt-2", steps("test"), { failure_class: unrelated }),
+      f.io,
+    ),
+  );
+  expect(second.events.some((e) => e.type === "merge_check_requeued")).toBe(
+    false,
+  );
+  expect(returned(second.events)?.failure_class).toEqual({
+    ...unrelated,
+    basis: `已按偶发自动重跑一次（首次 attempt-1），重跑仍失败；${unrelated.basis}`,
+    rerun: { attempt_id: "attempt-1", result: "failed" },
+  });
+});
+
+test.each([
+  [
+    "the failing file is this card's",
+    steps("test"),
+    { label: "genuine", basis: "失败位置 a/x.test.ts；本卡改动了失败文件" },
+  ],
+  [
+    "no failing file was located",
+    steps("test"),
+    { label: "unknown", basis: "日志未定位到失败文件" },
+  ],
+  [
+    "two steps failed",
+    ["install", "build", "test", "e2e"].map((name) => ({
+      name,
+      status: name === "test" || name === "e2e" ? "failed" : "passed",
+      exit_code: name === "test" || name === "e2e" ? 1 : 0,
+    })) as MergeCheckView["checks"],
+    unrelated,
+  ],
+])("C-1013: returns at once as before when %s", async (_name, checks, cls) => {
+  const { f, state, start, failed } = await fixture();
+  start("attempt-1");
+  const effect = value(
+    recordMergeCheck(
+      state(),
+      system,
+      failed("attempt-1", checks, { failure_class: cls }),
+      f.io,
+    ),
+  );
+  expect(effect.events.some((e) => e.type === "merge_check_requeued")).toBe(
+    false,
+  );
+  expect(returned(effect.events)?.failure_class).toEqual(cls);
+});
+
+test("C-1013: an earlier automatic rerun leaves no quota for an unrelated failure", async () => {
+  const { f, state, start, failed } = await fixture();
+  start("attempt-1");
+  f.commit(
+    recordMergeCheck(
+      state(),
+      system,
+      failed("attempt-1", steps("install")),
+      f.io,
+    ),
+  );
+  start("attempt-2");
+  const effect = value(
+    recordMergeCheck(
+      state(),
+      system,
+      failed("attempt-2", steps("test"), { failure_class: unrelated }),
+      f.io,
+    ),
+  );
+  expect(effect.events.some((e) => e.type === "merge_check_requeued")).toBe(
+    false,
+  );
+  expect(returned(effect.events)?.failure_class).toMatchObject({
+    label: "genuine",
+    rerun: { attempt_id: "attempt-1", result: "failed" },
+  });
+});
+
+test.each([
+  ["a source file", ["apps/server/src/a.ts"]],
+  ["a parent segment", ["../a.test.ts"]],
+  ["an absolute path", ["/a.test.ts"]],
+  ["an empty list", []],
+  ["duplicates", ["a/x.test.ts", "a/x.test.ts"]],
+  ["a non-string", [1]],
+])("C-1013: rejects unrelated files with %s", async (_name, files) => {
+  const { f, state, start, failed } = await fixture();
+  start("attempt-1");
+  expect(
+    recordMergeCheck(
+      state(),
+      system,
+      failed("attempt-1", steps("test"), {
+        failure_class: { ...unrelated, unrelated_files: files },
+      }),
+      f.io,
+    ),
+  ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
 });
