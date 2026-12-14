@@ -628,7 +628,10 @@ export async function startWebServer(
           req,
           res,
           (stage, ms) => {
-            phases[stage] = ms;
+            // C-1011: a request that reads twice (a member's Needs You
+            // counts) waited in the queue for both.
+            phases[stage] =
+              stage === "read_queue" ? (phases[stage] ?? 0) + ms : ms;
           },
           (fields) => Object.assign(tags, fields),
         ),
