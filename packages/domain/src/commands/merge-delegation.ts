@@ -143,15 +143,15 @@ export function humanMergeBlockers(
   if (missing.length)
     blockers.push(`前置卡尚未正常完成：${missing.join("、")}`);
   if (card.hold) blockers.push("卡片已暂停，请先解除暂停");
+  // C-1008: the card's work item ids once, not a work item scan per delivery.
+  const cardItems = new Set(
+    state.work_items.filter((w) => w.card_id === q.card_id).map((w) => w.id),
+  );
   if (
     invalidTestReviewPasses(
       state,
       state.deliveries.filter(
-        (v) =>
-          v.status !== "superseded" &&
-          state.work_items.some(
-            (w) => w.id === v.work_item_id && w.card_id === q.card_id,
-          ),
+        (v) => v.status !== "superseded" && cardItems.has(v.work_item_id),
       ),
     ).length
   )

@@ -124,7 +124,7 @@ import { serveMembers } from "./members.js";
 import { serveMemory } from "./memory.js";
 import { readMentionCandidates } from "./mention-candidates.js";
 import { serveMergeCheckLog } from "./merge-check-log.js";
-import { needsBodyFor, needsCountsFor } from "./needs-viewer.js";
+import { needsBodyFor } from "./needs-viewer.js";
 import {
   viewerProjectRole,
   viewerSees,
@@ -161,8 +161,12 @@ import { serveSharedFiles } from "./shared-files.js";
 import { emptyState } from "./sql-state.js";
 import { serveStatic } from "./static.js";
 import {
+  CAPACITY_REVISION_HEADER,
   parseAfter,
+  QUEUE_READ_ROUTE,
+  QUEUE_REVISION_HEADER,
   queueRevision,
+  STREAM_MARK_HEADER,
   type StreamCursor,
   StreamHub,
   serveStream,
@@ -1159,6 +1163,20 @@ async function serveProjectRoute(
   /** The administrator only. */
   const admin = () => requireOwnerSession(context);
   const now = clock.now();
+  // C-1008: the project's event mark as this read begins (a lower bound for
+  // whatever it then reads). The stream's first frame carries the mark its
+  // cursors start from, so the client can prove its first reads already
+  // cover the window before the stream opened and skip re-reading them.
+  if (req.method === "GET" && rest !== "/stream")
+    res.setHeader(
+      STREAM_MARK_HEADER,
+      String(store.uow.read(() => store.eventMark(project_id))),
+    );
+  // C-1008: queue positions also move with other projects' runs on shared
+  // machines, which no event of this project marks. Reads that show queued
+  // runs carry the run queue revision the stream compares as well.
+  if (req.method === "GET" && QUEUE_READ_ROUTE.test(rest))
+    res.setHeader(QUEUE_REVISION_HEADER, queueRevision(store, project_id));
 
   if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/")) {
     admin();
@@ -1301,12 +1319,13 @@ async function serveProjectRoute(
 
   if (rest === "/execution/capacity") {
     // C-988 (ADR 0013 §6.1): another project's occupants read "其它项目".
-    sendJsonText(
-      res,
-      200,
-      (await context.capacity.read(project_id, visibleProjects(access.viewer)))
-        .body,
+    const read = await context.capacity.read(
+      project_id,
+      visibleProjects(access.viewer),
     );
+    // C-1008: compared with the stream's opening capacity revision.
+    res.setHeader(CAPACITY_REVISION_HEADER, read.revision);
+    sendJsonText(res, 200, read.body);
     return;
   }
 
@@ -1708,22 +1727,16 @@ async function serveProjectRoute(
           hcSession: context.hcSession,
           runtimeUnknownGraceMs: context.runtimeUnknownGraceMs,
           member: access.viewer.member_id,
+          // C-1008: the worker counts what this person can act on.
+          ...(countsOnly && access.role !== "owner"
+            ? { viewer: needsViewer }
+            : {}),
         },
         context.recordTiming,
       );
     const raw = (await readNeeds(counts)).body ?? "null";
     const body =
-      access.role === "owner"
-        ? raw
-        : counts
-          ? JSON.stringify(
-              needsCountsFor(
-                (await readNeeds(false)).body ?? "null",
-                JSON.parse(raw) as Record<string, unknown>,
-                needsViewer,
-              ),
-            )
-          : needsBodyFor(raw, needsViewer);
+      access.role === "owner" || counts ? raw : needsBodyFor(raw, needsViewer);
     sendJsonText(res, 200, body, {
       "X-Cardigan-Read-At": now,
       "X-Cardigan-Read-Scope": createHash("sha256")

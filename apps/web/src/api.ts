@@ -37,6 +37,7 @@ import {
   browserStream,
   type StreamCallbacks,
   type StreamFactory,
+  type StreamOpening,
   subscribeProject,
 } from "./stream.js";
 /**
@@ -3537,6 +3538,41 @@ export interface CardiganClient {
   ): Promise<string>;
 }
 
+/** C-1008: response headers the stream's opening proof reads. */
+const STREAM_MARK_HEADER = "X-Cardigan-Stream-Mark";
+const CAPACITY_REVISION_HEADER = "X-Cardigan-Capacity-Revision";
+const QUEUE_REVISION_HEADER = "X-Cardigan-Queue-Revision";
+/** C-1008: how long a first connection waits for reads still on their way. */
+const STREAM_COVER_WAIT_MS = 10_000;
+
+interface ClientRequestInit {
+  method?: string;
+  body?: string | Blob;
+  /** Content type of a non-JSON body (C-683 upload chunks). */
+  contentType?: string;
+  idempotencyKey?: string;
+  /**
+   * C-511: whether a transport failure may be resent automatically. By
+   * default keyed writes are; an operation the server does not dedupe
+   * sends its key as an identifier only (`resend: false`).
+   */
+  resend?: boolean;
+  /** C-688: a 304 answer then resolves to `undefined`. */
+  ifNoneMatch?: string;
+}
+
+/** C-1008: one project GET, as `streamCovered` sees it. */
+interface StreamRead {
+  readonly settled: Promise<void>;
+  readonly settle: () => void;
+  /** Whether this read is the capacity view (`/execution/capacity`). */
+  readonly capacityView: boolean;
+  mark?: number;
+  capacity?: string | undefined;
+  /** The run queue revision a queue-showing read began at, if it shows one. */
+  queue?: string | undefined;
+}
+
 interface ErrorBody {
   readonly error?: {
     readonly code?: string;
@@ -3561,7 +3597,89 @@ export class HttpCardiganClient implements CardiganClient {
   private readonly retry: RetryPolicy;
 
   subscribe(projectId: string, callbacks: StreamCallbacks): () => void {
-    return subscribeProject(projectId, callbacks, this.streamFactory);
+    return subscribeProject(
+      projectId,
+      {
+        covered: (opening) => this.streamCovered(projectId, opening),
+        ...callbacks,
+      },
+      this.streamFactory,
+    );
+  }
+
+  /**
+   * C-1008: the latest GET of every project path and what it carried: the
+   * project's event mark when the server began it, and the capacity revision
+   * for the capacity view. What a page shows comes from these reads.
+   */
+  private readonly streamReads = new Map<string, Map<string, StreamRead>>();
+
+  /**
+   * C-1008: whether every project read this client made already covers the
+   * window before a first stream connection began. A read whose mark is at
+   * or past the stream's started after the stream's cursors, or no event was
+   * appended in between; a read still on its way is waited for (bounded). A
+   * failed read, one without a mark, a different queue or capacity revision
+   * or a timeout answer false, which keeps the re-read on open.
+   */
+  async streamCovered(
+    projectId: string,
+    opening: StreamOpening,
+  ): Promise<boolean> {
+    const mark = Number(opening.mark);
+    if (!Number.isSafeInteger(mark)) return false;
+    const reads = [...(this.streamReads.get(projectId)?.values() ?? [])];
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await Promise.race([
+      Promise.all(reads.map((read) => read.settled)).then(() => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), STREAM_COVER_WAIT_MS);
+      }),
+    ]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (!settled) return false;
+    // Reads made while waiting started after the stream: covered by it.
+    return reads.every(
+      (read) =>
+        read.mark !== undefined &&
+        read.mark >= mark &&
+        (opening.capacity === undefined ||
+          !read.capacityView ||
+          read.capacity === opening.capacity) &&
+        // Queue positions move with other projects' runs too, which no event
+        // of this project marks: a read showing the queue must have seen the
+        // stream's opening queue.
+        (read.queue === undefined || read.queue === opening.queue),
+    );
+  }
+
+  /** C-1008: record a project GET for `streamCovered`; undefined otherwise. */
+  private trackRead(path: string, method: string): StreamRead | undefined {
+    if (method !== "GET") return undefined;
+    const match = /^\/api\/projects\/([^/?#]+)\//u.exec(path);
+    if (!match?.[1]) return undefined;
+    let project: string;
+    try {
+      project = decodeURIComponent(match[1]);
+    } catch {
+      return undefined;
+    }
+    let reads = this.streamReads.get(project);
+    if (!reads) {
+      reads = new Map();
+      this.streamReads.set(project, reads);
+    }
+    let settle: () => void = () => {};
+    const read: StreamRead = {
+      settled: new Promise<void>((resolve) => {
+        settle = resolve;
+      }),
+      settle: () => settle(),
+      capacityView:
+        /^\/api\/projects\/[^/?#]+\/execution\/capacity(?:[?#]|$)/u.test(path),
+    };
+    reads.set(path, read);
+    return read;
   }
   private readScope: string | undefined;
   private attachmentLimit: number | undefined;
@@ -5283,22 +5401,31 @@ export class HttpCardiganClient implements CardiganClient {
 
   private async request<T>(
     path: string,
-    init: {
-      method?: string;
-      body?: string | Blob;
-      /** Content type of a non-JSON body (C-683 upload chunks). */
-      contentType?: string;
-      idempotencyKey?: string;
-      /**
-       * C-511: whether a transport failure may be resent automatically. By
-       * default keyed writes are; an operation the server does not dedupe
-       * sends its key as an identifier only (`resend: false`).
-       */
-      resend?: boolean;
-      /** C-688: a 304 answer then resolves to `undefined`. */
-      ifNoneMatch?: string;
-    } = {},
+    init: ClientRequestInit = {},
     observe?: (response: Response) => void,
+  ): Promise<T> {
+    const method = init.method ?? "GET";
+    const tracked = this.trackRead(path, method);
+    try {
+      return await this.requestTracked<T>(path, init, observe, (response) => {
+        if (!tracked || !(response.ok || response.status === 304)) return;
+        const mark = Number(response.headers.get(STREAM_MARK_HEADER) ?? "");
+        if (Number.isSafeInteger(mark)) tracked.mark = mark;
+        tracked.capacity =
+          response.headers.get(CAPACITY_REVISION_HEADER) ?? undefined;
+        tracked.queue =
+          response.headers.get(QUEUE_REVISION_HEADER) ?? undefined;
+      });
+    } finally {
+      tracked?.settle();
+    }
+  }
+
+  private async requestTracked<T>(
+    path: string,
+    init: ClientRequestInit,
+    observe: ((response: Response) => void) | undefined,
+    received: (response: Response) => void,
   ): Promise<T> {
     const method = init.method ?? "GET";
     const send = () =>
@@ -5324,6 +5451,7 @@ export class HttpCardiganClient implements CardiganClient {
       init.resend ?? isRetryableRequest(method, init.idempotencyKey),
       method === "GET" || method === "HEAD",
     );
+    received(response);
     if (response.status === 304 && init.ifNoneMatch !== undefined) {
       observe?.(response);
       return undefined as T;

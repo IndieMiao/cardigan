@@ -101,6 +101,9 @@ test("C-779: a reconnect carries no cursors, re-reads on open, ignores duplicate
   expect(p.last.url).toBe("/api/projects/p%2Fa/stream");
   const first = p.last;
   first.emit("open");
+  // C-1008: a server without the opening proof sends the queue revision
+  // first; the first connection then re-reads on open as before.
+  first.emit("queue", { revision: "q1" });
   for (const event of [
     change("C-1", 5),
     change("C-2", 2),
