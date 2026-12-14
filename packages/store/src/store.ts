@@ -751,7 +751,7 @@ export class Store {
           listStreams: events.listStreams,
         },
         command_state_scope: this.#commandStateScope,
-        hot_state_hints: hotStateHints(this.#db),
+        hot_state_hints: hotStateHints(this.#db, true),
         ids: ids.ids,
       };
       let result: OptimisticPlan<T>;
@@ -1000,7 +1000,7 @@ export class Store {
           listStreams: events.listStreams,
         },
         command_state_scope: this.#commandStateScope,
-        hot_state_hints: hotStateHints(this.#db),
+        hot_state_hints: hotStateHints(this.#db, true),
       });
       this.#db.exec("COMMIT");
       events.commit();
