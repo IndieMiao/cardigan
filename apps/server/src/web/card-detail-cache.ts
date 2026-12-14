@@ -3,7 +3,7 @@ import { gzipSync } from "node:zlib";
 import type { CardId, ProjectId } from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
 import {
-  type CacheOutcome,
+  type CacheMissReason,
   type CacheVersion,
   versionMissReason,
 } from "./cache-outcome.js";
@@ -55,8 +55,10 @@ export interface CardDetailAnswer {
   readonly gzip?: Uint8Array;
   readonly etag: string;
   readonly notModified: boolean;
-  /** C-1006: answered from the cache, or why it was built again. */
-  readonly cache: CacheOutcome;
+  /** C-1011: answered from the cached entry, without reading the card. */
+  readonly cacheHit: boolean;
+  /** C-1006: why the card was read again; absent on a hit. */
+  readonly cacheMiss?: CacheMissReason;
 }
 
 /** Every committed entity write changes it; undefined without command versions. */
@@ -149,7 +151,7 @@ export function readCardDetailCached(
   );
   let entry = cache.get(key);
   // C-1006: why the detail is built again, for the request's log line.
-  const miss =
+  const miss: CacheMissReason | undefined =
     version === undefined
       ? "unversioned"
       : !entry
@@ -184,10 +186,12 @@ export function readCardDetailCached(
         cache.delete(cache.keys().next().value as string);
     }
   }
-  const outcome: CacheOutcome =
-    miss === undefined ? { state: "hit" } : { state: "miss", reason: miss };
+  const outcome =
+    miss === undefined
+      ? { cacheHit: true }
+      : { cacheHit: false, cacheMiss: miss };
   if (matchesValidator(request.ifNoneMatch, entry.etag))
-    return { etag: entry.etag, notModified: true, cache: outcome };
+    return { etag: entry.etag, notModified: true, ...outcome };
   if (request.acceptGzip && entry.body.length >= GZIP_MIN_BYTES) {
     const body = entry.body;
     entry.gzip ??= timed("detail_gzip", () => gzipSync(body));
@@ -195,13 +199,13 @@ export function readCardDetailCached(
       etag: entry.etag,
       gzip: entry.gzip,
       notModified: false,
-      cache: outcome,
+      ...outcome,
     };
   }
   return {
     etag: entry.etag,
     body: entry.body,
     notModified: false,
-    cache: outcome,
+    ...outcome,
   };
 }

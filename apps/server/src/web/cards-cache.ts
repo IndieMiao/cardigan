@@ -3,7 +3,7 @@ import type { ProjectId } from "@cardigan/domain";
 import { type RecordReadTiming, timeRead } from "@cardigan/mcp-server";
 import { favoritedCardIds, type Store } from "@cardigan/store";
 import {
-  type CacheOutcome,
+  type CacheMissReason,
   type CacheVersion,
   versionMissReason,
 } from "./cache-outcome.js";
@@ -142,8 +142,11 @@ export function readCachedCardsPage(
   options: CardsCacheOptions = {},
   /** C-949: `read_query_version`, `read_query_delta` and the page's segments. */
   recordTiming?: RecordReadTiming,
-  /** C-1006: the page came from the cache, or why it was built again. */
-  recordCache?: (outcome: CacheOutcome) => void,
+  /**
+   * C-1011: whether the page came from the cache; C-1006: if not, why it was
+   * built again.
+   */
+  onCache?: (hit: boolean, miss?: CacheMissReason) => void,
 ) {
   const { query, since, key, ttlMs, maxQueries } = cardsQuery(
     project,
@@ -164,21 +167,20 @@ export function readCachedCardsPage(
       (e) => e.version === version.hash && e.expires > Date.now(),
     );
     if (current) {
-      recordCache?.({ state: "hit" });
+      onCache?.(true);
       return current;
     }
     const newest = entries[0];
-    recordCache?.({
-      state: "miss",
-      reason:
-        version.parts.revision === undefined
-          ? "unversioned"
-          : !newest
-            ? "absent"
-            : entries.some((e) => e.version === version.hash)
-              ? "expired"
-              : versionMissReason(project, newest.parts, version.parts),
-    });
+    onCache?.(
+      false,
+      version.parts.revision === undefined
+        ? "unversioned"
+        : !newest
+          ? "absent"
+          : entries.some((e) => e.version === version.hash)
+            ? "expired"
+            : versionMissReason(project, newest.parts, version.parts),
+    );
     return {
       version: version.hash,
       parts: version.parts,

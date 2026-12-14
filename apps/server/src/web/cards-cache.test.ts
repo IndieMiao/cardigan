@@ -227,8 +227,8 @@ test("C-1006: a card page says whether it came from the cache, and why it was bu
         new URL("http://fixture/cards?view=summary"),
         ttlMs === undefined ? {} : { ttlMs },
         undefined,
-        (cache) => {
-          seen = cache;
+        (hit, miss) => {
+          seen = hit ? "hit" : miss;
         },
       );
       return seen;
@@ -244,18 +244,18 @@ test("C-1006: a card page says whether it came from the cache, and why it was bu
         });
         if (fail) throw new Error("rollback");
       });
-    expect(outcome()).toEqual({ state: "miss", reason: "absent" });
-    expect(outcome()).toEqual({ state: "hit" });
+    expect(outcome()).toBe("absent");
+    expect(outcome()).toBe("hit");
     rename("other", "Written in another project");
-    expect(outcome()).toEqual({ state: "miss", reason: "write_other" });
-    expect(outcome()).toEqual({ state: "hit" });
+    expect(outcome()).toBe("write_other");
+    expect(outcome()).toBe("hit");
     rename(project_id, "Written in this project");
-    expect(outcome()).toEqual({ state: "miss", reason: "write_project" });
+    expect(outcome()).toBe("write_project");
     expect(() => rename(project_id, "Rolled back", true)).toThrow("rollback");
-    expect(outcome()).toEqual({ state: "miss", reason: "rollback" });
+    expect(outcome()).toBe("rollback");
     // Nothing written, only the expiry passed.
-    expect(outcome(0)).toEqual({ state: "miss", reason: "absent" });
-    expect(outcome(0)).toEqual({ state: "miss", reason: "expired" });
+    expect(outcome(0)).toBe("absent");
+    expect(outcome(0)).toBe("expired");
   } finally {
     store.close();
     await f.close();

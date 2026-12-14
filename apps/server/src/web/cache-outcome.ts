@@ -1,8 +1,8 @@
 /**
  * C-1006: why a card detail or card page was built again instead of answered
- * from its worker's cache, for the `web_http` line (`cache`, `cache_miss`).
- * The hit rate is the share of `cache: "hit"` lines per route; the reasons
- * say whether narrowing the cache versions would help:
+ * from its worker's cache, for the `web_http` line (`cache_miss`, beside
+ * C-1011's `cache_hit`). The hit rate is the share of `cache_hit: true` lines
+ * per route; the reasons say whether narrowing the cache versions would help:
  * - `absent`: no answer for this exact query (first read, or evicted);
  * - `expired`: nothing was written, but the answer outlived its TTL;
  * - `write_project`: a collection of this project changed;
@@ -19,10 +19,6 @@ export type CacheMissReason =
   | "write_other"
   | "rollback"
   | "unversioned";
-
-export type CacheOutcome =
-  | { readonly state: "hit" }
-  | { readonly state: "miss"; readonly reason: CacheMissReason };
 
 /** One `command_versions` row: `project_id`, `collection`, `version`. */
 export type VersionRow = Readonly<Record<string, unknown>>;

@@ -137,17 +137,20 @@ test("C-1006: members read the same cards at once and never see each other's fav
       (e.route === DETAIL || e.route === CARDS) &&
       e.status === 200,
   ))
-    expect(["hit", "miss"]).toContain(line.cache);
+    expect(line.cache_hit === true || typeof line.cache_miss === "string").toBe(
+      true,
+    );
   await detail(owner);
-  expect(last(DETAIL)).toMatchObject({ cache: "hit" });
+  // The detail reads in the slow worker, numbered after the project worker.
+  expect(last(DETAIL)).toMatchObject({ cache_hit: true, read_worker: 1 });
   expect(last(DETAIL)).not.toHaveProperty("cache_miss");
   copy("Written in the other project");
   await detail(owner);
   expect(last(DETAIL)).toMatchObject({
-    cache: "miss",
+    cache_hit: false,
     cache_miss: "write_other",
   });
   await board(owner);
   await board(owner);
-  expect(last(CARDS)).toMatchObject({ cache: "hit" });
+  expect(last(CARDS)).toMatchObject({ cache_hit: true, read_worker: 0 });
 });

@@ -365,6 +365,16 @@ export class WorkbenchReadPool {
   }
 
   /**
+   * C-1011: the worker a read runs in, for its `web_http` line. C-1006: the
+   * slow workers are numbered after the project workers.
+   */
+  workerOf(op: WorkbenchReadOp): number {
+    const g = this.#slow && slowRead(op) ? this.#slow : this.#home;
+    const at = g.placed.get(op.project) ?? placement(g, op.project);
+    return g === this.#home ? at : this.#home.lanes.length + at;
+  }
+
+  /**
    * C-774: the first time the pool sees a project (warm list at start, or its
    * first read) it goes to the worker with the fewest projects; ties take the
    * stable hash lane, then the lowest index. It never moves afterwards, so

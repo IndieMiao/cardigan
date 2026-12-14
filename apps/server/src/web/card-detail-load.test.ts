@@ -142,9 +142,11 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     };
     const first = readCardDetailCached(store, request, read);
     expect(first.notModified).toBe(false);
+    // C-1011: the first answer read the card; the repeats below are hits.
+    expect(first.cacheHit).toBe(false);
     expect(JSON.parse(first.body ?? "")).toEqual({ card: { title }, now });
-    // C-1006: every answer says whether it came from the cache, and why not.
-    expect(first.cache).toEqual({ state: "miss", reason: "absent" });
+    // C-1006: a miss also says why.
+    expect(first.cacheMiss).toBe("absent");
     // Same versions, within the expiry: no second read, even reordered params.
     expect(
       readCardDetailCached(
@@ -155,7 +157,7 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
         },
         read,
       ),
-    ).toEqual({ ...first, cache: { state: "hit" } });
+    ).toEqual({ ...first, cacheHit: true, cacheMiss: undefined });
     expect(reads).toBe(1);
     expect(
       readCardDetailCached(
@@ -163,7 +165,7 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
         { ...request, ifNoneMatch: first.etag },
         read,
       ),
-    ).toEqual({ etag: first.etag, notModified: true, cache: { state: "hit" } });
+    ).toEqual({ etag: first.etag, notModified: true, cacheHit: true });
     expect(reads).toBe(1);
 
     // Expired: read again; only the stamp moved, so the validator holds.
@@ -181,7 +183,8 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     expect(later).toEqual({
       etag: stored.etag,
       notModified: true,
-      cache: { state: "miss", reason: "expired" },
+      cacheHit: false,
+      cacheMiss: "expired",
     });
 
     // A committed write invalidates at once, whatever the expiry.
@@ -213,15 +216,16 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     );
     expect(reads).toBe(4);
     expect(changed.notModified).toBe(false);
+    expect(changed.cacheHit).toBe(false);
     expect(changed.etag).not.toBe(first.etag);
     expect(JSON.parse(changed.body ?? "").card.title).toBe("second");
-    expect(changed.cache).toEqual({ state: "miss", reason: "write_project" });
+    expect(changed.cacheMiss).toBe("write_project");
     // C-1006: another project's write still invalidates it, and says so.
     store.createProject({ id: "p-else" as ProjectId });
     put("p-else");
-    expect(readCardDetailCached(store, request, read).cache).toEqual({
-      state: "miss",
-      reason: "write_other",
+    expect(readCardDetailCached(store, request, read)).toMatchObject({
+      cacheHit: false,
+      cacheMiss: "write_other",
     });
     expect(reads).toBe(5);
 

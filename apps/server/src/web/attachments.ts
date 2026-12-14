@@ -1,14 +1,18 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { AttachmentId, ProjectId } from "@cardigan/domain";
+import type { Attachment, AttachmentId, ProjectId } from "@cardigan/domain";
 import {
   ATTACHMENT_EXTENSIONS,
+  AUDIO_EXTENSIONS,
+  AUDIO_SNIFF_BYTES,
   fileAttachmentStore,
   isAudioMime,
   isVideoMime,
   offsiteFor,
+  openArtifact,
   openAttachmentFile,
   sendArtifact,
   sendFileRange,
+  sniffAudio,
 } from "@cardigan/mcp-server";
 import type { Store } from "@cardigan/store";
 import { inlineImageAttachment } from "./read.js";
@@ -49,6 +53,55 @@ function downloadName(id: string, mime: string): string {
 }
 
 /**
+ * C-683, C-967: headers for a video or audio file the page plays in a
+ * <video> or <audio> element, so it is served inline. A tab opening it loads
+ * the file into the browser's player; a video or audio type under nosniff
+ * never runs as a page.
+ */
+function mediaHeaders(attachment: Pick<Attachment, "id" | "mime">) {
+  const mime = attachment.mime.toLowerCase();
+  return {
+    "Content-Type": mime,
+    "Content-Disposition": `inline; filename="${downloadName(attachment.id, mime)}"`,
+    "Cache-Control": "private, no-store",
+    "Content-Security-Policy": "default-src 'none'; media-src 'self'",
+  };
+}
+
+/**
+ * C-1003: a streamed audio artifact plays in place like an ordinary audio
+ * upload, with ranges for seeking. Its upload never checked the content, so
+ * the first bytes must show the declared format; otherwise (and when the
+ * file is not an audio type) this returns false and the caller keeps the
+ * plain download.
+ */
+async function sendStreamedAudio(
+  context: AttachmentDownloadContext,
+  attachment: Attachment,
+): Promise<boolean> {
+  if (!isAudioMime(attachment.mime)) return false;
+  const file = await openArtifact(context.dataDir, attachment);
+  let audio = false;
+  try {
+    const head = Buffer.alloc(Math.min(AUDIO_SNIFF_BYTES, attachment.size));
+    const { bytesRead } = await file.read(head, 0, head.length, 0);
+    const type = (attachment.mime.split(";")[0] ?? "").trim().toLowerCase();
+    audio = sniffAudio(head.subarray(0, bytesRead)) === AUDIO_EXTENSIONS[type];
+  } finally {
+    if (!audio) await file.close();
+  }
+  if (!audio) return false;
+  await sendFileRange(
+    context.req,
+    context.res,
+    file,
+    attachment.size,
+    mediaHeaders(attachment),
+  );
+  return true;
+}
+
+/**
  * Serve one attachment, or return `false` when the project does not have it.
  *
  * The blob is read from the content-addressed attachment store the MCP upload
@@ -67,6 +120,7 @@ export async function serveAttachment(
   }
   if (attachment.streamed_artifact) {
     if (attachment.streamed_artifact.expired) return false;
+    if (await sendStreamedAudio(context, attachment)) return true;
     await sendArtifact(
       context.dataDir,
       attachment,
@@ -84,9 +138,7 @@ export async function serveAttachment(
   }
   if (isVideoMime(attachment.mime) || isAudioMime(attachment.mime)) {
     // C-683, C-967: a video or audio file streams from disk, with ranges for
-    // seeking; the page plays it in a <video> or <audio> element, so it is
-    // served inline.
-    const mime = attachment.mime.toLowerCase();
+    // seeking.
     const file = await openAttachmentFile(
       context.dataDir,
       attachment.sha256,
@@ -96,14 +148,13 @@ export async function serveAttachment(
       missingContent(res);
       return true;
     }
-    await sendFileRange(context.req, res, file, attachment.size, {
-      "Content-Type": mime,
-      "Content-Disposition": `inline; filename="${downloadName(attachment.id, mime)}"`,
-      "Cache-Control": "private, no-store",
-      // A tab opening it loads the file into the browser's player; a video
-      // or audio type under nosniff never runs as a page.
-      "Content-Security-Policy": "default-src 'none'; media-src 'self'",
-    });
+    await sendFileRange(
+      context.req,
+      res,
+      file,
+      attachment.size,
+      mediaHeaders(attachment),
+    );
     return true;
   }
   const blob = await fileAttachmentStore(context.dataDir).get(

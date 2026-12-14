@@ -19,7 +19,7 @@ import {
   measureCommandState,
 } from "@cardigan/mcp-server";
 import { cardFavorite, type Store } from "@cardigan/store";
-import type { CacheOutcome } from "./cache-outcome.js";
+import type { CacheMissReason } from "./cache-outcome.js";
 import { readCardDetailCached } from "./card-detail-cache.js";
 import { cardSectionPayload } from "./card-sections.js";
 import {
@@ -165,9 +165,11 @@ export interface WorkbenchReadResult {
   readonly notModified?: boolean;
   /** C-688: the body gzip-encoded (instead of `body`) for a client that accepts it. */
   readonly gzip?: Uint8Array;
+  /** C-1011: the answer came from the worker's cache (card detail, card page). */
+  readonly cacheHit?: boolean;
   readonly timings: Readonly<Record<string, number>>;
-  /** C-1006: card detail and card page only: cache hit, or why it missed. */
-  readonly cache?: CacheOutcome;
+  /** C-1006: why it was not answered from the cache (with `cacheHit: false`). */
+  readonly cacheMiss?: CacheMissReason;
   /** C-1006: this request waited for an identical read queued before it. */
   readonly coalesced?: boolean;
 }
@@ -303,7 +305,8 @@ async function readOp(
       const url = new URL(op.url);
       if (op.version)
         return json(readCardsVersion(store, op.project, url, op.cache));
-      let cache: CacheOutcome | undefined;
+      let cacheHit = false;
+      let cacheMiss: CacheMissReason | undefined;
       const page = readCachedCardsPage(
         store,
         op.project,
@@ -312,15 +315,21 @@ async function readOp(
         (stage, ms) => {
           timings[stage] = ms;
         },
-        (outcome) => {
-          cache = outcome;
+        (hit, miss) => {
+          cacheHit = hit;
+          cacheMiss = miss;
         },
       );
       // C-949: the last part of `read_query`.
       const started = performance.now();
       const body = JSON.stringify(page);
       timings.read_query_serialize = performance.now() - started;
-      return { body, timings, ...(cache ? { cache } : {}) };
+      return {
+        body,
+        cacheHit,
+        ...(cacheMiss === undefined ? {} : { cacheMiss }),
+        timings,
+      };
     }
     case "card": {
       const url = new URL(op.url);
@@ -374,8 +383,11 @@ async function readOp(
         ...(answer.gzip === undefined ? {} : { gzip: answer.gzip }),
         etag: answer.etag,
         notModified: answer.notModified,
+        cacheHit: answer.cacheHit,
+        ...(answer.cacheMiss === undefined
+          ? {}
+          : { cacheMiss: answer.cacheMiss }),
         timings,
-        cache: answer.cache,
       };
     }
     case "needs_version_inputs":

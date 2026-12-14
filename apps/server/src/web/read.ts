@@ -823,7 +823,8 @@ function attachmentViewMapper(state: CommandState) {
       thumbnail_path: inline ? `${download_path}/thumbnail` : null,
       preview_path: inline ? `${download_path}/preview` : null,
       ...videoView(attachment, download_path),
-      ...(!attachment.streamed_artifact && isAudioMime(attachment.mime)
+      // C-1003: a streamed audio artifact plays in place too while it is kept.
+      ...(!attachment.streamed_artifact?.expired && isAudioMime(attachment.mime)
         ? { audio: attachment.audio ?? {} }
         : {}),
     };

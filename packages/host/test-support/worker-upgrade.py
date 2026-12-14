@@ -1,11 +1,15 @@
 """Synthetic filesystem and mocked ownership/installer only; never run sudo or touch a real worker."""
 from pathlib import Path
+import base64
 import hashlib
 import io
+import json
 import os
 import runpy
+import shutil
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -264,6 +268,120 @@ class UpgradeTest(unittest.TestCase):
             self.assertEqual(digest(path), manifest['agent-tools/' + name])
             self.assertEqual(path.stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.backup / 'previous').read_text(), 'leave-intact')
+
+
+class LayoutTest(unittest.TestCase):
+    """C-1002: the operator command locates the release from the machine's own binding."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name) / 'private'
+        self.work.mkdir(mode=0o700)
+        staged = Path(tmp.name) / 'staged' / 'deploy'
+        staged.mkdir(parents=True)
+        (staged / 'agent-tools').mkdir()
+        for n in (*names, *tools, 'install-macos-worker.py', 'install-linux-worker.py'):
+            (staged / n).write_text('release-' + n)
+        self.manifest = {p.relative_to(staged).as_posix(): digest(p) for p in staged.rglob('*') if p.is_file()}
+        with tarfile.open(self.work / 'deploy.tar.gz', 'w:gz') as tar:
+            tar.add(staged, arcname='deploy')
+        self.lock_dir = Path(tmp.name)
+        self.sandbox = Path(tmp.name) / 'sandbox'
+
+    def run_layout(self, root, deploy, os_name='linux', install=False):
+        shutil.rmtree(self.work / 'deploy', ignore_errors=True)
+        b = {'project': 'sample', 'account': 'cg_sample', 'root': root, 'gid': 1001, 'os': os_name,
+             'deploy': deploy, 'manifest': self.manifest, 'rev': 'c' * 40,
+             'bundleSha': digest(self.work / 'deploy.tar.gz')}
+        cfg = {'project': 'sample', 'account': 'cg_sample', 'root': root, 'uid': 1001}
+        self.locked, self.protected, self.calls = [], [], []
+        installer = {
+            'binding_inventory': lambda system: [],
+            'select_binding': lambda inventory, project: (Path('/etc/cardigan/worker-sample.json'), cfg),
+            'trusted_json': lambda path: {'project': 'sample', 'uid': 1001, 'home': '/home/cg_sample'},
+            'protected': self.protected.append,
+        }
+        def directory(path, flags):
+            self.locked.append(path)
+            return os.open(self.lock_dir, os.O_RDONLY)
+        native = {'directory': directory, 'acl_safe': lambda fd: True}
+        fake_runpy = SimpleNamespace(run_path=lambda p: installer if p.endswith('install-macos-worker.py') else native)
+        fake_pwd = SimpleNamespace(getpwnam=lambda name: SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_dir='/home/cg_sample'))
+        def upgrade_files(work, release, live, lib, gid, binding, *rest):
+            self.calls.append((live, lib))
+            if install:
+                self.install_into_sandbox(work, release, live, lib, binding)
+        real_stat = Path.stat
+        def stat(path, *a, **k):
+            s = real_stat(path, *a, **k)
+            if path != self.work:
+                return s
+            return os.stat_result((s.st_mode, s.st_ino, s.st_dev, s.st_nlink, 0, 0, *tuple(s)[6:]))
+        entry = module['upgrade']
+        with mock.patch.dict(entry.__globals__, runpy=fake_runpy, pwd=fake_pwd, upgrade_files=upgrade_files), \
+                mock.patch('os.geteuid', return_value=0), \
+                mock.patch('platform.system', return_value='Darwin' if os_name == 'darwin' else 'Linux'), \
+                mock.patch.object(Path, 'cwd', return_value=self.work), \
+                mock.patch.object(Path, 'stat', stat), \
+                mock.patch('sys.stdout', io.StringIO()):
+            entry(base64.b64encode(json.dumps(b).encode()).decode())
+
+    def install_into_sandbox(self, work, release, live, lib, binding):
+        # Replay the real file steps with the located absolute paths mapped into a sandbox.
+        live, lib = (self.sandbox / p.relative_to('/') for p in (live, lib))
+        for d in (live, lib):
+            d.mkdir(parents=True)
+        for n in names:
+            (lib / n).write_text('old-' + n)
+        def installer(flag):
+            if flag == '--apply':
+                (lib / names[0]).write_bytes((live / names[0]).read_bytes())
+        owner = self.sandbox.stat()
+        real = module['upgrade_files']
+        with mock.patch.dict(real.__globals__, DEPLOY_OWNER=(owner.st_uid, owner.st_gid),
+                             tool_directory=lambda lib, gid: (lib / 'agent-tools').mkdir(exist_ok=True),
+                             migrate_bootstrap=lambda release, project: None), \
+                mock.patch('os.chown'), mock.patch('os.fchown'):
+            real(work, release, live, lib, 1001, binding, installed, installer, lambda _: True)
+
+    def test_steamos_home_layout_uses_the_home_release(self):
+        root = '/home/cardigan-workers/sample'
+        self.run_layout(root, '/home/cardigan-release/deploy', install=True)
+        live = Path('/home/cardigan-release/deploy')
+        self.assertEqual(self.calls, [(live, Path(root) / 'libexec')])
+        self.assertEqual(self.locked, ['/home/cardigan-release'])
+        self.assertIn(live, self.protected)
+        self.assertNotIn(Path('/opt/cardigan/deploy'), self.protected)
+        # All three helpers in the located libexec match the release digests.
+        lib = self.sandbox / 'home/cardigan-workers/sample/libexec'
+        for n in names:
+            self.assertEqual(digest(lib / n), self.manifest[n])
+        self.assertEqual(digest(self.sandbox / 'home/cardigan-release/deploy' / names[2]), self.manifest[names[2]])
+
+    def test_opt_layout_is_unchanged(self):
+        for os_name in ('linux', 'darwin'):
+            root = '/srv/cardigan-workers/sample' if os_name == 'linux' else '/Users/Shared/cardigan-workers/sample'
+            with self.subTest(os_name):
+                self.run_layout(root, '/opt/cardigan/deploy', os_name)
+                self.assertEqual(self.calls, [(Path('/opt/cardigan/deploy'), Path(root) / 'libexec')])
+                self.assertEqual(self.locked, ['/opt/cardigan'])
+
+    def test_controller_and_machine_layout_must_agree(self):
+        # Neither a stale controller value nor a relocated binding redirects the install.
+        for root, deploy in (('/home/cardigan-workers/sample', '/opt/cardigan/deploy'),
+                             ('/srv/cardigan-workers/sample', '/home/cardigan-release/deploy')):
+            with self.subTest(root):
+                with self.assertRaisesRegex(ValueError, 'worker_release_layout_changed'):
+                    self.run_layout(root, deploy)
+                self.assertEqual((self.calls, self.locked), ([], []))
+
+    def test_release_location_mirrors_the_host_layout(self):
+        release = module['release_deploy']
+        self.assertEqual(release(False, '/home/cardigan-workers/p'), Path('/home/cardigan-release/deploy'))
+        self.assertEqual(release(False, '/srv/cardigan-workers/p'), Path('/opt/cardigan/deploy'))
+        self.assertEqual(release(True, '/home/cardigan-workers/p'), Path('/opt/cardigan/deploy'))
+        self.assertEqual(release(False, '/home/other/p'), Path('/opt/cardigan/deploy'))
 
 
 if __name__ == '__main__':
