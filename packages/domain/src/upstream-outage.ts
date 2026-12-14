@@ -17,6 +17,9 @@ import type { AssignmentId, CardId, EventId, RunId } from "./ids.js";
  * - `upstream_outage_resolved` (project stream): the probe answered.
  * - `upstream_outage_resume` (card stream): the one resume attempt per Run.
  * - `upstream_outage_reminded` (project stream): the single Needs You reminder.
+ * - `upstream_outage_trial` (card stream): C-1014, a trial resume sent to one
+ *   stopped session while no probe endpoint can be derived; the session
+ *   working again counts as the outage's recovery.
  *
  * C-842: a session stopped on a dropped connection ("Connection lost
  * mid-response", "stream disconnected") at its empty editor joins the same
@@ -34,12 +37,18 @@ export interface UpstreamOutagePolicy {
   readonly resume_window_ms: number;
   /** C-842: resume messages one Run may get for dropped connections. */
   readonly disconnect_resume_limit: number;
+  /**
+   * C-1014: without a probe endpoint, between two trial resumes sent to one
+   * stopped session; the first is due this long after the outage started.
+   */
+  readonly trial_resume_interval_ms: number;
 }
 export const DEFAULT_UPSTREAM_OUTAGE_POLICY: UpstreamOutagePolicy = {
   probe_interval_ms: 60_000,
   remind_after_ms: 30 * 60_000,
   resume_window_ms: 10 * 60_000,
   disconnect_resume_limit: 2,
+  trial_resume_interval_ms: 10 * 60_000,
 };
 
 /** The policy with the configured values over the defaults. */
@@ -55,6 +64,8 @@ export function resolveUpstreamOutagePolicy(
     resume_window_ms: set?.resume_window_ms ?? d.resume_window_ms,
     disconnect_resume_limit:
       set?.disconnect_resume_limit ?? d.disconnect_resume_limit,
+    trial_resume_interval_ms:
+      set?.trial_resume_interval_ms ?? d.trial_resume_interval_ms,
   };
 }
 
@@ -86,6 +97,11 @@ export interface UpstreamOutageSession {
     readonly result: UpstreamOutageResumeResult;
     readonly at: string;
   };
+  /** C-1014: the latest trial resume sent to this Run while the outage was open. */
+  readonly trial?: {
+    readonly result: UpstreamOutageResumeResult;
+    readonly at: string;
+  };
 }
 export interface UpstreamOutage {
   readonly id: EventId;
@@ -97,6 +113,8 @@ export interface UpstreamOutage {
   readonly resolved_at?: string;
   readonly reminded_at?: string;
   readonly human_action_id?: string;
+  /** C-1014: when the latest trial resume was claimed for sending. */
+  readonly trial_at?: string;
 }
 
 const field = (e: Event, key: string) =>
@@ -137,6 +155,7 @@ function buildOutages(events: readonly Event[]): readonly UpstreamOutage[] {
   const resolved = byId("upstream_outage_resolved");
   const resumed = byId("upstream_outage_resume");
   const reminded = byId("upstream_outage_reminded");
+  const tried = byId("upstream_outage_trial");
   return started.map((start) => {
     const resumes = new Map<string, UpstreamOutageSession["resume"]>();
     for (const e of resumed.get(start.id) ?? []) {
@@ -144,6 +163,21 @@ function buildOutages(events: readonly Event[]): readonly UpstreamOutage[] {
       const result = text(e, "result") as UpstreamOutageResumeResult;
       // "unconfirmed" refines a claimed send; it never reopens the Run.
       if (run) resumes.set(run, { result, at: e.created_at });
+    }
+    const trials = new Map<string, UpstreamOutageSession["trial"]>();
+    let trial_at: string | undefined;
+    for (const e of tried.get(start.id) ?? []) {
+      const run = text(e, "run_id");
+      const result = text(e, "result") as UpstreamOutageResumeResult;
+      if (!run) continue;
+      // "unconfirmed" refines the claimed send and keeps its time.
+      const previous = trials.get(run);
+      const at =
+        result === "unconfirmed" && previous?.result === "sent"
+          ? previous.at
+          : e.created_at;
+      trials.set(run, { result, at });
+      if (result === "sent") trial_at = e.created_at;
     }
     const sessions: UpstreamOutageSession[] = [];
     for (const e of added.get(start.id) ?? []) {
@@ -159,6 +193,7 @@ function buildOutages(events: readonly Event[]): readonly UpstreamOutage[] {
         continue;
       const profile = text(e, "profile");
       const resume = resumes.get(run_id);
+      const trial = trials.get(run_id);
       sessions.push({
         assignment_id,
         run_id,
@@ -169,6 +204,7 @@ function buildOutages(events: readonly Event[]): readonly UpstreamOutage[] {
           : {}),
         at: e.created_at,
         ...(resume ? { resume } : {}),
+        ...(trial ? { trial } : {}),
       });
     }
     const end = resolved.get(start.id)?.[0];
@@ -185,6 +221,7 @@ function buildOutages(events: readonly Event[]): readonly UpstreamOutage[] {
       ...(end ? { resolved_at: end.created_at } : {}),
       ...(reminder ? { reminded_at: reminder.created_at } : {}),
       ...(action ? { human_action_id: action } : {}),
+      ...(trial_at ? { trial_at } : {}),
     };
   });
 }

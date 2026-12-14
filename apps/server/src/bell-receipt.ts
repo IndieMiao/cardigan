@@ -31,6 +31,8 @@ export async function checkBellReceipts(
     leases?: MachineLeases;
     standing?: StandingResolver;
     onError?: (error: unknown) => void;
+    /** C-1014: the Run waits for its model service outage's resume. */
+    upstreamHeld?: (state: CommandState, run: Run["id"], at: string) => boolean;
   },
   project: ProjectId,
   state: CommandState,
@@ -72,6 +74,7 @@ export async function checkBellReceipts(
           !run ||
           closing() ||
           !(reservation ? unreceivedBell(run) : due(run)) ||
+          options.upstreamHeld?.(s, run.id, clock.now()) ||
           run.bell_delivery?.retry_at !== (reservation ?? bell.retry_at) ||
           !wakeIsCurrent(s, owner, run.id) ||
           !hasRunTarget(owner, s) ||
