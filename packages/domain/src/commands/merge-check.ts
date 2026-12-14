@@ -34,6 +34,7 @@ import { latestMergeCheck, MERGE_CHECK_EVENTS } from "./merge-check-view.js";
 export { latestMergeCheck } from "./merge-check-view.js";
 
 import { mergeContext, prepareMergePlan } from "./merge.js";
+import { currentMergeContext } from "./merge-context.js";
 import {
   currentMergeExecutionFailure,
   MERGE_EXECUTION_REQUEUED,
@@ -159,13 +160,12 @@ export function failedCurrentMergeCheck(
   )
     return undefined;
   const card_id = decision.card_id;
-  const context = attempt(() => mergeContext(state, card_id));
-  if (!context.ok || context.value.target.id !== decision.target.delivery_id)
-    return undefined;
+  const context = currentMergeContext(state, card_id);
+  if (context?.target.id !== decision.target.delivery_id) return undefined;
   const check = latestMergeCheck(
     state.events,
     decision.card_id,
-    context.value.target.id,
+    context.target.id,
   );
   return check && ["failed", "timed_out"].includes(check.status)
     ? check

@@ -108,3 +108,18 @@ export function mergeContext(state: CommandState, card_id: CardId) {
   );
   return { card, target: acceptedCompletion(state, card) };
 }
+
+/**
+ * C-1018: `mergeContext` without throwing, undefined wherever it rejects.
+ * Needs You asks it for every merge confirmation, most of them on cards long
+ * merged; a rejection per closed card cost more than the lookup.
+ */
+export function currentMergeContext(
+  state: CommandState,
+  card_id: CardId,
+): { readonly card: Card; readonly target: Delivery } | undefined {
+  const card = projectCard(state, card_id);
+  if (card?.status !== "awaiting_merge") return undefined;
+  const target = newestCompletions(state).get(card.id);
+  return target?.status === "accepted" ? { card, target } : undefined;
+}

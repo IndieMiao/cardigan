@@ -27,6 +27,7 @@ import {
   latestMergeCheck,
   timeoutOnly,
 } from "./merge-check.js";
+import { currentMergeContext } from "./merge-context.js";
 import { mergeFailureReason } from "./merge-failure-view.js";
 import { hasVerifiedMergeNoop } from "./merge-preparation.js";
 import { effectivePreMergeChecks } from "./pre-merge-checks.js";
@@ -245,11 +246,9 @@ export function mergeConfirmationWaitingForCheck(
     return false;
   if (!q.card_id || q.kind !== "approve" || !("delivery_id" in q.target))
     return true;
-  const cardId = q.card_id;
-  const context = attempt(() => mergeContext(state, cardId));
+  const context = currentMergeContext(state, q.card_id);
   return (
-    !context.ok ||
-    context.value.target.id !== q.target.delivery_id ||
+    context?.target.id !== q.target.delivery_id ||
     (!hasVerifiedMergeNoop(state.events, q.card_id, q.target.delivery_id) &&
       (state.project_settings?.merge_queue
         ? passedCardCheck(state.events, q.card_id, q.target.delivery_id)
@@ -275,11 +274,9 @@ export function mergeCheckEndedWithoutPass(
     !("delivery_id" in q.target)
   )
     return undefined;
-  const cardId = q.card_id;
-  const context = attempt(() => mergeContext(state, cardId));
-  if (!context.ok || context.value.target.id !== q.target.delivery_id)
-    return undefined;
-  const check = latestMergeCheck(state.events, cardId, q.target.delivery_id);
+  const context = currentMergeContext(state, q.card_id);
+  if (context?.target.id !== q.target.delivery_id) return undefined;
+  const check = latestMergeCheck(state.events, q.card_id, q.target.delivery_id);
   return check &&
     ["failed", "timed_out", "interrupted", "executor_unreachable"].includes(
       check.status,
@@ -298,15 +295,15 @@ export function currentMergeConfirmations(
   state: CommandState,
   card: CardId,
 ): readonly Decision[] {
-  const context = attempt(() => mergeContext(state, card));
-  if (!context.ok) return [];
+  const context = currentMergeContext(state, card);
+  if (!context) return [];
   return state.decisions.filter(
     (q) =>
       q.trigger === "merge_confirmation" &&
       q.card_id === card &&
       q.kind === "approve" &&
       "delivery_id" in q.target &&
-      q.target.delivery_id === context.value.target.id &&
+      q.target.delivery_id === context.target.id &&
       (["open", "provisional", "snoozed"].includes(q.status) ||
         !!failedConfirmedMergeCheck(state, q)),
   );

@@ -24,6 +24,7 @@ import type {
   Delivery,
   HumanAction,
   Review,
+  TimelineEntry,
   Timestamp,
   WorkItem,
 } from "../entities.js";
@@ -707,11 +708,35 @@ function decisionOpenedAt(
           e.payload.decision_id === q.id,
       )
       .sort((a, b) => a.created_at.localeCompare(b.created_at))[0]
-      ?.created_at ??
-    state.timeline
-      .filter((e) => e.decision_id === q.id)
-      .sort((a, b) => a.event_seq - b.event_seq)[0]?.created_at
+      ?.created_at ?? firstDecisionEntries(state.timeline).get(q.id)?.created_at
   );
+}
+
+/**
+ * C-1018: each decision's earliest timeline entry (lowest `event_seq`, the
+ * first one on ties, as a stable sort picks it), per immutable timeline.
+ * Stalled system merges ask it on every Needs You read and count.
+ */
+const firstEntries = new WeakMap<
+  readonly TimelineEntry[],
+  ReadonlyMap<string, TimelineEntry>
+>();
+function firstDecisionEntries(
+  timeline: readonly TimelineEntry[],
+): ReadonlyMap<string, TimelineEntry> {
+  let index = firstEntries.get(timeline);
+  if (!index) {
+    const first = new Map<string, TimelineEntry>();
+    for (const entry of timeline) {
+      if (entry.decision_id === undefined) continue;
+      const known = first.get(entry.decision_id);
+      if (!known || entry.event_seq < known.event_seq)
+        first.set(entry.decision_id, entry);
+    }
+    index = first;
+    firstEntries.set(timeline, index);
+  }
+  return index;
 }
 
 /** C-777: an open system merge confirmation is offered to the human after this. */

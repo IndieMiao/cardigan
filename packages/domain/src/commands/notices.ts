@@ -1,5 +1,5 @@
-import type { Actor, Event } from "../entities.js";
-import { eventsOfTypes } from "../event-index.js";
+import type { Actor, Card, Decision, Event } from "../entities.js";
+import { eventsOfType, eventsOfTypes } from "../event-index.js";
 import type { CardId, DecisionId, EventId, MemberId } from "../ids.js";
 import { activeOwner } from "../member.js";
 import { PM_MERGE_STALL_KIND } from "../pm-merge-stall-attention.js";
@@ -49,29 +49,33 @@ const field = (e: Event, key: string) => {
 };
 const officeWaitKey = (e: Event) =>
   field(e, "wait_key") ?? field(e, "source_entry_id");
-function noticeIndex(
-  events: readonly Event[],
-  readBy: (actor: Event["actor"]) => boolean,
-) {
+/** Reader-independent facts that hide or close a notice. */
+function noticeIndex(events: readonly Event[]) {
   const recovered = new Set<string | undefined>();
   const overdue = new Set<string | undefined>();
   const closed = new Set<string | undefined>();
-  const ids = new Set<string>();
   // C-671: from the type index, so notices on closed cards count in `slim`.
   for (const e of eventsOfTypes(events, [
     "standing_pm_recovery_started",
     "office_wait_overdue",
     "office_wait_closed",
-    "notices_read",
   ])) {
-    if (e.actor.kind === "system") {
-      if (e.type === "standing_pm_recovery_started")
-        recovered.add(field(e, "source_recovery_event_id"));
-      if (e.type === "office_wait_overdue") overdue.add(officeWaitKey(e));
-      if (e.type === "office_wait_closed") closed.add(officeWaitKey(e));
-    }
+    if (e.actor.kind !== "system") continue;
+    if (e.type === "standing_pm_recovery_started")
+      recovered.add(field(e, "source_recovery_event_id"));
+    if (e.type === "office_wait_overdue") overdue.add(officeWaitKey(e));
+    if (e.type === "office_wait_closed") closed.add(officeWaitKey(e));
+  }
+  return { recovered, overdue, closed };
+}
+/** The notice ids one reader has marked read. */
+function readMarks(
+  events: readonly Event[],
+  readBy: (actor: Event["actor"]) => boolean,
+) {
+  const ids = new Set<string>();
+  for (const e of eventsOfType(events, "notices_read"))
     if (
-      e.type === "notices_read" &&
       readBy(e.actor) &&
       typeof e.payload === "object" &&
       e.payload !== null &&
@@ -80,8 +84,7 @@ function noticeIndex(
     )
       for (const id of e.payload.notice_ids)
         if (typeof id === "string") ids.add(id);
-  }
-  return { read: ids, recovered, overdue, closed };
+  return ids;
 }
 function noticeBody(e: Event) {
   const notice = field(e, "notice");
@@ -152,15 +155,58 @@ const NOTICE_TYPES = [
 function noticeReader(
   state: Pick<CommandState, "members" | "legacy_human_member_id">,
   reader: MemberId | undefined,
-): (actor: Event["actor"]) => boolean {
+) {
   const owner = activeOwner(state.members)?.id;
   const who = reader ?? owner;
   const legacy = state.legacy_human_member_id ?? owner;
-  return (actor) =>
-    actor.kind === "human" &&
-    (typeof actor.member_id === "string"
-      ? actor.member_id === who
-      : legacy !== undefined && legacy === who);
+  return {
+    /** Readers with equal keys share every read mark. */
+    key: JSON.stringify([who ?? null, legacy ?? null]),
+    readBy: (actor: Event["actor"]) =>
+      actor.kind === "human" &&
+      (typeof actor.member_id === "string"
+        ? actor.member_id === who
+        : legacy !== undefined && legacy === who),
+  };
+}
+
+type UnreadNotice = Omit<Notice, "read">;
+interface NoticeSnapshot {
+  readonly list: readonly UnreadNotice[];
+  readonly readers: Map<string, readonly Notice[]>;
+}
+/**
+ * C-1018: snapshot lists are immutable (C-221: every write yields new
+ * arrays), so one snapshot's notices are derived once from its events,
+ * decisions and cards, and each reader's view once from its read marks.
+ * Needs You counts ask for them twice on every read; production histories
+ * hold thousands of candidates.
+ */
+const snapshots = new WeakMap<
+  readonly Event[],
+  WeakMap<readonly Decision[], WeakMap<readonly Card[], NoticeSnapshot>>
+>();
+const READERS_PER_SNAPSHOT = 16;
+
+function noticeSnapshot(
+  state: Pick<CommandState, "events" | "decisions" | "cards">,
+): NoticeSnapshot {
+  let byDecisions = snapshots.get(state.events);
+  if (!byDecisions) {
+    byDecisions = new WeakMap();
+    snapshots.set(state.events, byDecisions);
+  }
+  let byCards = byDecisions.get(state.decisions);
+  if (!byCards) {
+    byCards = new WeakMap();
+    byDecisions.set(state.decisions, byCards);
+  }
+  let snapshot = byCards.get(state.cards);
+  if (!snapshot) {
+    snapshot = { list: noticeList(state), readers: new Map() };
+    byCards.set(state.cards, snapshot);
+  }
+  return snapshot;
 }
 
 /** Newest first; one notice per delegated resolution, even for multi-card decisions. */
@@ -168,13 +214,27 @@ export function notices(
   state: CommandState,
   reader?: MemberId,
 ): readonly Notice[] {
-  const { read, recovered, overdue, closed } = noticeIndex(
-    state.events,
-    noticeReader(state, reader),
+  const snapshot = noticeSnapshot(state);
+  const { key, readBy } = noticeReader(state, reader);
+  const known = snapshot.readers.get(key);
+  if (known) return known;
+  const read = readMarks(state.events, readBy);
+  const value = Object.freeze(
+    snapshot.list.map((notice) => ({ ...notice, read: read.has(notice.id) })),
   );
+  if (snapshot.readers.size >= READERS_PER_SNAPSHOT) snapshot.readers.clear();
+  snapshot.readers.set(key, value);
+  return value;
+}
+
+/** Every reader's notices, newest first, without read marks. */
+function noticeList(
+  state: Pick<CommandState, "events" | "decisions" | "cards">,
+): readonly UnreadNotice[] {
+  const { recovered, overdue, closed } = noticeIndex(state.events);
   const decisions = new Map(state.decisions.map((q) => [q.id, q]));
   const seen = new Set<string>();
-  const out: Notice[] = [];
+  const out: UnreadNotice[] = [];
   // seq is per card stream (§6.1); order across cards by time, then by the
   // time-ordered event id, so a newer notice is never pushed out by older ones.
   // C-671: candidates come from the type index (the sort below fixes the order).
@@ -194,12 +254,13 @@ export function notices(
             e.type === "decision_resolved" &&
             field(e, "via") === "system_rule"))),
   );
-  const chronological = candidates.sort(
-    (a, b) =>
-      Date.parse(a.created_at) - Date.parse(b.created_at) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-  );
-  for (const e of chronological) {
+  // C-1018: parse each time once; the comparator ran it O(n log n) times.
+  const chronological = candidates
+    .map((e) => ({ e, at: Date.parse(e.created_at) }))
+    .sort(
+      (a, b) => a.at - b.at || (a.e.id < b.e.id ? -1 : a.e.id > b.e.id ? 1 : 0),
+    );
+  for (const { e } of chronological) {
     if (e.type === "human_action_completed" && e.actor.kind !== "human") {
       out.push({
         id: e.id,
@@ -215,7 +276,6 @@ export function notices(
         body: field(e, "result") ?? "",
         proxy_authority: null,
         at: e.created_at,
-        read: read.has(e.id),
       });
       continue;
     }
@@ -235,7 +295,6 @@ export function notices(
         body: noticeBody(e),
         proxy_authority: null,
         at: e.created_at,
-        read: read.has(e.id),
       });
       continue;
     }
@@ -276,7 +335,6 @@ export function notices(
         body: "外部提醒已停止重试。原事项仍可在工作台处理。",
         proxy_authority: null,
         at: e.created_at,
-        read: read.has(e.id),
       });
       continue;
     }
@@ -319,7 +377,6 @@ export function notices(
       body: noticeBody(e),
       proxy_authority: field(e, "proxy_authority") ?? null,
       at: e.created_at,
-      read: read.has(e.id),
     });
   }
   return out.reverse();

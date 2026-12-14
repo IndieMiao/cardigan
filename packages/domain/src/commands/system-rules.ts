@@ -1,6 +1,6 @@
 import { cardDependenciesAllowStart } from "../card-dependencies.js";
 import { openDistillation } from "../distillation.js";
-import type { Actor, Delivery, Event, WorkItem } from "../entities.js";
+import type { Actor, Card, Delivery, Event, WorkItem } from "../entities.js";
 import { appendEvents, eventsOfType, eventsOfTypes } from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
 import type { WorkItemId } from "../ids.js";
@@ -653,8 +653,18 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
   const pref = projectPreferences(state);
   const waits = systemWaits(d, now);
   const latest = new Map<string, Event>();
+  // C-1018: sets and a card map instead of a scan per event (production has
+  // thousands of reminders and closed waits).
+  const waitKeys = new Set(waits.map((w) => w.key));
   // C-649: only these three types matter; the type index keeps history order.
-  const closedWaits = eventsOfType(state.events, "system_wait_closed");
+  const closedWaits = new Set(
+    eventsOfType(state.events, "system_wait_closed").map(
+      (closed) => payload(closed).wait_id,
+    ),
+  );
+  const cards = new Map<string, Card>();
+  for (const card of state.cards)
+    if (!cards.has(card.id)) cards.set(card.id, card);
   for (const e of eventsOfTypes(state.events, [
     "system_assignment_deferred",
     "system_completion_deferred",
@@ -668,7 +678,7 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
       e.type === "design_followups_missing" ||
       e.type === "design_outcome_undecided"
     ) {
-      const card = state.cards.find((c) => c.id === e.card_id);
+      const card = cards.get(e.card_id);
       const outcome = card?.design_outcome;
       if (
         card &&
@@ -704,7 +714,7 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
       latest.set(`assign:${item.id}`, e);
     }
     if (e.type === "system_completion_deferred") {
-      const card = state.cards.find((c) => c.id === e.card_id);
+      const card = cards.get(e.card_id);
       if (
         card &&
         !["done", "cancelled"].includes(card.status) &&
@@ -714,8 +724,8 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
     }
     if (
       e.type === "system_wait_reminded" &&
-      waits.some((w) => w.key === p.key) &&
-      !closedWaits.some((closed) => payload(closed).wait_id === p.wait_id)
+      waitKeys.has(p.key as string) &&
+      !closedWaits.has(p.wait_id)
     )
       latest.set(`wait:${p.wait_id}`, e);
   }

@@ -473,7 +473,48 @@ export interface HotStateHints {
   liveNotificationEvents(project: ProjectId): readonly string[];
 }
 
-export function hotStateHints(db: DatabaseSync): HotStateHints {
+/**
+ * C-1018: live notification answers per connection, kept while the project's
+ * notifications revision stands. The change feed triggers (C-244) bump it in
+ * the writing transaction on every insert, update and delete, so an equal
+ * revision in this read transaction means the same rows. Every hot command
+ * state load asks, and a project with hundreds of undelivered notifications
+ * paid for the query each time. Only read transactions share answers: a
+ * write transaction sees its own uncommitted revision, which a rollback
+ * would hand out again for different rows.
+ */
+const liveAnswers = new WeakMap<
+  DatabaseSync,
+  Map<string, { readonly revision: unknown; readonly value: readonly string[] }>
+>();
+function byNotificationRevision(
+  db: DatabaseSync,
+  shared: boolean,
+  project: ProjectId,
+  kind: string,
+  read: () => readonly string[],
+): readonly string[] {
+  if (!shared) return read();
+  const revision = prepare(
+    db,
+    "SELECT version FROM command_versions WHERE project_id = ? AND collection = 'notifications'",
+  ).get(project)?.version;
+  if (revision === undefined || revision === null) return read();
+  let answers = liveAnswers.get(db);
+  if (!answers) {
+    answers = new Map();
+    liveAnswers.set(db, answers);
+  }
+  const key = JSON.stringify([kind, project]);
+  const known = answers.get(key);
+  if (known?.revision === revision) return known.value;
+  const value = Object.freeze(read());
+  answers.set(key, { revision, value });
+  return value;
+}
+
+/** `shared`: a read-only transaction, which may reuse committed answers. */
+export function hotStateHints(db: DatabaseSync, shared = false): HotStateHints {
   return {
     eventCards: (project, ids) => {
       const found = new Map<string, string | undefined>();
@@ -488,18 +529,22 @@ export function hotStateHints(db: DatabaseSync): HotStateHints {
       return found;
     },
     liveNotificationCards: (project) =>
-      prepare(
-        db,
-        "SELECT DISTINCT card_id FROM notifications WHERE project_id = ? AND status IN ('pending','belled','delivery_failed','needs_attention') AND card_id IS NOT NULL",
-      )
-        .all(project)
-        .map((row) => String(row.card_id)),
+      byNotificationRevision(db, shared, project, "cards", () =>
+        prepare(
+          db,
+          "SELECT DISTINCT card_id FROM notifications WHERE project_id = ? AND status IN ('pending','belled','delivery_failed','needs_attention') AND card_id IS NOT NULL",
+        )
+          .all(project)
+          .map((row) => String(row.card_id)),
+      ),
     liveNotificationEvents: (project) =>
-      prepare(
-        db,
-        "SELECT DISTINCT event_id FROM notifications WHERE project_id = ? AND status IN ('pending','belled','delivery_failed','needs_attention') AND card_id IS NULL",
-      )
-        .all(project)
-        .map((row) => String(row.event_id)),
+      byNotificationRevision(db, shared, project, "events", () =>
+        prepare(
+          db,
+          "SELECT DISTINCT event_id FROM notifications WHERE project_id = ? AND status IN ('pending','belled','delivery_failed','needs_attention') AND card_id IS NULL",
+        )
+          .all(project)
+          .map((row) => String(row.event_id)),
+      ),
   };
 }

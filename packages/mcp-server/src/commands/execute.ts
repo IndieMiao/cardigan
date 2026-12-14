@@ -1,5 +1,6 @@
 import type {
   Actor,
+  Card,
   CardId,
   Clock,
   CommandEffect,
@@ -160,6 +161,17 @@ function leanInputsFor(
   leanCache.set(project, { key, lean });
   return lean;
 }
+/** C-1018: card ids per (immutable) card list; hundreds of live ids ask it. */
+const cardIdSets = new WeakMap<readonly Card[], ReadonlySet<string>>();
+function cardIds(cards: readonly Card[]): ReadonlySet<string> {
+  let ids = cardIdSets.get(cards);
+  if (!ids) {
+    ids = new Set(cards.map((c) => c.id));
+    cardIdSets.set(cards, ids);
+  }
+  return ids;
+}
+
 const extensions = new WeakMap<
   CommandState,
   { key: string; state: CommandState }
@@ -296,14 +308,14 @@ function extendHot(
       extra.add(id);
   const pins = stickyPins(state.project_id);
   for (const id of extra) pins.used.set(id, pins.generation);
-  const missing = [...extra].filter(
-    (id) => !base.has(id) && state.cards.some((c) => c.id === id),
-  );
+  const cards = cardIds(state.cards);
+  const missing = [...extra].filter((id) => !base.has(id) && cards.has(id));
   if (!missing.length && current === built) return state;
-  const hot = new Set([...base, ...missing]);
   const key = `${[...missing].sort().join(",")}|${current?.serial ?? ""}`;
   const cached = extensions.get(state);
   if (cached?.key === key) return cached.state;
+  // C-1018: only a new extension needs the widened set.
+  const hot = new Set([...base, ...missing]);
   const extended = {
     ...state,
     events: eventHistory(streams, state.cards, hot, current),
