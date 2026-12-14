@@ -1921,6 +1921,13 @@ test("human-confirmed remote worker release asks PM to choose the next machine w
     routeEvent({ event: { ...e, actor: agent("A-1") }, snapshot: snapshot() })
       .notifications,
   ).toEqual([]);
+  // C-1015: nothing to recover once the card is closed.
+  expect(
+    routeEvent({
+      event: { ...e, payload: { ...e.payload, card_closed: true } },
+      snapshot: snapshot(),
+    }).notifications,
+  ).toEqual([]);
 });
 
 test("an author precheck wait routes only its settlement, not an early or duplicate result bell", () => {
