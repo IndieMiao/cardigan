@@ -284,8 +284,8 @@ export function parseWorkerOnboarding(
   }
 }
 
-/** Replace only PATH and the validated tool environment for this exact binding.
- * Keep every enrollment/identity field for the ordinary digest and conflict checks. */
+/** Replace only PATH, the validated tool environment and the MCP timeout for this
+ * exact binding. Keep every enrollment/identity field for the digest and conflict checks. */
 export function withWorkerEnvironment(
   config: WorkerOnboardingConfig,
   source: unknown,
@@ -306,10 +306,13 @@ export function withWorkerEnvironment(
   const machines = runtime.machines.map((m) => ({
     ...m,
     projects: (m.projects as Record<string, unknown>[]).map(
-      ({ path: _path, env: _env, ...p }) => ({
+      ({ path: _path, env: _env, mcp_timeout_ms: _timeout, ...p }) => ({
         ...p,
         path: binding.path,
         ...(binding.env === undefined ? {} : { env: binding.env }),
+        ...(binding.mcp_timeout_ms === undefined
+          ? {}
+          : { mcp_timeout_ms: binding.mcp_timeout_ms }),
       }),
     ),
   }));
@@ -321,12 +324,22 @@ export function withWorkerEnvironment(
 
 type BindingSource = "applied" | "bound" | "draft";
 
+/** Settings the operator may edit in the applied file after enrollment. Identity
+ * fields (user, gid, alias, root, helpers, machine endpoint, ...) still conflict. */
+const OPERATOR_MANAGED_BINDING_FIELDS = [
+  "allow_remote_launch",
+  "path",
+  "env",
+  "mcp_timeout_ms",
+] as const;
+
 function onboardingBindingDigest(
   { mcp_url, ...binding }: Record<string, unknown>,
   source: BindingSource,
 ): string {
   // Only the applied file has operator-managed settings; compare drafts in full.
-  if (source !== "draft") delete binding.allow_remote_launch;
+  if (source !== "draft")
+    for (const field of OPERATOR_MANAGED_BINDING_FIELDS) delete binding[field];
   return onboardingDigest({ ...binding, mcp_url: mcpUrl(mcp_url) });
 }
 
