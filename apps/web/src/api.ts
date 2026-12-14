@@ -886,6 +886,19 @@ export interface CardRelations {
 }
 
 export type CardPanel = "work" | "records" | "attachments" | "timeline";
+export interface CardPanelOptions {
+  /** C-1007: the timeline entries whose lookups to read (at most 100). */
+  readonly entries?: readonly string[];
+}
+/** C-1007: what some timeline entries show, out of the card's records. */
+export interface TimelineLookupsAnswer
+  extends Pick<
+    CardDetail,
+    "work_items" | "deliveries" | "reviews" | "decisions" | "attachments"
+  > {
+  /** The requested entries this card has; the others are not its. */
+  readonly lookup_entries: readonly string[];
+}
 export interface CardDetail {
   readonly overview?: {
     work_count: number;
@@ -3486,7 +3499,12 @@ export interface CardiganClient {
     projectId: string,
     cardId: string,
     panel: CardPanel,
-  ): Promise<Partial<CardDetail>>;
+    /**
+     * C-1007: with `entries`, the timeline panel answers only what those
+     * timeline entries show (`TimelineLookupsAnswer`); without, every lookup.
+     */
+    options?: CardPanelOptions,
+  ): Promise<Partial<CardDetail> & Partial<TimelineLookupsAnswer>>;
   mentionCandidates(
     projectId: string,
     cardId: string,
@@ -4107,9 +4125,13 @@ export class HttpCardiganClient implements CardiganClient {
     projectId: string,
     cardId: string,
     panel: CardPanel,
-  ): Promise<Partial<CardDetail>> {
+    options: CardPanelOptions = {},
+  ): Promise<Partial<CardDetail> & Partial<TimelineLookupsAnswer>> {
+    const entries = options.entries?.length
+      ? `&entries=${options.entries.map(encodeURIComponent).join(",")}`
+      : "";
     return this.conditional(
-      `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}?section=${panel}`,
+      `/api/projects/${encodeURIComponent(projectId)}/cards/${encodeURIComponent(cardId)}?section=${panel}${entries}`,
     );
   }
 

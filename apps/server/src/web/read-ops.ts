@@ -57,7 +57,7 @@ import {
   noticePage,
   projectState,
 } from "./read.js";
-import { readPagedCard } from "./timeline-state.js";
+import { readPagedCard, timelineLookupEntries } from "./timeline-state.js";
 
 /**
  * C-644: the Workbench's heavy reads, as plain data. The same code runs in the
@@ -387,7 +387,10 @@ async function readOp(
           const section = url.searchParams.get("section");
           return {
             project_id: op.project,
-            ...cardSectionPayload(detail, section),
+            ...cardSectionPayload(detail, section, {
+              timelineEntries:
+                timelineLookupEntries(url.searchParams) !== undefined,
+            }),
             // C-982: this member's favorite mark, outside the card itself,
             // with the card's head (the full detail and its overview).
             ...(section === null || section === "overview"

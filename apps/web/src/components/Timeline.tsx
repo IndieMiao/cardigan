@@ -95,6 +95,13 @@ export interface TimelineProps {
   readonly cardId: string;
   readonly entries: readonly import("../api.js").TimelineEntryView[];
   readonly attachments: readonly AttachmentView[];
+  /**
+   * C-1007: what an edited comment's `#` list offers when `attachments` holds
+   * only the loaded entries' files; defaults to `attachments`.
+   */
+  readonly commentAttachments?: readonly AttachmentView[];
+  /** C-1007: someone started editing a comment (see `CommentBox.onEngage`). */
+  readonly onCommentEngage?: (() => void) | undefined;
   readonly detail?: CardDetail;
   readonly typeFilter?: string;
   readonly authorFilter?: string;
@@ -228,6 +235,8 @@ export function Timeline({
   cardId,
   entries,
   attachments,
+  commentAttachments = attachments,
+  onCommentEngage,
   detail,
   typeFilter = "",
   authorFilter = "",
@@ -380,7 +389,8 @@ export function Timeline({
                 client={client}
                 projectId={projectId}
                 cardId={cardId}
-                attachments={attachments}
+                attachments={commentAttachments}
+                onEngage={onCommentEngage}
                 referencedAttachments={
                   referencedAttachments ?? detail?.referenced_attachments
                 }

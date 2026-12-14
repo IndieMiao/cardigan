@@ -22,6 +22,28 @@ import {
   withSuggestionProgress,
 } from "./sql-state.js";
 
+/** C-1007: entries one `section=timeline&entries=…` read may name. */
+export const MAX_TIMELINE_LOOKUP_ENTRIES = 100;
+
+/**
+ * C-1007: the entry numbers a timeline lookup read names; undefined when the
+ * read names none (the paged window and older clients' whole lookups).
+ */
+export function timelineLookupEntries(
+  params: URLSearchParams,
+): readonly string[] | undefined {
+  const raw = params.get("entries");
+  if (raw === null || params.get("section") !== "timeline") return undefined;
+  const ids = [...new Set(raw.split(",").filter(Boolean))];
+  if (
+    !ids.length ||
+    ids.length > MAX_TIMELINE_LOOKUP_ENTRIES ||
+    ids.some((id) => id.length > 200)
+  )
+    throw new HttpRejection(400, "validation_failed", "时间线条目编号无效");
+  return ids;
+}
+
 /** C-1005: how the detail reads its scope; the board's cached path by default. */
 const DETAIL_SCOPE: ScopedCardStateOptions = {
   cardEventsFromLog: true,
@@ -56,6 +78,7 @@ export function readPagedCard(
   const type = params.get("type") || "";
   const author = params.get("author") || "";
   const scope = JSON.stringify([project, "timeline", cardId, type, author]);
+  const lookupEntries = timelineLookupEntries(params);
   const before = decodeCursor(params.get("before"), scope);
   if (
     before &&
@@ -141,13 +164,21 @@ export function readPagedCard(
         args.splice(2, args.length, target.event_seq);
       }
     }
-    const rows = store.database
-      .prepare(
-        `SELECT doc FROM timeline WHERE ${where.join(" AND ")} ORDER BY event_seq DESC LIMIT ?`,
-      )
-      .all(...args, limit + 1)
-      .map((r) => JSON.parse(String(r.doc)) as TimelineEntry);
-    const entries = rows.slice(0, limit);
+    // C-1007: a lookup read takes exactly the entries it names, this card's.
+    const rows = (
+      lookupEntries
+        ? store.database
+            .prepare(
+              `SELECT doc FROM timeline WHERE project_id = ? AND card_id = ? AND ${inIds("id")} ORDER BY event_seq DESC`,
+            )
+            .all(project, cardId, JSON.stringify(lookupEntries))
+        : store.database
+            .prepare(
+              `SELECT doc FROM timeline WHERE ${where.join(" AND ")} ORDER BY event_seq DESC LIMIT ?`,
+            )
+            .all(...args, limit + 1)
+    ).map((r) => JSON.parse(String(r.doc)) as TimelineEntry);
+    const entries = lookupEntries ? rows : rows.slice(0, limit);
     const conclusions = store.database
       .prepare(
         "SELECT doc FROM timeline WHERE project_id = ? AND card_id = ? AND json_extract(doc, '$.type') IN ('review', 'decision_resolved') AND json_extract(doc, '$.retracted') = 0 ORDER BY event_seq DESC LIMIT 3",
@@ -291,7 +322,7 @@ export function readPagedCard(
         conclusionEntries: conclusions,
         timelineTotal: total,
         timelineNextCursor:
-          rows.length > limit && last
+          !lookupEntries && rows.length > limit && last
             ? encodeCursor(scope, [last.event_seq])
             : null,
       }),
