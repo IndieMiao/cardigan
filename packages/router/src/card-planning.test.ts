@@ -174,6 +174,27 @@ test("C-762: an external Office escalation reaches Needs You and the timed hando
     ).toEqual(["pm_office"]);
 });
 
+test("C-999: an unresponsive external Office handoff rings PM Ops only, never on closed cards or from non-system actors", () => {
+  const system = { kind: "system", project_id } as ReturnType<
+    typeof event
+  >["actor"];
+  const route = (
+    status = "in_progress",
+    actor: ReturnType<typeof event>["actor"] = system,
+  ) =>
+    routeEvent({
+      event: event("office_handed_to_ops", { notice: "N" }, { actor }),
+      snapshot: snapshot({ cards: [card({ story: {}, status })] }),
+    }).notifications.map((n) => [n.recipient.kind, n.kind, n.rule, n.summary]);
+  expect(route()).toEqual([
+    ["pm_ops", "card", "office/unresponsive handoff", "N"],
+  ]);
+  expect(route("done")).toEqual([]);
+  expect(route("cancelled")).toEqual([]);
+  expect(route("in_progress", agent("A-office"))).toEqual([]);
+  expect(route("in_progress", human())).toEqual([]);
+});
+
 test("unmentioned human story comments belong to Office with a distinct FYI to Ops; explicit targets and children keep their routes", () => {
   const routes = (
     c: ReturnType<typeof card>,

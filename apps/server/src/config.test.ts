@@ -519,3 +519,15 @@ test("C-791 the build cleanup backoff is configurable in milliseconds", () => {
     resolveServerConfig({ CARDIGAN_BUILD_RETRY_MAX_MS: "0" }),
   ).toThrow("CARDIGAN_BUILD_RETRY_MAX_MS");
 });
+
+test("C-999 office handoff accepts a positive host duration", () => {
+  expect(resolveServerConfig({}).officeHandoffMs).toBeUndefined();
+  expect(
+    resolveServerConfig({ CARDIGAN_OFFICE_HANDOFF_MS: "600000" })
+      .officeHandoffMs,
+  ).toBe(600_000);
+  for (const value of ["0", "-1", "1.5", "Infinity"])
+    expect(() =>
+      resolveServerConfig({ CARDIGAN_OFFICE_HANDOFF_MS: value }),
+    ).toThrow("CARDIGAN_OFFICE_HANDOFF_MS");
+});
