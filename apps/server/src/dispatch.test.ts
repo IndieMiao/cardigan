@@ -70,7 +70,13 @@ import {
 import { MergeChecks } from "./merge-checks.js";
 import { capacityBlockText } from "./queued-run-patrol.js";
 import { readCardList } from "./web/card-state.js";
-import { executionCapacity } from "./web/execution-capacity.js";
+import {
+  buildCapacityView,
+  capacityMachineConfigs,
+  ExecutionCapacitySnapshots,
+  executionCapacity,
+  executionCapacityInputs,
+} from "./web/execution-capacity.js";
 import { executionView } from "./web/read.js";
 
 let f: ReturnType<typeof dispatchFixture>,
@@ -2569,6 +2575,53 @@ test("MC-4 stopping a queued follow-up holds neither its unclaimed resources nor
           r.status === "dispatched" && r.assignment_id === other.assignment.id,
       )?.resource_keys,
   ).toEqual(["blender"]);
+});
+
+test("C-1004 dispatch admits by live counts; a stale capacity display snapshot neither holds nor frees a slot", async () => {
+  const settings = { ...options, runLimit: () => 1 };
+  const snapshots = new ExecutionCapacitySnapshots({
+    now: () => f.clock.now(),
+    inputs: (now) => executionCapacityInputs(f.store, now),
+    compute: (project, now) =>
+      buildCapacityView(
+        f.store,
+        { project, now, mergeGates: {} },
+        async (machines) =>
+          capacityMachineConfigs({ runLimit: () => 1 }, machines),
+      ),
+  });
+  const shown = () =>
+    JSON.parse(snapshots.peek(f.project)?.body ?? "null") as {
+      agents: { running: number; limit: number }[];
+    };
+  const targetRun = () =>
+    f
+      .state()
+      .runs.find(
+        (r) =>
+          r.assignment_id === target.assignment.id && r.status !== "completed",
+      );
+  // The display was built while the only slot was free.
+  await snapshots.read(f.project);
+  expect(shown().agents).toMatchObject([{ running: 0, limit: 1 }]);
+  const busy = f.create();
+  f.session(busy.assignment, false);
+  comment();
+  await new Dispatcher(settings).tick();
+  // The display still says free; the live count queues the Run.
+  expect(shown().agents).toMatchObject([{ running: 0, limit: 1 }]);
+  expect(targetRun()).toMatchObject({
+    status: "queued",
+    queue_reason: "concurrency_limit",
+  });
+  // Rebuilt while full, then the slot frees: the stale "full" display does
+  // not keep the queued Run waiting.
+  await snapshots.read(f.project);
+  expect(shown().agents).toMatchObject([{ running: 1, limit: 1 }]);
+  finish(busy.assignment);
+  await new Dispatcher(settings).tick();
+  expect(shown().agents).toMatchObject([{ running: 1, limit: 1 }]);
+  expect(targetRun()?.status).toBe("dispatched");
 });
 
 test("cross-project event FIFO survives full ticks, changed limits, restart, and projects with identical IDs", async () => {
