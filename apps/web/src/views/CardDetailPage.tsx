@@ -89,6 +89,7 @@ import { routeHash, useRouteFilters } from "../route.js";
 import { useAttachmentRefsState } from "../useAttachmentRefs.js";
 import { usePageVisible } from "../usePageVisible.js";
 import { useResource } from "../useResource.js";
+import { mergeById, useTimelineLookups } from "../useTimelineLookups.js";
 import { MergePanel } from "./MergePanel.js";
 
 /** Timeline entries per read; older pages load as the reader scrolls. */
@@ -557,20 +558,74 @@ function CardContent({
   const section = activeSection.slice(`card-${cardId}-`.length) as
     | CardPanel
     | "overview";
+  // C-1007: the timeline reads only its loaded entries' records below.
+  const recordPanel =
+    section === "overview" || section === "timeline" ? undefined : section;
   const panelLoad = useCallback(
     async () =>
-      client.cardPanel && section !== "overview"
-        ? client.cardPanel(projectId, cardId, section)
+      client.cardPanel && recordPanel
+        ? client.cardPanel(projectId, cardId, recordPanel)
         : {},
-    [client, section, projectId, cardId],
+    [client, recordPanel, projectId, cardId],
   );
   const visible = usePageVisible();
   const panelData = useResource(
     panelLoad,
     revision + (section === "work" ? workRevision : 0),
-    !!head.overview && section !== "overview" && visible,
+    !!head.overview && !!recordPanel && visible,
   );
-  const detail = head.overview ? { ...head, ...panelData.data } : head;
+  const timelineIds = useMemo(
+    () => head.timeline.map((entry) => entry.id),
+    [head.timeline],
+  );
+  const timelineLookups = useTimelineLookups(
+    client,
+    projectId,
+    cardId,
+    timelineIds,
+    revision,
+    !!head.overview && section === "timeline" && visible,
+  );
+  const lookups = timelineLookups.lookups;
+  // C-1007: the comment box offers every attachment of the card after `#`;
+  // a long card has hundreds, read once someone starts writing.
+  const [writing, setWriting] = useState(false);
+  const cardAttachmentsLoad = useCallback(
+    async () =>
+      (client.cardPanel
+        ? (await client.cardPanel(projectId, cardId, "attachments")).attachments
+        : undefined) ?? [],
+    [client, projectId, cardId],
+  );
+  const cardAttachments = useResource(
+    cardAttachmentsLoad,
+    revision,
+    !!head.overview && writing && visible,
+  );
+  const detail = useMemo(
+    () =>
+      !head.overview
+        ? head
+        : section === "timeline"
+          ? {
+              ...head,
+              work_items: lookups.work_items,
+              deliveries: lookups.deliveries,
+              reviews: lookups.reviews,
+              // The overview's actionable decisions stay as the head read them.
+              decisions: mergeById(lookups.decisions, head.decisions),
+              attachments: lookups.attachments,
+            }
+          : { ...head, ...panelData.data },
+    [head, section, lookups, panelData.data],
+  );
+  const commentAttachments = useMemo(
+    () =>
+      head.overview
+        ? mergeById(cardAttachments.data ?? [], detail.attachments)
+        : detail.attachments,
+    [head.overview, detail.attachments, cardAttachments.data],
+  );
   const panelReady = !head.overview || !!panelData.data;
   // C-615: numbers on timeline pages the head read did not cover (older
   // pages, rows kept across a refresh) are read on their own.
@@ -600,8 +655,22 @@ function CardContent({
     () => [...(detail.referenced_attachments ?? []), ...laterRefs],
     [detail.referenced_attachments, laterRefs],
   );
+  // C-1007: the decisions the timeline shows follow their cards too; the
+  // overview's own come with the head.
+  const decisionCards = useMemo(
+    () =>
+      lookups.decisions.flatMap((decision) => [
+        ...(decision.card_id ? [decision.card_id] : []),
+        ...(decision.affected_cards ?? []),
+        ...(decision.affected_card_views ?? []).map((card) => card.id),
+      ]),
+    [lookups.decisions],
+  );
   useEffect(() => {
-    const shown = referencedAttachments.map((a) => a.card_id);
+    const shown = [
+      ...referencedAttachments.map((a) => a.card_id),
+      ...decisionCards.filter((id) => id !== cardId),
+    ];
     onReferencedCards?.((current) => {
       // While the follow-up read is out, its cards are unknown rather than
       // gone: keep following them, or the page's revision drops, it reloads,
@@ -614,7 +683,13 @@ function CardContent({
         ? current
         : cards;
     });
-  }, [referencedAttachments, later.settled, onReferencedCards]);
+  }, [
+    referencedAttachments,
+    decisionCards,
+    cardId,
+    later.settled,
+    onReferencedCards,
+  ]);
   // C-581: reveal the anchor's panel once per anchor; a live refresh must not
   // pull a reader back from the panel they switched to.
   const revealed = useRef<string | undefined>(undefined);
@@ -964,12 +1039,21 @@ function CardContent({
           active={activeSection}
           onSelect={setSelectedSection}
         />
-        {head.overview && section !== "overview" && (
+        {head.overview && recordPanel && (
           <RequestFeedback
             pending={panelData.pending}
             interactive={false}
             error={panelData.error}
             retry={panelData.reload}
+            pendingMessage="正在加载…"
+          />
+        )}
+        {head.overview && section === "timeline" && (
+          <RequestFeedback
+            pending={timelineLookups.pending}
+            interactive={false}
+            error={timelineLookups.error}
+            retry={timelineLookups.retry}
             pendingMessage="正在加载…"
           />
         )}
@@ -1140,8 +1224,9 @@ function CardContent({
               projectId={projectId}
               cardId={cardId}
               hasPmOps={detail.card.story ? undefined : detail.has_pm_ops}
-              attachments={detail.attachments}
+              attachments={commentAttachments}
               referencedAttachments={referencedAttachments}
+              onEngage={() => setWriting(true)}
               onPosted={onPosted}
               onConflict={onCommentConflict}
             />
@@ -1169,6 +1254,8 @@ function CardContent({
                 anchor={anchor}
                 client={client}
                 onEdited={reload}
+                commentAttachments={commentAttachments}
+                onCommentEngage={() => setWriting(true)}
               />
             )}
             <TimelinePager
