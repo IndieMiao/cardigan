@@ -1459,6 +1459,20 @@ export class Store {
     );
   }
 
+  /**
+   * C-1008: the sum of the project's per-stream allocation counters. Counters
+   * only grow and every event append moves one, so a mark taken later is
+   * never smaller, and two equal marks prove no event was appended between
+   * them. Call inside the consuming read transaction.
+   */
+  eventMark(project: ProjectId): number {
+    const row = prepare(
+      this.#db,
+      "SELECT COALESCE(SUM(seq), 0) AS mark FROM event_counters WHERE project_id = ?",
+    ).get(project) as { mark: number | bigint } | undefined;
+    return Number(row?.mark ?? 0);
+  }
+
   listProjects(): ProjectRecord[] {
     return this.#db
       .prepare(

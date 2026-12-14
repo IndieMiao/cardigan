@@ -10,12 +10,22 @@ import {
 import { readCardsPage } from "./cards-page.js";
 
 type Page = ReturnType<typeof withFavorites>;
+type Answer = Page & {
+  readonly snapshot_version: string;
+  readonly read_scope: string | undefined;
+};
 type Entry = {
   version: string;
   /** C-1006: what `version` hashes, to say why a later read missed. */
   parts: CacheVersion;
   expires: number;
   page: Page;
+  /**
+   * C-1009: the full answer, one object per entry, so its serialized and
+   * compressed forms are kept with it (`read-ops.ts`). An entry belongs to
+   * one session and member (both are in its key).
+   */
+  answer?: Answer;
 };
 const caches = new WeakMap<Store, Map<string, Entry[]>>();
 const epochs = new WeakMap<Store, string>();
@@ -159,7 +169,7 @@ export function readCachedCardsPage(
     caches.set(store, cache);
   }
   const entries = cache.get(key) ?? [];
-  const result = store.uow.read((tx) => {
+  const result = store.uow.read((tx): Entry => {
     const version = timeRead(recordTiming, "read_query_version", () =>
       cardsVersion(store, project, key, options.epoch),
     );
@@ -212,12 +222,14 @@ export function readCachedCardsPage(
   while (cache.size > maxQueries)
     cache.delete(cache.keys().next().value as string);
   const previous = entries.find((e) => e.version === since);
-  if (!previous)
-    return {
+  if (!previous) {
+    result.answer ??= {
       ...result.page,
       snapshot_version: result.version,
       read_scope: options.readScope,
     };
+    return result.answer;
+  }
   return timeRead(recordTiming, "read_query_delta", () => {
     const old = new Map(
       previous.page.cards.map((c) => [c.id, JSON.stringify(c)]),

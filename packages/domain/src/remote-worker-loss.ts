@@ -57,21 +57,34 @@ export function remoteWorkerLossReleased(
   );
 }
 
+// C-1008: asked for every listed human action; one pass per immutable history.
+const remoteExitCache = new WeakMap<readonly Event[], ReadonlySet<unknown>>();
 export function remoteExitAction(
   state: { readonly events: readonly Event[] },
   id: HumanActionId,
 ) {
-  return state.events.some(
-    (e) =>
-      e.type === "human_action_requested" &&
-      (e.payload as { human_action_id?: string }).human_action_id === id &&
-      state.events.some(
-        (intent) =>
-          ["remote_worker_lost", "remote_worker_alive"].includes(intent.type) &&
-          intent.id ===
+  let actions = remoteExitCache.get(state.events);
+  if (!actions) {
+    const intents = new Set<unknown>(
+      eventsOfTypes(state.events, [
+        "remote_worker_lost",
+        "remote_worker_alive",
+      ]).map((e) => e.id),
+    );
+    actions = new Set(
+      eventsOfType(state.events, "human_action_requested")
+        .filter((e) =>
+          intents.has(
             (e.payload as { host_ops_action_id?: string }).host_ops_action_id,
-      ),
-  );
+          ),
+        )
+        .map(
+          (e) => (e.payload as { human_action_id?: string }).human_action_id,
+        ),
+    );
+    remoteExitCache.set(state.events, actions);
+  }
+  return actions.has(id);
 }
 
 /** C-761: the helper reported a boot other than the one journaled with the process. */

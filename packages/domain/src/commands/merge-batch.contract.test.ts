@@ -11,8 +11,10 @@ import {
   type CommandState,
   DEFAULT_MERGE_WINDOW_HOLD_LIMIT_MS,
   DEFAULT_MERGE_WINDOW_TIMEOUT_MS,
+  FLAKY_AUTO_RERUN,
   formBisectProbe,
   formMergeBatch,
+  hasAutoRerun,
   hasPassedMergeCheck,
   heldByMergeWindow,
   identifyMergeBatchCulprit,
@@ -149,6 +151,7 @@ async function fixture(count = 3, flow_version = 1) {
     status: "queued" | "passed" | "failed" | "repository_busy",
     attempt = `batch-${batch.id}`,
     summary = status as string,
+    more: Record<string, unknown> = {},
   ) => {
     const last = batch.members.at(-1);
     if (!last) throw new Error("Missing member");
@@ -218,6 +221,7 @@ async function fixture(count = 3, flow_version = 1) {
             ],
             summary,
             log_ref: `${attempt}.log`,
+            ...more,
           },
         },
         io,
@@ -1384,4 +1388,172 @@ test("C-589: a merge window protects files only on its own baseline branch", asy
     one.card_id,
     two.card_id,
   ]);
+});
+
+// C-1013: a single-card probe whose located failing test files lie outside the
+// card and the drift is rerun once instead of returning to the author.
+const offsite = {
+  label: "unknown",
+  basis: "失败位置 apps/server/src/web/offsite.test.ts；失败模块不在本卡改动内",
+  unrelated_files: ["apps/server/src/web/offsite.test.ts"],
+};
+async function bisectToFirst(
+  f: Awaited<ReturnType<typeof fixture>>,
+  probeClass: Record<string, unknown> | undefined,
+  round: string,
+) {
+  const batch = f.form();
+  f.check(batch, "failed", `main-${round}`);
+  f.commit(
+    startMergeBatchBisect(f.state(), system, { batch_id: batch.id }, f.io),
+  );
+  const probe = f.commit(
+    formBisectProbe(f.state(), system, { batch_id: batch.id, length: 1 }, f.io),
+  );
+  f.check(
+    probe,
+    "failed",
+    `probe-${round}`,
+    "failed",
+    probeClass ? { failure_class: probeClass } : {},
+  );
+  return f.commit(
+    identifyMergeBatchCulprit(
+      f.state(),
+      system,
+      { batch_id: batch.id, failed_batch_id: probe.id },
+      f.io,
+    ),
+  );
+}
+
+test("C-1013: an unrelated single-card probe failure reruns once, then returns as before", async () => {
+  const f = await fixture(2, 5);
+  const [first] = f.members;
+  if (!first) throw new Error("Missing member");
+  expect(await bisectToFirst(f, offsite, "1")).toBe(first.card_id);
+  // Not returned: the card stays in the queue with its one automatic rerun.
+  expect(
+    f.state().events.filter((e) => e.type === "merge_changes_requested"),
+  ).toEqual([]);
+  expect(f.state().cards.find((c) => c.id === first.card_id)?.status).toBe(
+    "awaiting_merge",
+  );
+  const finished = f
+    .state()
+    .events.findLast(
+      (e) => e.type === "merge_check_finished" && e.card_id === first.card_id,
+    );
+  expect(finished?.payload).toMatchObject({
+    level: "batch",
+    failure_class: {
+      label: "flaky",
+      basis:
+        "失败的测试文件 apps/server/src/web/offsite.test.ts 不在本卡和期间合入的卡的改动里，自动重跑一次",
+      unrelated_files: ["apps/server/src/web/offsite.test.ts"],
+      rerun: { attempt_id: "probe-1", result: "queued" },
+    },
+  });
+  expect(
+    f.state().events.findLast((e) => e.type === "merge_check_requeued")
+      ?.payload,
+  ).toMatchObject({
+    completion_id: first.completion_id,
+    via: FLAKY_AUTO_RERUN,
+    recheck_requested: true,
+  });
+  expect(
+    hasAutoRerun(f.state().events, first.card_id, first.completion_id),
+  ).toBe(true);
+  expect(mergeQueue(f.state()).map((q) => q.plan.card_id)).toContain(
+    first.card_id,
+  );
+  // The rerun fails the same way: no second rerun, the author gets it back.
+  await bisectToFirst(f, offsite, "2");
+  const returned = f
+    .state()
+    .events.filter((e) => e.type === "merge_changes_requested");
+  expect(returned).toHaveLength(1);
+  expect(returned[0]?.payload).toMatchObject({
+    completion_id: first.completion_id,
+    failure_class: {
+      label: "unknown",
+      basis: expect.stringMatching(
+        /^已按偶发自动重跑一次（首次 probe-1），重跑仍失败；批次二分只剩本卡/u,
+      ),
+      rerun: { attempt_id: "probe-1", result: "failed" },
+    },
+  });
+  expect(
+    f.state().events.filter((e) => e.type === "merge_check_requeued"),
+  ).toHaveLength(1);
+  expect(f.state().cards.find((c) => c.id === first.card_id)?.status).toBe(
+    "in_progress",
+  );
+});
+
+test.each([
+  ["no located files", undefined],
+  [
+    "files this card changed",
+    { label: "genuine", basis: "失败位置 a/x.test.ts；本卡改动了失败文件" },
+  ],
+])(
+  "C-1013: a single-card probe with %s still returns at once",
+  async (_name, probeClass) => {
+    const f = await fixture(2, 5);
+    await bisectToFirst(f, probeClass, "1");
+    expect(
+      f.state().events.filter((e) => e.type === "merge_check_requeued"),
+    ).toEqual([]);
+    expect(
+      f.state().events.find((e) => e.type === "merge_changes_requested")
+        ?.payload,
+    ).toMatchObject({
+      failure_class: {
+        label: "unknown",
+        basis: `批次二分只剩本卡（${
+          mergeBatches(f.state().events).find((b) => b.purpose === "bisect")?.id
+        }）仍失败，无法区分本卡改动与基线`,
+      },
+    });
+  },
+);
+
+test("C-1013: flow 1 never reruns or returns a probe failure", async () => {
+  const f = await fixture(2, 1);
+  await bisectToFirst(f, offsite, "1");
+  expect(
+    f
+      .state()
+      .events.filter((e) =>
+        ["merge_check_requeued", "merge_changes_requested"].includes(e.type),
+      ),
+  ).toEqual([]);
+});
+
+test("C-1013: only a single-card batch may carry valid host failure location", async () => {
+  const f = await fixture(2, 5),
+    batch = f.form();
+  expect(() =>
+    f.check(batch, "failed", "main", "failed", { failure_class: offsite }),
+  ).toThrow("Invalid failure classification");
+  for (const unrelated_files of [
+    ["apps/server/src/a.ts"],
+    ["../x.test.ts"],
+    [],
+  ]) {
+    const invalid = await fixture(1, 5);
+    expect(() =>
+      invalid.check(invalid.form(), "failed", "solo", "failed", {
+        failure_class: { ...offsite, unrelated_files },
+      }),
+    ).toThrow("Invalid failure classification");
+  }
+  const solo = await fixture(1, 5),
+    one = solo.form();
+  solo.check(one, "failed", "solo", "failed", { failure_class: offsite });
+  expect(
+    mergeBatches(solo.state().events).find((b) => b.id === one.id)?.check,
+  ).toMatchObject({ failure_class: offsite });
 });

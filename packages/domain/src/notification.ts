@@ -50,6 +50,37 @@ export type NotificationRecipient =
   | { readonly kind: "pm_office" }
   | { readonly kind: "needs_you" };
 
+interface RequesterIndex {
+  /** The first assignment per author string, as `find` would return it. */
+  readonly byAuthor: ReadonlyMap<string, Assignment>;
+  readonly pmOps: boolean;
+}
+
+// C-1008: snapshot lists are immutable (see card-derived.ts), so one pass per
+// list replaces a scan of every assignment for each request asked about.
+const requesterIndexes = new WeakMap<readonly Assignment[], RequesterIndex>();
+function requesterIndex(assignments: readonly Assignment[]): RequesterIndex {
+  let index = requesterIndexes.get(assignments);
+  if (!index) {
+    const byAuthor = new Map<string, Assignment>();
+    let pmOps = false;
+    for (const a of assignments) {
+      const author = `assignment:${a.id}`;
+      if (!byAuthor.has(author)) byAuthor.set(author, a);
+      if (
+        a.status === "active" &&
+        a.scope === "standing" &&
+        a.role_id === "pm" &&
+        a.standing_mode === "ops"
+      )
+        pmOps = true;
+    }
+    index = { byAuthor, pmOps };
+    requesterIndexes.set(assignments, index);
+  }
+  return index;
+}
+
 /** A resolved request returns to its owner, then Ops, then the human. Timed follow-ups can skip the requester. */
 export function requesterNotificationRecipient(
   author: Author,
@@ -57,18 +88,11 @@ export function requesterNotificationRecipient(
   options: { readonly skip_requester?: boolean } = {},
 ): NotificationRecipient | undefined {
   if (!author.startsWith("assignment:")) return undefined;
-  const owner = assignments.find((a) => `assignment:${a.id}` === author);
+  const index = requesterIndex(assignments);
+  const owner = index.byAuthor.get(author);
   if (!options.skip_requester && owner?.status === "active")
     return { kind: "assignment", assignment_id: owner.id };
-  return assignments.some(
-    (a) =>
-      a.status === "active" &&
-      a.scope === "standing" &&
-      a.role_id === "pm" &&
-      a.standing_mode === "ops",
-  )
-    ? { kind: "pm_ops" }
-    : { kind: "needs_you" };
+  return index.pmOps ? { kind: "pm_ops" } : { kind: "needs_you" };
 }
 
 export interface Notification {

@@ -1,5 +1,11 @@
 import { decisionOptionOf, isDecisionOther } from "../decision-other.js";
-import type { Actor, Decision, Event, TimelineEntry } from "../entities.js";
+import type {
+  Actor,
+  Card,
+  Decision,
+  Event,
+  TimelineEntry,
+} from "../entities.js";
 import {
   eventById,
   eventsAtSeq,
@@ -219,6 +225,33 @@ export function decisionFollowupStatus(
   return { kind: "due" };
 }
 
+// C-1008: asked for every resolved decision and done action; one pass per
+// immutable card list.
+const cardStatusIndexes = new WeakMap<
+  readonly Card[],
+  { readonly closed: ReadonlySet<string>; readonly open: ReadonlySet<string> }
+>();
+function cardStatusIndex(cards: readonly Card[]) {
+  let index = cardStatusIndexes.get(cards);
+  if (!index) {
+    const closed = new Set<string>();
+    const open = new Set<string>();
+    for (const c of cards)
+      (c.status === "done" || c.status === "cancelled" ? closed : open).add(
+        c.id,
+      );
+    index = { closed, open };
+    cardStatusIndexes.set(cards, index);
+  }
+  return index;
+}
+/** Ids with some done or cancelled card, as `cards.some(...)` would match. */
+export const closedCardIds = (cards: readonly Card[]): ReadonlySet<string> =>
+  cardStatusIndex(cards).closed;
+/** Ids with some card that is neither done nor cancelled. */
+export const openCardIds = (cards: readonly Card[]): ReadonlySet<string> =>
+  cardStatusIndex(cards).open;
+
 /** Read-only attention: completed decisions must not disappear when nobody can receive a bell. */
 export function decisionFollowupNeedsHuman(
   state: CommandState,
@@ -230,13 +263,7 @@ export function decisionFollowupNeedsHuman(
     !q.raised_by.startsWith("assignment:")
   )
     return false;
-  if (
-    q.card_id &&
-    state.cards.some(
-      (c) => c.id === q.card_id && ["done", "cancelled"].includes(c.status),
-    )
-  )
-    return false;
+  if (q.card_id && closedCardIds(state.cards).has(q.card_id)) return false;
   const recipient = requesterNotificationRecipient(
     q.raised_by,
     state.assignments,
