@@ -59,10 +59,19 @@ export function resolveReferences(
     status: string,
     card_id?: CardId,
   ) => found.set(`${kind}:${id}`, { status, ...(card_id ? { card_id } : {}) });
-  const workCard = (id: string) =>
-    state.work_items.find((w) => w.id === id)?.card_id;
+  // C-1005: the first work item / assignment with an id, as `find` returns
+  // it, from one pass instead of a scan per lookup (a detail with a
+  // dependency graph resolves every delivery of the project here).
+  const firstById = <T extends { readonly id: string }>(rows: readonly T[]) => {
+    const index = new Map<string, T>();
+    for (const row of rows) if (!index.has(row.id)) index.set(row.id, row);
+    return index;
+  };
+  const workItems = firstById(state.work_items);
+  const assignments = firstById(state.assignments);
+  const workCard = (id: string) => workItems.get(id)?.card_id;
   const assignmentCard = (id: string) => {
-    const a = state.assignments.find((a) => a.id === id);
+    const a = assignments.get(id);
     return a?.scope === "work_item" ? workCard(a.work_item_id) : undefined;
   };
   for (const e of state.cards) add("card", e.id, e.status, e.id);

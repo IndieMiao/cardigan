@@ -16,18 +16,41 @@ import { cardDetail } from "./read.js";
 import {
   inIds,
   readDocs,
+  type ScopedCardStateOptions,
   scopedCardState,
   withReferences,
   withSuggestionProgress,
 } from "./sql-state.js";
+
+/** C-1005: how the detail reads its scope; the board's cached path by default. */
+const DETAIL_SCOPE: ScopedCardStateOptions = {
+  cardEventsFromLog: true,
+  cachedEntities: true,
+};
 
 export function readPagedCard(
   store: Store,
   project: ProjectId,
   cardId: CardId,
   url: URL,
-  options: Parameters<typeof cardDetail>[2],
+  readOptions: Parameters<typeof cardDetail>[2] & {
+    /**
+     * C-1005: the scope read options. Only comparison tests pass `{}` (the
+     * SQL-only read every detail used before) to check the default against.
+     */
+    readonly scope?: ScopedCardStateOptions;
+    /**
+     * C-1005: load suggestion progress for every decision in the scope (as
+     * before), not only for the decisions this card shows. Tests only.
+     */
+    readonly allSuggestions?: boolean;
+  } = {},
 ) {
+  const {
+    scope: scopeOptions = DETAIL_SCOPE,
+    allSuggestions = false,
+    ...options
+  } = readOptions;
   const params = url.searchParams;
   const limit = pageLimit(params.get("limit"), "timeline");
   const type = params.get("type") || "";
@@ -42,8 +65,13 @@ export function readPagedCard(
   return store.uow.read((tx) => {
     const timed = <T>(stage: string, fn: () => T) =>
       timeRead(options?.recordTiming, stage, fn);
+    // C-1005: the board's path (C-960/C-964/C-973): the closure from the
+    // cached collections in one round, the cached documents instead of
+    // parsing every scope row again, and the cards' own events from the
+    // decoded log. A card linked to most of its project used to read and
+    // parse its whole closure again for each round (1.3 s in production).
     let state = timed("sql_state", () =>
-      scopedCardState(store, tx, project, [cardId]),
+      scopedCardState(store, tx, project, [cardId], scopeOptions),
     );
     const card = state.cards.find((c) => c.id === cardId);
     if (!card) return undefined;
@@ -151,8 +179,25 @@ export function readPagedCard(
       ),
     );
     const suggested = state;
+    // C-1005: only the decisions the detail shows (those that affect this
+    // card, its merge confirmations among them) render suggestion progress.
+    // The scope's other decisions only added their cards' comments, timeline
+    // entries and authors, which nothing on this card reads (3.4k events and
+    // 3.4k entries for SEN-C-741's 330-card scope).
+    const ownItems = new Set(
+      suggested.work_items.flatMap((w) => (w.card_id === cardId ? [w.id] : [])),
+    );
     state = timed("suggestion_sql", () =>
-      withSuggestionProgress(store, suggested),
+      withSuggestionProgress(
+        store,
+        suggested,
+        allSuggestions
+          ? undefined
+          : (q) =>
+              q.card_id === cardId ||
+              q.affected_cards.includes(cardId) ||
+              q.affected_work_items.some((id) => ownItems.has(id)),
+      ),
     );
     const eventsStarted = performance.now();
     const pageEvents = readDocs(

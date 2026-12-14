@@ -89,8 +89,9 @@ import { readDecisionHistory } from "./decision-history-state.js";
 import { DevicePairings } from "./device-pairings.js";
 import { drainTasks } from "./drain-tasks.js";
 import {
-  ExecutionCapacityCache,
-  executionCapacity,
+  capacityMachineConfigs,
+  capacityMergeGates,
+  ExecutionCapacitySnapshots,
   executionCapacityInputs,
 } from "./execution-capacity.js";
 import { FeishuSettings } from "./feishu-settings.js";
@@ -316,7 +317,7 @@ interface RequestContext {
   readonly versions: VersionLane;
   /** C-905: shared by the cards version and the pages of every read worker. */
   readonly cardsEpoch: string;
-  readonly capacity: ExecutionCapacityCache;
+  readonly capacity: ExecutionCapacitySnapshots;
   /** C-945: one revision poll per project, shared by its SSE connections. */
   readonly streamHub: StreamHub;
   readonly runLimit: WebServerOptions["runLimit"];
@@ -368,23 +369,6 @@ export async function startWebServer(
   const clock = options.clock ?? systemClock;
   const needsReadEpoch = randomUUID();
   const cardsEpoch = randomUUID();
-  // C-634: every SSE connection and the GET share one view per project.
-  const capacity = new ExecutionCapacityCache({
-    now: () => clock.now(),
-    inputs: (now) => executionCapacityInputs(store, now),
-    build: (project, now, visible) =>
-      executionCapacity(
-        store,
-        options.runLimit,
-        options.mergeGate,
-        options.runLimitMaximum,
-        options.machineDisplayName,
-        options.resourceLimits,
-        project,
-        now,
-        visible,
-      ),
-  });
   const limiter = options.loginLimiter ?? new LoginLimiter();
   const log =
     options.log ??
@@ -432,8 +416,16 @@ export async function startWebServer(
   );
 
   // Host facts stay on this thread: they read private runtime files and
-  // in-memory check jobs. Only machines named by open notices are asked.
+  // in-memory check jobs. Only machines named by open notices are asked, or,
+  // for a capacity build, the machines it lists (configuration only).
   const hostFacts: HostFactsReader = async ({ project, machines, purpose }) => {
+    // C-1004: a capacity build asks only for trusted configuration.
+    if (purpose === "capacity")
+      return Object.fromEntries(
+        Object.entries(capacityMachineConfigs(options, machines)).map(
+          ([machine, capacity]) => [machine, { capacity }],
+        ),
+      );
     const records = store.uow.read((tx) =>
       machines.map((id) => [id, tx.machines.get(project, id)] as const),
     );
@@ -498,6 +490,41 @@ export async function startWebServer(
       recordTiming?.(stage, ms);
     return result;
   };
+  // C-634 / C-1004: every SSE connection and the GET share one snapshot per
+  // project, built off this thread (a read worker when the pool runs).
+  const capacity = new ExecutionCapacitySnapshots({
+    now: () => clock.now(),
+    inputs: (now) => executionCapacityInputs(store, now),
+    compute: async (project, now, visible) =>
+      (
+        await read({
+          kind: "capacity",
+          project: (project ?? "") as ProjectId,
+          now,
+          ...(visible === undefined ? {} : { visible: [...visible].sort() }),
+          mergeGates: capacityMergeGates(
+            options.mergeGate,
+            store.listProjects().map((p) => p.id),
+          ),
+        })
+      ).body ?? "null",
+    onRevision: (project) => {
+      if (project !== undefined) streamHub.refresh(project as ProjectId);
+    },
+    onError: (error) =>
+      log({
+        event: "web_capacity_refresh_failed",
+        timestamp: new Date().toISOString(),
+        role: "web",
+        pid: process.pid,
+        error:
+          error instanceof HttpRejection
+            ? error.code
+            : error instanceof Error
+              ? error.name
+              : "unknown",
+      }),
+  });
   const versions = new VersionLane({
     store,
     read,
@@ -1231,13 +1258,13 @@ async function serveProjectRoute(
 
   if (rest === "/execution/capacity") {
     // C-988 (ADR 0013 §6.1): another project's occupants read "其它项目".
-    const read = context.capacity.read(
+    const read = await context.capacity.read(
       project_id,
       visibleProjects(access.viewer),
     );
     // C-1008: compared with the stream's opening capacity revision.
     res.setHeader(CAPACITY_REVISION_HEADER, read.revision);
-    sendJson(res, 200, read.view);
+    sendJsonText(res, 200, read.body);
     return;
   }
 

@@ -2408,6 +2408,28 @@ export function routeEvent(input: RouteInput): RouteResult {
         );
       break;
     }
+    // C-999: an external Office left an item unhandled; ring PM Ops once.
+    case "office_handed_to_ops": {
+      const card = input.snapshot.cards.find(
+        (c) => c.id === input.event.card_id,
+      );
+      if (
+        input.event.actor.kind !== "system" ||
+        !card ||
+        ["done", "cancelled"].includes(card.status)
+      )
+        break;
+      note(
+        input,
+        draft,
+        recipient.pm_ops(),
+        "card",
+        "office/unresponsive handoff",
+        payloadString(input.event.payload, "notice") ??
+          `PM Office 未响应 ${card.id} 上的事项，转 PM Ops 处理。`,
+      );
+      break;
+    }
     case "story_summary_submitted": {
       const parent = input.snapshot.cards.find(
         (c) => c.id === input.event.card_id,

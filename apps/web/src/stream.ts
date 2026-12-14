@@ -90,11 +90,17 @@ export function subscribeProject(
     // queue revision first, which settles it the old way.
     let firstOpen: "none" | "waiting" | "checking" = "none";
     let heldContext = false;
+    // The proof compares capacity only when `opened` carried a revision (the
+    // server may have none built yet); otherwise the first capacity revision
+    // is not covered and is reported (held while the proof runs).
+    let capacityProven = false;
+    let heldCapacity = false;
     // Set once the proof held: nothing re-reads on open on this connection.
     let skipped = false;
     const reread = () => {
       firstOpen = "none";
       heldContext = false;
+      heldCapacity = false;
       callbacks.ready();
     };
     const url = `/api/projects/${encodeURIComponent(project)}/stream`;
@@ -138,6 +144,7 @@ export function subscribeProject(
         return;
       }
       firstOpen = "checking";
+      capacityProven = frame.capacity !== undefined;
       covered({
         mark: frame.mark,
         ...(frame.queue === undefined ? {} : { queue: frame.queue }),
@@ -155,6 +162,10 @@ export function subscribeProject(
           if (heldContext) {
             heldContext = false;
             callbacks.context?.();
+          }
+          if (heldCapacity) {
+            heldCapacity = false;
+            callbacks.capacity?.();
           }
         },
         () => {
@@ -226,7 +237,16 @@ export function subscribeProject(
       capacityRevision = revision;
       const opening = !capacityOpened;
       capacityOpened = true;
-      if (known !== revision && !opening) callbacks.capacity?.();
+      if (known === revision) return;
+      if (!opening) {
+        callbacks.capacity?.();
+        return;
+      }
+      // C-1008: an opening revision the proof did not compare is reported
+      // once the re-read on open is known to be skipped.
+      if (capacityProven) return;
+      if (skipped) callbacks.capacity?.();
+      else if (firstOpen !== "none") heldCapacity = true;
     });
     connection.addEventListener("change", (event) => {
       if (!current()) return;

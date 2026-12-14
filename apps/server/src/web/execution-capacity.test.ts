@@ -15,8 +15,10 @@ import {
 } from "../../../../packages/domain/src/commands/test-fixtures.js";
 import { m5Cross, TEST_PASSWORD } from "../../test-support/m5-cross.js";
 import {
+  buildCapacityView,
   CAPACITY_REFRESH_MS,
-  ExecutionCapacityCache,
+  capacitySnapshotOf,
+  ExecutionCapacitySnapshots,
   executionCapacity,
   executionCapacityInputs,
   executionCapacityRevision,
@@ -331,7 +333,20 @@ test("C-145 human session alone edits capacity, with validation, idempotency and
   }
 });
 
-test("C-634 rebuilds the shared capacity view only when its counted inputs change or the refresh interval passes", () => {
+/** A build the test finishes by hand. */
+function gate<T>() {
+  let open!: (value: T) => void;
+  let fail!: (error: unknown) => void;
+  const promise = new Promise<T>((resolve, reject) => {
+    open = resolve;
+    fail = reject;
+  });
+  return { promise, open, fail };
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("C-1004 the shared capacity snapshot is rebuilt only when counted inputs move or the interval passes, and never makes SSE wait", async () => {
   const store = Store.open({ dbPath: ":memory:" });
   try {
     store.createProject({ id: "first" });
@@ -342,15 +357,13 @@ test("C-634 rebuilds the shared capacity view only when its counted inputs chang
       tx.assignments.put("first", assignment(1));
     });
     let clock = 0;
-    let builds = 0;
     const now = "2030-01-01T00:00:00.000Z";
-    const cache = new ExecutionCapacityCache({
-      now: () => now,
-      monotonicMs: () => clock,
-      inputs: (at) => executionCapacityInputs(store, at),
-      build: (project, at) => {
-        builds++;
-        return executionCapacity(
+    const builds: ReturnType<typeof gate<string>>[] = [];
+    const errors: unknown[] = [];
+    const pushed: (string | undefined)[] = [];
+    const view = (project: string | undefined, at: string) =>
+      JSON.stringify(
+        executionCapacity(
           store,
           () => 4,
           undefined,
@@ -359,47 +372,123 @@ test("C-634 rebuilds the shared capacity view only when its counted inputs chang
           undefined,
           project,
           at,
-        );
+        ),
+      );
+    const snapshots = new ExecutionCapacitySnapshots({
+      now: () => now,
+      monotonicMs: () => clock,
+      inputs: (at) => executionCapacityInputs(store, at),
+      compute: (project, at) => {
+        const build = gate<string>();
+        builds.push(build);
+        // The body is what the store says when the build is let through.
+        return build.promise.then(() => view(project, at));
       },
+      onError: (error) => errors.push(error),
+      onRevision: (project) => pushed.push(project),
     });
-    const idle = cache.read("first");
+    const finish = async (index: number) => {
+      builds[index]?.open("");
+      await flush();
+    };
+    // Before the first build SSE has nothing to send and does not wait.
+    expect(snapshots.revision("first")).toBeUndefined();
+    expect(builds).toHaveLength(1);
+    // The GET waits for that same build instead of starting another.
+    const first = snapshots.read("first");
+    expect(snapshots.revision("first")).toBeUndefined();
+    expect(builds).toHaveLength(1);
+    await finish(0);
+    const idle = await first;
+    expect(idle).toEqual(capacitySnapshotOf(view("first", now)));
     expect(idle.revision).toBe(executionCapacityRevision(store, () => 4));
-    expect(idle.view.agents).toMatchObject([{ running: 0 }]);
-    // Polls without a write share the built view.
-    for (let i = 0; i < 5; i++) expect(cache.read("first")).toBe(idle);
-    expect(builds).toBe(1);
-    // Each project keeps its own view (lease labels name "this project").
-    cache.read("second");
-    expect(builds).toBe(2);
-    // A Run write moves the counters: rebuilt once, then shared again.
+    expect(JSON.parse(idle.body).agents).toMatchObject([{ running: 0 }]);
+    // Open streams are told at once, not on their next poll.
+    expect(pushed).toEqual(["first"]);
+    // Polls without a write share the built snapshot.
+    for (let i = 0; i < 5; i++) {
+      expect(await snapshots.read("first")).toBe(idle);
+      expect(snapshots.revision("first")).toBe(idle.revision);
+    }
+    expect(builds).toHaveLength(1);
+    // Each project keeps its own snapshot (lease labels name "本项目").
+    const second = snapshots.read("second");
+    expect(builds).toHaveLength(2);
+    await finish(1);
+    await second;
+    // A Run write moves the counters: SSE keeps the finished revision until
+    // the rebuild is done, the GET waits for it, and both share one build.
     store.uow.run((tx) =>
       tx.runs.put("first", { ...run(1), status: "running" }),
     );
-    const running = cache.read("first");
-    expect(builds).toBe(3);
+    expect(snapshots.revision("first")).toBe(idle.revision);
+    expect(builds).toHaveLength(3);
+    const reading = snapshots.read("first");
+    expect(builds).toHaveLength(3);
+    await finish(2);
+    const running = await reading;
     expect(running.revision).not.toBe(idle.revision);
-    expect(running.view.agents).toMatchObject([{ running: 1 }]);
-    expect(cache.read("first")).toBe(running);
-    expect(builds).toBe(3);
+    expect(JSON.parse(running.body).agents).toMatchObject([{ running: 1 }]);
+    expect(pushed).toEqual(["first", "second", "first"]);
+    expect(snapshots.revision("first")).toBe(running.revision);
+    expect(await snapshots.read("first")).toBe(running);
+    expect(builds).toHaveLength(3);
     // A human run limit lives outside the counted collections.
     store.database
       .prepare(
         "INSERT INTO run_capacity_limits (machine_id, doc) VALUES (?, ?)",
       )
       .run("local", JSON.stringify({ machine_id: "local", limit: 2 }));
-    const limited = cache.read("first");
-    expect(builds).toBe(4);
-    expect(limited.view.agents).toMatchObject([{ limit: 2 }]);
-    // Clock- and process-driven inputs are re-read after the refresh interval;
-    // an unchanged view keeps its revision, so clients do not refetch.
+    const limiting = snapshots.read("first");
+    await finish(3);
+    const limited = await limiting;
+    expect(JSON.parse(limited.body).agents).toMatchObject([{ limit: 2 }]);
+    // Past the interval the GET answers the current snapshot at once and the
+    // clock- and process-driven inputs are rebuilt in the background; an
+    // unchanged view keeps its revision, so clients do not refetch.
     clock += CAPACITY_REFRESH_MS;
-    const refreshed = cache.read("first");
-    expect(builds).toBe(5);
-    expect(refreshed).not.toBe(limited);
-    expect(refreshed.revision).toBe(limited.revision);
+    expect(await snapshots.read("first")).toBe(limited);
+    expect(builds).toHaveLength(5);
+    expect(await snapshots.read("first")).toBe(limited);
+    expect(builds).toHaveLength(5);
+    await finish(4);
+    expect(snapshots.peek("first")).not.toBe(limited);
+    expect(snapshots.revision("first")).toBe(limited.revision);
+    // Only a changed revision is pushed.
+    expect(pushed).toEqual(["first", "second", "first", "first"]);
+    // A failed background rebuild keeps the last snapshot, is reported, and
+    // is not retried by every poll before another interval passes.
+    clock += CAPACITY_REFRESH_MS;
+    expect(snapshots.revision("first")).toBe(limited.revision);
+    builds[5]?.fail(new Error("worker gone"));
+    await flush();
+    expect(errors).toHaveLength(1);
+    for (let i = 0; i < 3; i++)
+      expect(snapshots.revision("first")).toBe(limited.revision);
+    expect(builds).toHaveLength(6);
+    clock += CAPACITY_REFRESH_MS;
+    snapshots.revision("first");
+    expect(builds).toHaveLength(7);
+    await finish(6);
   } finally {
     store.close();
   }
+});
+
+test("C-1004 a GET whose build fails answers the failure and the next GET builds again", async () => {
+  let attempt = 0;
+  const snapshots = new ExecutionCapacitySnapshots({
+    now: () => "2030-01-01T00:00:00.000Z",
+    inputs: () => "same",
+    compute: async () => {
+      attempt++;
+      if (attempt === 1) throw new Error("read_busy");
+      return "{}";
+    },
+  });
+  await expect(snapshots.read("first")).rejects.toThrow("read_busy");
+  expect(await snapshots.read("first")).toEqual(capacitySnapshotOf("{}"));
+  expect(attempt).toBe(2);
 });
 
 test("C-634 counted capacity inputs follow active leases at the read time and running checks", () => {
@@ -466,6 +555,174 @@ test("C-844 an emulator outside any Run's slot shows on its machine as unregiste
     ]);
     expect(JSON.stringify(view("second"))).not.toMatch(/4242|5554/u);
   } finally {
+    store.close();
+  }
+});
+
+test("C-1004 the off-thread snapshot matches the inline view: granted holders, lease expiry, host probes and trusted machine configuration", async () => {
+  const store = Store.open({ dbPath: ":memory:" });
+  const releases: (() => void)[] = [];
+  try {
+    for (const id of ["first", "second"]) store.createProject({ id });
+    const item = fixture().work_items[0];
+    if (!item) throw new Error("Missing fixture");
+    store.uow.run((tx) => {
+      tx.work_items.put("first", item);
+      tx.assignments.put("first", {
+        ...assignment(1),
+        machine_id: "lab",
+      } as never);
+    });
+    const start = "2032-01-01T00:00:00.000Z";
+    const end = "2032-01-01T01:00:00.000Z";
+    // A calendar reservation held by another project.
+    store.database
+      .prepare(
+        "INSERT INTO machine_resource_leases (generation, machine, resource, project, starts_at, ends_at, endpoints, source) VALUES ('rsv-1', 'lab', 'android.emulator', 'second', ?, ?, '[]', 'human')",
+      )
+      .run(start, end);
+    // Host probes: the adb sweep found a stray emulator; a check is running.
+    store.database
+      .prepare(
+        "INSERT INTO machine_unregistered_emulators (project,machine,pid,started,kind,port,first_seen_at,last_seen_at,stop_failed_at) VALUES ('second','lab',4242,'1','qemu',5554,?,?,NULL)",
+      )
+      .run(start, start);
+    releases.push(acquireMergeCheckCapacity(store, "second", "check-1"));
+    const configs = {
+      lab: {
+        limit: 3,
+        maximum: 8,
+        label: "Lab box",
+        resources: [["android.emulator", 2]] as const,
+      },
+      local: { limit: 4, maximum: 24, resources: [] },
+    };
+    const gates = {
+      second: {
+        status: "enabled" as const,
+        executor: { name: "ci", type: "github" as const, maxConcurrent: 2 },
+      },
+    };
+    const asked: string[][] = [];
+    const reader = async (machines: readonly string[]) => {
+      asked.push([...machines]);
+      return Object.fromEntries(
+        machines.flatMap((m) =>
+          m in configs ? [[m, configs[m as keyof typeof configs]]] : [],
+        ),
+      );
+    };
+    const inline = (now: string, visible?: ReadonlySet<string>) =>
+      JSON.stringify(
+        executionCapacity(
+          store,
+          (m) => (m === "lab" ? 3 : 4),
+          { forProject: (p) => gates[p as keyof typeof gates] },
+          (m) => (m === "lab" ? 8 : 24),
+          (m) => (m === "lab" ? "Lab box" : undefined),
+          (m) => new Map(m === "lab" ? [["android.emulator", 2] as const] : []),
+          "first",
+          now,
+          visible,
+        ),
+      );
+    let now = "2032-01-01T00:10:00.000Z";
+    const snapshots = new ExecutionCapacitySnapshots({
+      now: () => now,
+      inputs: (at) => executionCapacityInputs(store, at),
+      compute: (project, at, visible) =>
+        buildCapacityView(
+          store,
+          {
+            project,
+            now: at,
+            ...(visible ? { visible: [...visible].sort() } : {}),
+            mergeGates: gates,
+          },
+          reader,
+        ),
+    });
+    const member = new Set(["first"]);
+    const granted = await snapshots.read("first", member);
+    expect(granted.body).toBe(inline(now, member));
+    expect(asked).toEqual([["lab", "local"]]);
+    const machine = (body: string, id: string) =>
+      (
+        JSON.parse(body) as {
+          agents: {
+            machine_id: string;
+            label: string;
+            limit: number;
+            max_limit: number;
+            lease_details?: string[];
+            merge_check_slots: number;
+          }[];
+          merge_checks: { machine_id: string; running: number }[];
+        }
+      ).agents.find((a) => a.machine_id === id);
+    const lab = (body: string) => machine(body, "lab");
+    expect(lab(granted.body)).toMatchObject({
+      label: "Lab box",
+      limit: 3,
+      max_limit: 8,
+    });
+    // Another project's holder is named only for a viewer granted it.
+    expect(lab(granted.body)?.lease_details?.join("\n")).toMatch(/其它项目/u);
+    expect(granted.body).not.toMatch(/second|4242|5554/u);
+    const admin = await snapshots.read("first");
+    expect(admin.body).toBe(inline(now));
+    expect(lab(admin.body)?.lease_details).toEqual([
+      expect.stringMatching(/^android\.emulator：项目 second，/u),
+      "android.emulator：未登记的模拟器 1 个（项目 second）",
+    ]);
+    expect(JSON.parse(admin.body).merge_checks).toMatchObject([
+      { machine_id: "ci", running: 0, executor_type: "github", limit: 2 },
+    ]);
+    expect(machine(admin.body, "local")?.merge_check_slots).toBe(2);
+    // Once the reservation has ended and the check finished, the next read
+    // rebuilds without them.
+    now = "2032-01-01T02:00:00.000Z";
+    releases.pop()?.();
+    store.database.exec("DELETE FROM machine_unregistered_emulators");
+    const later = await snapshots.read("first");
+    expect(later.body).toBe(inline(now));
+    expect(lab(later.body)?.lease_details).toBeUndefined();
+    expect(machine(later.body, "local")?.merge_check_slots).toBe(0);
+    // A machine that appears between listing and building is asked again.
+    let once = true;
+    const late = await buildCapacityView(
+      store,
+      { project: "first", now, mergeGates: gates },
+      async (machines) => {
+        if (once) {
+          once = false;
+          store.uow.run((tx) =>
+            tx.assignments.put("first", {
+              ...assignment(2),
+              machine_id: "late",
+            } as never),
+          );
+        }
+        asked.push([...machines]);
+        return Object.fromEntries(
+          machines.map((m) => [
+            m,
+            { limit: m === "late" ? 2 : 3, maximum: 8, resources: [] },
+          ]),
+        );
+      },
+    );
+    expect(asked.slice(-2)).toEqual([["lab", "local"], ["late"]]);
+    expect(
+      (JSON.parse(late) as { agents: { machine_id: string; limit: number }[] })
+        .agents,
+    ).toMatchObject([
+      { machine_id: "lab", limit: 3 },
+      { machine_id: "late", limit: 2 },
+      { machine_id: "local", limit: 3 },
+    ]);
+  } finally {
+    for (const release of releases) release();
     store.close();
   }
 });

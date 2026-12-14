@@ -16,11 +16,12 @@ import {
   type CorsOriginResult,
   corsBlocked,
   corsPreflight,
+  type LoopDelaySource,
   type Offsite,
   type OssClient,
   OssError,
   type OssTransport,
-  processLoopDelay,
+  processLoopDelaySource,
   type SyncedLedger,
   type SyncStatus,
   writeSyncStatus,
@@ -128,6 +129,8 @@ export interface OffsiteSyncOptions {
   /** Read-only: maps an artifact file back to its recorded size and digest. */
   readonly store: Pick<Store, "listProjects" | "uow">;
   readonly now?: () => Date;
+  /** C-1012: this process's event-loop delay; the process monitor by default. */
+  readonly loopDelay?: LoopDelaySource;
   readonly tickBudgetMs?: number;
   readonly maxFilesPerTick?: number;
   readonly maxBytesPerTick?: number;
@@ -270,6 +273,9 @@ export class OffsiteSync {
 
   private get now() {
     return this.options.now ?? (() => new Date());
+  }
+  private get loopDelay() {
+    return this.options.loopDelay ?? processLoopDelaySource;
   }
   /** More work is queued and OSS answered: run the next tick soon. */
   get continueSoon() {
@@ -441,7 +447,7 @@ export class OffsiteSync {
         bytes,
         pending: remaining.length,
         duration_ms: Date.now() - started,
-        loop_p99_ms: processLoopDelay().snapshot()?.p99_ms ?? null,
+        loop_p99_ms: this.loopDelay()?.p99_ms ?? null,
       });
   }
 
@@ -452,7 +458,7 @@ export class OffsiteSync {
     let last: Failure | undefined;
     for (const f of this.failures.values())
       if (!last || f.at > last.at) last = f;
-    const delay = processLoopDelay().snapshot();
+    const delay = this.loopDelay();
     return {
       checked_at: this.now().toISOString(),
       ...(configured === "ready" && this.target ? { target: this.target } : {}),

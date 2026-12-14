@@ -89,6 +89,7 @@ export type RuleId =
   | "story/summary"
   | "story/summary escalated"
   | "story/summary handoff"
+  | "office/unresponsive handoff"
   | "story/confirm"
   | "story/proposal confirmed"
   | "story/cancelled"

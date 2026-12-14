@@ -33,6 +33,7 @@ import {
   startFakeOss,
   writeStorageConfig,
 } from "../../test-support/fake-oss.js";
+import { calmLoop, stallEventLoop } from "../../test-support/loop-delay.js";
 import { openArtifact } from "../artifact-files.js";
 import { fileAttachmentStore, sha256 } from "../attachments.js";
 import { downloadAttachment } from "../download-attachment.js";
@@ -83,6 +84,7 @@ async function offsite(extra: Record<string, unknown> = {}) {
     storageDir,
     role: "test",
     now: () => clock,
+    loopDelay: calmLoop,
   });
   cleanup.push(registerOffsite(o));
   return o;
@@ -241,12 +243,15 @@ test("without a configuration or a ledger entry OSS is never asked", async () =>
     dataDir,
     storageDir: join(configDir, "storage"),
     role: "test",
+    loopDelay: calmLoop,
   });
   cleanup.push(registerOffsite(o));
   const body = Buffer.from("never synced");
   fake.objects.set(attachmentKey(sha256(body)), { body });
   expect(await fileAttachmentStore(dataDir).get(sha256(body))).toBeUndefined();
   expect(o.thumbnailUrl(sha256(body))).toBeUndefined();
+  // C-1012: a stalled test runner is not this status's business.
+  await stallEventLoop();
   expect(o.status()).toMatchObject({ configured: "absent", alerts: [] });
   expect(fake.requests).toEqual([]);
 });

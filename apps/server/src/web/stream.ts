@@ -136,16 +136,10 @@ export class StreamHub {
     let entry = this.#projects.get(project_id);
     if (entry === undefined) {
       const ticks = new Set<StreamTick>();
-      const timer = setInterval(() => {
-        const revisions = this.#compute(project_id);
-        // One connection's failure must not starve the others of this tick.
-        for (const each of [...ticks])
-          try {
-            each(revisions);
-          } catch (error) {
-            this.#failed(error);
-          }
-      }, this.pollMs);
+      const timer = setInterval(
+        () => this.#tick(project_id, ticks),
+        this.pollMs,
+      );
       timer.unref?.();
       entry = { ticks, timer };
       this.#projects.set(project_id, entry);
@@ -165,6 +159,26 @@ export class StreamHub {
         }
       },
     };
+  }
+
+  #tick(project_id: ProjectId, ticks: ReadonlySet<StreamTick>): void {
+    const revisions = this.#compute(project_id);
+    // One connection's failure must not starve the others of this tick.
+    for (const each of [...ticks])
+      try {
+        each(revisions);
+      } catch (error) {
+        this.#failed(error);
+      }
+  }
+
+  /**
+   * C-1004: run the project's poll now, outside its timer (a capacity
+   * snapshot finished between polls). No-op without an open connection.
+   */
+  refresh(project_id: ProjectId): void {
+    const entry = this.#projects.get(project_id);
+    if (entry) this.#tick(project_id, entry.ticks);
   }
 
   /** Projects with an active poll; for tests and diagnostics. */

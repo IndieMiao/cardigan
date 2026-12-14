@@ -368,3 +368,44 @@ test("C-1008: a queue moved by another project's run keeps the re-read", async (
     true,
   );
 });
+
+test("C-1008: a capacity revision the opening proof did not compare is reported", async () => {
+  // The server had no capacity snapshot yet when the stream opened, so
+  // `opened` carries none; the first capacity revision arrives later.
+  for (const timing of ["after", "during"] as const) {
+    const p = pool();
+    let prove: (value: boolean) => void = () => {};
+    const c = callbacks(
+      () =>
+        new Promise<boolean>((resolve) => {
+          prove = resolve;
+        }),
+    );
+    const stop = subscribeProject("p-1", c, p.create);
+    p.last.emit("open");
+    p.last.emit("opened", { mark: "5", queue: "q1" });
+    p.last.emit("queue", { revision: "q1" });
+    if (timing === "during") p.last.emit("capacity", { revision: "c1" });
+    expect(c.capacity, timing).not.toHaveBeenCalled();
+    prove(true);
+    await flush();
+    if (timing === "after") p.last.emit("capacity", { revision: "c1" });
+    expect(c.ready, timing).not.toHaveBeenCalled();
+    expect(c.capacity, timing).toHaveBeenCalledTimes(1);
+    // Repeats of the same revision change nothing.
+    p.last.emit("capacity", { revision: "c1" });
+    expect(c.capacity, timing).toHaveBeenCalledTimes(1);
+    stop();
+  }
+  // Unproven: the re-read on open covers it, as before.
+  const p = pool();
+  const c = callbacks(async () => false);
+  const stop = subscribeProject("p-1", c, p.create);
+  p.last.emit("open");
+  p.last.emit("opened", { mark: "5", queue: "q1" });
+  p.last.emit("capacity", { revision: "c1" });
+  await flush();
+  expect(c.ready).toHaveBeenCalledTimes(1);
+  expect(c.capacity).not.toHaveBeenCalled();
+  stop();
+});
