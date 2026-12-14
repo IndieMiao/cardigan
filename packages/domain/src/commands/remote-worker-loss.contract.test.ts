@@ -457,10 +457,16 @@ test("cancelled confirmation never releases; card cancellation retains the exit 
       ),
     ),
   );
-  expect(
-    releaseLostRemoteWorker(confirmed, system, f.request.data.action_id, f.io)
-      .ok,
-  ).toBe(true);
+  const released = value(
+    releaseLostRemoteWorker(confirmed, system, f.request.data.action_id, f.io),
+  );
+  // C-1015: a closed card's Assignment is not offered for recovery.
+  const notice = released.events.find(
+    (e) => e.type === "remote_worker_released",
+  );
+  expect(notice?.payload).toMatchObject({ card_closed: true });
+  expect(released.timeline.at(-1)?.body).toContain("卡片已结束，无需恢复");
+  expect(released.timeline.at(-1)?.body).not.toContain("恢复来源");
 });
 
 test("verified alive withdraws an open H; after release it fences the orphan without another H", () => {

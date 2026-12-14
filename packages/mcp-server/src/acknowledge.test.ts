@@ -284,6 +284,36 @@ test("C-735: a refused acknowledgement throws as before and leaves its reason on
   expect(events()).toHaveLength(1);
 });
 
+test.each(["done", "cancelled"] as const)(
+  "C-1015: on a %s card the refused acknowledgement ends the Run and the call goes on",
+  (status) => {
+    const { assignment, run_id, card } = dispatchedRun();
+    store.uow.run((tx) => {
+      const current = tx.cards.get(project_id, card.id);
+      if (!current) throw new Error("missing fixture");
+      tx.cards.put(project_id, { ...current, status });
+    });
+    expect(() =>
+      acknowledgeDispatchedRun(store, identity(assignment), () => NOW),
+    ).not.toThrow();
+    expect(read(run_id)).toMatchObject({ status: "cancelled" });
+    const session = store.uow.read((tx) =>
+      tx.assignments.get(project_id, assignment.id),
+    );
+    expect(session).toMatchObject({ runtime_state: "idle" });
+    expect(session?.runtime_ref).not.toBeNull();
+    const events = store.uow
+      .read((tx) => tx.events.listAfter(project_id, card.id, 0))
+      .filter((e) =>
+        ["run_ack_refused", "run_dispatch_aborted"].includes(e.type),
+      );
+    expect(events.map((e) => e.type)).toEqual(["run_dispatch_aborted"]);
+    // Later calls find nothing left to acknowledge.
+    acknowledgeDispatchedRun(store, identity(assignment), () => NOW);
+    expect(read(run_id)?.status).toBe("cancelled");
+  },
+);
+
 test("a tool call before dispatch acknowledges nothing, and the next call recovers", () => {
   // The wrapper starts the CLI during provision, so a fast Agent can reach the
   // MCP endpoint while its Run is still queued. There is nothing to acknowledge

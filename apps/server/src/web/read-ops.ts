@@ -22,6 +22,7 @@ import {
   measureCommandState,
 } from "@cardigan/mcp-server";
 import { cardFavorite, type Store } from "@cardigan/store";
+import type { CacheMissReason } from "./cache-outcome.js";
 import { readCardDetailCached } from "./card-detail-cache.js";
 import { cardSectionPayload } from "./card-sections.js";
 import {
@@ -198,6 +199,10 @@ export interface WorkbenchReadResult {
   /** C-1011: the answer came from the worker's cache (card detail, card page). */
   readonly cacheHit?: boolean;
   readonly timings: Readonly<Record<string, number>>;
+  /** C-1006: why it was not answered from the cache (with `cacheHit: false`). */
+  readonly cacheMiss?: CacheMissReason;
+  /** C-1006: this request waited for an identical read queued before it. */
+  readonly coalesced?: boolean;
 }
 
 /**
@@ -359,6 +364,7 @@ async function readOp(
       if (op.version)
         return json(readCardsVersion(store, op.project, url, op.cache));
       let cacheHit = false;
+      let cacheMiss: CacheMissReason | undefined;
       const page = readCachedCardsPage(
         store,
         op.project,
@@ -367,8 +373,9 @@ async function readOp(
         (stage, ms) => {
           timings[stage] = ms;
         },
-        (hit) => {
+        (hit, miss) => {
           cacheHit = hit;
+          cacheMiss = miss;
         },
       );
       // C-949: the last part of `read_query`.
@@ -379,17 +386,21 @@ async function readOp(
         cardsAnswers.set(page, answer);
       }
       timings.read_query_serialize = performance.now() - started;
+      const cache = {
+        cacheHit,
+        ...(cacheMiss === undefined ? {} : { cacheMiss }),
+      };
       if (!op.acceptGzip || answer.body.length < JSON_GZIP_MIN_BYTES)
-        return { body: answer.body, cacheHit, timings };
+        return { body: answer.body, ...cache, timings };
       const zipping = performance.now();
       try {
         answer.gzip ??= gzipAsync(answer.body);
         const gzip = await answer.gzip;
         timings.read_query_gzip = performance.now() - zipping;
-        return { gzip, cacheHit, timings };
+        return { gzip, ...cache, timings };
       } catch {
         answer.gzip = undefined;
-        return { body: answer.body, cacheHit, timings };
+        return { body: answer.body, ...cache, timings };
       }
     }
     case "card": {
@@ -448,6 +459,9 @@ async function readOp(
         etag: answer.etag,
         notModified: answer.notModified,
         cacheHit: answer.cacheHit,
+        ...(answer.cacheMiss === undefined
+          ? {}
+          : { cacheMiss: answer.cacheMiss }),
         timings,
       };
     }

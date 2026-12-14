@@ -3,6 +3,11 @@ import { hostOpsPending } from "../host-ops.js";
 import type { RunId } from "../ids.js";
 import type { RunWait, RunWaitRequest } from "../work-wait.js";
 import {
+  closedCardRunSettled,
+  closedCardUnstartedRun,
+  settleClosedCardRun,
+} from "./closed-card-run.js";
+import {
   type CommandDraft,
   type CommandPorts,
   type CommandState,
@@ -86,6 +91,16 @@ export function finishRun(
         ...run,
         finish_notice:
           "该执行已结束为 blocked；保留原结束结果和摘要，本次提交的结果和摘要未另行保存。补充结论请发评论。",
+      };
+    // C-1015: a Run of a closed card that never started cannot be finished
+    // normally; its author ends it here, or learns the system already did.
+    if (closedCardUnstartedRun(state, run))
+      return settleClosedCardRun(d, run, { by: "author", summary: p.summary });
+    if (closedCardRunSettled(state, run))
+      return {
+        ...run,
+        finish_notice:
+          "卡片已结束，这条未开始的执行已由系统结束；本次提交的结果和摘要未另行保存，无需再操作。",
       };
     ensure(
       !["completed", "failed", "cancelled"].includes(run.status),

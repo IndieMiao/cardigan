@@ -1,6 +1,8 @@
 import {
+  expandClaudeModel,
   getHarnessAdapter,
   type LaunchConfig,
+  type ProviderDefinition,
   type ResolvedProfile,
 } from "@cardigan/roles";
 
@@ -24,6 +26,8 @@ function providerClient(
   fetchImpl: typeof fetch = fetch,
   /** C-564: an overall deadline; aborts the request and the body read. */
   signal?: AbortSignal,
+  /** C-1014: routes go right under `base_url`, as the harness sends them. */
+  exact = false,
 ) {
   const p = resolved.provider?.definition;
   if (!p?.base_url || !p.api)
@@ -49,7 +53,8 @@ function providerClient(
     else headers.authorization = `Bearer ${token}`;
   }
   const base =
-    url.href.replace(/\/+$/u, "") + (url.pathname === "/" ? "/v1" : "");
+    url.href.replace(/\/+$/u, "") +
+    (url.pathname === "/" && !exact ? "/v1" : "");
   const call = async (route: string, body?: unknown) => {
     signal?.throwIfAborted();
     const timeout = AbortSignal.timeout(limits?.timeout_ms ?? 5000);
@@ -311,10 +316,132 @@ export type UpstreamModelProbe =
       readonly status?: number;
     };
 
+/** A Codex `-c` value as plain text: TOML-quoted or bare. */
+function codexText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const raw = value.trim();
+  const quoted = /^"([^"\\]*)"$|^'([^']*)'$/u.exec(raw);
+  return (quoted ? (quoted[1] ?? quoted[2]) : raw)?.trim() || undefined;
+}
+/** An http(s) endpoint without credentials, query or fragment, else undefined. */
+function endpointUrl(raw: string | undefined) {
+  const url = raw ? URL.parse(raw) : null;
+  return url &&
+    ["http:", "https:"].includes(url.protocol) &&
+    !url.username &&
+    !url.password &&
+    !url.search &&
+    !url.hash
+    ? url.href.replace(/\/+$/u, "")
+    : undefined;
+}
+/** A model alias or ID without a context suffix such as `[1m]`. */
+const bareModel = (model: string) => model.replace(/\[[^\]]*\]$/u, "").trim();
+const CLAUDE_ALIAS = /^(opus|sonnet|haiku|fable)$/iu;
+
+/**
+ * C-1014: the endpoint, protocol, model and credential reference a launch of
+ * this profile actually uses, derived the way the harness reads them:
+ *
+ * - Claude Code: `base_url`, else `env.ANTHROPIC_BASE_URL`, with `/v1/messages`
+ *   under it; a model alias through `ANTHROPIC_DEFAULT_<ALIAS>_MODEL`, without
+ *   a `[1m]`-style suffix; the `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`
+ *   of `secret_env`.
+ * - Codex: the inline `base_url`, else the profile `config`'s
+ *   `model_provider` and its `model_providers.<name>.base_url`, `wire_api`
+ *   and `env_key` (only through `secret_env`).
+ * - Others: the explicit `base_url` and `api`.
+ *
+ * Undefined when the launch configuration does not determine one; nothing is
+ * guessed. Only references are returned, never a credential value.
+ */
+export function upstreamProbeTarget(
+  resolved: ResolvedProfile,
+): { resolved: ResolvedProfile; exact: boolean } | undefined {
+  const p = resolved.provider?.definition;
+  const profile = resolved.profile;
+  const target = (
+    definition: ProviderDefinition,
+    model: string | undefined,
+    exact: boolean,
+  ) =>
+    model && definition.base_url && definition.api
+      ? {
+          resolved: {
+            name: resolved.name,
+            profile: { ...profile, model },
+            provider: {
+              name: resolved.provider?.name ?? resolved.name,
+              definition,
+            },
+          },
+          exact,
+        }
+      : undefined;
+  if (profile.harness === "claude-code") {
+    if (!p) return undefined;
+    const raw = profile.model ?? p.env.ANTHROPIC_MODEL;
+    const expanded = raw && expandClaudeModel(bareModel(raw), () => p.env);
+    const model = expanded && bareModel(expanded);
+    // Claude Code's own alias table is not ours to guess.
+    if (!model || CLAUDE_ALIAS.test(model)) return undefined;
+    const base = endpointUrl(p.base_url ?? p.env.ANTHROPIC_BASE_URL);
+    return base
+      ? target(
+          { ...p, api: "anthropic-messages", base_url: `${base}/v1` },
+          model,
+          true,
+        )
+      : undefined;
+  }
+  if (profile.harness === "codex") {
+    const config = profile.config ?? {};
+    const model = profile.model ?? codexText(config.model);
+    if (p?.base_url)
+      return target({ ...p, api: "openai-responses" }, model, true);
+    const name = codexText(config.model_provider);
+    if (!name) return undefined;
+    const key = (field: string) => config[`model_providers.${name}.${field}`];
+    const wire = codexText(key("wire_api")) ?? "responses";
+    const api =
+      wire === "responses"
+        ? "openai-responses"
+        : wire === "chat"
+          ? "openai-completions"
+          : undefined;
+    const envKey = codexText(key("env_key"));
+    const ref = envKey && p?.secret_env[envKey];
+    const login = key("requires_openai_auth");
+    // Codex login or a key outside secrets.env cannot be probed.
+    if (
+      !api ||
+      (envKey && !ref) ||
+      login === true ||
+      codexText(login) === "true"
+    )
+      return undefined;
+    const base = endpointUrl(codexText(key("base_url")));
+    return base
+      ? target(
+          {
+            api,
+            base_url: base,
+            env: {},
+            secret_env: envKey && ref ? { [envKey]: ref } : {},
+            ...(envKey ? { codex: { env_key: envKey } } : {}),
+          },
+          model,
+          true,
+        )
+      : undefined;
+  }
+  return p ? target(p, profile.model, false) : undefined;
+}
+
 /**
  * C-821: one minimal model request (one input token, one output token) to the
- * launch profile's explicit endpoint, with the launch configuration's own
- * credential. No model listing, no redirects, a timeout and a byte limit.
+ * launch profile's endpoint (C-1014: explicit or derived as the launch uses
+ * it), with the launch configuration's own credential. No model listing, no redirects, a timeout and a byte limit.
  */
 export async function probeUpstreamModel(
   resolved: ResolvedProfile,
@@ -322,16 +449,19 @@ export async function probeUpstreamModel(
   limits: LaunchConfig["launch_check"],
   options: { fetch?: typeof fetch; signal?: AbortSignal } = {},
 ): Promise<UpstreamModelProbe> {
-  const model = resolved.profile.model;
+  // C-1014: the endpoint the launch itself uses, explicit or derived.
+  const derived = upstreamProbeTarget(resolved);
+  const model = derived?.resolved.profile.model;
   let client: ReturnType<typeof providerClient>;
   try {
-    if (!model) throw new Error();
+    if (!derived || !model) throw new Error();
     client = providerClient(
-      resolved,
+      derived.resolved,
       secrets,
       limits,
       options.fetch,
       options.signal,
+      derived.exact,
     );
   } catch {
     return { ok: false, failure: "not_configured" };

@@ -65,7 +65,7 @@ parentPort.on("message", (m) => {
   seen++;
   const op = m.op;
   const done = (body) => parentPort.postMessage({ kind: "done", id: m.id, result: { body: JSON.stringify(body), timings: { stub: 1 } } });
-  if (op.kind === "hang") return;
+  if (op.kind === "hang" || op.hang) return;
   if (op.kind === "crash") process.exit(1);
   if (op.kind === "release") for (const id of held.splice(0)) parentPort.postMessage({ kind: "warmed", id });
   if (op.kind === "reject") { parentPort.postMessage({ kind: "done", id: m.id, error: { status: 404, code: "not_found", message: "missing" } }); return; }
@@ -75,7 +75,7 @@ parentPort.on("message", (m) => {
     parentPort.postMessage({ kind: "host", id: m.id, request: { project: op.project, machines: ["m1"], purpose: "needs" } });
     return;
   }
-  setTimeout(() => done({ seen, threadId, project: op.project, warm, pages }), op.delay ?? 0);
+  setTimeout(() => done({ seen, threadId, project: op.project, warm, pages, now: op.now }), op.delay ?? 0);
 });
 `,
   );
@@ -85,6 +85,8 @@ parentPort.on("message", (m) => {
 function pool(options: {
   workers?: number;
   maxQueue?: number;
+  slowWorkers?: number;
+  slowMaxQueue?: number;
   timeoutMs?: number;
   warmProjects?: readonly string[];
   dbPath?: string;
@@ -123,10 +125,10 @@ test("a full queue answers 503 read_busy at once with Retry-After", async () => 
   const running = p.read(op("hang"));
   running.catch(() => undefined);
   await vi.waitFor(() => expect(p.stats().running).toBe(1));
-  const queued = p.read(op("ok"));
+  const queued = p.read(op("ok", { n: 1 }));
   queued.catch(() => undefined);
   expect(p.stats()).toMatchObject({ running: 1, queued: 1 });
-  const busy = await rejection(p.read(op("ok")));
+  const busy = await rejection(p.read(op("ok", { n: 2 })));
   expect(busy).toMatchObject({ status: 503, code: "read_busy" });
   expect(busy.headers).toEqual({ "Retry-After": "1" });
   // Other projects in other workers keep their own queues.
@@ -390,6 +392,7 @@ test("closing rejects queued and running reads with 503 and stops the workers", 
     running: 0,
     queued: 0,
     projects: [[]],
+    slow: { workers: 0, running: 0, queued: 0 },
   });
 });
 
@@ -400,8 +403,16 @@ test("options come from the environment; 0 workers keeps reads inline", () => {
       CARDIGAN_WORKBENCH_READ_WORKERS: "3",
       CARDIGAN_WORKBENCH_READ_QUEUE: "10",
       CARDIGAN_WORKBENCH_READ_TIMEOUT_MS: "5000",
+      CARDIGAN_WORKBENCH_READ_SLOW_WORKERS: "0",
+      CARDIGAN_WORKBENCH_READ_SLOW_QUEUE: "4",
     }),
-  ).toEqual({ workers: 3, maxQueue: 10, timeoutMs: 5000 });
+  ).toEqual({
+    workers: 3,
+    maxQueue: 10,
+    timeoutMs: 5000,
+    slowWorkers: 0,
+    slowMaxQueue: 4,
+  });
   expect(
     workbenchReadOptionsFromEnv({ CARDIGAN_WORKBENCH_READ_WORKERS: "0" }),
   ).toBeUndefined();
@@ -412,10 +423,16 @@ test("options come from the environment; 0 workers keeps reads inline", () => {
     { CARDIGAN_WORKBENCH_READ_QUEUE: "-1.5" },
     { CARDIGAN_WORKBENCH_READ_QUEUE: "x" },
     { CARDIGAN_WORKBENCH_READ_TIMEOUT_MS: "0" },
+    { CARDIGAN_WORKBENCH_READ_SLOW_WORKERS: "17" },
+    { CARDIGAN_WORKBENCH_READ_SLOW_WORKERS: "-1" },
+    { CARDIGAN_WORKBENCH_READ_SLOW_QUEUE: "x" },
   ])
     expect(() => workbenchReadOptionsFromEnv(env)).toThrow();
   expect(() => new WorkbenchReadPool({ dbPath: "x", workers: 0 })).toThrow();
   expect(() => new WorkbenchReadPool({ dbPath: "x", maxQueue: 1.5 })).toThrow();
+  expect(
+    () => new WorkbenchReadPool({ dbPath: "x", slowWorkers: 17 }),
+  ).toThrow();
 });
 
 test("a queue limit of 0 or below is read as 1", async () => {
@@ -674,8 +691,10 @@ test("C-774: on real workers a project's polls keep one version beside another p
   const phases = line?.phases_ms as Record<string, number> | undefined;
   expect(phases).toBeDefined();
   // C-1011: the worker thread, and the wait, work and send split of a read.
+  // C-1006: details read in the slow workers (1, 2), numbered after the one
+  // project worker (0); each of the two projects has one of them.
+  expect([1, 2]).toContain(line?.read_worker);
   expect(line).toMatchObject({
-    read_worker: 0,
     section: "full",
     cache_hit: false,
     queue_ms: phases?.read_queue,
@@ -805,6 +824,8 @@ test("C-944: warmed() waits for every worker's answer; a worker that exits settl
   const exits: { worker: number; reading: boolean }[] = [];
   const p = pool({
     workers: 2,
+    // The project workers only; C-1006's slow workers warm apart (below).
+    slowWorkers: 0,
     dbPath: "/nonexistent/hold-warm.db",
     onWarmed: (event) => warmed.push(event),
     onWorkerExit: (event) => exits.push(event),
@@ -907,7 +928,8 @@ test("C-944: once the workers are warm, the first card list of every project bui
   cleanups.push(() => p.close());
   p.warm([project_id, other]);
   await p.warmed();
-  expect(warmed.sort()).toEqual([0, 1]);
+  // C-1006: the two slow workers (2, 3) warm their own project too.
+  expect(warmed.sort()).toEqual([0, 1, 2, 3]);
   // One project per worker, as in production (cardigan, sensen-godot).
   expect(p.laneOf(project_id)).not.toBe(p.laneOf(other));
   const cards = (project: ProjectId): WorkbenchReadOp => ({
@@ -933,4 +955,154 @@ test("C-944: once the workers are warm, the first card list of every project bui
   });
   const after = await p.read(cards(other), async () => ({}));
   expect(after.body).toContain("Written after warm");
+});
+
+test("C-1006: a slow card detail no longer holds its project's board; with no slow workers it does", async () => {
+  // C-998's repro: a detail of seconds, then the boards 15 ms later.
+  const repro = async (p: WorkbenchReadPool) => {
+    const detail = p.read(
+      op("card", { project: "sensen-godot", card: "C-741", delay: 1_200 }),
+    );
+    let detailDone = false;
+    void detail.then(() => {
+      detailDone = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    const boards = await Promise.all(
+      ["sensen-godot", "cardigan"].map(async (project) => {
+        const started = performance.now();
+        const value = body(await p.read(op("cards", { project })));
+        return { value, ms: performance.now() - started };
+      }),
+    );
+    const ahead = detailDone;
+    return { detail: body(await detail), boards, ahead };
+  };
+  const p = pool({ workers: 2 });
+  const { detail, boards, ahead } = await repro(p);
+  // The board answered while the detail still ran, in another worker.
+  expect(ahead).toBe(false);
+  for (const { ms } of boards) expect(ms).toBeLessThan(400);
+  expect(boards[0]?.value.threadId).not.toBe(detail.threadId);
+  expect(p.stats().slow.workers).toBe(1);
+  // Before C-1006 (and with 0 slow workers) the board waited for the detail.
+  const before = pool({ workers: 2, slowWorkers: 0 });
+  const old = await repro(before);
+  expect(old.boards[0]?.ms).toBeGreaterThanOrEqual(1_000);
+  expect(old.boards[0]?.value.threadId).toBe(old.detail.threadId);
+  expect(before.stats().slow).toEqual({ workers: 0, running: 0, queued: 0 });
+});
+
+test("C-1006: card details have their own bounded queue; short reads keep their worker", async () => {
+  const p = pool({
+    workers: 1,
+    slowWorkers: 1,
+    slowMaxQueue: 1,
+    timeoutMs: 60_000,
+  });
+  const running = p.read(op("card", { hang: true }));
+  running.catch(() => undefined);
+  const hang = p.read(op("hang"));
+  hang.catch(() => undefined);
+  await vi.waitFor(() => expect(p.stats().slow.running).toBe(1));
+  const queued = p.read(op("card", { card: "C-2" }));
+  queued.catch(() => undefined);
+  expect(p.stats().slow).toMatchObject({ running: 1, queued: 1 });
+  expect(await rejection(p.read(op("card", { card: "C-3" })))).toMatchObject({
+    status: 503,
+    code: "read_busy",
+  });
+  // The project's own queue is separate (64 by default).
+  const short = p.read(op("ok"));
+  short.catch(() => undefined);
+  expect(p.stats()).toMatchObject({ running: 1, queued: 1 });
+});
+
+test("C-1006: identical reads waiting in the queue are read once; another viewer or a started read is not shared", async () => {
+  const p = pool({ workers: 1, slowWorkers: 0 });
+  const viewer = { member: "M-1", visible: ["p1"], url: "http://x/cards/C-1" };
+  const busy = p.read(op("slow", { delay: 150 }));
+  await vi.waitFor(() => expect(p.stats().running).toBe(1));
+  // Started already: an identical read queues its own job.
+  const again = p.read(op("slow", { delay: 150 }));
+  const first = p.read(op("card", { ...viewer, now: "t1" }));
+  const second = p.read(op("card", { ...viewer, now: "t2" }));
+  // Another member, other granted projects, another session scope or
+  // another validator: each reads apart.
+  const member = p.read(op("card", { ...viewer, member: "M-2", now: "t3" }));
+  const grants = p.read(op("card", { ...viewer, visible: ["p1", "p2"] }));
+  const scope = p.read(
+    op("cards", { url: "http://x/cards", cache: { readScope: "a" } }),
+  );
+  const scope2 = p.read(
+    op("cards", { url: "http://x/cards", cache: { readScope: "b" } }),
+  );
+  const etag = p.read(op("card", { ...viewer, ifNoneMatch: 'W/"x"' }));
+  expect(p.stats().queued).toBe(7);
+  const [a, b, c, d, e, f, g, h] = await Promise.all(
+    [again, first, second, member, grants, scope, scope2, etag].map((r) =>
+      r.then((result) => ({ ...body(result), coalesced: result.coalesced })),
+    ),
+  );
+  await busy;
+  expect(a?.seen).toBe(2);
+  // One read for both, with the newest clock stamp; the second says so.
+  expect(b?.seen).toBe(3);
+  expect(c?.seen).toBe(3);
+  expect(b?.now).toBe("t2");
+  expect(b?.coalesced).toBeUndefined();
+  expect(c?.coalesced).toBe(true);
+  expect(new Set([b, d, e, f, g, h].map((value) => value?.seen)).size).toBe(6);
+  // A full queue still lets a read join one already waiting.
+  const tight = pool({ workers: 1, maxQueue: 1, slowWorkers: 0 });
+  const hold = tight.read(op("slow", { delay: 100 }));
+  await vi.waitFor(() => expect(tight.stats().running).toBe(1));
+  const waiting = tight.read(op("ok"));
+  const joined = tight.read(op("ok"));
+  expect(await rejection(tight.read(op("ok", { other: true })))).toMatchObject({
+    code: "read_busy",
+  });
+  await hold;
+  expect(body(await joined).seen).toBe(body(await waiting).seen);
+});
+
+test("C-1006: a cancelled read that has not started leaves the queue; one already started finishes", async () => {
+  const p = pool({ workers: 1, slowWorkers: 0 });
+  // Already cancelled: never queued.
+  const gone = new AbortController();
+  gone.abort();
+  expect(
+    await rejection(p.read(op("ok"), undefined, undefined, gone.signal)),
+  ).toMatchObject({ code: "read_cancelled" });
+  expect(p.stats().queued).toBe(0);
+  const started = new AbortController();
+  const busy = p.read(
+    op("slow", { delay: 150 }),
+    undefined,
+    undefined,
+    started.signal,
+  );
+  await vi.waitFor(() => expect(p.stats().running).toBe(1));
+  started.abort();
+  const alone = new AbortController();
+  const dropped = p.read(
+    op("ok", { n: 1 }),
+    undefined,
+    undefined,
+    alone.signal,
+  );
+  // Two wait for one job; one of them leaves, the job stays for the other.
+  const leaving = new AbortController();
+  const left = p.read(op("ok", { n: 2 }), undefined, undefined, leaving.signal);
+  const stays = p.read(op("ok", { n: 2 }));
+  expect(p.stats().queued).toBe(2);
+  alone.abort();
+  leaving.abort();
+  expect(await rejection(dropped)).toMatchObject({ code: "read_cancelled" });
+  expect(await rejection(left)).toMatchObject({ code: "read_cancelled" });
+  expect(p.stats().queued).toBe(1);
+  // The started read finished for its cache; the dropped one never ran.
+  expect(body(await busy).seen).toBe(1);
+  expect(body(await stays).seen).toBe(2);
+  expect(body(await p.read(op("ok"))).seen).toBe(3);
 });

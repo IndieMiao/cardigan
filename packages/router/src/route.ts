@@ -3408,7 +3408,11 @@ export function routeEvent(input: RouteInput): RouteResult {
       break;
     }
     case "remote_worker_released":
-      if (input.event.actor.kind === "system")
+      // C-1015: a closed card's Assignment is not recovered.
+      if (
+        input.event.actor.kind === "system" &&
+        payloadObject(input.event.payload).card_closed !== true
+      )
         note(
           input,
           draft,

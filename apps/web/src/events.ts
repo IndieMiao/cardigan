@@ -109,6 +109,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   upstream_outage_session_added: "会话停在模型服务报错上",
   upstream_outage_resolved: "模型服务已恢复",
   upstream_outage_resume: "给停住的会话发了接续消息",
+  upstream_outage_trial: "给停住的会话发了试探性接续",
   upstream_outage_reminded: "模型服务长时间未恢复",
   model_refusal_detected: "会话被模型安全拦截",
   model_refusal_stop_requested: "准备结束被模型安全拦截的 Run",

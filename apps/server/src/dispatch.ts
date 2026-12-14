@@ -1111,8 +1111,13 @@ export class Dispatcher {
         }
       }
     });
+    const outage = this.upstreamOutage;
+    // C-1014: a dispatched Run stopped on a model error waits for its resume.
+    const upstreamHeld = outage
+      ? { upstreamHeld: outage.held.bind(outage) }
+      : {};
     await checkBellReceipts(
-      this.options,
+      { ...this.options, ...upstreamHeld },
       project,
       this.state(project),
       this.loadState,
@@ -1124,6 +1129,7 @@ export class Dispatcher {
       retryDispatchedRuns(
         {
           ...this.options,
+          ...upstreamHeld,
           clock: this.clock,
           loadState: this.loadState,
           closing: () => this.closing,
