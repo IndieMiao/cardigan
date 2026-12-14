@@ -478,8 +478,12 @@ export async function startWebServer(
         ...options.workbenchReads,
       })
     : undefined;
-  const read: RequestContext["read"] = async (op, recordTiming) => {
-    if (pool) return pool.read(op, hostFacts, recordTiming);
+  const read = async (
+    op: WorkbenchReadOp,
+    recordTiming?: (stage: string, ms: number) => void,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchReadResult> => {
+    if (pool) return pool.read(op, hostFacts, recordTiming, signal);
     let result: WorkbenchReadResult;
     try {
       result = await runWorkbenchRead(store, op, hostFacts);
@@ -603,6 +607,11 @@ export async function startWebServer(
     }
     const phases: Record<string, number> = {};
     const tags: RequestLogTags = {};
+    // C-1006: a client that hangs up first drops its reads still queued.
+    const cancel = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) cancel.abort();
+    });
     // C-638: named by method and route template only, for stall attribution.
     const activity = beginActivity(
       "request",
@@ -665,6 +674,7 @@ export async function startWebServer(
               stage === "read_queue" ? (phases[stage] ?? 0) + ms : ms;
           },
           (fields) => Object.assign(tags, fields),
+          cancel.signal,
         ),
       )
       .catch((error: unknown) => {
@@ -693,6 +703,7 @@ export async function startWebServer(
     res: ServerResponse,
     recordTiming: RequestContext["recordTiming"],
     tagLog: RequestContext["tagLog"],
+    signal: AbortSignal,
   ): Promise<void> {
     applySecurityHeaders(res, offsiteFor(dataDir)?.imageOrigin());
     // Parsing against a fixed base keeps the URL independent of the Host header;
@@ -715,15 +726,21 @@ export async function startWebServer(
         buildInfo,
         cardsCache: options.cardsCache,
         // C-1011: the read's worker thread and cache use, for this request's
-        // `web_http` line.
+        // `web_http` line; C-1006: why the cache missed, and coalesced reads.
         read: async (op, timing) => {
           try {
-            const result = await read(op, timing);
+            const result = await read(op, timing, signal);
             if (result.cacheHit !== undefined)
-              tagLog({ cache_hit: result.cacheHit });
+              tagLog({
+                cache_hit: result.cacheHit,
+                ...(result.cacheMiss === undefined
+                  ? {}
+                  : { cache_miss: result.cacheMiss }),
+              });
+            if (result.coalesced) tagLog({ read_coalesced: true });
             return result;
           } finally {
-            if (pool) tagLog({ read_worker: pool.laneOf(op.project) });
+            if (pool) tagLog({ read_worker: pool.workerOf(op) });
           }
         },
         needsReadEpoch,

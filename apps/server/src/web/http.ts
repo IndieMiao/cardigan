@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { CacheMissReason } from "./cache-outcome.js";
 
 /**
  * HTTP plumbing for the Workbench listener: one place that decides response
@@ -61,8 +62,15 @@ export interface RequestLogTags {
   query_paging?: readonly string[];
   /** C-1011: the read answered from its cache (card detail, card page). */
   cache_hit?: boolean;
-  /** C-1011: index of the read worker thread the read ran in. */
+  /** C-1006: why it did not (`cache-outcome.ts`). */
+  cache_miss?: CacheMissReason;
+  /**
+   * C-1011: index of the read worker thread the read ran in. C-1006: the
+   * slow (card detail) workers follow the project workers.
+   */
   read_worker?: number;
+  /** C-1006: the read waited for an identical one queued before it. */
+  read_coalesced?: true;
 }
 
 const CARD_FILTER_PARAMS = [

@@ -145,6 +145,8 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     // C-1011: the first answer read the card; the repeats below are hits.
     expect(first.cacheHit).toBe(false);
     expect(JSON.parse(first.body ?? "")).toEqual({ card: { title }, now });
+    // C-1006: a miss also says why.
+    expect(first.cacheMiss).toBe("absent");
     // Same versions, within the expiry: no second read, even reordered params.
     expect(
       readCardDetailCached(
@@ -155,7 +157,7 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
         },
         read,
       ),
-    ).toEqual({ ...first, cacheHit: true });
+    ).toEqual({ ...first, cacheHit: true, cacheMiss: undefined });
     expect(reads).toBe(1);
     expect(
       readCardDetailCached(
@@ -182,28 +184,31 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
       etag: stored.etag,
       notModified: true,
       cacheHit: false,
+      cacheMiss: "expired",
     });
 
     // A committed write invalidates at once, whatever the expiry.
     title = "second";
-    store.uow.run((tx) =>
-      tx.cards.put(
-        "p-cache" as ProjectId,
-        {
-          id: "C-1" as CardId,
-          project_id: "p-cache" as ProjectId,
-          title,
-          goal: "",
-          acceptance_criteria: [],
-          source: { kind: "quote", text: "" },
-          priority: 1,
-          status: "todo",
-          template: "dev",
-          created_by: "human",
-          created_at: now,
-        } as never,
-      ),
-    );
+    const put = (project: string) =>
+      store.uow.run((tx) =>
+        tx.cards.put(
+          project as ProjectId,
+          {
+            id: "C-1" as CardId,
+            project_id: project as ProjectId,
+            title,
+            goal: "",
+            acceptance_criteria: [],
+            source: { kind: "quote", text: "" },
+            priority: 1,
+            status: "todo",
+            template: "dev",
+            created_by: "human",
+            created_at: now,
+          } as never,
+        ),
+      );
+    put("p-cache");
     const changed = readCardDetailCached(
       store,
       { ...request, ifNoneMatch: first.etag },
@@ -214,6 +219,15 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     expect(changed.cacheHit).toBe(false);
     expect(changed.etag).not.toBe(first.etag);
     expect(JSON.parse(changed.body ?? "").card.title).toBe("second");
+    expect(changed.cacheMiss).toBe("write_project");
+    // C-1006: another project's write still invalidates it, and says so.
+    store.createProject({ id: "p-else" as ProjectId });
+    put("p-else");
+    expect(readCardDetailCached(store, request, read)).toMatchObject({
+      cacheHit: false,
+      cacheMiss: "write_other",
+    });
+    expect(reads).toBe(5);
 
     // Compressed once per answer; small answers are sent as they are.
     const big = () => ({ card: { title: "x".repeat(4096) }, now });
