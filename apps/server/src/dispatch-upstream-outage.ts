@@ -55,6 +55,21 @@ interface Options {
 }
 
 const SCREEN_READ_INTERVAL_MS = 60_000;
+/** C-1014: a dispatched Run that has not started yet; it may still be resumed. */
+const waiting = (run: Run) =>
+  run.status === "running" || (run.status === "dispatched" && !run.started_at);
+/**
+ * C-1014: a dispatched Run whose bell reached the session a screen-read
+ * interval ago without a receipt: the session may have stopped on a model
+ * error before it could start (CDG A-2914, R-15103).
+ */
+const bellUnanswered = (run: Run, now: number) =>
+  run.status === "dispatched" &&
+  !run.started_at &&
+  run.bell_delivery?.run_id === run.id &&
+  !!run.bell_delivery.sent_at &&
+  !run.bell_delivery.received_at &&
+  now - Date.parse(run.bell_delivery.sent_at) >= SCREEN_READ_INTERVAL_MS;
 /** C-928: pi too; its screen shows only a dropped connection. */
 const harnesses = new Set(["claude-code", "codex", "pi"]);
 type Harness = PromptBinding["harness"];
@@ -246,7 +261,8 @@ export class UpstreamOutageRecovery {
    * Runs already alerted as inactive (before C-821, or a missed read). C-928:
    * and pi Runs quiet for a screen-read interval. pi leaves no transcript
    * error for client recovery (C-842), so its screen is checked once a
-   * minute instead of waiting for the inactivity alert.
+   * minute instead of waiting for the inactivity alert. C-1014: and
+   * dispatched Runs whose bell went unanswered for a screen-read interval.
    */
   private async detect(s: CommandState) {
     const now = Date.parse(this.clock.now());
@@ -261,15 +277,20 @@ export class UpstreamOutageRecovery {
       now - lastRunActivity(run, a) >= SCREEN_READ_INTERVAL_MS &&
       !this.held(s, run.id, this.clock.now()) &&
       upstreamOutageJoinAllowed(s, run.id, "disconnect", limit);
+    const unanswered = (run: Run) =>
+      bellUnanswered(run, now) &&
+      !this.held(s, run.id, this.clock.now()) &&
+      upstreamOutageJoinAllowed(s, run.id, "disconnect", limit);
     for (const run of s.runs) {
       const key = `${s.project_id}/${run.id}`;
-      if (run.status !== "running" || (this.nextRead.get(key) ?? 0) > now)
-        continue;
+      if (!waiting(run) || (this.nextRead.get(key) ?? 0) > now) continue;
       const a = s.assignments.find((x) => x.id === run.assignment_id);
       if (a?.status !== "active" || a.external) continue;
       if (
-        !(inactive.has(run.id) && !upstreamOutageOfRun(s, run.id)) &&
-        !quietPi(a, run)
+        run.status === "running"
+          ? !(inactive.has(run.id) && !upstreamOutageOfRun(s, run.id)) &&
+            !quietPi(a, run)
+          : !unanswered(run)
       )
         continue;
       this.nextRead.set(key, now + SCREEN_READ_INTERVAL_MS);
@@ -280,7 +301,8 @@ export class UpstreamOutageRecovery {
         const current = state.runs.find((r) => r.id === run.id);
         return (
           !!owner &&
-          current?.status === "running" &&
+          !!current &&
+          waiting(current) &&
           JSON.stringify(owner.runtime_ref) === JSON.stringify(a.runtime_ref) &&
           this.record(tx, state, owner, current, error)
         );
@@ -289,9 +311,7 @@ export class UpstreamOutageRecovery {
     for (const key of this.nextRead.keys())
       if (
         key.startsWith(`${s.project_id}/`) &&
-        !s.runs.some(
-          (r) => r.status === "running" && key === `${s.project_id}/${r.id}`,
-        )
+        !s.runs.some((r) => waiting(r) && key === `${s.project_id}/${r.id}`)
       )
         this.nextRead.delete(key);
   }
@@ -416,7 +436,8 @@ export class UpstreamOutageRecovery {
       const run = state.runs.find((r) => r.id === x.run_id);
       return (
         a?.status === "active" &&
-        run?.status === "running" &&
+        !!run &&
+        ["dispatched", "acked", "running"].includes(run.status) &&
         Date.parse(a.last_mcp_activity_at ?? "") > Date.parse(x.trial.at)
       );
     });
@@ -434,7 +455,7 @@ export class UpstreamOutageRecovery {
   }
   private eligible(state: CommandState, a: Assignment, run: Run) {
     return (
-      run.status === "running" &&
+      waiting(run) &&
       a.status === "active" &&
       !a.external &&
       !a.role_upgrade &&

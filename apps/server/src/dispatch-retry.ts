@@ -412,6 +412,8 @@ export async function retryDispatchedRuns(
     onError?: (error: unknown) => void;
     /** C-247: true once server shutdown began; no new wake is started. */
     closing?: () => boolean;
+    /** C-1014: the Run waits for its model service outage's resume. */
+    upstreamHeld?: (state: CommandState, run: Run["id"], at: string) => boolean;
   },
   project: ProjectId,
   policy: {
@@ -701,6 +703,7 @@ export async function retryDispatchedRuns(
               policy.timeoutMs)) ||
         run.dispatch_stop ||
         run.inactivity_stop ||
+        options.upstreamHeld?.(state, run.id, clock.now()) ||
         stoppedByHuman(state.events, candidate.assignment_id) ||
         hostOpsPending(state.events, candidate.assignment_id) ||
         // C-54 owns capacity waits; a healthy queued recovery must wait its turn.

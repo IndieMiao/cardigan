@@ -255,6 +255,40 @@ describe("upstream outage commands (C-821)", () => {
     expect(entry?.body).toContain("07:25Z 到 07:45Z");
   });
 
+  test("C-1014: a dispatched Run that has not started can join; a finished one cannot", () => {
+    const base = fixture();
+    const join = (status: string, started?: string) => {
+      const state: CommandState = {
+        ...base,
+        runs: base.runs.map((r) => {
+          if (r.id !== id("run", 1)) return r;
+          const { started_at: _unused, ...rest } = r;
+          return {
+            ...rest,
+            status,
+            ...(started ? { started_at: started } : {}),
+          } as typeof r;
+        }),
+      };
+      return recordUpstreamOutageSession(
+        state,
+        { kind: "system", project_id: state.project_id },
+        {
+          provider: "relay",
+          assignment_id: id("assignment", 1),
+          run_id: id("run", 1),
+        },
+        { ...ports(), clock: { now: () => "2026-12-14T04:20:00.000Z" } },
+      );
+    };
+    expect(value(join("dispatched")).data).toMatchObject({ started: true });
+    expect(() => value(join("dispatched", "2026-12-14T04:19:00.000Z"))).toThrow(
+      /running or dispatched/,
+    );
+    expect(() => value(join("completed"))).toThrow(/running or dispatched/);
+    expect(() => value(join("queued"))).toThrow(/running or dispatched/);
+  });
+
   test("C-1014: trial resumes are recorded only while the outage is open and keep the Run's resume", () => {
     const s = scenario();
     const outage = s.join(1).data.outage_id as string;

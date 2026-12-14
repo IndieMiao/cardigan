@@ -77,13 +77,16 @@ export function recordUpstreamOutageSession(
     const disconnect = p.error === "disconnect";
     const a = d.get("assignments", p.assignment_id);
     const run = d.get("runs", p.run_id);
+    // C-1014: or a dispatched Run whose bell reached a session that then
+    // stopped on the error before it could start.
     ensure(
       a.status === "active" &&
         !a.external &&
         run.assignment_id === a.id &&
-        run.status === "running",
+        (run.status === "running" ||
+          (run.status === "dispatched" && !run.started_at)),
       "illegal_transition",
-      "Only a running Run of an active Assignment can join an outage",
+      "Only a running or dispatched Run of an active Assignment can join an outage",
     );
     // After the allowed resumes the existing inactivity flow applies.
     if (

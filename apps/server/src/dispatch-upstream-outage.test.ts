@@ -67,6 +67,8 @@ function outage(
     harness?: "pi";
     standing?: true;
     quietMs?: number;
+    /** C-1014: the bell reached the session, which stopped before starting. */
+    dispatched?: true;
     /** C-1014: the host's own probe over another launch configuration. */
     launch?: LaunchConfig;
     probe?: (
@@ -102,6 +104,23 @@ function outage(
       }),
     );
     const a = f.state().assignments.find((x) => x.id === assignment.id)!;
+    if (session.dispatched)
+      f.store.uow.run((tx) => {
+        const { started_at: _unused, ...current } = tx.runs.get(
+          f.project,
+          run.id,
+        )!;
+        tx.runs.put(f.project, {
+          ...current,
+          status: "dispatched",
+          bell_delivery: {
+            run_id: run.id,
+            sent_at: f.clock.now(),
+            ...(a.session_ref ? { session_ref: a.session_ref } : {}),
+            ...(a.runtime_ref ? { runtime_ref: a.runtime_ref } : {}),
+          },
+        });
+      });
     targets.push({ a, run });
   }
   const startedAt = f.clock.now();
@@ -724,4 +743,61 @@ test("C-1014: a provider that is probed but still failing gets no trial resume",
   }
   expect(t.events("upstream_outage_trial")).toEqual([]);
   expect(t.sent).toEqual([]);
+});
+
+/**
+ * C-1014 field case (CDG A-2914, R-15103): the bell reached the session,
+ * which hit the relay's 503 before it could start. The Run stayed
+ * dispatched, never joined the outage, got no resume and sat for 157 minutes.
+ */
+test("C-1014: a dispatched Run whose session stopped on the error before starting joins the outage, waits without bell retries or stall alerts, and is resumed", async () => {
+  const t = outage(1, "outage", { dispatched: true, quietMs: 2 * 60_000 });
+  const [{ run }] = t.targets as [{ a: Assignment; run: Run }];
+  expect(t.f.state().runs.find((r) => r.id === run.id)?.status).toBe(
+    "dispatched",
+  );
+  await t.tick();
+  expect(t.events("upstream_outage_session_added")[0]?.payload).toMatchObject({
+    run_id: run.id,
+    provider: "relay",
+  });
+  // Past the dispatch timeout the Run is left to its outage.
+  for (let m = 0; m < 12; m++) {
+    t.f.advance(61_000);
+    await t.tick();
+  }
+  expect(t.sent).toEqual([]);
+  expect(t.events("bell_receipt_missing")).toEqual([]);
+  expect(t.events("run_dispatch_stalled")).toEqual([]);
+  expect(t.runtime.release).not.toHaveBeenCalled();
+  t.recover();
+  t.f.advance(61_000);
+  await t.tick();
+  await t.tick();
+  expect(t.sent).toEqual([
+    expect.stringMatching(
+      new RegExp(`现已恢复。请从中断处继续当前 ${run.id} 的工作。$`, "u"),
+    ),
+  ]);
+  expect(
+    t.events("upstream_outage_resume").map((e) => e.payload),
+  ).toMatchObject([{ run_id: run.id, result: "sent" }]);
+});
+
+test("C-1014: a dispatched Run that answered its bell is not read for an outage", async () => {
+  const t = outage(1, "outage", { dispatched: true, quietMs: 2 * 60_000 });
+  const [{ run }] = t.targets as [{ a: Assignment; run: Run }];
+  t.f.store.uow.run((tx) => {
+    const current = tx.runs.get(t.f.project, run.id)!;
+    tx.runs.put(t.f.project, {
+      ...current,
+      bell_delivery: {
+        ...current.bell_delivery!,
+        received_at: t.f.clock.now(),
+      },
+    });
+  });
+  await t.tick();
+  expect(t.runtime.observe_prompt).not.toHaveBeenCalled();
+  expect(t.events("upstream_outage_session_added")).toEqual([]);
 });
