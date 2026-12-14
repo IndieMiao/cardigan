@@ -2,10 +2,21 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ProjectId } from "@cardigan/domain";
 import { type RecordReadTiming, timeRead } from "@cardigan/mcp-server";
 import { favoritedCardIds, type Store } from "@cardigan/store";
+import {
+  type CacheOutcome,
+  type CacheVersion,
+  versionMissReason,
+} from "./cache-outcome.js";
 import { readCardsPage } from "./cards-page.js";
 
 type Page = ReturnType<typeof withFavorites>;
-type Entry = { version: string; expires: number; page: Page };
+type Entry = {
+  version: string;
+  /** C-1006: what `version` hashes, to say why a later read missed. */
+  parts: CacheVersion;
+  expires: number;
+  page: Page;
+};
 const caches = new WeakMap<Store, Map<string, Entry[]>>();
 const epochs = new WeakMap<Store, string>();
 export interface CardsCacheOptions {
@@ -78,7 +89,7 @@ function cardsVersion(
   project: ProjectId,
   key: string,
   shared: string | undefined,
-) {
+): { readonly hash: string; readonly parts: CacheVersion } {
   let epoch = shared ?? epochs.get(store);
   if (!epoch) {
     epoch = randomUUID();
@@ -89,22 +100,20 @@ function cardsVersion(
     shared === undefined
       ? store.snapshotVersion(project)
       : store.commandVersion(project);
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        epoch,
-        key,
-        revision ?? randomUUID(),
-        revision === undefined
-          ? null
-          : store.database
-              .prepare(
-                "SELECT project_id, collection, version FROM command_versions ORDER BY project_id, collection",
-              )
-              .all(),
-      ]),
-    )
-    .digest("hex");
+  const rows =
+    revision === undefined
+      ? null
+      : store.database
+          .prepare(
+            "SELECT project_id, collection, version FROM command_versions ORDER BY project_id, collection",
+          )
+          .all();
+  return {
+    hash: createHash("sha256")
+      .update(JSON.stringify([epoch, key, revision ?? randomUUID(), rows]))
+      .digest("hex"),
+    parts: { revision, rows: rows ?? [] },
+  };
 }
 
 /** No card projection, cache population or expiry-based rebuild. */
@@ -117,7 +126,7 @@ export function readCardsVersion(
   const { key } = cardsQuery(project, url, options);
   return store.uow.read(() => ({
     project_id: project,
-    snapshot_version: cardsVersion(store, project, key, options.epoch),
+    snapshot_version: cardsVersion(store, project, key, options.epoch).hash,
     read_scope: options.readScope,
   }));
 }
@@ -133,6 +142,8 @@ export function readCachedCardsPage(
   options: CardsCacheOptions = {},
   /** C-949: `read_query_version`, `read_query_delta` and the page's segments. */
   recordTiming?: RecordReadTiming,
+  /** C-1006: the page came from the cache, or why it was built again. */
+  recordCache?: (outcome: CacheOutcome) => void,
 ) {
   const { query, since, key, ttlMs, maxQueries } = cardsQuery(
     project,
@@ -150,11 +161,27 @@ export function readCachedCardsPage(
       cardsVersion(store, project, key, options.epoch),
     );
     const current = entries.find(
-      (e) => e.version === version && e.expires > Date.now(),
+      (e) => e.version === version.hash && e.expires > Date.now(),
     );
-    if (current) return current;
+    if (current) {
+      recordCache?.({ state: "hit" });
+      return current;
+    }
+    const newest = entries[0];
+    recordCache?.({
+      state: "miss",
+      reason:
+        version.parts.revision === undefined
+          ? "unversioned"
+          : !newest
+            ? "absent"
+            : entries.some((e) => e.version === version.hash)
+              ? "expired"
+              : versionMissReason(project, newest.parts, version.parts),
+    });
     return {
-      version,
+      version: version.hash,
+      parts: version.parts,
       expires: Date.now() + ttlMs,
       page: withFavorites(
         store,

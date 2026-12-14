@@ -24,11 +24,22 @@ import {
  *   only then frees its slot. Killing it would make a cold build never finish.
  *   Only a read still running after four timeouts counts as stuck and restarts
  *   its worker.
+ *
+ * C-1006: a project's reads still run one at a time in its worker, so one
+ * slow card detail (seconds on production's longest cards) held every board,
+ * list and count of the project behind it. Card details now read in their own
+ * workers (`slowWorkers`, placed per project the same way) with their own,
+ * smaller queue (`slowMaxQueue`); the project's worker keeps serving the short
+ * reads. 0 slow workers reads details in the project's worker as before. A
+ * slow worker warms only its own projects, so it adds about one decoded copy
+ * of each project's history, not one of every project.
  */
 export const WORKBENCH_READ_DEFAULTS = {
   workers: 2,
   maxQueue: 64,
   timeoutMs: 30_000,
+  slowWorkers: 2,
+  slowMaxQueue: 16,
 } as const;
 
 export interface WorkbenchReadOptions {
@@ -36,6 +47,10 @@ export interface WorkbenchReadOptions {
   readonly workers?: number;
   readonly maxQueue?: number;
   readonly timeoutMs?: number;
+  /** C-1006: workers for card details; 0 reads them in the project's worker. */
+  readonly slowWorkers?: number;
+  /** C-1006: waiting card details per slow worker. */
+  readonly slowMaxQueue?: number;
   /** Tests point at a stub; production uses the built worker beside this file. */
   readonly workerUrl?: URL;
   /**
@@ -72,18 +87,31 @@ const CLOSE_GRACE_MS = 10_000;
 /** Busy, timed-out or unavailable reads answer 503, which the SPA retries. */
 const RETRY_AFTER = { "Retry-After": "1" } as const;
 
-interface Job {
-  readonly id: number;
-  readonly op: WorkbenchReadOp;
+/** One request waiting for a read; several wait on one job when coalesced. */
+interface Waiter {
   readonly host: HostFactsReader | undefined;
   readonly queuedAt: number;
   readonly resolve: (result: WorkbenchReadResult) => void;
   readonly reject: (error: unknown) => void;
+  readonly recordTiming: ((stage: string, ms: number) => void) | undefined;
+  /** C-1006: joined a read another request had already queued. */
+  readonly coalesced: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
-  started: boolean;
+  /** C-1006: stops listening to the request's cancellation. */
+  release: (() => void) | undefined;
   settled: boolean;
-  /** Queue wait in ms, set when the job reaches its worker. */
-  waited?: number;
+}
+
+interface Job {
+  readonly id: number;
+  /** The newest waiter's op: they differ in `now` at most. */
+  op: WorkbenchReadOp;
+  /** C-1006: `coalesceKey(op)`; a read with the same key waits for this job. */
+  readonly key: string;
+  readonly waiters: Waiter[];
+  started: boolean;
+  /** When the job reached its worker (`performance.now()`). */
+  startedAt?: number;
 }
 
 interface Warm {
@@ -92,7 +120,17 @@ interface Warm {
   readonly resolve: () => void;
 }
 
+/** C-1006: the project workers, or the slow (card detail) workers. */
+interface Group {
+  readonly slow: boolean;
+  readonly maxQueue: number;
+  readonly lanes: Lane[];
+  /** C-774: each project's worker in this group, fixed for the pool's lifetime. */
+  readonly placed: Map<string, number>;
+}
+
 interface Lane {
+  readonly group: Group;
   worker: Worker | undefined;
   readonly queue: Job[];
   running: Job | undefined;
@@ -110,43 +148,88 @@ export interface WorkbenchReadStats {
   readonly queued: number;
   /** C-774: projects placed on each worker, by worker index. */
   readonly projects: readonly (readonly string[])[];
+  /** C-1006: the card detail workers, counted apart from the above. */
+  readonly slow: {
+    readonly workers: number;
+    readonly running: number;
+    readonly queued: number;
+  };
 }
 
+/** C-1006: reads that may take seconds and go to the slow workers. */
+export function slowRead(op: WorkbenchReadOp): boolean {
+  return op.kind === "card";
+}
+
+/**
+ * C-1006: two reads with this same key answer the same: the same kind,
+ * project and parameters, and the same viewer (member, granted projects,
+ * session read scope, validators). Only `now`, the request's clock stamp, is
+ * left out; a coalesced job reads with the newest one.
+ */
+export function coalesceKey(op: WorkbenchReadOp): string {
+  const { now: _now, ...rest } = op as WorkbenchReadOp & { now?: string };
+  return stableJson(rest);
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value)
+      .sort()
+      .filter((key) => (value as Record<string, unknown>)[key] !== undefined)
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`,
+      )
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
+
+const unavailable = (message: string) =>
+  new HttpRejection(503, "read_unavailable", message, undefined, RETRY_AFTER);
+
 export class WorkbenchReadPool {
-  readonly #options: Required<
-    Omit<
-      WorkbenchReadOptions,
-      "workerUrl" | "warmProjects" | "onWarmed" | "onWorkerExit"
-    >
-  > & {
-    workerUrl: URL;
+  readonly #options: {
+    readonly dbPath: string;
+    readonly timeoutMs: number;
+    readonly workerUrl: URL;
   };
   readonly #onWarmed: WorkbenchReadOptions["onWarmed"];
   readonly #onWorkerExit: WorkbenchReadOptions["onWorkerExit"];
-  readonly #lanes: Lane[];
-  /** C-774: each project's worker, fixed for the pool's lifetime. */
-  readonly #placed = new Map<string, number>();
+  readonly #home: Group;
+  /** C-1006: undefined with 0 slow workers (details read in `#home`). */
+  readonly #slow: Group | undefined;
   #serial = 0;
   #closed = false;
 
   constructor(options: WorkbenchReadOptions) {
     const workers = options.workers ?? WORKBENCH_READ_DEFAULTS.workers;
+    const slowWorkers =
+      options.slowWorkers ?? WORKBENCH_READ_DEFAULTS.slowWorkers;
     const requestedQueue = options.maxQueue ?? WORKBENCH_READ_DEFAULTS.maxQueue;
+    const requestedSlowQueue =
+      options.slowMaxQueue ?? WORKBENCH_READ_DEFAULTS.slowMaxQueue;
     const timeoutMs = options.timeoutMs ?? WORKBENCH_READ_DEFAULTS.timeoutMs;
     if (!Number.isSafeInteger(workers) || workers < 1 || workers > 16)
       throw new Error("Workbench read workers must be an integer in 1..16");
-    if (!Number.isSafeInteger(requestedQueue))
+    if (
+      !Number.isSafeInteger(slowWorkers) ||
+      slowWorkers < 0 ||
+      slowWorkers > 16
+    )
+      throw new Error(
+        "Workbench slow read workers must be an integer in 0..16",
+      );
+    if (
+      !Number.isSafeInteger(requestedQueue) ||
+      !Number.isSafeInteger(requestedSlowQueue)
+    )
       throw new Error("Workbench read queue limit must be a whole number");
-    // At least one waiting slot: with none, even an idle worker would refuse
-    // every read, because a read always queues before it reaches its worker.
-    // 0 or a negative limit is raised to 1 (C-657).
-    const maxQueue = Math.max(1, requestedQueue);
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1)
       throw new Error("Workbench read timeout must be a positive integer");
     this.#options = {
       dbPath: options.dbPath,
-      workers,
-      maxQueue,
       timeoutMs,
       workerUrl:
         options.workerUrl ??
@@ -154,15 +237,22 @@ export class WorkbenchReadPool {
     };
     this.#onWarmed = options.onWarmed;
     this.#onWorkerExit = options.onWorkerExit;
-    this.#lanes = Array.from({ length: workers }, () => ({
-      worker: undefined,
-      queue: [],
-      running: undefined,
-      deadline: undefined,
-      warms: new Map(),
-      exits: 0,
-    }));
+    // At least one waiting slot: with none, even an idle worker would refuse
+    // every read, because a read always queues before it reaches its worker.
+    // 0 or a negative limit is raised to 1 (C-657).
+    this.#home = group(false, workers, Math.max(1, requestedQueue));
+    this.#slow = slowWorkers
+      ? group(true, slowWorkers, Math.max(1, requestedSlowQueue))
+      : undefined;
     if (options.warmProjects) this.warm(options.warmProjects);
+  }
+
+  get #groups(): Group[] {
+    return this.#slow ? [this.#home, this.#slow] : [this.#home];
+  }
+
+  get #lanes(): Lane[] {
+    return this.#groups.flatMap((g) => g.lanes);
   }
 
   /**
@@ -170,12 +260,14 @@ export class WorkbenchReadPool {
    * so each decodes the projects' history before reads arrive. The Web server
    * calls this once it listens, never for a server that failed to bind.
    * C-944: every worker warms every placed project, its own first; a worker
-   * already running is sent the list too.
+   * already running is sent the list too. C-1006: a slow worker warms only
+   * its own projects.
    */
   warm(projects: readonly string[]): void {
     if (this.#closed) return;
-    for (const project of projects) this.#laneOf(project);
-    if (!this.#placed.size) return;
+    for (const g of this.#groups)
+      for (const project of projects) this.#laneOf(g, project);
+    if (!this.#home.placed.size) return;
     for (const lane of this.#lanes)
       if (lane.worker) this.#sendWarm(lane, lane.worker);
       else
@@ -202,11 +294,12 @@ export class WorkbenchReadPool {
   #warmSerial = 0;
   /** Every placed project, the lane's own first (busiest first within each). */
   #sendWarm(lane: Lane, worker: Worker): void {
-    const index = this.#lanes.indexOf(lane);
+    const index = lane.group.lanes.indexOf(lane);
     const own: string[] = [];
     const others: string[] = [];
-    for (const [project, at] of this.#placed)
-      (at === index ? own : others).push(project);
+    for (const [project, at] of lane.group.placed)
+      if (at === index) own.push(project);
+      else if (!lane.group.slow) others.push(project);
     if (!own.length && !others.length) return;
     const id = ++this.#warmSerial;
     const { promise, resolve } = Promise.withResolvers<void>();
@@ -215,7 +308,8 @@ export class WorkbenchReadPool {
       kind: "warm",
       id,
       projects: [...own, ...others],
-      pages: own,
+      // C-1006: a slow worker reads card details only, never a card page.
+      pages: lane.group.slow ? [] : own,
     });
   }
 
@@ -240,13 +334,17 @@ export class WorkbenchReadPool {
   }
 
   stats(): WorkbenchReadStats {
-    const projects = this.#lanes.map((): string[] => []);
-    for (const [project, at] of this.#placed) projects[at]?.push(project);
+    const count = (lanes: readonly Lane[]) => ({
+      workers: lanes.filter((lane) => lane.worker).length,
+      running: lanes.filter((lane) => lane.running).length,
+      queued: lanes.reduce((n, lane) => n + lane.queue.length, 0),
+    });
+    const projects = this.#home.lanes.map((): string[] => []);
+    for (const [project, at] of this.#home.placed) projects[at]?.push(project);
     return {
-      workers: this.#lanes.filter((lane) => lane.worker).length,
-      running: this.#lanes.filter((lane) => lane.running).length,
-      queued: this.#lanes.reduce((n, lane) => n + lane.queue.length, 0),
+      ...count(this.#home.lanes),
       projects: projects.map((ids) => ids.sort()),
+      slow: count(this.#slow?.lanes ?? []),
     };
   }
 
@@ -257,13 +355,13 @@ export class WorkbenchReadPool {
    */
   busy(project: string): boolean {
     if (this.#closed) return true;
-    const lane = this.#lanes[this.laneOf(project)];
+    const lane = this.#home.lanes[this.laneOf(project)];
     return !lane?.worker || !!lane.running || lane.queue.length > 0;
   }
 
   /** The worker index the project's reads go to (tests, diagnostics). */
   laneOf(project: string): number {
-    return this.#placed.get(project) ?? this.#placement(project);
+    return this.#home.placed.get(project) ?? placement(this.#home, project);
   }
 
   /**
@@ -273,47 +371,43 @@ export class WorkbenchReadPool {
    * all its reads run in one worker, in order, against one cache and one
    * per-connection version epoch (`cards-cache.ts`), and a move never costs a
    * cold build on another worker. With no more projects than workers, each
-   * project has a worker of its own.
+   * project has a worker of its own. C-1006: the slow workers place projects
+   * the same way, apart.
    */
-  #laneOf(project: string): number {
-    const known = this.#placed.get(project);
-    if (known !== undefined) return known;
-    const lane = this.#placement(project);
-    this.#placed.set(project, lane);
-    return lane;
-  }
-
-  #placement(project: string): number {
-    const count = this.#lanes.map(() => 0);
-    for (const at of this.#placed.values()) count[at] = (count[at] ?? 0) + 1;
-    let lane = laneFor(project, this.#lanes.length);
-    for (let i = 0; i < count.length; i++)
-      if ((count[i] ?? 0) < (count[lane] ?? 0)) lane = i;
-    return lane;
+  #laneOf(g: Group, project: string): Lane {
+    let at = g.placed.get(project);
+    if (at === undefined) {
+      at = placement(g, project);
+      g.placed.set(project, at);
+    }
+    return g.lanes[at] as Lane;
   }
 
   /**
    * Queue one read in its project's worker. Rejections are HttpRejections the
    * route sends as they are; nothing here runs the read on the Web thread.
+   *
+   * C-1006: a read that matches one still waiting in the queue (same
+   * `coalesceKey`) waits for that one instead of reading again; it started
+   * after both arrived, so it is as fresh as a read of its own. A cancelled
+   * read (`signal`, the client went away) that has not started leaves the
+   * queue, and so does its job once no one waits for it; a started one
+   * finishes and warms the cache, as a timed-out one does.
    */
   read(
     op: WorkbenchReadOp,
     host?: HostFactsReader,
     recordTiming?: (stage: string, ms: number) => void,
+    signal?: AbortSignal,
   ): Promise<WorkbenchReadResult> {
-    if (this.#closed)
-      return Promise.reject(
-        new HttpRejection(
-          503,
-          "read_unavailable",
-          "服务正在关闭",
-          undefined,
-          RETRY_AFTER,
-        ),
-      );
+    if (this.#closed) return Promise.reject(unavailable("服务正在关闭"));
+    if (signal?.aborted) return Promise.reject(cancelled());
     const queuedAt = performance.now();
-    const lane = this.#lanes[this.#laneOf(op.project)] as Lane;
-    if (lane.queue.length >= this.#options.maxQueue)
+    const g = this.#slow && slowRead(op) ? this.#slow : this.#home;
+    const lane = this.#laneOf(g, op.project);
+    const key = coalesceKey(op);
+    const shared = lane.queue.find((job) => job.key === key);
+    if (!shared && lane.queue.length >= g.maxQueue)
       return Promise.reject(
         new HttpRejection(
           503,
@@ -324,9 +418,16 @@ export class WorkbenchReadPool {
         ),
       );
     return new Promise<WorkbenchReadResult>((resolve, reject) => {
-      const job: Job = {
+      const job: Job = shared ?? {
         id: ++this.#serial,
         op,
+        key,
+        waiters: [],
+        started: false,
+      };
+      // The newest clock stamp; nothing else differs between the waiters.
+      job.op = op;
+      const waiter: Waiter = {
         host,
         queuedAt,
         resolve: (result) => {
@@ -335,23 +436,24 @@ export class WorkbenchReadPool {
           resolve(result);
         },
         reject,
+        recordTiming,
+        coalesced: shared !== undefined,
         timer: undefined,
-        started: false,
+        release: undefined,
         settled: false,
       };
-      job.timer = setTimeout(() => {
-        job.timer = undefined;
-        if (!job.started) {
-          const at = lane.queue.indexOf(job);
-          if (at >= 0) lane.queue.splice(at, 1);
-        }
+      waiter.timer = setTimeout(() => {
+        waiter.timer = undefined;
         // C-774: a timed-out read still says where its time went.
-        const elapsed = performance.now() - job.queuedAt;
-        recordTiming?.("read_queue", job.waited ?? elapsed);
-        if (job.waited !== undefined)
-          recordTiming?.("read_running", elapsed - job.waited);
-        this.#settle(
+        const now = performance.now();
+        const startedAt = job.started ? job.startedAt : undefined;
+        recordTiming?.("read_queue", (startedAt ?? now) - waiter.queuedAt);
+        if (startedAt !== undefined)
+          recordTiming?.("read_running", now - startedAt);
+        this.#leave(
+          lane,
           job,
+          waiter,
           new HttpRejection(
             503,
             "read_timeout",
@@ -361,45 +463,46 @@ export class WorkbenchReadPool {
           ),
         );
       }, this.#options.timeoutMs);
-      job.timer.unref?.();
-      lane.queue.push(job);
-      this.#pump(lane);
+      waiter.timer.unref?.();
+      if (signal) {
+        const abort = () => {
+          // A started read finishes for the cache; only a waiting one leaves.
+          if (!job.started) this.#leave(lane, job, waiter, cancelled());
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        waiter.release = () => signal.removeEventListener("abort", abort);
+      }
+      job.waiters.push(waiter);
+      if (!shared) {
+        lane.queue.push(job);
+        this.#pump(lane);
+      }
     });
+  }
+
+  /** A waiter gives up; a job no one waits for any more leaves the queue unread. */
+  #leave(lane: Lane, job: Job, waiter: Waiter, error: Error): void {
+    this.#settle(waiter, error);
+    if (job.started || job.waiters.some((w) => !w.settled)) return;
+    const at = lane.queue.indexOf(job);
+    if (at >= 0) lane.queue.splice(at, 1);
   }
 
   async close(): Promise<void> {
     this.#closed = true;
-    this.#placed.clear();
     const workers: Worker[] = [];
     for (const lane of this.#lanes) {
       for (const job of lane.queue.splice(0))
-        this.#settle(
-          job,
-          new HttpRejection(
-            503,
-            "read_unavailable",
-            "服务正在关闭",
-            undefined,
-            RETRY_AFTER,
-          ),
-        );
+        this.#settleJob(job, unavailable("服务正在关闭"));
       if (lane.running)
-        this.#settle(
-          lane.running,
-          new HttpRejection(
-            503,
-            "read_unavailable",
-            "服务正在关闭",
-            undefined,
-            RETRY_AFTER,
-          ),
-        );
+        this.#settleJob(lane.running, unavailable("服务正在关闭"));
       lane.running = undefined;
       clearLaneDeadline(lane);
       this.#settleWarms(lane);
       if (lane.worker) workers.push(lane.worker);
       lane.worker = undefined;
     }
+    for (const g of this.#groups) g.placed.clear();
     await Promise.all(
       workers.map(
         (worker) =>
@@ -420,13 +523,33 @@ export class WorkbenchReadPool {
     );
   }
 
-  #settle(job: Job, outcome: WorkbenchReadResult | Error): void {
-    if (job.settled) return;
-    job.settled = true;
-    if (job.timer) clearTimeout(job.timer);
-    job.timer = undefined;
-    if (outcome instanceof Error) job.reject(outcome);
-    else job.resolve(outcome);
+  #settle(waiter: Waiter, outcome: WorkbenchReadResult | Error): void {
+    if (waiter.settled) return;
+    waiter.settled = true;
+    if (waiter.timer) clearTimeout(waiter.timer);
+    waiter.timer = undefined;
+    waiter.release?.();
+    waiter.release = undefined;
+    if (outcome instanceof Error) waiter.reject(outcome);
+    else waiter.resolve(outcome);
+  }
+
+  #settleJob(job: Job, outcome: WorkbenchReadResult | Error): void {
+    for (const waiter of job.waiters)
+      this.#settle(
+        waiter,
+        outcome instanceof Error
+          ? outcome
+          : {
+              ...outcome,
+              timings: {
+                ...outcome.timings,
+                read_queue:
+                  (job.startedAt ?? waiter.queuedAt) - waiter.queuedAt,
+              },
+              ...(waiter.coalesced ? { coalesced: true } : {}),
+            },
+      );
   }
 
   #pump(lane: Lane): void {
@@ -437,21 +560,12 @@ export class WorkbenchReadPool {
     try {
       worker = this.#start(lane);
     } catch {
-      this.#settle(
-        job,
-        new HttpRejection(
-          503,
-          "read_unavailable",
-          "读取服务不可用",
-          undefined,
-          RETRY_AFTER,
-        ),
-      );
+      this.#settleJob(job, unavailable("读取服务不可用"));
       this.#pump(lane);
       return;
     }
     job.started = true;
-    job.waited = performance.now() - job.queuedAt;
+    job.startedAt = performance.now();
     lane.running = job;
     try {
       worker.postMessage({ kind: "read", id: job.id, op: job.op });
@@ -464,7 +578,7 @@ export class WorkbenchReadPool {
     } catch (error) {
       // An op that cannot be cloned is a programming error: fail only it.
       lane.running = undefined;
-      this.#settle(
+      this.#settleJob(
         job,
         error instanceof Error ? error : new Error("Workbench read failed"),
       );
@@ -491,17 +605,7 @@ export class WorkbenchReadPool {
         worker: this.#lanes.indexOf(lane),
         reading: running !== undefined,
       });
-      if (running)
-        this.#settle(
-          running,
-          new HttpRejection(
-            503,
-            "read_unavailable",
-            "读取服务不可用",
-            undefined,
-            RETRY_AFTER,
-          ),
-        );
+      if (running) this.#settleJob(running, unavailable("读取服务不可用"));
       void worker.terminate();
       // The next queued read starts a fresh worker.
       this.#pump(lane);
@@ -529,10 +633,10 @@ export class WorkbenchReadPool {
       if (message.kind === "host") {
         // A timed-out read still finishes (to warm the cache) but no longer
         // needs host facts; never spend Web-thread time on it.
-        const ask =
-          job && !job.settled && job.host
-            ? job.host(message.request).catch(() => ({}))
-            : Promise.resolve({});
+        const host = job?.waiters.find((w) => !w.settled && w.host)?.host;
+        const ask = host
+          ? host(message.request).catch(() => ({}))
+          : Promise.resolve({});
         void ask.then((facts) => {
           if (lane.worker === worker)
             worker.postMessage({ kind: "host", id: message.id, facts });
@@ -547,22 +651,47 @@ export class WorkbenchReadPool {
       if (message.kind !== "done" || !job || job.id !== message.id) return;
       lane.running = undefined;
       clearLaneDeadline(lane);
-      if (message.result)
-        this.#settle(job, {
-          ...message.result,
-          timings: { ...message.result.timings, read_queue: job.waited ?? 0 },
-        });
-      else
-        this.#settle(
-          job,
-          message.error
+      this.#settleJob(
+        job,
+        message.result
+          ? (message.result as WorkbenchReadResult)
+          : message.error
             ? fromReadError(message.error as WorkbenchReadError)
             : new Error("Workbench read failed"),
-        );
+      );
       this.#pump(lane);
     });
     return worker;
   }
+}
+
+function group(slow: boolean, workers: number, maxQueue: number): Group {
+  const g: Group = { slow, maxQueue, lanes: [], placed: new Map() };
+  for (let i = 0; i < workers; i++)
+    g.lanes.push({
+      group: g,
+      worker: undefined,
+      queue: [],
+      running: undefined,
+      deadline: undefined,
+      warms: new Map(),
+      exits: 0,
+    });
+  return g;
+}
+
+function placement(g: Group, project: string): number {
+  const count = g.lanes.map(() => 0);
+  for (const at of g.placed.values()) count[at] = (count[at] ?? 0) + 1;
+  let lane = laneFor(project, g.lanes.length);
+  for (let i = 0; i < count.length; i++)
+    if ((count[i] ?? 0) < (count[lane] ?? 0)) lane = i;
+  return lane;
+}
+
+/** C-1006: the client went away before its read started. */
+function cancelled(): HttpRejection {
+  return new HttpRejection(503, "read_cancelled", "读取已取消");
 }
 
 function clearLaneDeadline(lane: Lane): void {
@@ -587,6 +716,8 @@ export function workbenchReadOptionsFromEnv(
       readonly workers: number;
       readonly maxQueue: number;
       readonly timeoutMs: number;
+      readonly slowWorkers: number;
+      readonly slowMaxQueue: number;
     }
   | undefined {
   const parse = (name: string, fallback: number, min: number) => {
@@ -604,13 +735,32 @@ export function workbenchReadOptionsFromEnv(
   );
   if (workers > 16)
     throw new Error("CARDIGAN_WORKBENCH_READ_WORKERS 不能超过 16");
-  const maxQueue = parseQueue(env.CARDIGAN_WORKBENCH_READ_QUEUE);
+  const maxQueue = parseQueue(
+    "CARDIGAN_WORKBENCH_READ_QUEUE",
+    env.CARDIGAN_WORKBENCH_READ_QUEUE,
+    WORKBENCH_READ_DEFAULTS.maxQueue,
+  );
   const timeoutMs = parse(
     "CARDIGAN_WORKBENCH_READ_TIMEOUT_MS",
     WORKBENCH_READ_DEFAULTS.timeoutMs,
     1,
   );
-  return workers === 0 ? undefined : { workers, maxQueue, timeoutMs };
+  // C-1006: 0 reads card details in the project's worker (before C-1006).
+  const slowWorkers = parse(
+    "CARDIGAN_WORKBENCH_READ_SLOW_WORKERS",
+    WORKBENCH_READ_DEFAULTS.slowWorkers,
+    0,
+  );
+  if (slowWorkers > 16)
+    throw new Error("CARDIGAN_WORKBENCH_READ_SLOW_WORKERS 不能超过 16");
+  const slowMaxQueue = parseQueue(
+    "CARDIGAN_WORKBENCH_READ_SLOW_QUEUE",
+    env.CARDIGAN_WORKBENCH_READ_SLOW_QUEUE,
+    WORKBENCH_READ_DEFAULTS.slowMaxQueue,
+  );
+  return workers === 0
+    ? undefined
+    : { workers, maxQueue, timeoutMs, slowWorkers, slowMaxQueue };
 }
 
 /**
@@ -634,11 +784,15 @@ export function workbenchWarmReadyMsFromEnv(env: {
 }
 
 /** 0 or a negative queue limit is read as 1 (C-657); non-integers are refused. */
-function parseQueue(raw: string | undefined): number {
+function parseQueue(
+  name: string,
+  raw: string | undefined,
+  fallback: number,
+): number {
   const text = raw?.trim();
-  if (!text) return WORKBENCH_READ_DEFAULTS.maxQueue;
+  if (!text) return fallback;
   const value = Number(text);
   if (!/^-?\d+$/u.test(text) || !Number.isSafeInteger(value))
-    throw new Error("CARDIGAN_WORKBENCH_READ_QUEUE 必须是整数");
+    throw new Error(`${name} 必须是整数`);
   return Math.max(1, value);
 }

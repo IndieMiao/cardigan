@@ -473,8 +473,12 @@ export async function startWebServer(
         ...options.workbenchReads,
       })
     : undefined;
-  const read: RequestContext["read"] = async (op, recordTiming) => {
-    if (pool) return pool.read(op, hostFacts, recordTiming);
+  const read = async (
+    op: WorkbenchReadOp,
+    recordTiming?: (stage: string, ms: number) => void,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchReadResult> => {
+    if (pool) return pool.read(op, hostFacts, recordTiming, signal);
     let result: WorkbenchReadResult;
     try {
       result = await runWorkbenchRead(store, op, hostFacts);
@@ -571,6 +575,11 @@ export async function startWebServer(
     }
     const phases: Record<string, number> = {};
     const tags: RequestLogTags = {};
+    // C-1006: a client that hangs up first drops its reads still queued.
+    const cancel = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) cancel.abort();
+    });
     // C-638: named by method and route template only, for stall attribution.
     const activity = beginActivity(
       "request",
@@ -611,6 +620,7 @@ export async function startWebServer(
             phases[stage] = ms;
           },
           (fields) => Object.assign(tags, fields),
+          cancel.signal,
         ),
       )
       .catch((error: unknown) => {
@@ -639,6 +649,7 @@ export async function startWebServer(
     res: ServerResponse,
     recordTiming: RequestContext["recordTiming"],
     tagLog: RequestContext["tagLog"],
+    signal: AbortSignal,
   ): Promise<void> {
     applySecurityHeaders(res, offsiteFor(dataDir)?.imageOrigin());
     // Parsing against a fixed base keeps the URL independent of the Host header;
@@ -660,7 +671,22 @@ export async function startWebServer(
         tagLog,
         buildInfo,
         cardsCache: options.cardsCache,
-        read,
+        read: async (op, timing) => {
+          const result = await read(op, timing, signal);
+          // C-1006: cache hits and miss reasons, and coalesced reads.
+          tagLog({
+            ...(result.cache
+              ? {
+                  cache: result.cache.state,
+                  ...(result.cache.state === "miss"
+                    ? { cache_miss: result.cache.reason }
+                    : {}),
+                }
+              : {}),
+            ...(result.coalesced ? { read_coalesced: true } : {}),
+          });
+          return result;
+        },
         needsReadEpoch,
         versions,
         cardsEpoch,

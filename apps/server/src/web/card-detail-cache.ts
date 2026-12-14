@@ -2,6 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import type { CardId, ProjectId } from "@cardigan/domain";
 import type { Store } from "@cardigan/store";
+import {
+  type CacheOutcome,
+  type CacheVersion,
+  versionMissReason,
+} from "./cache-outcome.js";
 
 /**
  * C-688 defaults: an open detail revalidates on every live change of its card.
@@ -16,6 +21,8 @@ export const CARD_DETAIL_CACHE_DEFAULTS = {
 
 interface Entry {
   readonly version: string;
+  /** C-1006: what `version` was built from, to say why a later read missed. */
+  readonly parts: CacheVersion;
   readonly expires: number;
   readonly etag: string;
   readonly body: string;
@@ -48,10 +55,15 @@ export interface CardDetailAnswer {
   readonly gzip?: Uint8Array;
   readonly etag: string;
   readonly notModified: boolean;
+  /** C-1006: answered from the cache, or why it was built again. */
+  readonly cache: CacheOutcome;
 }
 
 /** Every committed entity write changes it; undefined without command versions. */
-function storeVersion(store: Store, project: ProjectId): string | undefined {
+function storeVersion(
+  store: Store,
+  project: ProjectId,
+): { readonly key: string; readonly parts: CacheVersion } | undefined {
   return store.uow.read(() => {
     const revision = store.snapshotVersion(project);
     if (revision === undefined) return undefined;
@@ -60,17 +72,17 @@ function storeVersion(store: Store, project: ProjectId): string | undefined {
       epoch = randomUUID();
       epochs.set(store, epoch);
     }
-    return JSON.stringify([
-      epoch,
-      revision,
-      store.database
-        .prepare(
-          // Bell delivery bookkeeping is written all the time and never read
-          // by a card detail, as in the Store's own command-state version.
-          "SELECT project_id, collection, version FROM command_versions WHERE collection NOT IN ('notifications', 'bell_attempts') ORDER BY project_id, collection",
-        )
-        .all(),
-    ]);
+    const rows = store.database
+      .prepare(
+        // Bell delivery bookkeeping is written all the time and never read
+        // by a card detail, as in the Store's own command-state version.
+        "SELECT project_id, collection, version FROM command_versions WHERE collection NOT IN ('notifications', 'bell_attempts') ORDER BY project_id, collection",
+      )
+      .all();
+    return {
+      key: JSON.stringify([epoch, revision, rows]),
+      parts: { revision, rows },
+    };
   });
 }
 
@@ -136,12 +148,18 @@ export function readCardDetailCached(
     storeVersion(store, request.project),
   );
   let entry = cache.get(key);
-  if (
-    !entry ||
-    version === undefined ||
-    entry.version !== version ||
-    entry.expires <= Date.now()
-  ) {
+  // C-1006: why the detail is built again, for the request's log line.
+  const miss =
+    version === undefined
+      ? "unversioned"
+      : !entry
+        ? "absent"
+        : entry.version !== version.key
+          ? versionMissReason(request.project, entry.parts, version.parts)
+          : entry.expires <= Date.now()
+            ? "expired"
+            : undefined;
+  if (!entry || miss !== undefined) {
     const payload = read();
     entry = timed("detail_serialize", () => {
       const { now: _now, ...stable } = payload;
@@ -152,7 +170,8 @@ export function readCardDetailCached(
         .digest("base64url")
         .slice(0, 32)}"`;
       return {
-        version: version ?? "",
+        version: version?.key ?? "",
+        parts: version?.parts ?? { revision: undefined, rows: [] },
         expires: Date.now() + ttlMs,
         etag,
         body: JSON.stringify(payload),
@@ -165,12 +184,24 @@ export function readCardDetailCached(
         cache.delete(cache.keys().next().value as string);
     }
   }
+  const outcome: CacheOutcome =
+    miss === undefined ? { state: "hit" } : { state: "miss", reason: miss };
   if (matchesValidator(request.ifNoneMatch, entry.etag))
-    return { etag: entry.etag, notModified: true };
+    return { etag: entry.etag, notModified: true, cache: outcome };
   if (request.acceptGzip && entry.body.length >= GZIP_MIN_BYTES) {
     const body = entry.body;
     entry.gzip ??= timed("detail_gzip", () => gzipSync(body));
-    return { etag: entry.etag, gzip: entry.gzip, notModified: false };
+    return {
+      etag: entry.etag,
+      gzip: entry.gzip,
+      notModified: false,
+      cache: outcome,
+    };
   }
-  return { etag: entry.etag, body: entry.body, notModified: false };
+  return {
+    etag: entry.etag,
+    body: entry.body,
+    notModified: false,
+    cache: outcome,
+  };
 }

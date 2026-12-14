@@ -212,3 +212,52 @@ test("a warm card cache still requires a valid HTTP session", async () => {
     await f.close();
   }
 });
+
+test("C-1006: a card page says whether it came from the cache, and why it was built again", async () => {
+  const f = await webHarness();
+  const store = Store.open({ dataDir: f.dataDir });
+  try {
+    seedWebProject(store, f.dataDir);
+    store.createProject({ id: "other" });
+    const outcome = (ttlMs?: number) => {
+      let seen: unknown;
+      readCachedCardsPage(
+        store,
+        project_id,
+        new URL("http://fixture/cards?view=summary"),
+        ttlMs === undefined ? {} : { ttlMs },
+        undefined,
+        (cache) => {
+          seen = cache;
+        },
+      );
+      return seen;
+    };
+    const rename = (project: string, title: string, fail = false) =>
+      store.uow.run((tx) => {
+        const card = tx.cards.get(project_id, "C-1");
+        if (!card) throw new Error("missing fixture");
+        tx.cards.put(project as typeof project_id, {
+          ...card,
+          project_id: project as typeof project_id,
+          title,
+        });
+        if (fail) throw new Error("rollback");
+      });
+    expect(outcome()).toEqual({ state: "miss", reason: "absent" });
+    expect(outcome()).toEqual({ state: "hit" });
+    rename("other", "Written in another project");
+    expect(outcome()).toEqual({ state: "miss", reason: "write_other" });
+    expect(outcome()).toEqual({ state: "hit" });
+    rename(project_id, "Written in this project");
+    expect(outcome()).toEqual({ state: "miss", reason: "write_project" });
+    expect(() => rename(project_id, "Rolled back", true)).toThrow("rollback");
+    expect(outcome()).toEqual({ state: "miss", reason: "rollback" });
+    // Nothing written, only the expiry passed.
+    expect(outcome(0)).toEqual({ state: "miss", reason: "absent" });
+    expect(outcome(0)).toEqual({ state: "miss", reason: "expired" });
+  } finally {
+    store.close();
+    await f.close();
+  }
+});
