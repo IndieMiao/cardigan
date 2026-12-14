@@ -10,6 +10,7 @@ import {
   type Runtime,
   recordUpstreamOutageResume,
   recordUpstreamOutageSession,
+  recordUpstreamOutageTrial,
   remindUpstreamOutage,
   resolveUpstreamOutage,
   resolveUpstreamOutagePolicy,
@@ -18,6 +19,7 @@ import {
   type UpstreamOutage,
   type UpstreamOutagePolicy,
   type UpstreamOutageResumeResult,
+  type UpstreamOutageSession,
   unwrap,
   upstreamOutageJoinAllowed,
   upstreamOutageOfRun,
@@ -101,6 +103,8 @@ export class UpstreamOutageRecovery {
   private pending = new Map<ProjectId, Promise<void>>();
   private readonly nextRead = new Map<string, number>();
   private readonly nextProbe = new Map<string, number>();
+  /** C-1014: per outage, the earliest next trial resume in this process. */
+  private readonly nextTrial = new Map<string, number>();
   /** Shared by every project: one probe per profile and interval. */
   private readonly probes = new Map<
     string,
@@ -340,6 +344,7 @@ export class UpstreamOutageRecovery {
           ),
         );
         this.nextProbe.delete(key);
+        this.nextTrial.delete(key);
         return true;
       }
       if (
@@ -367,12 +372,55 @@ export class UpstreamOutageRecovery {
       );
       return true;
     });
+    if (!probe.ok && probe.failure === "not_configured")
+      await this.trial(project, outage.id, policy.trial_resume_interval_ms);
   }
-  /** Without a probe: a session of the same provider progressed after the last stop. */
+  /**
+   * C-1014: no endpoint to probe. Once per interval one stopped session gets a
+   * trial resume, never-tried sessions first; it working again resolves the
+   * outage (`activityRecovered`) and the rest are resumed as usual.
+   */
+  private async trial(project: ProjectId, id: string, interval: number) {
+    const now = Date.parse(this.clock.now());
+    const key = `${project}/${id}`;
+    const outage = upstreamOutages(this.load(project)).find((o) => o.id === id);
+    if (
+      !outage ||
+      outage.resolved_at ||
+      (this.nextTrial.get(key) ?? 0) > now ||
+      now - Date.parse(outage.trial_at ?? outage.started_at) < interval
+    )
+      return;
+    this.nextTrial.set(key, now + interval);
+    const tried = (x: UpstreamOutageSession) =>
+      x.trial ? Date.parse(x.trial.at) : 0;
+    const order = [...outage.sessions].sort((x, y) => tried(x) - tried(y));
+    for (const session of order) {
+      if (this.closing()) return;
+      const result = await this.send(project, outage, session, "trial");
+      if (result === "sent" || result === "unconfirmed") return;
+    }
+  }
+  /**
+   * Without a probe: a session of the same provider progressed after the last
+   * stop, or (C-1014) a stopped session progressed after its trial resume.
+   */
   private activityRecovered(state: CommandState, outage: UpstreamOutage) {
     const since = Math.max(...outage.sessions.map((x) => Date.parse(x.at)));
     const stopped = new Set(outage.sessions.map((x) => x.run_id));
     const config = this.options.upstreamOutage.launch();
+    const trialAnswered = outage.sessions.some((x) => {
+      if (x.trial?.result !== "sent" && x.trial?.result !== "unconfirmed")
+        return false;
+      const a = state.assignments.find((y) => y.id === x.assignment_id);
+      const run = state.runs.find((r) => r.id === x.run_id);
+      return (
+        a?.status === "active" &&
+        run?.status === "running" &&
+        Date.parse(a.last_mcp_activity_at ?? "") > Date.parse(x.trial.at)
+      );
+    });
+    if (trialAnswered) return true;
     return state.runs.some((run) => {
       if (run.status !== "running" || stopped.has(run.id)) return false;
       const a = state.assignments.find((x) => x.id === run.assignment_id);
@@ -410,66 +458,98 @@ export class UpstreamOutageRecovery {
       return;
     for (const session of outage.sessions) {
       if (session.resume || this.closing()) continue;
-      const s = this.load(project);
-      const a = s.assignments.find((x) => x.id === session.assignment_id);
-      const run = s.runs.find((r) => r.id === session.run_id);
-      if (!a || !run || !this.eligible(s, a, run)) continue;
-      const target = this.binding(project, a, run, session.error);
-      if (!target) continue;
-      const result = (value: UpstreamOutageResumeResult) =>
-        this.write(project, (tx, state) => {
-          const owner = state.assignments.find((x) => x.id === a.id);
-          const current = state.runs.find((r) => r.id === run.id);
-          if (
-            !owner ||
-            !current ||
-            (value === "sent" && !this.eligible(state, owner, current))
-          )
-            return false;
-          const effect = recordUpstreamOutageResume(
-            state,
-            { kind: "system", project_id: project },
-            { outage_id: outage.id, run_id: run.id, result: value },
-            { clock: this.clock, ids: tx.ids },
-          );
-          if (!effect.ok) return false;
-          persistEffect(tx, project, effect.value);
-          return true;
-        });
-      const unlock = await tryHostOpsLock(
-        this.options.store,
-        project,
-        a.id,
-        "launch",
-      );
-      if (!unlock) continue;
-      let claimed = false;
-      try {
-        const sent = await this.options.runtime
-          .wake(
-            target.ref,
-            session.error === "disconnect"
-              ? `上一条回复因与模型服务 ${outage.provider} 的连接中断没有完成，服务现在可用。请从中断处继续当前 ${run.id} 的工作。`
-              : `模型服务 ${outage.provider} 在 ${clock(outage.started_at)} 到 ${clock(resolved)} 中断，现已恢复。请从中断处继续当前 ${run.id} 的工作。`,
-            {
-              prompt_binding: target.binding,
-              ...(target.ref.machine_id !== "local"
-                ? { session_run: { assignment_id: a.id, run_id: run.id } }
-                : {}),
-              before_send: () => {
-                claimed = result("sent");
-                return claimed;
-              },
-            },
-          )
-          .catch(() => undefined);
-        if (claimed) {
-          if (!sent?.ok || !sent.value.sent) result("unconfirmed");
-        } else if (sent?.ok && sent.value.withdrawn) result("skipped");
-        else result("failed");
-      } finally {
-        await unlock();
-      }
+      await this.send(project, outage, session, "resume");
     }
   }
+  /**
+   * One message to a stopped session through its bound prompt check: the
+   * resume after recovery, or (C-1014) a trial resume while the outage is
+   * open. Claimed in the store right before the send; undefined when not tried.
+   */
+  private async send(
+    project: ProjectId,
+    outage: UpstreamOutage,
+    session: UpstreamOutageSession,
+    kind: "resume" | "trial",
+  ): Promise<UpstreamOutageResumeResult | undefined> {
+    const s = this.load(project);
+    const a = s.assignments.find((x) => x.id === session.assignment_id);
+    const run = s.runs.find((r) => r.id === session.run_id);
+    if (!a || !run || !this.eligible(s, a, run)) return;
+    const target = this.binding(project, a, run, session.error);
+    if (!target) return;
+    const record =
+      kind === "trial" ? recordUpstreamOutageTrial : recordUpstreamOutageResume;
+    const result = (value: UpstreamOutageResumeResult) =>
+      this.write(project, (tx, state) => {
+        const owner = state.assignments.find((x) => x.id === a.id);
+        const current = state.runs.find((r) => r.id === run.id);
+        if (
+          !owner ||
+          !current ||
+          (value === "sent" && !this.eligible(state, owner, current))
+        )
+          return false;
+        const effect = record(
+          state,
+          { kind: "system", project_id: project },
+          { outage_id: outage.id, run_id: run.id, result: value },
+          { clock: this.clock, ids: tx.ids },
+        );
+        if (!effect.ok) return false;
+        persistEffect(tx, project, effect.value);
+        return true;
+      });
+    const unlock = await tryHostOpsLock(
+      this.options.store,
+      project,
+      a.id,
+      "launch",
+    );
+    if (!unlock) return;
+    let claimed = false;
+    let recorded: UpstreamOutageResumeResult | undefined;
+    const settle = (value: UpstreamOutageResumeResult) => {
+      if (result(value)) recorded = value;
+    };
+    try {
+      const sent = await this.options.runtime
+        .wake(target.ref, message(outage, session, run.id, kind), {
+          prompt_binding: target.binding,
+          ...(target.ref.machine_id !== "local"
+            ? { session_run: { assignment_id: a.id, run_id: run.id } }
+            : {}),
+          before_send: () => {
+            claimed = result("sent");
+            if (claimed) recorded = "sent";
+            return claimed;
+          },
+        })
+        .catch(() => undefined);
+      if (claimed) {
+        if (!sent?.ok || !sent.value.sent) settle("unconfirmed");
+      } else if (sent?.ok && sent.value.withdrawn) settle("skipped");
+      else settle("failed");
+    } finally {
+      await unlock();
+    }
+    return recorded;
+  }
+}
+
+/** The text of a resume or (C-1014) trial resume message. */
+function message(
+  outage: UpstreamOutage,
+  session: UpstreamOutageSession,
+  run: Run["id"],
+  kind: "resume" | "trial",
+) {
+  const next = `请从中断处继续当前 ${run} 的工作。`;
+  if (kind === "trial")
+    return session.error === "disconnect"
+      ? `上一条回复因与模型服务 ${outage.provider} 的连接中断没有完成，系统无法直接探测服务是否可用，先试着接续一次。${next}`
+      : `模型服务 ${outage.provider} 自 ${clock(outage.started_at)} 中断，系统无法直接探测是否恢复，先试着接续一次。${next}`;
+  return session.error === "disconnect"
+    ? `上一条回复因与模型服务 ${outage.provider} 的连接中断没有完成，服务现在可用。${next}`
+    : `模型服务 ${outage.provider} 在 ${clock(outage.started_at)} 到 ${clock(outage.resolved_at ?? "")} 中断，现已恢复。${next}`;
 }

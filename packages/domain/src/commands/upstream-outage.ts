@@ -221,6 +221,59 @@ export function recordUpstreamOutageResume(
 }
 
 /**
+ * C-1014: one trial resume of a stopped Run while its outage is open and no
+ * probe endpoint can be derived from the launch configuration. The Run
+ * working again afterwards is the outage's recovery (`session_activity`);
+ * it does not use up the Run's resume after recovery.
+ */
+export function recordUpstreamOutageTrial(
+  state: CommandState,
+  actor: Actor,
+  p: {
+    outage_id: string;
+    run_id: RunId;
+    result: UpstreamOutageResumeResult;
+  },
+  ports: CommandPorts,
+) {
+  return command(state, actor, "manage_host_ops_action", ports, (d) => {
+    const o = outage(state, p.outage_id);
+    const session = o.sessions.find((s) => s.run_id === p.run_id);
+    ensure(session, "not_found", `Run ${p.run_id} is not in this outage`);
+    ensure(
+      !o.resolved_at,
+      "illegal_transition",
+      "Trial resumes only while the outage is open",
+    );
+    ensure(
+      p.result !== "unconfirmed" || session.trial?.result === "sent",
+      "illegal_transition",
+      "Only a claimed trial can be unconfirmed",
+    );
+    const body =
+      p.result === "sent"
+        ? session.error === "disconnect"
+          ? `模型服务 ${o.provider} 无法直接探测，试着给 ${session.assignment_id} 发一次接续消息；会话动起来就判定服务可用，再接续其余会话。`
+          : `模型服务 ${o.provider} 自 ${clock(o.started_at)} 中断，无法直接探测是否恢复，试着给 ${session.assignment_id} 发一次接续消息；会话动起来就判定恢复，再接续其余会话。`
+        : undefined;
+    d.emit(
+      "upstream_outage_trial",
+      cardOf(d, session.assignment_id),
+      {
+        outage_id: o.id,
+        provider: o.provider,
+        assignment_id: session.assignment_id,
+        run_id: session.run_id,
+        result: p.result,
+        ...(body ? { body } : {}),
+      },
+      body ? { type: "system", author: "system", body } : undefined,
+    );
+    return { result: p.result };
+  });
+}
+
+/**
  * C-821: the single Needs You reminder of an outage that outlasted the
  * reminder period. It names the affected employees and the launch profiles
  * that use another provider; it is cancelled when the outage resolves.

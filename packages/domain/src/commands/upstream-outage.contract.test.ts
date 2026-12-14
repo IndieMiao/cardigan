@@ -23,6 +23,7 @@ import { recordUpstreamHealth } from "./upstream-health.js";
 import {
   recordUpstreamOutageResume,
   recordUpstreamOutageSession,
+  recordUpstreamOutageTrial,
   remindUpstreamOutage,
   resolveUpstreamOutage,
 } from "./upstream-outage.js";
@@ -254,6 +255,66 @@ describe("upstream outage commands (C-821)", () => {
     expect(entry?.body).toContain("07:25Z 到 07:45Z");
   });
 
+  test("C-1014: trial resumes are recorded only while the outage is open and keep the Run's resume", () => {
+    const s = scenario();
+    const outage = s.join(1).data.outage_id as string;
+    s.join(2);
+    const trial = (
+      run: number,
+      result: "sent" | "unconfirmed" | "skipped" | "failed",
+    ) =>
+      recordUpstreamOutageTrial(
+        s.state,
+        s.actor,
+        { outage_id: outage, run_id: id("run", run), result },
+        s.p(),
+      );
+    expect(() => value(trial(1, "unconfirmed"))).toThrow(/claimed trial/);
+    s.now = s.minutes(10);
+    s.run(trial(2, "skipped"));
+    expect(upstreamOutages(s.state)[0]?.trial_at).toBeUndefined();
+    s.run(trial(1, "sent"));
+    s.now = s.minutes(11);
+    s.run(trial(1, "unconfirmed"));
+    const [o] = upstreamOutages(s.state);
+    expect(o?.trial_at).toBe(s.minutes(10));
+    expect(o?.sessions.map((x) => x.trial)).toEqual([
+      { result: "unconfirmed", at: s.minutes(10) },
+      { result: "skipped", at: s.minutes(10) },
+    ]);
+    // Only the claimed send is on the card's timeline.
+    const entries = s.state.timeline.filter((t) => t.body.includes("试着给"));
+    expect(entries.map((t) => t.body)).toEqual([
+      "模型服务 relay 自 07:25Z 中断，无法直接探测是否恢复，试着给 A-1 发一次接续消息；会话动起来就判定恢复，再接续其余会话。",
+    ]);
+    // A trial is not the resume: the Run still waits for it after recovery.
+    expect(
+      runAwaitingUpstreamResume(s.state, id("run", 1), s.minutes(12)),
+    ).toBe(true);
+    s.run(
+      resolveUpstreamOutage(
+        s.state,
+        s.actor,
+        { outage_id: outage, evidence: "session_activity" },
+        s.p(),
+      ),
+    );
+    expect(
+      runAwaitingUpstreamResume(s.state, id("run", 1), s.minutes(12)),
+    ).toBe(true);
+    expect(() => value(trial(2, "sent"))).toThrow(/while the outage is open/);
+    expect(() =>
+      value(
+        recordUpstreamOutageTrial(
+          s.state,
+          s.actor,
+          { outage_id: outage, run_id: id("run", 3), result: "sent" },
+          s.p(),
+        ),
+      ),
+    ).toThrow(/not in this outage/);
+  });
+
   test("a long outage reminds Needs You once and the reminder is withdrawn on recovery", () => {
     const s = scenario();
     const outage = s.join(1).data.outage_id as string;
@@ -443,6 +504,7 @@ describe("upstreamApiError (C-842)", () => {
         remind_after_ms: 30 * 60_000,
         resume_window_ms: 10 * 60_000,
         disconnect_resume_limit: 3,
+        trial_resume_interval_ms: 10 * 60_000,
       },
     );
   });
