@@ -209,11 +209,64 @@ const list = (values: readonly string[], max = 5) =>
     ? `${values.slice(0, max).join("、")} 等 ${values.length} 项`
     : values.join("、");
 
+/**
+ * C-1013: a located failing file counts as a test file only by these common
+ * naming conventions; anything else (sources, configs, lint targets) does not.
+ */
+const TEST_FILE =
+  /(?:^|\/)(?:__tests__|tests?|spec)\/|\.(?:test|spec)\.[A-Za-z0-9]+$|(?:^|\/)test_[^/]+\.[A-Za-z0-9]+$|_test\.[A-Za-z0-9]+$/u;
+export function isTestFile(path: string): boolean {
+  return TEST_FILE.test(path);
+}
+/** Repository-relative path without `..`, control characters or a leading slash. */
+const REPO_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[\w@.+/-]{1,200}$/u;
+/** The path a test file exercises by convention: `a/b.test.ts` → `a/b`. */
+function testSubject(path: string) {
+  return path
+    .replace(/\.(?:test|spec)(?=\.[^/.]+$)/u, "")
+    .replace(/\.[^/.]+$/u, "");
+}
+const stem = (path: string) => path.replace(/\.[^/.]+$/u, "");
+/**
+ * C-1013: every located failing file is a test file that neither this card
+ * nor any drift card changed, nor whose same-named source they changed. Ten
+ * located files may be a truncated list (the host keeps at most ten), so the
+ * failure counts as not fully located.
+ */
+function unrelatedFiles(
+  points: readonly string[],
+  own: readonly string[],
+  drift: FailureScope["drift"],
+): string[] | undefined {
+  if (
+    !points.length ||
+    points.length >= MAX_REFS ||
+    !points.every((path) => REPO_PATH.test(path) && isTestFile(path))
+  )
+    return undefined;
+  const changed = [...own, ...drift.flatMap((m) => m.paths)].map((path) =>
+    path.replace(/^\.\//u, ""),
+  );
+  const stems = new Set(changed.map(stem));
+  const files = new Set(changed);
+  return points.some((path) => files.has(path) || stems.has(testSubject(path)))
+    ? undefined
+    : [...points];
+}
+
 /** Pure host-side classification; ties stay `unknown` rather than guess. */
 export function classifyCheckFailure(
   scope: FailureScope,
 ): HostCheckFailureClass {
-  const points = [...new Set(scope.points)];
+  const points = [...new Set(scope.points.map((p) => p.replace(/^\.\//u, "")))];
+  const label = classifyLabel(scope, points);
+  const unrelated = unrelatedFiles(points, scope.own, scope.drift);
+  return unrelated ? { ...label, unrelated_files: unrelated } : label;
+}
+function classifyLabel(
+  scope: FailureScope,
+  points: readonly string[],
+): HostCheckFailureClass {
   const modules = new Set(points.map(failureModule));
   const touches = (paths: readonly string[]) =>
     paths.some((path) => modules.has(failureModule(path)));
@@ -299,7 +352,7 @@ export function validHostFailureClass(
   const v = value as Record<string, unknown>;
   if (
     !Object.keys(v).every((key) =>
-      ["label", "basis", "cards", "commits"].includes(key),
+      ["label", "basis", "cards", "commits", "unrelated_files"].includes(key),
     ) ||
     !["baseline_drift", "genuine", "unknown"].includes(v.label as string) ||
     typeof v.basis !== "string" ||
@@ -320,11 +373,45 @@ export function validHostFailureClass(
   )
     return false;
   if (v.label === "genuine" && (cards.length || commits.length)) return false;
+  if (
+    v.unrelated_files !== undefined &&
+    !(
+      Array.isArray(v.unrelated_files) &&
+      v.unrelated_files.length > 0 &&
+      v.unrelated_files.length < MAX_REFS &&
+      new Set(v.unrelated_files).size === v.unrelated_files.length &&
+      v.unrelated_files.every(
+        (f) => typeof f === "string" && REPO_PATH.test(f) && isTestFile(f),
+      )
+    )
+  )
+    return false;
   if (v.label === "baseline_drift" && !cards.length) return false;
   // Every named commit must be a recorded merge of one of the named cards.
   return commits.every((commit) =>
     cards.some((card) => merged(card as CardId, commit as string)),
   );
+}
+
+/**
+ * C-1013: host evidence that a located failure lies outside this card and the
+ * drift cards. Counts only when exactly one test step failed, so the located
+ * files cover every failure; it joins the same single automatic rerun.
+ */
+export function unrelatedFailureEvidence(
+  checks: MergeCheckView["checks"],
+  files: readonly string[] | undefined,
+): string | undefined {
+  const failed = checks.filter((c) =>
+    ["failed", "timed_out"].includes(c.status),
+  );
+  if (
+    !files?.length ||
+    failed.length !== 1 ||
+    PRE_TEST_STEPS.includes(failed[0]?.name ?? "")
+  )
+    return undefined;
+  return `失败的测试文件 ${list(files, 3)} 不在本卡和期间合入的卡的改动里`;
 }
 
 /** The line written into the return reason and the fix Run prompt. */

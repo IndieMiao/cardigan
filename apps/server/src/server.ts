@@ -969,11 +969,29 @@ async function assembleServer(
             options.dispatcher?.hostOpsPatrolIntervalMs ??
             config.hostOpsPatrolIntervalMs ??
             DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
-          log: (event) => {
-            if (event.event === "web_http") {
+          log: (entry) => {
+            let event = entry;
+            if (entry.event === "web_http") {
+              // C-1011: the release, so latencies group by version.
+              event = { ...entry, sha };
               syncProfiles();
-              if (typeof event.duration_ms === "number")
-                profiles.profiler?.request("web", event.duration_ms);
+              const labels = {
+                ...(typeof entry.route === "string"
+                  ? { route: entry.route }
+                  : {}),
+                ...(typeof entry.section === "string"
+                  ? { section: entry.section }
+                  : {}),
+              };
+              // An event stream's lifetime is no latency; its opening is.
+              if (typeof entry.connect_ms === "number")
+                profiles.profiler?.request(
+                  "web_stream_connect",
+                  entry.connect_ms,
+                  labels,
+                );
+              else if (typeof entry.duration_ms === "number")
+                profiles.profiler?.request("web", entry.duration_ms, labels);
             }
             (
               webOptions.log ??
@@ -1068,6 +1086,8 @@ async function assembleServer(
         storySummaryHandoffMs =
           options.dispatcher.storySummaryHandoffMs ??
           config.storySummaryHandoffMs,
+        officeHandoffMs =
+          options.dispatcher.officeHandoffMs ?? config.officeHandoffMs,
         mergeBlockedReminderMs =
           options.dispatcher.mergeBlockedReminderMs ??
           config.mergeBlockedReminderMs,
@@ -1231,6 +1251,7 @@ async function assembleServer(
         ...(storySummaryHandoffMs === undefined
           ? {}
           : { storySummaryHandoffMs }),
+        ...(officeHandoffMs === undefined ? {} : { officeHandoffMs }),
         ...(mergeBlockedReminderMs === undefined
           ? {}
           : { mergeBlockedReminderMs }),

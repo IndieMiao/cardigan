@@ -14,6 +14,22 @@ export interface StreamCallbacks {
    */
   readonly context?: () => void;
   readonly capacity?: () => void;
+  /**
+   * C-1008: whether the reads already on screen cover the window before this
+   * first connection began (`opened` carries the mark its cursors start from
+   * and its opening capacity revision). Only asked on a first connection;
+   * absent, or answering false, keeps the re-read on open.
+   */
+  readonly covered?: (opening: StreamOpening) => Promise<boolean>;
+}
+/** C-1008: the server's first frame on a connection that starts at "now". */
+export interface StreamOpening {
+  /** The project's event mark the connection's cursors start from. */
+  readonly mark: string;
+  /** The connection's opening run queue revision. */
+  readonly queue?: string;
+  /** The connection's opening capacity revision, when capacity is shared. */
+  readonly capacity?: string;
 }
 export interface EventConnection {
   addEventListener(type: string, listener: EventListener): void;
@@ -67,6 +83,26 @@ export function subscribeProject(
     // `ready()` as well, so reporting it again read capacity twice per
     // reconnect.
     let capacityOpened = false;
+    // C-1008: a first connection waits for the server's `opened` frame to
+    // learn whether its re-read is needed at all; until it is settled, the
+    // first context revision is held back (it is reported only when the
+    // re-read on open is skipped). A server without the frame sends the
+    // queue revision first, which settles it the old way.
+    let firstOpen: "none" | "waiting" | "checking" = "none";
+    let heldContext = false;
+    // The proof compares capacity only when `opened` carried a revision (the
+    // server may have none built yet); otherwise the first capacity revision
+    // is not covered and is reported (held while the proof runs).
+    let capacityProven = false;
+    let heldCapacity = false;
+    // Set once the proof held: nothing re-reads on open on this connection.
+    let skipped = false;
+    const reread = () => {
+      firstOpen = "none";
+      heldContext = false;
+      heldCapacity = false;
+      callbacks.ready();
+    };
     const url = `/api/projects/${encodeURIComponent(project)}/stream`;
     callbacks.status("connecting");
     let connection: EventConnection;
@@ -82,11 +118,65 @@ export function subscribeProject(
       if (!current()) return;
       callbacks.status("live");
       // The stream starts at "now": re-read to cover the window before it,
-      // on the first connection and after every reconnect alike.
-      callbacks.ready();
+      // after every reconnect, and on the first connection unless the reads
+      // on screen prove they already cover it (C-1008).
+      if (retry || !callbacks.covered) callbacks.ready();
+      else firstOpen = "waiting";
+    });
+    connection.addEventListener("opened", (event) => {
+      if (!current() || firstOpen !== "waiting") return;
+      let frame: Partial<StreamOpening> | null;
+      try {
+        frame = JSON.parse(
+          (event as MessageEvent<string>).data,
+        ) as Partial<StreamOpening> | null;
+      } catch {
+        frame = null;
+      }
+      const covered = callbacks.covered;
+      if (
+        !covered ||
+        typeof frame?.mark !== "string" ||
+        (frame.queue !== undefined && typeof frame.queue !== "string") ||
+        (frame.capacity !== undefined && typeof frame.capacity !== "string")
+      ) {
+        reread();
+        return;
+      }
+      firstOpen = "checking";
+      capacityProven = frame.capacity !== undefined;
+      covered({
+        mark: frame.mark,
+        ...(frame.queue === undefined ? {} : { queue: frame.queue }),
+        ...(frame.capacity === undefined ? {} : { capacity: frame.capacity }),
+      }).then(
+        (proven) => {
+          if (!current() || firstOpen !== "checking") return;
+          if (!proven) {
+            reread();
+            return;
+          }
+          firstOpen = "none";
+          skipped = true;
+          // Context samples have no mark; their first revision is reported.
+          if (heldContext) {
+            heldContext = false;
+            callbacks.context?.();
+          }
+          if (heldCapacity) {
+            heldCapacity = false;
+            callbacks.capacity?.();
+          }
+        },
+        () => {
+          if (current() && firstOpen === "checking") reread();
+        },
+      );
     });
     connection.addEventListener("queue", (event) => {
       if (!current()) return;
+      // An older server sends no `opened` frame: re-read as before.
+      if (firstOpen === "waiting") reread();
       let revision: unknown;
       try {
         revision = (
@@ -130,8 +220,9 @@ export function subscribeProject(
       contextRevision = revision;
       if (known === revision) return;
       // As with the queue: the first connection's first revision is covered
-      // by the re-read on open.
-      if (known !== undefined || resumed) callbacks.context?.();
+      // by the re-read on open, if there is one (C-1008).
+      if (known !== undefined || resumed || skipped) callbacks.context?.();
+      else if (firstOpen !== "none") heldContext = true;
     });
     connection.addEventListener("capacity", (event) => {
       if (!current()) return;
@@ -146,7 +237,16 @@ export function subscribeProject(
       capacityRevision = revision;
       const opening = !capacityOpened;
       capacityOpened = true;
-      if (known !== revision && !opening) callbacks.capacity?.();
+      if (known === revision) return;
+      if (!opening) {
+        callbacks.capacity?.();
+        return;
+      }
+      // C-1008: an opening revision the proof did not compare is reported
+      // once the re-read on open is known to be skipped.
+      if (capacityProven) return;
+      if (skipped) callbacks.capacity?.();
+      else if (firstOpen !== "none") heldCapacity = true;
     });
     connection.addEventListener("change", (event) => {
       if (!current()) return;

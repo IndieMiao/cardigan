@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import {
   DEFAULT_MAX_RUN_LIMIT,
+  DEFAULT_RUN_LIMIT,
   latestMergeCheck,
   prechecks,
   prepareMergePlan,
@@ -12,11 +13,13 @@ import {
   emulatorInstances,
   GithubDispatchJournal,
   listUnregisteredEmulators,
-  type MergeGateConfiguration,
+  type MergeGateExecutor,
   machineRunCapacity,
+  type ProjectMergeGate,
   RESERVATION_SOURCE_LABELS,
   type ReadResourceLimits,
   reservationOf,
+  runCapacityMachines,
   runCapacitySnapshot,
   runningMergeChecks,
 } from "@cardigan/host";
@@ -93,33 +96,71 @@ export function executionCapacityInputs(store: Store, now: string): string {
 /** Rebuild at least this often when no counted input moved (clock and process inputs). */
 export const CAPACITY_REFRESH_MS = 10_000;
 
+/** C-1004: one finished capacity view, serialized where it was built. */
+export interface CapacitySnapshot {
+  /** The view as JSON, sent to clients as it is. */
+  readonly body: string;
+  /** Opaque hash of `body`; the only part SSE carries. */
+  readonly revision: string;
+}
+
+export function capacitySnapshotOf(body: string): CapacitySnapshot {
+  return {
+    body,
+    revision: createHash("sha256").update(body).digest("hex").slice(0, 16),
+  };
+}
+
 /**
- * C-634: one capacity view per project shared by every SSE connection and the
- * GET endpoint. It is rebuilt only when `executionCapacityInputs` changed or
- * the refresh interval passed; the revision is still the hash of the view, so
- * a client refetches exactly when the view it would get differs.
+ * C-634 / C-1004: one capacity snapshot per project (and visible set) shared
+ * by every SSE connection and the GET endpoint. The view is built by
+ * `compute`, which in production runs in a Workbench read worker, so the Web
+ * thread only checks the small counted inputs (`executionCapacityInputs`)
+ * and hands out finished snapshots; it never builds command state for them.
+ *
+ * - `read` (GET) answers the snapshot for the current counted inputs. It waits
+ *   (asynchronously) only when there is no snapshot yet or a counted input
+ *   moved; a clock-only refresh answers the current snapshot at once and
+ *   rebuilds in the background.
+ * - `revision` (SSE) never waits: it answers the newest finished snapshot's
+ *   revision, `undefined` before the first one, and starts a rebuild when an
+ *   input moved or the refresh interval passed. A finished build with a new
+ *   revision is pushed at once (`onRevision`), not on the next poll.
+ *
+ * Builds of one key run one at a time; callers with the same inputs share a
+ * build. The snapshot is display only: dispatch and admission read
+ * `runCapacitySnapshot` in their own transactions and never consult it.
  */
-export class ExecutionCapacityCache {
+export class ExecutionCapacitySnapshots {
   readonly #entries = new Map<
     string,
-    {
-      inputs: string;
-      builtAt: number;
-      view: ExecutionCapacityView;
-      revision: string;
-    }
+    { inputs: string; builtAt: number; snapshot: CapacitySnapshot }
   >();
+  readonly #building = new Map<
+    string,
+    { inputs: string; promise: Promise<CapacitySnapshot> }
+  >();
+  /** Background rebuilds of a key that just failed wait one interval. */
+  readonly #failedAt = new Map<string, number>();
   constructor(
     private readonly options: {
       readonly inputs: (now: string) => string;
-      readonly build: (
+      /** The view's JSON for this project, time and visible set. */
+      readonly compute: (
         project: string | undefined,
         now: string,
         visible?: ReadonlySet<string>,
-      ) => ExecutionCapacityView;
+      ) => Promise<string>;
       readonly now: () => string;
       readonly refreshMs?: number;
       readonly monotonicMs?: () => number;
+      /** A background rebuild failed; the previous snapshot stays. */
+      readonly onError?: (error: unknown) => void;
+      /**
+       * The SSE snapshot (every project visible) of `project` got a new
+       * revision, so open streams need not wait for their next poll.
+       */
+      readonly onRevision?: (project: string | undefined) => void;
     },
   ) {}
 
@@ -128,40 +169,276 @@ export class ExecutionCapacityCache {
    * (undefined: all); a holder outside it reads "其它项目". One entry per
    * project and visible set.
    */
-  read(
+  async read(
     project: string | undefined,
     visible?: ReadonlySet<string>,
-  ): {
-    view: ExecutionCapacityView;
-    revision: string;
-  } {
-    const now = this.options.now();
-    const at = this.options.monotonicMs?.() ?? performance.now();
-    const inputs = this.options.inputs(now);
-    const key = JSON.stringify([
-      project ?? "",
-      visible === undefined ? null : [...visible].sort(),
-    ]);
-    const cached = this.#entries.get(key);
-    if (
-      cached &&
-      cached.inputs === inputs &&
-      at - cached.builtAt < (this.options.refreshMs ?? CAPACITY_REFRESH_MS)
-    )
-      return cached;
-    const view = this.options.build(project, now, visible);
-    const entry = {
-      inputs,
-      builtAt: at,
-      view,
-      revision: capacityRevisionOf(view),
-    };
-    this.#entries.set(key, entry);
-    return entry;
+  ): Promise<CapacitySnapshot> {
+    const probe = this.#probe(project, visible);
+    const entry = this.#entries.get(probe.key);
+    if (entry && entry.inputs === probe.inputs) {
+      if (this.#stale(entry.builtAt, probe.at)) this.#background(probe);
+      return entry.snapshot;
+    }
+    return this.#build(probe);
   }
 
-  revision(project: string | undefined): string {
-    return this.read(project).revision;
+  revision(project: string | undefined): string | undefined {
+    const probe = this.#probe(project, undefined);
+    const entry = this.#entries.get(probe.key);
+    if (
+      !entry ||
+      entry.inputs !== probe.inputs ||
+      this.#stale(entry.builtAt, probe.at)
+    )
+      this.#background(probe);
+    return entry?.snapshot.revision;
+  }
+
+  /** The newest finished snapshot, without checking inputs (tests, diagnostics). */
+  peek(
+    project: string | undefined,
+    visible?: ReadonlySet<string>,
+  ): CapacitySnapshot | undefined {
+    return this.#entries.get(capacityKey(project, visible))?.snapshot;
+  }
+
+  #probe(
+    project: string | undefined,
+    visible: ReadonlySet<string> | undefined,
+  ) {
+    const now = this.options.now();
+    return {
+      key: capacityKey(project, visible),
+      project,
+      visible,
+      now,
+      at: this.#monotonic(),
+      inputs: this.options.inputs(now),
+    };
+  }
+
+  #monotonic(): number {
+    return this.options.monotonicMs?.() ?? performance.now();
+  }
+
+  #stale(builtAt: number, at: number): boolean {
+    return at - builtAt >= (this.options.refreshMs ?? CAPACITY_REFRESH_MS);
+  }
+
+  #background(probe: CapacityProbe): void {
+    const failed = this.#failedAt.get(probe.key);
+    if (failed !== undefined && !this.#stale(failed, probe.at)) return;
+    this.#build(probe).catch((error: unknown) => {
+      this.#failedAt.set(probe.key, this.#monotonic());
+      this.options.onError?.(error);
+    });
+  }
+
+  #build(probe: CapacityProbe): Promise<CapacitySnapshot> {
+    const running = this.#building.get(probe.key);
+    if (running?.inputs === probe.inputs) return running.promise;
+    // One build per key at a time: a newer build waits for the older one, so
+    // the stored snapshot only ever moves forward.
+    const build = async () => {
+      const startedAt = this.#monotonic();
+      const snapshot = capacitySnapshotOf(
+        await this.options.compute(probe.project, probe.now, probe.visible),
+      );
+      const previous = this.#entries.get(probe.key)?.snapshot.revision;
+      this.#entries.set(probe.key, {
+        inputs: probe.inputs,
+        builtAt: startedAt,
+        snapshot,
+      });
+      this.#failedAt.delete(probe.key);
+      if (probe.visible === undefined && previous !== snapshot.revision)
+        this.options.onRevision?.(probe.project);
+      return snapshot;
+    };
+    const promise = running
+      ? running.promise.then(build, build)
+      : // Started at once, so a caller sees its build begin.
+        build();
+    const record = { inputs: probe.inputs, promise };
+    this.#building.set(probe.key, record);
+    const done = () => {
+      if (this.#building.get(probe.key) === record)
+        this.#building.delete(probe.key);
+    };
+    promise.then(done, done);
+    return promise;
+  }
+}
+
+type CapacityProbe = {
+  readonly key: string;
+  readonly project: string | undefined;
+  readonly visible: ReadonlySet<string> | undefined;
+  readonly now: string;
+  readonly at: number;
+  readonly inputs: string;
+};
+
+function capacityKey(
+  project: string | undefined,
+  visible: ReadonlySet<string> | undefined,
+): string {
+  return JSON.stringify([
+    project ?? "",
+    visible === undefined ? null : [...visible].sort(),
+  ]);
+}
+
+/**
+ * C-1004: the trusted host configuration one machine's capacity row reads,
+ * as plain data a read worker can receive. Resolved on the Web thread from
+ * the same functions dispatch uses (`run-capacity.yaml` plus live overrides).
+ */
+export interface CapacityMachineConfig {
+  /** `runLimit(machine)`: the YAML default before a human limit. */
+  readonly limit: number;
+  /** `runLimitMaximum(machine)`. */
+  readonly maximum: number;
+  /** `machineDisplayName(machine)`, for machines without a registration. */
+  readonly label?: string | undefined;
+  /** `resourceLimits(machine)`, as entries. */
+  readonly resources: readonly (readonly [string, number])[];
+}
+
+/** The merge gate fields the capacity view reads; never executor credentials. */
+export interface CapacityMergeGate {
+  readonly status: ProjectMergeGate["status"];
+  readonly executor?:
+    | {
+        readonly name: string;
+        readonly type?: MergeGateExecutor["type"];
+        readonly maxConcurrent: number;
+      }
+    | undefined;
+}
+
+export interface CapacityMergeGates {
+  forProject(project: string): CapacityMergeGate | undefined;
+}
+
+/** Display configuration sources, as the Web server holds them. */
+export interface CapacityConfigSources {
+  readonly runLimit?: ((machine: string) => number) | undefined;
+  readonly runLimitMaximum?: ((machine: string) => number) | undefined;
+  readonly machineDisplayName?:
+    | ((machine: string) => string | undefined)
+    | undefined;
+  readonly resourceLimits?: ReadResourceLimits | undefined;
+}
+
+/** C-1004 (Web thread): the named machines' configuration, function calls only. */
+export function capacityMachineConfigs(
+  sources: CapacityConfigSources,
+  machines: readonly string[],
+): Record<string, CapacityMachineConfig> {
+  const configs: Record<string, CapacityMachineConfig> = {};
+  for (const machine of machines) {
+    const label = sources.machineDisplayName?.(machine);
+    configs[machine] = {
+      limit: (sources.runLimit ?? (() => DEFAULT_RUN_LIMIT))(machine),
+      maximum: (sources.runLimitMaximum ?? (() => DEFAULT_MAX_RUN_LIMIT))(
+        machine,
+      ),
+      ...(label === undefined ? {} : { label }),
+      resources: [...(sources.resourceLimits?.(machine) ?? [])],
+    };
+  }
+  return configs;
+}
+
+/** C-1004 (Web thread): each project's merge gate, reduced to what capacity reads. */
+export function capacityMergeGates(
+  mergeGate: CapacityMergeGates | undefined,
+  projects: readonly string[],
+): Record<string, CapacityMergeGate> {
+  const gates: Record<string, CapacityMergeGate> = {};
+  if (!mergeGate) return gates;
+  for (const project of projects) {
+    const gate = mergeGate.forProject(project);
+    if (!gate) continue;
+    gates[project] = {
+      status: gate.status,
+      ...(gate.status === "enabled" && gate.executor
+        ? {
+            executor: {
+              name: gate.executor.name,
+              ...(gate.executor.type === undefined
+                ? {}
+                : { type: gate.executor.type }),
+              maxConcurrent: gate.executor.maxConcurrent,
+            },
+          }
+        : {}),
+    };
+  }
+  return gates;
+}
+
+/** Asks the Web thread for the named machines' configuration. */
+export type CapacityConfigReader = (
+  machines: readonly string[],
+) => Promise<Readonly<Record<string, CapacityMachineConfig>>>;
+
+/** A build may meet a machine registered after it asked; it asks again this often. */
+const CAPACITY_CONFIG_ATTEMPTS = 3;
+
+/**
+ * C-1004 (read worker): build the capacity view's JSON from this store with
+ * the configuration the Web thread resolved. Machines are listed first, their
+ * configuration asked for, then the view built in its own read; a machine that
+ * appeared in between asks again. After the last attempt such a machine shows
+ * the built-in defaults until the next rebuild.
+ */
+export async function buildCapacityView(
+  store: Store,
+  input: {
+    readonly project?: string | undefined;
+    readonly now: string;
+    readonly visible?: readonly string[] | undefined;
+    readonly mergeGates: Readonly<Record<string, CapacityMergeGate>>;
+  },
+  config: CapacityConfigReader | undefined,
+): Promise<string> {
+  const visible =
+    input.visible === undefined ? undefined : new Set(input.visible);
+  const mergeGate: CapacityMergeGates = {
+    forProject: (project) =>
+      Object.hasOwn(input.mergeGates, project)
+        ? input.mergeGates[project]
+        : undefined,
+  };
+  let known: Readonly<Record<string, CapacityMachineConfig>> = {};
+  for (let attempt = 1; ; attempt++) {
+    const machines = store.uow
+      .read((tx) => runCapacityMachines(store, tx))
+      .map((machine) => machine.id)
+      .filter((machine) => !Object.hasOwn(known, machine));
+    if (machines.length && config)
+      known = { ...known, ...(await config(machines)) };
+    const missing = new Set<string>();
+    const of = (machine: string) => {
+      const found = Object.hasOwn(known, machine) ? known[machine] : undefined;
+      if (!found) missing.add(machine);
+      return found;
+    };
+    const view = executionCapacity(
+      store,
+      (machine) => of(machine)?.limit ?? DEFAULT_RUN_LIMIT,
+      mergeGate,
+      (machine) => of(machine)?.maximum ?? DEFAULT_MAX_RUN_LIMIT,
+      (machine) => of(machine)?.label,
+      (machine) => new Map(of(machine)?.resources ?? []),
+      input.project,
+      input.now,
+      visible,
+    );
+    if (!missing.size || !config || attempt >= CAPACITY_CONFIG_ATTEMPTS)
+      return JSON.stringify(view);
   }
 }
 
@@ -169,7 +446,7 @@ export class ExecutionCapacityCache {
 export function executionCapacity(
   store: Store,
   defaults?: (machine: string) => number,
-  mergeGate?: MergeGateConfiguration,
+  mergeGate?: CapacityMergeGates,
   maximums: (machine: string) => number = () => DEFAULT_MAX_RUN_LIMIT,
   displayName?: (machine: string) => string | undefined,
   resourceLimits?: ReadResourceLimits,

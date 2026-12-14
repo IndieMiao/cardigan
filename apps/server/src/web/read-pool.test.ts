@@ -15,6 +15,7 @@ import {
   seedWebProject,
 } from "../../test-support/web-data.js";
 import { readsWarmed } from "../index.js";
+import { executionCapacity } from "./execution-capacity.js";
 import { HttpRejection } from "./http.js";
 import {
   hostFactMachines,
@@ -564,6 +565,48 @@ test("Workbench reads through the worker match the inline reads and never build 
   );
 });
 
+test("C-1004: the capacity view is built in a read worker, matches the inline view, and builds no command state on the Web thread", async () => {
+  const f = await webHarness({
+    password: PASSWORD,
+    diskStore: true,
+    clock: { now: () => NOW },
+    workbenchReads: { workers: 1, maxQueue: 16, timeoutMs: 30_000 },
+  });
+  cleanups.push(() => f.close());
+  seedWebProject(f.store, f.dataDir);
+  const cookie = await f.login(PASSWORD);
+  let builds = 0;
+  f.store.observe({
+    stateBuild: () => {
+      builds++;
+    },
+  });
+  const path = `/api/projects/${encodeURIComponent(project_id)}/execution/capacity`;
+  const [first, second] = await Promise.all([
+    call(f.port, path, { cookie }),
+    call(f.port, path, { cookie }),
+  ]);
+  expect(first.status, first.body).toBe(200);
+  expect(second.body).toBe(first.body);
+  expect(builds).toBe(0);
+  expect(first.json).toEqual(
+    JSON.parse(
+      JSON.stringify(
+        executionCapacity(
+          f.store,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          project_id,
+          NOW,
+        ),
+      ),
+    ),
+  );
+});
+
 test("C-774: on real workers a project's polls keep one version beside another project, and every read logs queue, state and query time", async () => {
   const logs: Readonly<Record<string, unknown>>[] = [];
   const f = await webHarness({
@@ -621,15 +664,29 @@ test("C-774: on real workers a project's polls keep one version beside another p
     { cookie },
   );
   expect(detail.status).toBe(200);
-  const phases = logs
+  const line = logs
     .filter(
       (e) =>
         e.event === "web_http" &&
         e.route === "/api/projects/:project_id/cards/:id",
     )
-    .map((e) => e.phases_ms as Record<string, number>)
     .at(-1);
+  const phases = line?.phases_ms as Record<string, number> | undefined;
   expect(phases).toBeDefined();
+  // C-1011: the worker thread, and the wait, work and send split of a read.
+  expect(line).toMatchObject({
+    read_worker: 0,
+    section: "full",
+    cache_hit: false,
+    queue_ms: phases?.read_queue,
+    compute_ms: expect.any(Number),
+    send_ms: expect.any(Number),
+    main_thread_busy_ms: expect.any(Number),
+  });
+  expect((line?.queue_ms as number) + (line?.compute_ms as number)).toBeCloseTo(
+    phases?.to_headers ?? -1,
+    5,
+  );
   for (const stage of [
     "read_queue",
     "read_worker",

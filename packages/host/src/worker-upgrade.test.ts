@@ -46,9 +46,40 @@ afterEach(() => {
     rmSync(p, { recursive: true, force: true });
   vi.resetAllMocks();
 });
-test.each(["linux", "darwin"])(
-  "stages only release bytes for %s and pins both files checked inside the private copy",
-  async (os) => {
+// C-1002: a SteamOS worker (C-846 /home layout) keeps root and release under /home.
+const steamos = "/home/cardigan-workers/sample";
+const steamosWorker: typeof worker = {
+  ...worker,
+  agentRoot: steamos,
+  fileHelper: {
+    python: "/usr/bin/python3",
+    path: `${steamos}/libexec/worker-files.py`,
+  },
+  gitHelper: {
+    python: "/usr/bin/python3",
+    path: `${steamos}/libexec/worker-git.py`,
+  },
+};
+const binding = (script: Buffer) =>
+  JSON.parse(
+    Buffer.from(
+      /\nupgrade\('([A-Za-z0-9+/=]+)'\)\n$/u.exec(script.toString())?.[1] ?? "",
+      "base64",
+    ).toString(),
+  );
+test.each([
+  ["linux", "/srv", worker, "/opt/cardigan/deploy", "/root"],
+  ["darwin", "/opt", worker, "/opt/cardigan/deploy", "/private/var/root"],
+  [
+    "linux",
+    "SteamOS /home",
+    steamosWorker,
+    "/home/cardigan-release/deploy",
+    "/home/cardigan-release",
+  ],
+] as const)(
+  "stages only release bytes for %s (%s) and pins both files checked inside the private copy",
+  async (os, _layout, worker, deploy, privateParent) => {
     const tmp = mkdtempSync(join(tmpdir(), "upgrade-test-"));
     cleanup.push(tmp);
     const stage = join(tmp, "stage");
@@ -59,7 +90,12 @@ test.each(["linux", "darwin"])(
     }));
     const terminal = await stageWorkerUpgrade(worker, os);
     expect(terminal.target).toBe("remote（项目 sample）");
-    const { dir } = upgradeMaterials(worker, os);
+    const { dir, script } = upgradeMaterials(worker, os);
+    // The script locates the release from the binding; never a fixed /opt path.
+    expect(binding(script)).toMatchObject({ root: worker.agentRoot, deploy });
+    expect(terminal.command).toContain(
+      `mktemp -d ${privateParent}/cardigan-upgrade.XXXXXXXX`,
+    );
     expect(terminal.command).toContain(
       os === "linux" ? "sha256sum" : "shasum -a 256",
     );
@@ -89,12 +125,7 @@ test.each(["linux", "darwin"])(
     const copy = terminal.command
       .replace("/usr/bin/sudo ", "")
       .replaceAll(dir, stage)
-      .replace(
-        os === "linux"
-          ? "/root/cardigan-upgrade."
-          : "/private/var/root/cardigan-upgrade.",
-        `${tmp}/private.`,
-      )
+      .replace(`${privateParent}/cardigan-upgrade.`, `${tmp}/private.`)
       .replace("/usr/bin/python3 -IB upgrade.py", "echo verified");
     expect(execFileSync("sh", ["-c", copy], { encoding: "utf8" })).toContain(
       "verified",

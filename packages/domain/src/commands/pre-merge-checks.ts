@@ -2,11 +2,13 @@ import { reviewPassed } from "../derived.js";
 import type {
   Card,
   Delivery,
+  Event,
   HumanAction,
   PreMergeCheck,
   PreMergeCheckStatus,
   Review,
 } from "../entities.js";
+import { eventsOfType } from "../event-index.js";
 import { isOperatorAction } from "../human-action-executor.js";
 import type { CardId, HumanActionId, ProjectId } from "../ids.js";
 import { humanMayHandle, mergeAdminOnlyReason } from "./admin-only.js";
@@ -484,19 +486,16 @@ function remindMergeBlockingActions(
 }
 /** C-179: the newest reminder naming this open action, for Needs You. */
 export function latestPreMergeCheckReminder(
-  events: readonly {
-    type: string;
-    card_id?: string;
-    payload: unknown;
-    created_at: string;
-  }[],
+  events: readonly Event[],
   action: Pick<HumanAction, "id" | "card_id" | "status">,
 ):
   | (PreMergeCheckReminder & { readonly label: string; readonly at: string })
   | undefined {
   if (action.status !== "open" || !action.card_id) return undefined;
-  for (let i = events.length - 1; i >= 0; i--) {
-    const e = events[i];
+  // C-1008: the type index, not a scan of the whole history per action.
+  const reminded = eventsOfType(events, PRE_MERGE_CHECK_REMINDED);
+  for (let i = reminded.length - 1; i >= 0; i--) {
+    const e = reminded[i];
     if (e?.type !== PRE_MERGE_CHECK_REMINDED || e.card_id !== action.card_id)
       continue;
     const payload = e.payload as {

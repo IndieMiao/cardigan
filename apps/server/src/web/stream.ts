@@ -136,16 +136,10 @@ export class StreamHub {
     let entry = this.#projects.get(project_id);
     if (entry === undefined) {
       const ticks = new Set<StreamTick>();
-      const timer = setInterval(() => {
-        const revisions = this.#compute(project_id);
-        // One connection's failure must not starve the others of this tick.
-        for (const each of [...ticks])
-          try {
-            each(revisions);
-          } catch (error) {
-            this.#failed(error);
-          }
-      }, this.pollMs);
+      const timer = setInterval(
+        () => this.#tick(project_id, ticks),
+        this.pollMs,
+      );
       timer.unref?.();
       entry = { ticks, timer };
       this.#projects.set(project_id, entry);
@@ -165,6 +159,26 @@ export class StreamHub {
         }
       },
     };
+  }
+
+  #tick(project_id: ProjectId, ticks: ReadonlySet<StreamTick>): void {
+    const revisions = this.#compute(project_id);
+    // One connection's failure must not starve the others of this tick.
+    for (const each of [...ticks])
+      try {
+        each(revisions);
+      } catch (error) {
+        this.#failed(error);
+      }
+  }
+
+  /**
+   * C-1004: run the project's poll now, outside its timer (a capacity
+   * snapshot finished between polls). No-op without an open connection.
+   */
+  refresh(project_id: ProjectId): void {
+    const entry = this.#projects.get(project_id);
+    if (entry) this.#tick(project_id, entry.ticks);
   }
 
   /** Projects with an active poll; for tests and diagnostics. */
@@ -203,6 +217,14 @@ export interface StreamOptions {
 export const SSE_SESSION_CHECK_MS = 2_000;
 
 export const SSE_SHUTDOWN_FRAME = "event: shutdown\ndata: {}\n\n";
+/** C-1008: the project's event mark when a read began (`Store.eventMark`). */
+export const STREAM_MARK_HEADER = "X-Cardigan-Stream-Mark";
+/** C-1008: the revision of the capacity view a GET answered. */
+export const CAPACITY_REVISION_HEADER = "X-Cardigan-Capacity-Revision";
+/** C-1008: the project's run queue revision when a queue-showing read began. */
+export const QUEUE_REVISION_HEADER = "X-Cardigan-Queue-Revision";
+/** C-1008: project routes whose answers show queued runs and their positions. */
+export const QUEUE_READ_ROUTE = /^\/(?:cards|execution)(?:\/|$)/u;
 
 /**
  * Open the stream and keep it open until the client goes away. Resolves when the
@@ -211,14 +233,6 @@ export const SSE_SHUTDOWN_FRAME = "event: shutdown\ndata: {}\n\n";
 export async function serveStream(options: StreamOptions): Promise<void> {
   const { store, project_id, req, res } = options;
   const heartbeatMs = options.heartbeatMs ?? SSE_HEARTBEAT_MS;
-
-  res.writeHead(200, {
-    "Content-Type": "text/event-stream; charset=utf-8",
-    "Cache-Control": "no-store",
-    Connection: "keep-alive",
-    "X-Accel-Buffering": "no",
-  });
-  res.write(`retry: ${SSE_RETRY_MS}\n\n`);
 
   // Highest seq already sent per stream; `events` are per-stream, so the client
   // can resume without the browser's Last-Event-ID (§3.3).
@@ -233,11 +247,19 @@ export async function serveStream(options: StreamOptions): Promise<void> {
   // A client that sends no cursors starts at "now": it asked for changes, not
   // for the project's history. History is one explicit `after=project:0` away.
   // C-634: one aggregate query, not a history read per card.
+  // C-1008: the event mark in the same read transaction: every event after
+  // these cursors moves the mark past it.
+  let mark: number | undefined;
   if (options.after.length === 0) {
-    for (const [stream, seq] of store.uow.read(() =>
-      store.latestEventSeqs(project_id),
-    ))
-      cursors.set(stream, seq);
+    const [seqs, opened] = store.uow.read(
+      () =>
+        [
+          store.latestEventSeqs(project_id),
+          store.eventMark(project_id),
+        ] as const,
+    );
+    for (const [stream, seq] of seqs) cursors.set(stream, seq);
+    mark = opened;
   }
 
   // The run queue has no seq, so a reconnecting client cannot ask for what it
@@ -355,6 +377,30 @@ export async function serveStream(options: StreamOptions): Promise<void> {
   // drives this connection's event reads on every tick.
   const joined = options.hub.subscribe(project_id, flush);
   poll = joined;
+  res.writeHead(200, {
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-store",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  res.write(`retry: ${SSE_RETRY_MS}\n\n`);
+  // C-1008: before the opening revisions, the mark this connection's cursors
+  // start from and its opening queue and capacity revisions. A first
+  // connection whose reads all carried a mark at or past it (and saw this
+  // queue and capacity) needs no re-read on open: nothing it shows changed
+  // before the stream began.
+  if (mark !== undefined)
+    res.write(
+      `event: opened\ndata: ${JSON.stringify({
+        mark: String(mark),
+        ...(joined.revisions === undefined
+          ? {}
+          : { queue: joined.revisions.queue }),
+        ...(joined.revisions?.capacity === undefined
+          ? {}
+          : { capacity: joined.revisions.capacity }),
+      })}\n\n`,
+    );
   flush(joined.revisions);
   heartbeat = setInterval(() => {
     if (!closed && !res.writableEnded) {

@@ -59,6 +59,10 @@ export interface RequestLogTags {
   query_filters?: readonly string[];
   /** `cursor` (a lane's next page), `page` (past the first), `delta`. */
   query_paging?: readonly string[];
+  /** C-1011: the read answered from its cache (card detail, card page). */
+  cache_hit?: boolean;
+  /** C-1011: index of the read worker thread the read ran in. */
+  read_worker?: number;
 }
 
 const CARD_FILTER_PARAMS = [
@@ -94,83 +98,155 @@ export function cardsQueryLog(url: URL): RequestLogTags {
   };
 }
 
+/**
+ * C-1011: every route the Workbench serves, as a fixed template. `:name`
+ * stands for one path segment (an identifier, never logged); `(a|b)` lists
+ * the fixed words a segment may be. A path that matches none is `unmatched`
+ * (under `/api`) or `/static/*`. Keep this list in step with the handlers:
+ * `request-route.test.ts` sends every read route through it.
+ */
+const P = "/api/projects/:project_id";
+export const ROUTE_TEMPLATES: readonly string[] = [
+  // Session, account and process.
+  "/api/login",
+  "/api/logout",
+  "/api/session",
+  "/api/me",
+  "/api/me/feishu",
+  "/api/projects",
+  "/api/offsite",
+  "/api/process-health",
+  "/api/run-mode",
+  "/api/refs/resolve",
+  "/api/invitations/accept",
+  "/api/password-resets/accept",
+  // C-685: the shared file library.
+  "/api/shared-files",
+  "/api/shared-files/(versions|download|dirs|uploads|delete)",
+  "/api/shared-files/uploads/commit",
+  // C-705: the device pairing code travels in the body, never in the path.
+  "/api/device-pairings",
+  "/api/device-pairings/(status|init-script|initialized)",
+  "/api/avatars/:sha256",
+  // C-989: the members page.
+  "/api/members",
+  "/api/members/invitations",
+  "/api/members/:id/(role|grants|deactivate|activate)",
+  "/api/feishu-settings",
+  "/api/feishu-settings/(preview|confirm)",
+  "/api/feishu-settings/test/(lark|lark_app)",
+  "/api/launch-settings",
+  "/api/launch-settings/(profiles|checks|models|model-check|preview|confirm)",
+  // Project reads.
+  `${P}/(cards|needs-you|notices|snapshot|execution|activity|stream|preferences|release-notes|favorites|uploads|employees|capability-guides|decision-history|card-templates|roles|memory|machines|worker-wizards)`,
+  `${P}/cards/version`,
+  `${P}/needs-you/(version|counts)`,
+  `${P}/execution/(capacity|diagnostics)`,
+  `${P}/execution/assignments/:id/(runs|start|stop|diff)`,
+  `${P}/employees/options`,
+  `${P}/employees/:id/update`,
+  `${P}/cards/:id`,
+  `${P}/cards/:id/(mentions|favorite|attachment-refs)`,
+  `${P}/cards/:id/attachment-refs/:attachment_id`,
+  `${P}/cards/:id/attachment-refs/:attachment_id/(thumbnail|preview|poster)`,
+  `${P}/attachments/:id`,
+  `${P}/attachments/:id/(thumbnail|preview|poster)`,
+  `${P}/uploads/:id`,
+  `${P}/prechecks/:attempt_id`,
+  `${P}/merge-checks/:attempt_id`,
+  `${P}/merge-batches/:id`,
+  `${P}/card-templates/validate`,
+  `${P}/card-templates/:id`,
+  `${P}/card-templates/:id/history`,
+  `${P}/roles/copy`,
+  `${P}/roles/:id`,
+  `${P}/roles/:id/(history|export|update|activate|deactivate|rollback)`,
+  `${P}/role-document/(preview|apply)`,
+  `${P}/memory/(layers|proposals|confirmations|events|delegations)`,
+  `${P}/memory/delegations/:id`,
+  `${P}/memory/assets/:id`,
+  `${P}/memory/proposals/:id/decision`,
+  `${P}/memory/entries/:key`,
+  `${P}/memory/entries/:key/(diff|assets|retire|restore|rollback|owner-confirm)`,
+  `${P}/machines/:id`,
+  `${P}/machines/:id/(check|drain|resume|devices)`,
+  `${P}/machines/:id/checks/:check_id`,
+  `${P}/machines/:id/devices/:type/:device`,
+  `${P}/machines/:id/reservations/:reservation_id/cancel`,
+  `${P}/worker-wizards/(defaults|pairing)`,
+  `${P}/worker-wizards/machines/:id`,
+  `${P}/worker-wizards/:id`,
+  `${P}/worker-wizards/:id/(confirm|run|cancel|launch-preview|enable)`,
+  // Project writes.
+  `${P}/notices/read`,
+  `${P}/work-items/:id/(manual-assign|replace-primary|cancel)`,
+  `${P}/(cards|decisions|human-actions)/:id/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)`,
+];
+
+/** One template: the regex for a path, and how to print the match. */
+const ROUTES = ROUTE_TEMPLATES.map((template) => {
+  const parts = template.split("/").map((part) => {
+    if (part.startsWith(":")) return { source: "[^/]+", fixed: part };
+    if (part.startsWith("(")) return { source: part, fixed: undefined };
+    return {
+      source: part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+      fixed: part,
+    };
+  });
+  return {
+    regex: new RegExp(`^${parts.map((p) => p.source).join("/")}$`),
+    // A `(a|b)` segment prints the word the path used: it is one of the
+    // listed words, never an identifier.
+    print: (path: string) => {
+      const segments = path.split("/");
+      return parts
+        .map((p, i) => (p.fixed === undefined ? segments[i] : p.fixed))
+        .join("/");
+    },
+  };
+});
+
 /** Fixed templates only: neither identifiers nor query strings reach logs. */
 export function requestRoute(path: string): string {
-  if (
-    /^\/api\/(login|logout|session|me|projects|offsite|process-health|run-mode|shared-files(?:\/(?:versions|download|dirs|uploads|uploads\/commit|delete))?)$/.test(
-      path,
-    )
-  )
-    return path;
-  // C-705: the device pairing code travels in the body, never in the path.
-  if (
-    /^\/api\/device-pairings(?:\/(?:status|init-script|initialized))?$/.test(
-      path,
-    )
-  )
-    return path;
-  if (/^\/api\/avatars\/[^/]+$/.test(path)) return "/api/avatars/:sha256";
-  // C-989: the members page.
-  if (path === "/api/members" || path === "/api/members/invitations")
-    return path;
-  const member =
-    /^\/api\/members\/[^/]+\/(role|grants|deactivate|activate)$/.exec(path);
-  if (member) return `/api/members/:id/${member[1]}`;
-  const project = /^\/api\/projects\/[^/]+(\/.*)$/.exec(path);
-  const rest = project?.[1];
-  if (rest) {
-    const prefix = "/api/projects/:project_id";
-    if (rest === "/machines") return prefix + rest;
-    const device = /^\/machines\/[^/]+\/devices(\/[^/]+\/[^/]+)?$/.exec(rest);
-    if (device)
-      return `${prefix}/machines/:id/devices${device[1] ? "/:type/:device" : ""}`;
-    const machine =
-      /^\/machines\/[^/]+(?:\/(check|drain|resume|checks\/[^/]+))?$/.exec(rest);
-    if (machine)
-      return `${prefix}/machines/:id${machine[1] ? `/${machine[1].startsWith("checks/") ? "checks/:check_id" : machine[1]}` : ""}`;
-    if (/^\/employees(?:\/options)?$/.test(rest)) return prefix + rest;
-    if (
-      /^\/(cards|needs-you|notices|snapshot|execution|activity|stream|preferences|release-notes)$/.test(
-        rest,
-      )
-    )
-      return prefix + rest;
-    if (/^\/work-items\/[^/]+\/manual-assign$/.test(rest))
-      return `${prefix}/work-items/:id/manual-assign`;
-    if (/^\/work-items\/[^/]+\/replace-primary$/.test(rest))
-      return `${prefix}/work-items/:id/replace-primary`;
-    if (/^\/work-items\/[^/]+\/cancel$/.test(rest))
-      return `${prefix}/work-items/:id/cancel`;
-    if (
-      rest === "/execution/capacity" ||
-      rest === "/needs-you/version" ||
-      rest === "/cards/version"
-    )
-      return prefix + rest;
-    if (/^\/cards\/[^/]+\/mentions$/.test(rest))
-      return `${prefix}/cards/:id/mentions`;
-    // C-982: a person's card favorites.
-    if (rest === "/favorites") return prefix + rest;
-    if (/^\/cards\/[^/]+\/favorite$/.test(rest))
-      return `${prefix}/cards/:id/favorite`;
-    if (/^\/attachments\/[^/]+\/thumbnail$/.test(rest))
-      return `${prefix}/attachments/:id/thumbnail`;
-    if (/^\/attachments\/[^/]+\/preview$/.test(rest))
-      return `${prefix}/attachments/:id/preview`;
-    // C-683: video cover and resumable uploads.
-    if (/^\/attachments\/[^/]+\/poster$/.test(rest))
-      return `${prefix}/attachments/:id/poster`;
-    if (rest === "/uploads") return prefix + rest;
-    if (/^\/uploads\/[^/]+$/.test(rest)) return `${prefix}/uploads/:id`;
-    const entity = /^\/(cards|attachments)\/[^/]+$/.exec(rest);
-    if (entity) return `${prefix}/${entity[1]}/:id`;
-    const write =
-      /^\/(cards|decisions|human-actions)\/[^/]+\/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|merge-blocking|supersede|source-unrelated)$/.exec(
-        rest,
-      );
-    if (write) return `${prefix}/${write[1]}/:id/${write[2]}`;
-  }
+  for (const route of ROUTES)
+    if (route.regex.test(path)) return route.print(path);
   return path.startsWith("/api") ? "unmatched" : "/static/*";
+}
+
+const CARD_SECTIONS = new Set([
+  "overview",
+  "timeline",
+  "work",
+  "records",
+  "attachments",
+]);
+const NEEDS_SECTIONS = new Set([
+  "decisions",
+  "merges",
+  "actions",
+  "later",
+  "notices",
+]);
+
+/**
+ * C-1011: which part of a card detail or Needs You page a read asked for,
+ * from a fixed vocabulary: `full` without `section`, `other` for a value the
+ * route refuses. Other routes have no section.
+ */
+export function requestSection(
+  route: string,
+  params: URLSearchParams,
+): string | undefined {
+  const sections =
+    route === `${P}/cards/:id`
+      ? CARD_SECTIONS
+      : route === `${P}/needs-you`
+        ? NEEDS_SECTIONS
+        : undefined;
+  if (!sections) return undefined;
+  const section = params.get("section");
+  if (section === null) return "full";
+  return sections.has(section) ? section : "other";
 }
 
 export interface ErrorBody {

@@ -2,6 +2,7 @@ import type { SQLInputValue } from "node:sqlite";
 import {
   attachmentRefMatches,
   type CommandState,
+  type Decision,
   type Event,
   extractReferences,
   type ProjectId,
@@ -15,6 +16,7 @@ import {
   type Store,
   storedEntity,
 } from "@cardigan/store";
+import { piecewiseEvents } from "./piecewise-event-index.js";
 
 type Collection =
   | "cards"
@@ -74,17 +76,23 @@ export function emptyState(
 export const inIds = (column: string) =>
   `${column} IN (SELECT value FROM json_each(?))`;
 
-/** C-303: load only evidence after pending suggestions' per-card baselines. */
+/**
+ * C-303: load only evidence after pending suggestions' per-card baselines.
+ * C-1005: `shown` limits it to the decisions a page shows.
+ */
 export function withSuggestionProgress(
   store: Store,
   state: CommandState,
+  shown?: (decision: Decision) => boolean,
 ): CommandState {
   const baselines = new Map<string, number>();
+  const cardSet = new Set(state.cards.map((c) => c.id));
   for (const q of state.decisions) {
     if (!["open", "provisional", "snoozed", "resolved"].includes(q.status))
       continue;
+    if (shown && !shown(q)) continue;
     for (const id of new Set([q.card_id, ...q.affected_cards])) {
-      if (!id || !state.cards.some((c) => c.id === id)) continue;
+      if (!id || !cardSet.has(id)) continue;
       const seq = q.suggestion?.evidence_baseline?.[id];
       if (seq !== undefined)
         baselines.set(id, Math.min(seq, baselines.get(id) ?? seq));
@@ -102,8 +110,11 @@ export function withSuggestionProgress(
       'review_submitted','completion_reviewed','human_action_completed')`)
     .all(JSON.stringify(Object.fromEntries(baselines)), state.project_id)
     .map((r) => JSON.parse(String(r.doc))) as CommandState["events"];
+  // The first card with the id, as `find` took it, without a scan per event.
+  const cardById = new Map<string, CommandState["cards"][number]>();
+  for (const c of state.cards) if (!cardById.has(c.id)) cardById.set(c.id, c);
   const visible = events.filter(
-    (e) => !state.cards.find((c) => c.id === e.card_id)?.sensitive,
+    (e) => !(e.card_id && cardById.get(e.card_id))?.sensitive,
   );
   const timeline = store.database
     .prepare(`SELECT t.doc FROM json_each(?) e
@@ -460,22 +471,157 @@ export function scopedCardState(
   ids: readonly string[],
   options: ScopedCardStateOptions = {},
 ): CommandState {
-  return loadScopedCardState(
+  const scope = options.cachedEntities ? scopeCardIds(tx, project, ids) : ids;
+  const load = () => scopedEntities(store, tx, project, scope, options);
+  return withScopedEvents(
     store,
     tx,
     project,
-    options.cachedEntities ? scopeCardIds(tx, project, ids) : ids,
+    options.cachedEntities && tx.cachedCommandState
+      ? sameScopedEntities(tx, project, scope, load)
+      : load(),
     options,
   );
 }
 
-function loadScopedCardState(
+/** The scope's entities: everything but its attachments and events. */
+type ScopedEntities = Pick<
+  CommandState,
+  | "cards"
+  | "work_items"
+  | "assignments"
+  | "deliveries"
+  | "reviews"
+  | "decisions"
+  | "human_actions"
+  | "runs"
+>;
+
+/**
+ * C-1009: a scope's entities come from these project collections only (their
+ * cached lists, or SQL over the same tables). A cached list is the same object
+ * until a write to its table replaces it (`CommandSnapshots.list`), so the
+ * entities of the same requested cards are kept per set of lists: a board
+ * refresh after a write to other tables (an event, a notification) selects
+ * and filters them again no more (most of a board's scope time on the
+ * synthetic production-sized fixture, `cards-read-bench.mjs`).
+ */
+const SCOPE_LISTS = [
+  "work_items",
+  "decisions",
+  "human_actions",
+  "deliveries",
+  "reviews",
+  "runs",
+  "assignments",
+] as const;
+const MAX_SCOPES_PER_LIST = 16;
+const sameScopes = new WeakMap<object, Map<string, ScopedEntities>>();
+const scopeListSerials = new WeakMap<object, number>();
+let lastScopeListSerial = 0;
+function scopeListSerial(list: object): number {
+  let serial = scopeListSerials.get(list);
+  if (serial === undefined) {
+    serial = ++lastScopeListSerial;
+    scopeListSerials.set(list, serial);
+  }
+  return serial;
+}
+function sameScopedEntities(
+  tx: ReadRepositories,
+  project: ProjectId,
+  ids: readonly string[],
+  load: () => ScopedEntities,
+): ScopedEntities {
+  const cards = tx.cards.list(project);
+  let memo = sameScopes.get(cards);
+  if (!memo) {
+    memo = new Map();
+    sameScopes.set(cards, memo);
+  }
+  // Only the set of cards matters (`scopedEntities` reads them by id).
+  const key = JSON.stringify([
+    SCOPE_LISTS.map((table) => scopeListSerial(tx[table].list(project))),
+    [...new Set(ids)].sort(),
+  ]);
+  const kept = memo.get(key);
+  if (kept) return kept;
+  const value = load();
+  for (const old of memo.keys()) {
+    if (memo.size < MAX_SCOPES_PER_LIST) break;
+    memo.delete(old);
+  }
+  memo.set(key, value);
+  return value;
+}
+
+/**
+ * C-1009: the events table is append-only (rows are only ever inserted, and
+ * a row's rowid is above every row committed before it, as the Store's own
+ * event log relies on), so a selector's rows up to the table's last rowid
+ * stay its rows: a later read with the same selector only reads the rows
+ * added since. The order of these rows does not matter to a scoped state
+ * (`logScopedEvents` and `byCardThenSeq` order them by card and seq).
+ */
+const MAX_EVENT_SELECTORS = 12;
+/** More new rows than this (every project's) and the selector reads anew. */
+export const MAX_EVENTS_AFTER = 2_000;
+const eventSelectors = new WeakMap<
+  object,
+  Map<string, { readonly through: number; readonly rows: readonly Event[] }>
+>();
+function appendOnlyEvents(
+  store: Store,
+  project: ProjectId,
+  where: string,
+  args: readonly SQLInputValue[],
+): readonly Event[] {
+  const db = store.database;
+  const through = Number(
+    db.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM events").get()?.n ?? 0,
+  );
+  let memo = eventSelectors.get(db);
+  if (!memo) {
+    memo = new Map();
+    eventSelectors.set(db, memo);
+  }
+  const key = JSON.stringify([project, where, args]);
+  const kept = memo.get(key);
+  let rows: readonly Event[];
+  if (kept && kept.through === through) rows = kept.rows;
+  else if (
+    kept &&
+    kept.through < through &&
+    through - kept.through <= MAX_EVENTS_AFTER
+  ) {
+    // By rowid, as the Store's own log reads what it has not decoded yet:
+    // with the selector's expression index SQLite would seek every id again.
+    const added = db
+      .prepare(
+        `SELECT doc FROM events NOT INDEXED WHERE rowid > ? AND rowid <= ? AND project_id = ? AND (${where})`,
+      )
+      .all(kept.through, through, project, ...args)
+      .map((row) => JSON.parse(String(row.doc)) as Event);
+    rows = added.length ? [...kept.rows, ...added] : kept.rows;
+  } else
+    rows = readDocs(store, project, "events", `(${where}) AND rowid <= ?`, [
+      ...args,
+      through,
+    ]);
+  memo.delete(key);
+  memo.set(key, { through, rows });
+  while (memo.size > MAX_EVENT_SELECTORS)
+    memo.delete(memo.keys().next().value as string);
+  return rows;
+}
+
+function scopedEntities(
   store: Store,
   tx: ReadRepositories,
   project: ProjectId,
   ids: readonly string[],
   options: ScopedCardStateOptions,
-): CommandState {
+): ScopedEntities {
   const query = <K extends Collection>(
     table: K,
     where: string,
@@ -575,7 +721,7 @@ function loadScopedCardState(
   if (missing.length) {
     const existing = cardRows(missing);
     if (existing.length)
-      return loadScopedCardState(
+      return scopedEntities(
         store,
         tx,
         project,
@@ -674,6 +820,34 @@ function loadScopedCardState(
         assignmentIds.has(a.id) ||
         (a.scope === "standing" && a.status === "active"),
     );
+  return {
+    cards,
+    work_items,
+    assignments,
+    deliveries,
+    reviews,
+    decisions,
+    human_actions,
+    runs,
+  };
+}
+
+/** The scope's attachments and events, read again on every read. */
+function withScopedEvents(
+  store: Store,
+  tx: ReadRepositories,
+  project: ProjectId,
+  entities: ScopedEntities,
+  options: ScopedCardStateOptions,
+): CommandState {
+  const query = <K extends Collection>(
+    table: K,
+    where: string,
+    args: readonly SQLInputValue[] = [],
+  ) => readDocs(store, project, table, where, args);
+  const { cards, decisions, runs } = entities;
+  const cardIds = JSON.stringify(cards.map((c) => c.id));
+  const cardSet = new Set(cards.map((c) => c.id));
   const attachmentIds = new Set(
     decisions.flatMap((q) => q.attachment_ids ?? []),
   );
@@ -714,6 +888,11 @@ function loadScopedCardState(
   const elsewhere = streams
     ? ` AND (card_id IS NULL OR card_id NOT IN (SELECT value FROM json_each(?)) OR type IN (${NON_RESIDENT}))`
     : "";
+  // C-1009: a board reads its selectors again on every refresh.
+  const events = (where: string, args: readonly SQLInputValue[]) =>
+    options.cachedEntities
+      ? appendOnlyEvents(store, project, where, args)
+      : query("events", where, args);
   const selected = (
     [
       ...(streams ? [] : ([["card_id", cardIds]] as const)),
@@ -727,8 +906,7 @@ function loadScopedCardState(
       ],
     ] as const
   ).flatMap(([column, ids]) =>
-    query(
-      "events",
+    events(
       `${inIds(column)} AND ${SCOPED_EVENT_TYPES}${elsewhere}`,
       streams ? [ids, cardIds] : [ids],
     ),
@@ -737,8 +915,7 @@ function loadScopedCardState(
     .filter((r) => ["acked", "running", "unknown"].includes(r.status))
     .map((r) => r.id);
   const starts = activeRunIds.length
-    ? query(
-        "events",
+    ? events(
         `type = 'run_started' AND ${inIds("json_extract(doc, '$.payload.run_id')")}`,
         [JSON.stringify(activeRunIds)],
       )
@@ -747,7 +924,7 @@ function loadScopedCardState(
   // rows (other streams or types the log leaves out) nor the run starts
   // (`run_*`, which `scopedEventType` drops) can repeat them: only those
   // few need de-duplicating.
-  const events = streams
+  const scoped = streams
     ? logScopedEvents(
         streams,
         cards.map((c) => c.id),
@@ -756,16 +933,9 @@ function loadScopedCardState(
     : byCardThenSeq(unique([...unique(selected), ...starts]));
   return {
     ...emptyState(tx, project),
-    cards,
-    work_items,
-    assignments,
-    deliveries,
-    reviews,
-    decisions,
-    human_actions,
-    runs,
+    ...entities,
     attachments,
-    events,
+    events: scoped,
   };
 }
 
@@ -855,15 +1025,19 @@ export function logScopedEvents(
         ...[...new Set(cards)].flatMap((card) => keptStream(streams, card)),
         ...extra,
       ]);
-  const sorted: Event[] = [];
-  for (const key of keys) {
-    const group = groups.get(key) as readonly Event[];
-    const ordered = mixed.has(key)
-      ? (group as Event[]).sort((a, b) => a.seq - b.seq)
-      : group;
-    for (const event of ordered) sorted.push(event);
-  }
-  return sorted;
+  // C-1009: each card's group is one piece of the answer; lookups on it are
+  // answered piece by piece (an unchanged card's piece is the same array).
+  return piecewiseEvents(
+    keys.map((key) => {
+      const group = groups.get(key) as readonly Event[];
+      return [
+        key,
+        mixed.has(key)
+          ? (group as Event[]).sort((a, b) => a.seq - b.seq)
+          : group,
+      ] as const;
+    }),
+  );
 }
 
 /** Resolve explicit references without loading unrelated project collections. */
@@ -885,21 +1059,33 @@ export function withReferences(
   } as const;
   const refs = extractReferences(text);
   const next = { ...state };
+  // C-1005: rows already in `rows` are not read and parsed again (a detail's
+  // scope already holds most of them: SEN-C-741 read 855 deliveries here).
+  // Every collection holds each row's stored document, so `unique` keeps the
+  // same rows in the same order either way.
+  type Keyed = Exclude<Collection, "cursors">;
+  const query = <K extends Keyed>(
+    table: K,
+    ids: readonly string[],
+    rows: readonly { readonly id: string }[] = next[table],
+  ): CommandState[K] => {
+    const present = new Set(rows.map((r) => r.id));
+    const wanted = [...new Set(ids)].filter((id) => !present.has(id));
+    return wanted.length
+      ? readDocs(store, state.project_id, table, inIds("id"), [
+          JSON.stringify(wanted),
+        ])
+      : ([] as unknown as CommandState[K]);
+  };
   for (const [kind, table] of Object.entries(tables)) {
     const ids = refs
       .filter((r) => r.kind === kind && "id" in r)
       .map((r) => ("id" in r ? r.id : ""));
     if (ids.length) {
-      const found = readDocs(store, state.project_id, table, inIds("id"), [
-        JSON.stringify(ids),
-      ]);
+      const found = query(table, ids, state[table]);
       Object.assign(next, { [table]: unique([...state[table], ...found]) });
     }
   }
-  const query = <K extends Collection>(table: K, ids: readonly string[]) =>
-    readDocs(store, state.project_id, table, inIds("id"), [
-      JSON.stringify(ids),
-    ]);
   // C-615: `attachment-N` in a body, with the card it belongs to, so its
   // sensitivity can be checked before the browser gets its metadata.
   // `text` joins many bodies, so code is not masked here (one body's open
@@ -965,9 +1151,7 @@ export function withReferences(
     .map((a) => a.slice(11));
   next.assignments = unique([
     ...next.assignments,
-    ...readDocs(store, state.project_id, "assignments", inIds("id"), [
-      JSON.stringify(authorIds),
-    ]),
+    ...query("assignments", authorIds),
   ]);
   return next;
 }

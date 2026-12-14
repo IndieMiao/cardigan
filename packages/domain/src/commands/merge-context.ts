@@ -1,4 +1,4 @@
-import type { Card } from "../entities.js";
+import type { Card, Delivery, WorkItem } from "../entities.js";
 import type { CardId } from "../ids.js";
 import { type CommandState, ensure } from "./core.js";
 
@@ -23,21 +23,53 @@ export function newestById<T extends { readonly id: string }>(
   return best;
 }
 
+// C-1008: snapshot lists are immutable (see merge-stage.ts), so Needs You and
+// its counts, which ask this for every merge confirmation, share one pass
+// over work items and deliveries per snapshot instead of one per decision.
+const completionIndexes = new WeakMap<
+  readonly Delivery[],
+  WeakMap<readonly WorkItem[], ReadonlyMap<CardId, Delivery>>
+>();
+
+/** The newest open completion of every card, as `newestById` picks it per card. */
+function newestCompletions(
+  state: Pick<CommandState, "work_items" | "deliveries">,
+): ReadonlyMap<CardId, Delivery> {
+  let byItems = completionIndexes.get(state.deliveries);
+  if (!byItems) {
+    byItems = new WeakMap();
+    completionIndexes.set(state.deliveries, byItems);
+  }
+  let index = byItems.get(state.work_items);
+  if (!index) {
+    const owners = new Map<string, Set<CardId>>();
+    for (const w of state.work_items) {
+      const cards = owners.get(w.id);
+      if (cards) cards.add(w.card_id);
+      else owners.set(w.id, new Set([w.card_id]));
+    }
+    const newest = new Map<CardId, { value: Delivery; n: number }>();
+    for (const v of state.deliveries) {
+      if (v.kind !== "card_completion" || v.status === "superseded") continue;
+      const n = idNumber(v.id);
+      for (const card of owners.get(v.work_item_id) ?? []) {
+        const best = newest.get(card);
+        // First one on ties, like newestById over the same order.
+        if (!best || n > best.n) newest.set(card, { value: v, n });
+      }
+    }
+    index = new Map([...newest].map(([card, { value }]) => [card, value]));
+    byItems.set(state.work_items, index);
+  }
+  return index;
+}
+
 /** C-631: one pass over work items, then one pass over deliveries. */
 export function acceptedCompletion(
   state: Pick<CommandState, "work_items" | "deliveries">,
   card: Card,
 ) {
-  const ids = new Set<string>();
-  for (const w of state.work_items) if (w.card_id === card.id) ids.add(w.id);
-  const value = newestById(
-    state.deliveries.filter(
-      (v) =>
-        v.kind === "card_completion" &&
-        v.status !== "superseded" &&
-        ids.has(v.work_item_id),
-    ),
-  );
+  const value = newestCompletions(state).get(card.id);
   ensure(
     value?.status === "accepted",
     "invariant_violation",
@@ -46,11 +78,28 @@ export function acceptedCompletion(
   return value;
 }
 
+const cardIndexes = new WeakMap<
+  readonly Card[],
+  { readonly project: string; readonly byId: ReadonlyMap<CardId, Card> }
+>();
+
+/** The first card with this id in the project, as `find` would return it. */
+function projectCard(state: CommandState, card_id: CardId): Card | undefined {
+  let index = cardIndexes.get(state.cards);
+  if (index?.project !== state.project_id) {
+    const byId = new Map<CardId, Card>();
+    for (const c of state.cards)
+      if (c.project_id === state.project_id && !byId.has(c.id))
+        byId.set(c.id, c);
+    index = { project: state.project_id, byId };
+    cardIndexes.set(state.cards, index);
+  }
+  return index.byId.get(card_id);
+}
+
 /** Recording a running check must survive unrelated decisions opened after it started. */
 export function mergeContext(state: CommandState, card_id: CardId) {
-  const card = state.cards.find(
-    (c) => c.id === card_id && c.project_id === state.project_id,
-  );
+  const card = projectCard(state, card_id);
   ensure(card, "not_found", "Card was not found in this project");
   ensure(
     card.status === "awaiting_merge",

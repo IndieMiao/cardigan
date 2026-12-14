@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import type {
   CardId,
   CommandState,
@@ -10,6 +12,7 @@ import {
   distillationOfMemoryRevision,
   distillationsAwaitingOwner,
   eventsOfTypes,
+  stalledSystemMerges,
   workerAgentToolsAction,
   workerHelperAction,
 } from "@cardigan/domain";
@@ -27,6 +30,11 @@ import {
   readCardsVersion,
 } from "./cards-cache.js";
 import {
+  buildCapacityView,
+  type CapacityMachineConfig,
+  type CapacityMergeGate,
+} from "./execution-capacity.js";
+import {
   declaredCapabilities,
   readExecution,
   readExecutionRuns,
@@ -35,6 +43,12 @@ import { HttpRejection } from "./http.js";
 import { memoryConfirmations } from "./memory.js";
 import { readNeedsState } from "./needs-state.js";
 import { needsVersionInputs } from "./needs-version.js";
+import {
+  type NeedsViewer,
+  type ViewerActionable,
+  viewerActionable,
+  viewerCounts,
+} from "./needs-viewer.js";
 import { qualifiedReferenceResolver } from "./qualified-refs.js";
 import {
   decisionAttachmentViews,
@@ -45,7 +59,7 @@ import {
   noticePage,
   projectState,
 } from "./read.js";
-import { readPagedCard } from "./timeline-state.js";
+import { readPagedCard, timelineLookupEntries } from "./timeline-state.js";
 
 /**
  * C-644: the Workbench's heavy reads, as plain data. The same code runs in the
@@ -60,6 +74,8 @@ export type WorkbenchReadOp =
       readonly url: string;
       readonly version: boolean;
       readonly cache: CardsCacheOptions;
+      /** C-1009: the client accepts a gzip-encoded body. */
+      readonly acceptGzip?: boolean | undefined;
     }
   | {
       readonly kind: "card";
@@ -101,6 +117,11 @@ export type WorkbenchReadOp =
       readonly runtimeUnknownGraceMs?: number | undefined;
       /** C-988 (ADR 0013 §8): whose read marks the notices carry. */
       readonly member?: string | undefined;
+      /**
+       * C-1008: counts only; a member's or observer's attention counts only
+       * what that person can act on (`needs-viewer.ts`). Absent: owner.
+       */
+      readonly viewer?: NeedsViewer | undefined;
     }
   | {
       readonly kind: "notices";
@@ -135,7 +156,35 @@ export type WorkbenchReadOp =
       readonly kind: "merge_check_attempt";
       readonly project: ProjectId;
       readonly attempt: string;
+    }
+  | {
+      /**
+       * C-1004: the shared capacity view. `project` only names "本项目" and
+       * picks the worker; machine configuration is asked from the Web thread
+       * (`purpose: "capacity"`).
+       */
+      readonly kind: "capacity";
+      readonly project: ProjectId;
+      readonly now: string;
+      /** C-988: the viewer's granted projects, sorted; absent: every project. */
+      readonly visible?: readonly string[] | undefined;
+      readonly mergeGates: Readonly<Record<string, CapacityMergeGate>>;
     };
+
+/** Smaller JSON bodies are not worth a compression pass (as the detail's). */
+export const JSON_GZIP_MIN_BYTES = 1024;
+const gzipAsync = promisify(gzip);
+/**
+ * C-1009: a card page answer's body and, once a client accepting gzip asked,
+ * its compression, kept with the answer object. A full answer is one object
+ * per cache entry, and an entry is one session's and member's (`cards-cache`),
+ * so a body or its compression never reaches another session. The
+ * compression runs on the thread pool, off the thread that called the read.
+ */
+const cardsAnswers = new WeakMap<
+  object,
+  { readonly body: string; gzip?: Promise<Uint8Array> | undefined }
+>();
 
 /** JSON routes answer `body` (already serialized); log lookups answer `value`. */
 export interface WorkbenchReadResult {
@@ -146,6 +195,8 @@ export interface WorkbenchReadResult {
   readonly notModified?: boolean;
   /** C-688: the body gzip-encoded (instead of `body`) for a client that accepts it. */
   readonly gzip?: Uint8Array;
+  /** C-1011: the answer came from the worker's cache (card detail, card page). */
+  readonly cacheHit?: boolean;
   readonly timings: Readonly<Record<string, number>>;
 }
 
@@ -156,7 +207,7 @@ export interface WorkbenchReadResult {
 export interface HostFactsRequest {
   readonly project: ProjectId;
   readonly machines: readonly string[];
-  readonly purpose: "needs" | "needs_version";
+  readonly purpose: "needs" | "needs_version" | "capacity";
 }
 export interface HostMachineFacts {
   /** `currentBinding(project, machine)`; needs only. */
@@ -167,6 +218,8 @@ export interface HostMachineFacts {
   readonly manual?: string | null;
   /** `currentToolsCommand(project, machine)`. */
   readonly tools?: string | undefined;
+  /** C-1004: trusted capacity configuration; capacity only. */
+  readonly capacity?: CapacityMachineConfig | undefined;
 }
 export type HostFacts = Readonly<Record<string, HostMachineFacts>>;
 export type HostFactsReader = (request: HostFactsRequest) => Promise<HostFacts>;
@@ -231,6 +284,33 @@ async function hostFacts(
   return host({ project, machines, purpose });
 }
 
+/**
+ * C-1008: a member's actionable counts need the full Needs You body. Keep the
+ * answer per command-state snapshot (a new write gives a new snapshot) and per
+ * everything else the body's counted rows depend on (`key`: request options,
+ * viewer, host facts and the stalled system merges, the one clock-driven row
+ * set), so repeated counts of an unchanged project do not rebuild it.
+ */
+const memberCounts = new WeakMap<CommandState, Map<string, ViewerActionable>>();
+const MEMBER_COUNTS_PER_SNAPSHOT = 32;
+function memberActionable(
+  snapshot: CommandState,
+  key: string,
+  compute: () => ViewerActionable,
+): ViewerActionable {
+  let entries = memberCounts.get(snapshot);
+  if (!entries) {
+    entries = new Map();
+    memberCounts.set(snapshot, entries);
+  }
+  const known = entries.get(key);
+  if (known) return known;
+  const value = compute();
+  if (entries.size >= MEMBER_COUNTS_PER_SNAPSHOT) entries.clear();
+  entries.set(key, value);
+  return value;
+}
+
 /** Mirrors MachineChecks.currentBinding's own guard on the record it is given. */
 const bound = (machine: Machine | undefined): machine is Machine =>
   !!machine && machine.herdr_machine === machine.id;
@@ -278,6 +358,7 @@ async function readOp(
       const url = new URL(op.url);
       if (op.version)
         return json(readCardsVersion(store, op.project, url, op.cache));
+      let cacheHit = false;
       const page = readCachedCardsPage(
         store,
         op.project,
@@ -286,12 +367,30 @@ async function readOp(
         (stage, ms) => {
           timings[stage] = ms;
         },
+        (hit) => {
+          cacheHit = hit;
+        },
       );
       // C-949: the last part of `read_query`.
       const started = performance.now();
-      const body = JSON.stringify(page);
+      let answer = cardsAnswers.get(page);
+      if (!answer) {
+        answer = { body: JSON.stringify(page) };
+        cardsAnswers.set(page, answer);
+      }
       timings.read_query_serialize = performance.now() - started;
-      return { body, timings };
+      if (!op.acceptGzip || answer.body.length < JSON_GZIP_MIN_BYTES)
+        return { body: answer.body, cacheHit, timings };
+      const zipping = performance.now();
+      try {
+        answer.gzip ??= gzipAsync(answer.body);
+        const gzip = await answer.gzip;
+        timings.read_query_gzip = performance.now() - zipping;
+        return { gzip, cacheHit, timings };
+      } catch {
+        answer.gzip = undefined;
+        return { body: answer.body, cacheHit, timings };
+      }
     }
     case "card": {
       const url = new URL(op.url);
@@ -322,7 +421,10 @@ async function readOp(
           const section = url.searchParams.get("section");
           return {
             project_id: op.project,
-            ...cardSectionPayload(detail, section),
+            ...cardSectionPayload(detail, section, {
+              timelineEntries:
+                timelineLookupEntries(url.searchParams) !== undefined,
+            }),
             // C-982: this member's favorite mark, outside the card itself,
             // with the card's head (the full detail and its overview).
             ...(section === null || section === "overview"
@@ -345,6 +447,7 @@ async function readOp(
         ...(answer.gzip === undefined ? {} : { gzip: answer.gzip }),
         etag: answer.etag,
         notModified: answer.notModified,
+        cacheHit: answer.cacheHit,
         timings,
       };
     }
@@ -384,6 +487,32 @@ async function readOp(
           }),
         }),
       );
+      const fullBody = (
+        facts: HostFacts,
+        section: NeedsYouSection | undefined,
+      ) => ({
+        project_id: op.project,
+        ...needsYou(
+          state,
+          op.now,
+          op.mergeGateStatus,
+          op.hostOpsPatrolIntervalMs,
+          op.hcSession,
+          op.runtimeUnknownGraceMs,
+          section,
+          (_project, machine, binding) => {
+            const known = facts[machine.id];
+            return bound(machine) && known?.binding === binding
+              ? known.upgrade
+              : undefined;
+          },
+          (_project, machine) => facts[machine.id]?.tools,
+          op.member as MemberId | undefined,
+        ),
+        memory_confirmations: memory,
+        distillation_confirmations:
+          section === undefined || section === "decisions" ? distillations : [],
+      });
       if (op.counts) {
         const counts = needsYouCounts(
           state,
@@ -393,7 +522,7 @@ async function readOp(
           op.member as MemberId | undefined,
         );
         const extra = distillations.length;
-        return json({
+        const body = {
           project_id: op.project,
           ...counts,
           total_pending: counts.total_pending + extra,
@@ -406,34 +535,37 @@ async function readOp(
           },
           memory_confirmations: memory.length,
           distillation_confirmations: distillations.length,
-        });
+        };
+        const viewer = op.viewer;
+        if (!viewer || viewer.role === "owner") return json(body);
+        // C-988: what a member can act on comes from the full body's rows;
+        // C-1008: an observer acts on nothing, and a member's answer is kept
+        // per snapshot (see `memberActionable`).
+        if (viewer.role !== "member")
+          return json(
+            viewerCounts(body, viewerActionable(undefined, viewer), viewer),
+          );
+        const facts = await hostFacts(state, op.project, "needs", host);
+        const actionable = memberActionable(
+          source,
+          JSON.stringify([
+            op.projectSettings ?? null,
+            op.mergeGateStatus ?? null,
+            op.hostOpsPatrolIntervalMs ?? null,
+            op.hcSession ?? null,
+            op.runtimeUnknownGraceMs ?? null,
+            op.member ?? null,
+            viewer,
+            facts,
+            // The only clock-driven membership among the counted tabs.
+            stalledSystemMerges(state, op.now).map((q) => q.id),
+          ]),
+          () => viewerActionable(fullBody(facts, undefined), viewer),
+        );
+        return json(viewerCounts(body, actionable, viewer));
       }
       const facts = await hostFacts(state, op.project, "needs", host);
-      return json({
-        project_id: op.project,
-        ...needsYou(
-          state,
-          op.now,
-          op.mergeGateStatus,
-          op.hostOpsPatrolIntervalMs,
-          op.hcSession,
-          op.runtimeUnknownGraceMs,
-          op.section,
-          (_project, machine, binding) => {
-            const known = facts[machine.id];
-            return bound(machine) && known?.binding === binding
-              ? known.upgrade
-              : undefined;
-          },
-          (_project, machine) => facts[machine.id]?.tools,
-          op.member as MemberId | undefined,
-        ),
-        memory_confirmations: memory,
-        distillation_confirmations:
-          op.section === undefined || op.section === "decisions"
-            ? distillations
-            : [],
-      });
+      return json(fullBody(facts, op.section));
     }
     case "notices":
       return json(
@@ -474,6 +606,31 @@ async function readOp(
         value: hasMergeCheckAttempt(store, op.project, op.attempt),
         timings,
       };
+    case "capacity": {
+      const ask = host;
+      const body = await buildCapacityView(
+        store,
+        op,
+        ask
+          ? async (machines) => {
+              const facts = await ask({
+                project: op.project,
+                machines,
+                purpose: "capacity",
+              });
+              const configs: Record<string, CapacityMachineConfig> = {};
+              for (const machine of machines) {
+                const config = Object.hasOwn(facts, machine)
+                  ? facts[machine]?.capacity
+                  : undefined;
+                if (config) configs[machine] = config;
+              }
+              return configs;
+            }
+          : undefined,
+      );
+      return { body, timings };
+    }
   }
 }
 

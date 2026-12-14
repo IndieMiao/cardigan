@@ -80,34 +80,54 @@ export function needsBodyFor(text: string, viewer: NeedsViewer): string {
   return JSON.stringify(out);
 }
 
+/** C-1008: how many rows of each counted tab this viewer can act on. */
+export interface ViewerActionable {
+  readonly decisions: number;
+  readonly merges: number;
+  readonly actions: number;
+}
+
 /**
- * The counts body (`/needs-you/counts`) for a member or observer, derived
- * from the full Needs You body so it counts exactly the rows this viewer can
- * act on. Tab sizes (`count`) stay what the page lists; `attention` and
- * `total_pending` count only actionable rows (always 0 for an observer).
+ * C-1008: the actionable rows of a full Needs You body (already built for
+ * this viewer's member id), without serializing it. An observer acts on
+ * nothing, so it needs no body at all.
  */
-export function needsCountsFor(
-  fullText: string,
+export function viewerActionable(
+  body: Body | undefined,
+  viewer: NeedsViewer,
+): ViewerActionable {
+  const actionable = (key: string, keep: (row: Row) => boolean = () => true) =>
+    body && viewer.role !== "observer"
+      ? rows(body, key).filter((row) => rowActionable(row, viewer) && keep(row))
+          .length
+      : 0;
+  // The page's own split: merge confirmations without a follow-up notice.
+  const merge = (row: Row) => !!row.merge_confirmation && !row.followup_notice;
+  return {
+    decisions:
+      actionable("decisions", (row) => !merge(row)) +
+      actionable("story_proposals"),
+    merges:
+      actionable("decisions", merge) +
+      actionable("pm_held_merges") +
+      actionable("stalled_system_merges"),
+    actions:
+      actionable("human_actions", (row) => row.handler === "owner") +
+      actionable("cards_to_close"),
+  };
+}
+
+/**
+ * The counts body (`/needs-you/counts`) for a member or observer: tab sizes
+ * (`count`) stay what the page lists; `attention` and `total_pending` count
+ * only the rows this viewer can act on (always 0 for an observer).
+ */
+export function viewerCounts(
   counts: Body,
+  actionable: ViewerActionable,
   viewer: NeedsViewer,
 ): Body {
   if (viewer.role === "owner") return counts;
-  const body = JSON.parse(needsBodyFor(fullText, viewer)) as Body;
-  const actionable = (key: string, keep: (row: Row) => boolean = () => true) =>
-    rows(body, key).filter((row) => row.actionable === true && keep(row))
-      .length;
-  // The page's own split: merge confirmations without a follow-up notice.
-  const merge = (row: Row) => !!row.merge_confirmation && !row.followup_notice;
-  const decisions =
-    actionable("decisions", (row) => !merge(row)) +
-    actionable("story_proposals");
-  const merges =
-    actionable("decisions", merge) +
-    actionable("pm_held_merges") +
-    actionable("stalled_system_merges");
-  const actions =
-    actionable("human_actions", (row) => row.handler === "owner") +
-    actionable("cards_to_close");
   const tabs = (counts.tabs ?? {}) as Record<string, Row>;
   const tab = (key: string, attention: number) => ({
     ...(tabs[key] ?? {}),
@@ -115,13 +135,32 @@ export function needsCountsFor(
   });
   return {
     ...counts,
-    total_pending: decisions + merges + actions,
+    total_pending:
+      actionable.decisions + actionable.merges + actionable.actions,
     tabs: {
       ...tabs,
-      decisions: tab("decisions", decisions),
-      merges: tab("merges", merges),
-      actions: tab("actions", actions),
+      decisions: tab("decisions", actionable.decisions),
+      merges: tab("merges", actionable.merges),
+      actions: tab("actions", actionable.actions),
     },
     viewer_role: viewer.role,
   };
+}
+
+/** `viewerCounts` from a serialized full body (`/needs-you` for this viewer). */
+export function needsCountsFor(
+  fullText: string,
+  counts: Body,
+  viewer: NeedsViewer,
+): Body {
+  if (viewer.role === "owner") return counts;
+  const body = JSON.parse(fullText) as Body | null;
+  return viewerCounts(
+    counts,
+    viewerActionable(
+      body !== null && typeof body === "object" ? body : undefined,
+      viewer,
+    ),
+    viewer,
+  );
 }

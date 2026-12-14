@@ -91,6 +91,7 @@ export * from "./commands/merge-window.js";
 export * from "./commands/merge-window-hold.js";
 export * from "./commands/model-refusal.js";
 export * from "./commands/notices.js";
+export * from "./commands/office-handoff.js";
 export * from "./commands/office-pre-merge-prompt.js";
 export * from "./commands/owner-record.js";
 export * from "./commands/plain-summary.js";

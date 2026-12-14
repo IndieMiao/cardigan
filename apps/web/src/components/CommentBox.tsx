@@ -96,6 +96,8 @@ export interface CommentBoxProps {
   readonly onConflict?: () => void | Promise<void>;
   /** C-995: edit this existing comment instead of writing a new one. */
   readonly edit?: CommentEditTarget | undefined;
+  /** C-1007: someone started using the box (its `#` list needs `attachments`). */
+  readonly onEngage?: (() => void) | undefined;
 }
 
 /**
@@ -166,6 +168,7 @@ export function CommentBox({
   onPosted,
   onConflict,
   edit,
+  onEngage,
 }: CommentBoxProps) {
   const routingHintId = useId();
   const listId = useId();
@@ -876,6 +879,7 @@ export function CommentBox({
       onFocus={() => {
         setFocused(true);
         setChoosing(false);
+        onEngage?.();
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) {

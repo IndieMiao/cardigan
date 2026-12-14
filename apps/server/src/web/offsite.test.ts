@@ -5,7 +5,13 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Attachment, CardId, TimelineEntry } from "@cardigan/domain";
-import { attachmentKey, Offsite, registerOffsite } from "@cardigan/mcp-server";
+import {
+  attachmentKey,
+  LOOP_DELAY_LIMIT_MS,
+  Offsite,
+  processLoopDelay,
+  registerOffsite,
+} from "@cardigan/mcp-server";
 import sharp from "sharp";
 import { afterEach, expect, test } from "vitest";
 import {
@@ -13,6 +19,10 @@ import {
   startFakeOss,
   writeStorageConfig,
 } from "../../../../packages/mcp-server/test-support/fake-oss.js";
+import {
+  calmLoop,
+  stallEventLoop,
+} from "../../../../packages/mcp-server/test-support/loop-delay.js";
 import { call, type WebHarness, webHarness } from "../../test-support/web.js";
 import { project_id, seedWebProject } from "../../test-support/web-data.js";
 import { redirectToOffsite } from "./thumbnails.js";
@@ -39,6 +49,7 @@ async function setup(configured: boolean) {
       ? await writeStorageConfig(root, fake)
       : join(root, "storage"),
     role: "web",
+    loopDelay: calmLoop,
   });
   unregister = registerOffsite(offsite);
   const png = await sharp({
@@ -164,6 +175,11 @@ test("without OSS every image is served locally and the CSP is unchanged", async
   expect(preview.headers["content-type"]).toBe("image/png");
   expect(String(thumb.headers["content-security-policy"])).not.toContain(
     "127.0.0.1",
+  );
+  // C-1012: a test runner stalled past the alert threshold changes nothing.
+  await stallEventLoop();
+  expect(processLoopDelay().snapshot()?.max_ms).toBeGreaterThan(
+    LOOP_DELAY_LIMIT_MS,
   );
   expect(
     (await call(h?.port ?? 0, "/api/offsite", { cookie })).json,

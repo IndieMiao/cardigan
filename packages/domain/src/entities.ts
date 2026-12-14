@@ -635,6 +635,11 @@ export type CheckFailureClass = {
   /** baseline_drift: merged cards whose changes touch the failing modules. */
   readonly cards?: readonly CardId[];
   readonly commits?: readonly string[];
+  /**
+   * C-1013: located failing test files that neither this card nor the cards
+   * merged since its merge base changed (host evidence).
+   */
+  readonly unrelated_files?: readonly string[];
   /** The single automatic rerun this failure queued or followed. */
   readonly rerun?: {
     readonly attempt_id: string;

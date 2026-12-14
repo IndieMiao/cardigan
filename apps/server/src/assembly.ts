@@ -81,6 +81,7 @@ export interface ControlPlaneOptions {
   readonly beforeWake?: DispatcherOptions["beforeWake"];
   readonly frameworkWaitReminderMs?: number;
   readonly storySummaryHandoffMs?: number;
+  readonly officeHandoffMs?: number;
   readonly baselineConflictMaxResumes?: number;
   readonly authorPrecheckFailureLimit?: number;
   readonly standing?: StandingResolver;
@@ -189,6 +190,9 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
       : {}),
     ...(options.storySummaryHandoffMs !== undefined
       ? { storySummaryHandoffMs: options.storySummaryHandoffMs }
+      : {}),
+    ...(options.officeHandoffMs !== undefined
+      ? { officeHandoffMs: options.officeHandoffMs }
       : {}),
     ...(options.authorPrecheckFailureLimit !== undefined
       ? { authorPrecheckFailureLimit: options.authorPrecheckFailureLimit }

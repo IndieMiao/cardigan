@@ -1,5 +1,6 @@
 import type { CommandState } from "./commands/core.js";
 import { CommandDraft } from "./commands/core.js";
+import { openCardIds } from "./commands/decision-followup.js";
 import { currentReviewTarget, reviewRound } from "./commands/review-round.js";
 import {
   eventsForDecision,
@@ -43,10 +44,8 @@ export function reviewLimitAttention(
     if (
       item.kind !== "verify" ||
       item.status !== "waiting_decision" ||
-      !state.cards.some(
-        (c) =>
-          c.id === item.card_id && !["done", "cancelled"].includes(c.status),
-      )
+      // C-1008: an indexed `cards.some(open card with this id)`.
+      !openCardIds(state.cards).has(item.card_id)
     )
       return [];
     const card = state.cards.find((c) => c.id === item.card_id);

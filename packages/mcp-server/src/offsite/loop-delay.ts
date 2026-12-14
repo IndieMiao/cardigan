@@ -78,5 +78,14 @@ export function processLoopDelay(): LoopDelayMonitor {
   return shared;
 }
 
+/**
+ * C-1012: where a status reads this process's delay. Production uses the
+ * process-wide monitor; tests pass a fixed reading so a loaded test runner
+ * never turns into a `loop_slow` alert.
+ */
+export type LoopDelaySource = () => LoopDelay | undefined;
+export const processLoopDelaySource: LoopDelaySource = () =>
+  processLoopDelay().snapshot();
+
 export const loopDelaySlow = (delay: LoopDelay | undefined) =>
   delay !== undefined && delay.p99_ms > LOOP_DELAY_LIMIT_MS;

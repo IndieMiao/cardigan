@@ -64,7 +64,10 @@ import {
   command,
   ensure,
 } from "./core.js";
-import { decisionFollowupNeedsHuman } from "./decision-followup.js";
+import {
+  decisionFollowupNeedsHuman,
+  openCardIds,
+} from "./decision-followup.js";
 import {
   decisionPossiblyStale,
   sameCardPendingDecisions,
@@ -1022,11 +1025,13 @@ function selectNeedsYou<T>(
   );
   const why = (text: string) => [...text].slice(0, 40).join("");
   // C-179: a passed pre-merge check may be what an open action waited for.
+  // C-1008: counts read only membership and handler, never the reminder.
   const withReminder = <H extends HumanAction>(
     h: H,
   ): H & {
     pre_merge_check_reminder?: ReturnType<typeof latestPreMergeCheckReminder>;
   } => {
+    if (!includeDetails) return h;
     const reminder = latestPreMergeCheckReminder(state.events, h);
     return reminder ? { ...h, pre_merge_check_reminder: reminder } : h;
   };
@@ -1245,12 +1250,7 @@ function selectNeedsYou<T>(
                   h.requested_by,
                   state.assignments,
                 )?.kind === "needs_you" &&
-                (!h.card_id ||
-                  state.cards.some(
-                    (c) =>
-                      c.id === h.card_id &&
-                      !["done", "cancelled"].includes(c.status),
-                  ))),
+                (!h.card_id || openCardIds(state.cards).has(h.card_id))),
           )
           .map((h) => ({
             ...h,

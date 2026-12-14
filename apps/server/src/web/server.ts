@@ -89,8 +89,9 @@ import { readDecisionHistory } from "./decision-history-state.js";
 import { DevicePairings } from "./device-pairings.js";
 import { drainTasks } from "./drain-tasks.js";
 import {
-  ExecutionCapacityCache,
-  executionCapacity,
+  capacityMachineConfigs,
+  capacityMergeGates,
+  ExecutionCapacitySnapshots,
   executionCapacityInputs,
 } from "./execution-capacity.js";
 import { FeishuSettings } from "./feishu-settings.js";
@@ -104,6 +105,7 @@ import {
   type RequestLogTags,
   readJsonBody,
   requestRoute,
+  requestSection,
   requireHost,
   requireOrigin,
   SESSION_COOKIE,
@@ -122,7 +124,7 @@ import { serveMembers } from "./members.js";
 import { serveMemory } from "./memory.js";
 import { readMentionCandidates } from "./mention-candidates.js";
 import { serveMergeCheckLog } from "./merge-check-log.js";
-import { needsBodyFor, needsCountsFor } from "./needs-viewer.js";
+import { needsBodyFor } from "./needs-viewer.js";
 import {
   viewerProjectRole,
   viewerSees,
@@ -157,10 +159,14 @@ import { releaseNotesView } from "./release-notes.js";
 import { serveRunMode } from "./run-mode.js";
 import { serveSharedFiles } from "./shared-files.js";
 import { emptyState } from "./sql-state.js";
-import { serveStatic } from "./static.js";
+import { acceptsGzip, serveStatic } from "./static.js";
 import {
+  CAPACITY_REVISION_HEADER,
   parseAfter,
+  QUEUE_READ_ROUTE,
+  QUEUE_REVISION_HEADER,
   queueRevision,
+  STREAM_MARK_HEADER,
   type StreamCursor,
   StreamHub,
   serveStream,
@@ -312,7 +318,7 @@ interface RequestContext {
   readonly versions: VersionLane;
   /** C-905: shared by the cards version and the pages of every read worker. */
   readonly cardsEpoch: string;
-  readonly capacity: ExecutionCapacityCache;
+  readonly capacity: ExecutionCapacitySnapshots;
   /** C-945: one revision poll per project, shared by its SSE connections. */
   readonly streamHub: StreamHub;
   readonly runLimit: WebServerOptions["runLimit"];
@@ -364,23 +370,6 @@ export async function startWebServer(
   const clock = options.clock ?? systemClock;
   const needsReadEpoch = randomUUID();
   const cardsEpoch = randomUUID();
-  // C-634: every SSE connection and the GET share one view per project.
-  const capacity = new ExecutionCapacityCache({
-    now: () => clock.now(),
-    inputs: (now) => executionCapacityInputs(store, now),
-    build: (project, now, visible) =>
-      executionCapacity(
-        store,
-        options.runLimit,
-        options.mergeGate,
-        options.runLimitMaximum,
-        options.machineDisplayName,
-        options.resourceLimits,
-        project,
-        now,
-        visible,
-      ),
-  });
   const limiter = options.loginLimiter ?? new LoginLimiter();
   const log =
     options.log ??
@@ -428,8 +417,16 @@ export async function startWebServer(
   );
 
   // Host facts stay on this thread: they read private runtime files and
-  // in-memory check jobs. Only machines named by open notices are asked.
+  // in-memory check jobs. Only machines named by open notices are asked, or,
+  // for a capacity build, the machines it lists (configuration only).
   const hostFacts: HostFactsReader = async ({ project, machines, purpose }) => {
+    // C-1004: a capacity build asks only for trusted configuration.
+    if (purpose === "capacity")
+      return Object.fromEntries(
+        Object.entries(capacityMachineConfigs(options, machines)).map(
+          ([machine, capacity]) => [machine, { capacity }],
+        ),
+      );
     const records = store.uow.read((tx) =>
       machines.map((id) => [id, tx.machines.get(project, id)] as const),
     );
@@ -494,6 +491,41 @@ export async function startWebServer(
       recordTiming?.(stage, ms);
     return result;
   };
+  // C-634 / C-1004: every SSE connection and the GET share one snapshot per
+  // project, built off this thread (a read worker when the pool runs).
+  const capacity = new ExecutionCapacitySnapshots({
+    now: () => clock.now(),
+    inputs: (now) => executionCapacityInputs(store, now),
+    compute: async (project, now, visible) =>
+      (
+        await read({
+          kind: "capacity",
+          project: (project ?? "") as ProjectId,
+          now,
+          ...(visible === undefined ? {} : { visible: [...visible].sort() }),
+          mergeGates: capacityMergeGates(
+            options.mergeGate,
+            store.listProjects().map((p) => p.id),
+          ),
+        })
+      ).body ?? "null",
+    onRevision: (project) => {
+      if (project !== undefined) streamHub.refresh(project as ProjectId);
+    },
+    onError: (error) =>
+      log({
+        event: "web_capacity_refresh_failed",
+        timestamp: new Date().toISOString(),
+        role: "web",
+        pid: process.pid,
+        error:
+          error instanceof HttpRejection
+            ? error.code
+            : error instanceof Error
+              ? error.name
+              : "unknown",
+      }),
+  });
   const versions = new VersionLane({
     store,
     read,
@@ -523,6 +555,8 @@ export async function startWebServer(
         setImmediate(() => http.closeIdleConnections());
     });
     const startedAt = performance.now();
+    // C-1011: how busy the main thread was while this request was open.
+    const loopAtStart = performance.eventLoopUtilization();
     const requestId = randomUUID();
     let headersAt: number | undefined;
     const writeHead = res.writeHead;
@@ -533,12 +567,37 @@ export async function startWebServer(
       headersAt ??= performance.now();
       return writeHead.apply(this, args);
     } as typeof res.writeHead;
+    // C-1011: body bytes of a response without Content-Length (SSE, files
+    // streamed in chunks); the others report their header.
+    let streamedBytes = 0;
+    const countChunk = (chunk: unknown, encoding?: unknown) => {
+      if (typeof chunk === "string")
+        streamedBytes += Buffer.byteLength(
+          chunk,
+          typeof encoding === "string"
+            ? (encoding as BufferEncoding)
+            : undefined,
+        );
+      else if (chunk instanceof Uint8Array) streamedBytes += chunk.byteLength;
+    };
+    const write = res.write;
+    res.write = function (this: ServerResponse, ...args: unknown[]) {
+      if (!res.hasHeader("content-length")) countChunk(args[0], args[1]);
+      return (write as (...a: unknown[]) => boolean).apply(this, args);
+    } as typeof res.write;
+    const end = res.end;
+    res.end = function (this: ServerResponse, ...args: unknown[]) {
+      if (typeof args[0] !== "function" && !res.hasHeader("content-length"))
+        countChunk(args[0], args[1]);
+      return (end as (...a: unknown[]) => ServerResponse).apply(this, args);
+    } as typeof res.end;
     let code = "ok";
     let route = "unmatched";
+    let section: string | undefined;
     try {
-      route = requestRoute(
-        new URL(req.url ?? "/", "http://workbench.invalid").pathname,
-      );
+      const url = new URL(req.url ?? "/", "http://workbench.invalid");
+      route = requestRoute(url.pathname);
+      section = requestSection(route, url.searchParams);
     } catch {
       /* Invalid URLs are handled below. */
     }
@@ -554,6 +613,10 @@ export async function startWebServer(
       activity.end();
       if (logged) return;
       logged = true;
+      const finishedAt = performance.now();
+      const toHeaders = (headersAt ?? finishedAt) - startedAt;
+      const queue = phases.read_queue ?? 0;
+      const length = Number(res.getHeader("content-length"));
       log({
         event: "web_http",
         timestamp: new Date().toISOString(),
@@ -562,15 +625,30 @@ export async function startWebServer(
         request_id: requestId,
         phases_ms: {
           ...phases,
-          to_headers: (headersAt ?? performance.now()) - startedAt,
-          response: performance.now() - (headersAt ?? startedAt),
+          to_headers: toHeaders,
+          response: finishedAt - (headersAt ?? startedAt),
         },
         method: req.method,
         route,
+        ...(section === undefined ? {} : { section }),
         ...tags,
         code: res.writableFinished ? code : "aborted",
         status: res.statusCode,
-        duration_ms: performance.now() - startedAt,
+        duration_ms: finishedAt - startedAt,
+        // C-1011: queue (waiting for a read worker), compute (everything
+        // else before the headers) and send (headers to the last byte).
+        queue_ms: queue,
+        compute_ms: Math.max(0, toHeaders - queue),
+        send_ms: finishedAt - (headersAt ?? finishedAt),
+        main_thread_busy_ms:
+          performance.eventLoopUtilization(loopAtStart).active,
+        response_bytes: Number.isFinite(length) ? length : streamedBytes,
+        compressed: res.getHeader("content-encoding") !== undefined,
+        // C-1011: an event stream's duration is its lifetime; how long it
+        // took to open is a column of its own.
+        ...(route.endsWith("/stream") && headersAt !== undefined
+          ? { connect_ms: toHeaders }
+          : {}),
       });
     };
     res.once("finish", completed);
@@ -581,7 +659,10 @@ export async function startWebServer(
           req,
           res,
           (stage, ms) => {
-            phases[stage] = ms;
+            // C-1011: a request that reads twice (a member's Needs You
+            // counts) waited in the queue for both.
+            phases[stage] =
+              stage === "read_queue" ? (phases[stage] ?? 0) + ms : ms;
           },
           (fields) => Object.assign(tags, fields),
         ),
@@ -633,7 +714,18 @@ export async function startWebServer(
         tagLog,
         buildInfo,
         cardsCache: options.cardsCache,
-        read,
+        // C-1011: the read's worker thread and cache use, for this request's
+        // `web_http` line.
+        read: async (op, timing) => {
+          try {
+            const result = await read(op, timing);
+            if (result.cacheHit !== undefined)
+              tagLog({ cache_hit: result.cacheHit });
+            return result;
+          } finally {
+            if (pool) tagLog({ read_worker: pool.laneOf(op.project) });
+          }
+        },
         needsReadEpoch,
         versions,
         cardsEpoch,
@@ -1071,6 +1163,20 @@ async function serveProjectRoute(
   /** The administrator only. */
   const admin = () => requireOwnerSession(context);
   const now = clock.now();
+  // C-1008: the project's event mark as this read begins (a lower bound for
+  // whatever it then reads). The stream's first frame carries the mark its
+  // cursors start from, so the client can prove its first reads already
+  // cover the window before the stream opened and skip re-reading them.
+  if (req.method === "GET" && rest !== "/stream")
+    res.setHeader(
+      STREAM_MARK_HEADER,
+      String(store.uow.read(() => store.eventMark(project_id))),
+    );
+  // C-1008: queue positions also move with other projects' runs on shared
+  // machines, which no event of this project marks. Reads that show queued
+  // runs carry the run queue revision the stream compares as well.
+  if (req.method === "GET" && QUEUE_READ_ROUTE.test(rest))
+    res.setHeader(QUEUE_REVISION_HEADER, queueRevision(store, project_id));
 
   if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/")) {
     admin();
@@ -1213,11 +1319,13 @@ async function serveProjectRoute(
 
   if (rest === "/execution/capacity") {
     // C-988 (ADR 0013 §6.1): another project's occupants read "其它项目".
-    sendJson(
-      res,
-      200,
-      context.capacity.read(project_id, visibleProjects(access.viewer)).view,
+    const read = await context.capacity.read(
+      project_id,
+      visibleProjects(access.viewer),
     );
+    // C-1008: compared with the stream's opening capacity revision.
+    res.setHeader(CAPACITY_REVISION_HEADER, read.revision);
+    sendJsonText(res, 200, read.body);
     return;
   }
 
@@ -1364,17 +1472,31 @@ async function serveProjectRoute(
       );
       return;
     }
-    const { body } = await context.read(
+    // C-1009: board and list pages are compressed for a client that accepts it.
+    const acceptGzip = acceptsGzip(req.headers["accept-encoding"]);
+    const { body, gzip } = await context.read(
       {
         kind: "cards",
         project: project_id,
         url: url.href,
         version: false,
         cache,
+        ...(acceptGzip ? { acceptGzip } : {}),
       },
       context.recordTiming,
     );
-    sendJsonText(res, 200, body ?? "null");
+    if (gzip) {
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Encoding": "gzip",
+        "Content-Length": gzip.byteLength,
+        "Cache-Control": "no-store",
+        Vary: "Accept-Encoding",
+      });
+      res.end(gzip);
+      return;
+    }
+    sendJsonText(res, 200, body ?? "null", { Vary: "Accept-Encoding" });
     return;
   }
 
@@ -1619,22 +1741,16 @@ async function serveProjectRoute(
           hcSession: context.hcSession,
           runtimeUnknownGraceMs: context.runtimeUnknownGraceMs,
           member: access.viewer.member_id,
+          // C-1008: the worker counts what this person can act on.
+          ...(countsOnly && access.role !== "owner"
+            ? { viewer: needsViewer }
+            : {}),
         },
         context.recordTiming,
       );
     const raw = (await readNeeds(counts)).body ?? "null";
     const body =
-      access.role === "owner"
-        ? raw
-        : counts
-          ? JSON.stringify(
-              needsCountsFor(
-                (await readNeeds(false)).body ?? "null",
-                JSON.parse(raw) as Record<string, unknown>,
-                needsViewer,
-              ),
-            )
-          : needsBodyFor(raw, needsViewer);
+      access.role === "owner" || counts ? raw : needsBodyFor(raw, needsViewer);
     sendJsonText(res, 200, body, {
       "X-Cardigan-Read-At": now,
       "X-Cardigan-Read-Scope": createHash("sha256")

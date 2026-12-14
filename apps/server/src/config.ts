@@ -3,6 +3,7 @@ import {
   DEFAULT_FRAMEWORK_WAIT_REMINDER_MS,
   DEFAULT_MCP_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_MERGE_BLOCKED_REMINDER_MS,
+  DEFAULT_OFFICE_HANDOFF_MS,
   DEFAULT_PROVIDER_COOLDOWN_MS,
   DEFAULT_PROVIDER_FAILURES,
   DEFAULT_STORY_SUMMARY_HANDOFF_MS,
@@ -66,6 +67,8 @@ export interface ServerConfig {
   readonly frameworkWaitReminderMs?: number;
   /** C-762: external Office summary wait before PM Ops drafts it. */
   readonly storySummaryHandoffMs?: number;
+  /** C-999: external Office unresponsive handoff to PM Ops; default 5 minutes. */
+  readonly officeHandoffMs?: number;
   readonly mergeBlockedReminderMs?: number;
   readonly cleanupIntervalMs?: number;
   /** C-791: first wait and cap of a failed build removal's backoff. */
@@ -143,6 +146,7 @@ export interface ServerEnv extends ExecutionEnv {
   readonly CARDIGAN_MERGE_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_FRAMEWORK_WAIT_REMINDER_MS?: string | undefined;
   readonly CARDIGAN_STORY_SUMMARY_HANDOFF_MS?: string | undefined;
+  readonly CARDIGAN_OFFICE_HANDOFF_MS?: string | undefined;
   readonly CARDIGAN_MERGE_BLOCKED_REMINDER_MS?: string | undefined;
   readonly CARDIGAN_CLEANUP_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_BUILD_RETRY_BASE_MS?: string | undefined;
@@ -366,6 +370,15 @@ export function resolveServerConfig(env: ServerEnv): ServerConfig {
             env.CARDIGAN_STORY_SUMMARY_HANDOFF_MS,
             "CARDIGAN_STORY_SUMMARY_HANDOFF_MS",
             DEFAULT_STORY_SUMMARY_HANDOFF_MS,
+          ),
+        }),
+    ...(nonEmpty(env.CARDIGAN_OFFICE_HANDOFF_MS) === undefined
+      ? {}
+      : {
+          officeHandoffMs: interval(
+            env.CARDIGAN_OFFICE_HANDOFF_MS,
+            "CARDIGAN_OFFICE_HANDOFF_MS",
+            DEFAULT_OFFICE_HANDOFF_MS,
           ),
         }),
     ...(nonEmpty(env.CARDIGAN_MERGE_BLOCKED_REMINDER_MS) === undefined

@@ -93,6 +93,8 @@ sudo chmod -R go-w /home/cardigan-release/deploy
 
 之后按向导“目标机命令”里的 `tools`（hc）和 `helpers`（`worker-files.py`、`worker-git.py`、附件工具）逐条复制执行。
 
+系统给出的“手动升级 worker helper”命令同样按工作根布局定位：工作根在 `/home/cardigan-workers/<项目>` 的机器升级 `/home/cardigan-release/deploy`，临时工作目录也建在 `/home/cardigan-release` 下，不用改命令（C-1002）。升级脚本按机器上 `/etc/cardigan` 里登记的工作根推导发行目录，与控制主机给出的位置不一致时停止，不做任何改动。
+
 **Node 24 和 pnpm。** 不能 `npm install --global` 到 `/usr`。用 Node 官方的 Linux x64 归档，按官方 `SHASUMS256.txt` 核对后解到 `/home/cardigan-tools`，再在专用账号的 `.local/bin` 建链接（`<版本>` 换成实际版本）：
 
 ```sh

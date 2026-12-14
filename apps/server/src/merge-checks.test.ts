@@ -6,6 +6,7 @@ import type {
   Event,
   GitPublicationGuard,
   MergeBatch,
+  MergeCheckView,
 } from "@cardigan/domain";
 import {
   completeHumanAction,
@@ -3916,12 +3917,13 @@ test.each([1, 2])(
 );
 
 test.each([
-  ["genuine", ["packages/host/src/a.ts"]],
-  ["unknown", ["apps/web/src/b.ts"]],
-  ["git error", undefined],
+  ["genuine", ["packages/host/src/a.ts"], "a.test.ts"],
+  // C-1013: a located test file outside the card reruns instead; see below.
+  ["unknown", ["apps/web/src/b.ts"], "a.ts"],
+  ["git error", undefined, "a.test.ts"],
 ] as const)(
   "C-766: the host locates a failed check (%s) and the label reaches the fix notification",
-  async (label, own) => {
+  async (label, own, file) => {
     const { f, scenario, check } = await fixture();
     const card = { ...f.card(), flow_version: 5 };
     f.store.uow.run((tx) => tx.cards.put(f.project_id, card));
@@ -3938,7 +3940,7 @@ test.each([
       input.onReady?.();
       input.onOutput?.(
         "test",
-        "packages/host test: FAIL src/a.test.ts > case\npackages/host test: Error: boom\n",
+        `packages/host test: FAIL src/${file} > case\npackages/host test: Error: boom\n`,
       );
       return {
         status: "failed",
@@ -3953,7 +3955,7 @@ test.each([
         : {
             label,
             basis: expect.stringContaining(
-              "失败位置 packages/host/src/a.test.ts",
+              `失败位置 packages/host/src/${file}`,
             ),
           };
     expect(check()?.failure_class).toMatchObject(expected);
@@ -3979,6 +3981,63 @@ test.each([
     expect(c.errors).not.toHaveBeenCalled();
   },
 );
+
+test("C-1013: a located test failure outside the card reruns once, joins the flake ledger and returns on the second failure", async () => {
+  const { f, check } = await fixture();
+  const card = { ...f.card(), flow_version: 5 };
+  f.store.uow.run((tx) => tx.cards.put(f.project_id, card));
+  const c = controller(f);
+  Object.assign(c.git, {
+    deliveryChangedPaths: vi.fn(async () => ["apps/web/src/b.ts"]),
+    isAncestor: vi.fn(async () => false),
+  });
+  c.run.mockImplementation(async (input) => {
+    input.onReady?.();
+    input.onOutput?.(
+      "test",
+      "packages/host test: FAIL src/a.test.ts > case\npackages/host test: Error: boom\n",
+    );
+    return {
+      status: "failed",
+      checks: [{ name: "test", status: "failed", exit_code: 1 }],
+      cleanup_errors: [],
+    };
+  });
+  const returned = () =>
+    f.state().events.filter((e) => e.type === "merge_changes_requested");
+  const ledger = () =>
+    f.state().events.filter((e) => e.type === "check_case_recovered");
+  await c.gate.tick([f.project_id]);
+  const first = f.state().events.find((e) => e.type === "merge_check_finished")
+    ?.payload as MergeCheckView | undefined;
+  expect(first?.failure_class).toMatchObject({
+    label: "flaky",
+    unrelated_files: ["packages/host/src/a.test.ts"],
+    rerun: { attempt_id: first?.attempt_id, result: "queued" },
+  });
+  expect(returned()).toEqual([]);
+  expect(ledger().map((e) => e.payload)).toMatchObject([
+    {
+      key: "rerun:packages/host/src/a.test.ts",
+      attempt: first?.attempt_id,
+      file: "packages/host/src/a.test.ts",
+      count: 1,
+    },
+  ]);
+  for (let i = 0; i < 3 && !returned().length; i++)
+    await c.gate.tick([f.project_id]);
+  expect(c.run).toHaveBeenCalledTimes(2);
+  expect(check()?.status).toBe("failed");
+  expect(returned()).toHaveLength(1);
+  expect(returned()[0]?.payload).toMatchObject({
+    failure_class: {
+      basis: expect.stringContaining("重跑仍失败"),
+      rerun: { attempt_id: first?.attempt_id, result: "failed" },
+    },
+  });
+  expect(ledger()).toHaveLength(1);
+  expect(c.errors).not.toHaveBeenCalled();
+});
 
 test("C-766: failure locations come from redacted output and never block the failed result", async () => {
   const { f, check } = await fixture();

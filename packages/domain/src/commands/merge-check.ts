@@ -3,6 +3,7 @@ import {
   failureClassLine,
   flakyEvidence,
   type HostCheckFailureClass,
+  unrelatedFailureEvidence,
   validHostFailureClass,
 } from "../check-failure-class.js";
 import type {
@@ -239,6 +240,67 @@ function autoRerunOf(
     attempt_id
     ? { attempt_id: latest.attempt_id, via: latest.via }
     : undefined;
+}
+/**
+ * C-1013: the completion's latest requeue when it was one of the automatic
+ * reruns, for the "rerun failed again" note of a batch return.
+ */
+export function latestAutoRerun(
+  events: readonly Event[],
+  card: CardId,
+  completion: DeliveryId,
+): { readonly attempt_id: string; readonly text: string } | undefined {
+  const latest = eventsOfType(events, "merge_check_requeued").findLast(
+    (e) =>
+      e.card_id === card &&
+      (e.payload as { completion_id?: string } | null)?.completion_id ===
+        completion,
+  )?.payload as { attempt_id?: unknown; via?: unknown } | null | undefined;
+  return typeof latest?.attempt_id === "string" &&
+    typeof latest.via === "string" &&
+    AUTO_RERUNS.includes(latest.via)
+    ? {
+        attempt_id: latest.attempt_id,
+        text: AUTO_RERUN_TEXT[latest.via] ?? "偶发",
+      }
+    : undefined;
+}
+/**
+ * C-1013: queue a batch-located failure again as this completion's single
+ * automatic rerun. Like a human recheck, the card re-enters the merge queue.
+ */
+export function queueBatchFlakyRerun(
+  d: CommandDraft,
+  card_id: CardId,
+  failed: MergeCheckView,
+  evidence: string,
+) {
+  const {
+    startup_failure: _startup,
+    timeout_only: _classified,
+    infra_flaky: _infra,
+    failure_class: _failure,
+    failure_excerpt: _excerpt,
+    external_run: _external,
+    ...previous
+  } = failed;
+  d.emit(
+    "merge_check_requeued",
+    card_id,
+    {
+      ...previous,
+      status: "queued",
+      checks: [],
+      recheck_requested: true,
+      updated_at: d.now,
+      via: FLAKY_AUTO_RERUN,
+      failed_status: failed.status,
+    },
+    {
+      type: "status_change",
+      body: `判定为偶发失败（${evidence}），自动重跑一次`,
+    },
+  );
 }
 /** Whether this completion used its shared timeout/infrastructure rerun. */
 export function hasAutoRerun(
@@ -509,11 +571,7 @@ export function recordMergeCheck(
       | undefined;
     if (hostClass !== undefined)
       ensure(
-        terminalFailure &&
-          validHostFailureClass(hostClass, (card, commit) =>
-            mergedAs(state.events, card, commit),
-          ) &&
-          safeFailureExcerpt(hostClass.basis),
+        terminalFailure && validHostClass(state.events, hostClass),
         "validation_failed",
         "Invalid failure classification",
       );
@@ -550,10 +608,16 @@ export function recordMergeCheck(
     // output, can tell a clean timeout from a step that failed and then hung,
     // so structured statuses alone never trigger the rerun.
     // C-766: structured flaky evidence joins the same single rerun quota.
-    const flaky =
+    const structured =
       terminalFailure && flowAtLeast(d.card(p.card_id), 2)
         ? flakyEvidence(state.events, p.card_id, value)
         : undefined;
+    // C-1013: located failing test files outside this card and the drift.
+    const unrelated =
+      terminalFailure && !structured && flowAtLeast(d.card(p.card_id), 2)
+        ? unrelatedFailureEvidence(value.checks, hostClass?.unrelated_files)
+        : undefined;
+    const flaky = structured ?? unrelated;
     const infra =
       "checks" in p &&
       flowAtLeast(d.card(p.card_id), 2) &&
@@ -588,6 +652,11 @@ export function recordMergeCheck(
                   ? "命中已知基础设施偶发规则"
                   : flaky
             }，自动重跑一次`,
+            ...(via === FLAKY_AUTO_RERUN &&
+            unrelated &&
+            hostClass?.unrelated_files
+              ? { unrelated_files: [...hostClass.unrelated_files] }
+              : {}),
             rerun: { attempt_id: value.attempt_id, result: "queued" },
           } satisfies CheckFailureClass)
         : finalFailureClass(
@@ -671,11 +740,23 @@ function mergedAs(events: readonly Event[], card: CardId, commit: string) {
         ?.merge_sha === commit,
   );
 }
-function copyFailureClass(c: CheckFailureClass): CheckFailureClass {
+/** Host failure evidence: shape, recorded drift merges and the excerpt guard. */
+export function validHostClass(
+  events: readonly Event[],
+  value: unknown,
+): value is HostCheckFailureClass {
+  return (
+    validHostFailureClass(value, (card, commit) =>
+      mergedAs(events, card, commit),
+    ) && safeFailureExcerpt(value.basis)
+  );
+}
+export function copyFailureClass(c: CheckFailureClass): CheckFailureClass {
   return {
     ...c,
     ...(c.cards ? { cards: [...c.cards] } : {}),
     ...(c.commits ? { commits: [...c.commits] } : {}),
+    ...(c.unrelated_files ? { unrelated_files: [...c.unrelated_files] } : {}),
     ...(c.rerun ? { rerun: { ...c.rerun } } : {}),
   };
 }
