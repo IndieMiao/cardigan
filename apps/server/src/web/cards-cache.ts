@@ -133,6 +133,8 @@ export function readCachedCardsPage(
   options: CardsCacheOptions = {},
   /** C-949: `read_query_version`, `read_query_delta` and the page's segments. */
   recordTiming?: RecordReadTiming,
+  /** C-1011: whether the page came from the cache. */
+  onCache?: (hit: boolean) => void,
 ) {
   const { query, since, key, ttlMs, maxQueries } = cardsQuery(
     project,
@@ -152,6 +154,7 @@ export function readCachedCardsPage(
     const current = entries.find(
       (e) => e.version === version && e.expires > Date.now(),
     );
+    onCache?.(current !== undefined);
     if (current) return current;
     return {
       version,

@@ -48,6 +48,8 @@ export interface CardDetailAnswer {
   readonly gzip?: Uint8Array;
   readonly etag: string;
   readonly notModified: boolean;
+  /** C-1011: answered from the cached entry, without reading the card. */
+  readonly cacheHit: boolean;
 }
 
 /** Every committed entity write changes it; undefined without command versions. */
@@ -136,12 +138,14 @@ export function readCardDetailCached(
     storeVersion(store, request.project),
   );
   let entry = cache.get(key);
+  let cacheHit = true;
   if (
     !entry ||
     version === undefined ||
     entry.version !== version ||
     entry.expires <= Date.now()
   ) {
+    cacheHit = false;
     const payload = read();
     entry = timed("detail_serialize", () => {
       const { now: _now, ...stable } = payload;
@@ -166,11 +170,21 @@ export function readCardDetailCached(
     }
   }
   if (matchesValidator(request.ifNoneMatch, entry.etag))
-    return { etag: entry.etag, notModified: true };
+    return { etag: entry.etag, notModified: true, cacheHit };
   if (request.acceptGzip && entry.body.length >= GZIP_MIN_BYTES) {
     const body = entry.body;
     entry.gzip ??= timed("detail_gzip", () => gzipSync(body));
-    return { etag: entry.etag, gzip: entry.gzip, notModified: false };
+    return {
+      etag: entry.etag,
+      gzip: entry.gzip,
+      notModified: false,
+      cacheHit,
+    };
   }
-  return { etag: entry.etag, body: entry.body, notModified: false };
+  return {
+    etag: entry.etag,
+    body: entry.body,
+    notModified: false,
+    cacheHit,
+  };
 }

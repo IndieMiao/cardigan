@@ -164,6 +164,49 @@ test("requests are bucketed by overlap with a tick, and report resets the window
   expect(lines.filter((l) => l.event === "request_latency")).toEqual([]);
 });
 
+test("C-1011: a channel's latencies split by route template and section, with the release sha", () => {
+  const { profiler, lines } = install();
+  const card = "/api/projects/:project_id/cards/:id";
+  profiler.request("web", 10, { route: card, section: "overview" });
+  profiler.request("web", 30, { route: card, section: "overview" });
+  profiler.request("web", 500, { route: card, section: "timeline" });
+  profiler.request("web_stream_connect", 7, {
+    route: "/api/projects/:project_id/stream",
+  });
+  profiler.report();
+  expect(lines.filter((l) => l.event === "request_latency")).toEqual([
+    {
+      event: "request_latency",
+      channel: "web",
+      route: card,
+      section: "overview",
+      during_tick: { n: 0 },
+      idle: { n: 2, p50_ms: 30, p95_ms: 30, max_ms: 30 },
+      ts: TS,
+      sha: SHA,
+    },
+    {
+      event: "request_latency",
+      channel: "web",
+      route: card,
+      section: "timeline",
+      during_tick: { n: 0 },
+      idle: { n: 1, p50_ms: 500, p95_ms: 500, max_ms: 500 },
+      ts: TS,
+      sha: SHA,
+    },
+    {
+      event: "request_latency",
+      channel: "web_stream_connect",
+      route: "/api/projects/:project_id/stream",
+      during_tick: { n: 0 },
+      idle: { n: 1, p50_ms: 7, p95_ms: 7, max_ms: 7 },
+      ts: TS,
+      sha: SHA,
+    },
+  ]);
+});
+
 test("C-221: synchronous spans return inline (off and on), accumulate by name and survive throws", async () => {
   // Off: a plain call, no promise involved.
   expect(profileSpanSync("route.step", () => 3)).toBe(3);

@@ -164,6 +164,8 @@ export interface WorkbenchReadResult {
   readonly notModified?: boolean;
   /** C-688: the body gzip-encoded (instead of `body`) for a client that accepts it. */
   readonly gzip?: Uint8Array;
+  /** C-1011: the answer came from the worker's cache (card detail, card page). */
+  readonly cacheHit?: boolean;
   readonly timings: Readonly<Record<string, number>>;
 }
 
@@ -298,6 +300,7 @@ async function readOp(
       const url = new URL(op.url);
       if (op.version)
         return json(readCardsVersion(store, op.project, url, op.cache));
+      let cacheHit = false;
       const page = readCachedCardsPage(
         store,
         op.project,
@@ -306,12 +309,15 @@ async function readOp(
         (stage, ms) => {
           timings[stage] = ms;
         },
+        (hit) => {
+          cacheHit = hit;
+        },
       );
       // C-949: the last part of `read_query`.
       const started = performance.now();
       const body = JSON.stringify(page);
       timings.read_query_serialize = performance.now() - started;
-      return { body, timings };
+      return { body, cacheHit, timings };
     }
     case "card": {
       const url = new URL(op.url);
@@ -365,6 +371,7 @@ async function readOp(
         ...(answer.gzip === undefined ? {} : { gzip: answer.gzip }),
         etag: answer.etag,
         notModified: answer.notModified,
+        cacheHit: answer.cacheHit,
         timings,
       };
     }

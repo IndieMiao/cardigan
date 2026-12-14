@@ -142,6 +142,8 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     };
     const first = readCardDetailCached(store, request, read);
     expect(first.notModified).toBe(false);
+    // C-1011: the first answer read the card; the repeats below are hits.
+    expect(first.cacheHit).toBe(false);
     expect(JSON.parse(first.body ?? "")).toEqual({ card: { title }, now });
     // Same versions, within the expiry: no second read, even reordered params.
     expect(
@@ -153,7 +155,7 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
         },
         read,
       ),
-    ).toEqual(first);
+    ).toEqual({ ...first, cacheHit: true });
     expect(reads).toBe(1);
     expect(
       readCardDetailCached(
@@ -161,7 +163,7 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
         { ...request, ifNoneMatch: first.etag },
         read,
       ),
-    ).toEqual({ etag: first.etag, notModified: true });
+    ).toEqual({ etag: first.etag, notModified: true, cacheHit: true });
     expect(reads).toBe(1);
 
     // Expired: read again; only the stamp moved, so the validator holds.
@@ -176,7 +178,11 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
       { ttlMs: 0 },
     );
     expect(reads).toBe(3);
-    expect(later).toEqual({ etag: stored.etag, notModified: true });
+    expect(later).toEqual({
+      etag: stored.etag,
+      notModified: true,
+      cacheHit: false,
+    });
 
     // A committed write invalidates at once, whatever the expiry.
     title = "second";
@@ -205,6 +211,7 @@ test("C-688: the validator ignores the response stamp, the cache keeps one answe
     );
     expect(reads).toBe(4);
     expect(changed.notModified).toBe(false);
+    expect(changed.cacheHit).toBe(false);
     expect(changed.etag).not.toBe(first.etag);
     expect(JSON.parse(changed.body ?? "").card.title).toBe("second");
 
