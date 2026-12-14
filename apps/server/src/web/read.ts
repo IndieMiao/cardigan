@@ -11,6 +11,7 @@ import type {
   CommandState,
   ContextObservation,
   Decision,
+  Delivery,
   Event,
   Machine,
   MemberId,
@@ -1032,6 +1033,50 @@ export function machineSelection(
   };
 }
 
+/**
+ * C-1005: the related cards' rows of a card's detail, each with the status
+ * its own detail derives. The same as filtering the work items and finding
+ * the first completion delivery per related card, but with one pass over
+ * each list: with a dependency graph the lists are the whole project's
+ * (SEN-C-14: half of the detail's CPU went to the nested lookups).
+ */
+export function relatedCardViews(
+  state: Pick<CommandState, "cards" | "work_items" | "deliveries">,
+  related: readonly CardId[],
+) {
+  const wanted = new Set<string>(related);
+  const items = new Map<string, WorkItem[]>();
+  const cardsOfItem = new Map<string, Set<string>>();
+  for (const item of state.work_items) {
+    if (!wanted.has(item.card_id)) continue;
+    const list = items.get(item.card_id);
+    if (list) list.push(item);
+    else items.set(item.card_id, [item]);
+    const cards = cardsOfItem.get(item.id);
+    if (cards) cards.add(item.card_id);
+    else cardsOfItem.set(item.id, new Set([item.card_id]));
+  }
+  // The first completion delivery (list order) on any work item of the card.
+  const completion = new Map<string, Delivery>();
+  if (cardsOfItem.size)
+    for (const delivery of state.deliveries) {
+      if (delivery.kind !== "card_completion") continue;
+      for (const id of cardsOfItem.get(delivery.work_item_id) ?? [])
+        if (!completion.has(id)) completion.set(id, delivery);
+    }
+  return state.cards
+    .filter((other) => wanted.has(other.id))
+    .map((other) => ({
+      id: other.id,
+      title: other.title,
+      status: deriveCardStatus(
+        other.status,
+        items.get(other.id) ?? [],
+        completion.get(other.id),
+      ),
+    }));
+}
+
 /** Work items, deliveries, reviews and decisions of one card (§8.4). */
 export function cardDetail(
   state: CommandState,
@@ -1162,24 +1207,7 @@ export function cardDetail(
       Math.max(options.timelineLimit ?? DEFAULT_TIMELINE_LIMIT, target + 1),
     );
 
-  const related = state.cards
-    .filter((other) => card.related_cards.includes(other.id))
-    .map((other) => ({
-      id: other.id,
-      title: other.title,
-      status: deriveCardStatus(
-        other.status,
-        state.work_items.filter((item) => item.card_id === other.id),
-        state.deliveries.find(
-          (delivery) =>
-            delivery.kind === "card_completion" &&
-            state.work_items.some(
-              (item) =>
-                item.card_id === other.id && item.id === delivery.work_item_id,
-            ),
-        ),
-      ),
-    }));
+  const related = relatedCardViews(state, card.related_cards);
 
   const conclusionEntries =
     options.conclusionEntries ??
@@ -1261,6 +1289,13 @@ export function cardDetail(
   const roles = new Map<string, string>(
     state.assignments.map((a) => [a.id, a.role_id]),
   );
+  // C-1005: `machineSelection` reads only these types; filter the scope's
+  // events once instead of once per work item (tens of thousands each).
+  let selection: readonly Event[] | undefined;
+  const selectionEvents = () => {
+    selection ??= state.events.filter((e) => SELECTION_EVENTS.has(e.type));
+    return selection;
+  };
   const review_matrix = timeRead(options.recordTiming, "review_matrix", () =>
     deriveReviewMatrix(deliveries, work_items, reviews),
   );
@@ -1445,7 +1480,7 @@ export function cardDetail(
     work_items: work_items.map((item) => {
       const selection = options.overviewOnly
         ? undefined
-        : machineSelection(state.events, item.id);
+        : machineSelection(selectionEvents(), item.id);
       // C-531: the work item's own owner and what they do for this item only.
       const assignment = item.assignment_id
         ? state.assignments.find((a) => a.id === item.assignment_id)
