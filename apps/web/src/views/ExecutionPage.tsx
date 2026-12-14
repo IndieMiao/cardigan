@@ -337,7 +337,6 @@ export function ExecutionPage({
       <section aria-label="执行视图" className="execution-page ui-workspace">
         <PageHeader
           title="执行视图"
-          capacityByMachine
           status={<ExecutionDiagnosticsStatus diagnostics={diagnostics} />}
           count={
             data

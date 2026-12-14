@@ -252,11 +252,7 @@ export function CapacityDetails({
   );
 }
 
-export function CapacitySummary({
-  byMachine = false,
-}: {
-  byMachine?: boolean;
-}) {
+export function CapacitySummary() {
   const resource = useCapacity();
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -287,15 +283,10 @@ export function CapacitySummary({
         ? `${sum(data.merge_checks, "running")}/${data.merge_checks.every((m) => m.limit > 0) ? sum(data.merge_checks, "limit") : "—"}`
         : "未启用"
       : "—";
-  const machines = data?.agents
-    .map((m) => `${m.label} ${m.running}/${m.limit || "—"}`)
-    .join(" · ");
   const summary = error
     ? "容量读取失败"
     : data
-      ? byMachine && machines
-        ? machines
-        : `Agent ${agents} · 排队 ${sum(data.agents, "queued")} · CI ${ci}`
+      ? `Agent ${agents} · 排队 ${sum(data.agents, "queued")} · CI ${ci}`
       : "容量读取中…";
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -324,9 +315,7 @@ export function CapacitySummary({
             {error
               ? "容量异常"
               : data
-                ? byMachine && machines
-                  ? machines
-                  : `A ${agents}${sum(data.agents, "queued") ? ` · 队${sum(data.agents, "queued")}` : ""} · CI ${ci === "未启用" ? "—" : ci}`
+                ? `A ${agents}${sum(data.agents, "queued") ? ` · 队${sum(data.agents, "queued")}` : ""} · CI ${ci === "未启用" ? "—" : ci}`
                 : "容量…"}
           </span>
         </Button>
