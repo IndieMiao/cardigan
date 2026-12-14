@@ -3541,6 +3541,7 @@ export interface CardiganClient {
 /** C-1008: response headers the stream's opening proof reads. */
 const STREAM_MARK_HEADER = "X-Cardigan-Stream-Mark";
 const CAPACITY_REVISION_HEADER = "X-Cardigan-Capacity-Revision";
+const QUEUE_REVISION_HEADER = "X-Cardigan-Queue-Revision";
 /** C-1008: how long a first connection waits for reads still on their way. */
 const STREAM_COVER_WAIT_MS = 10_000;
 
@@ -3568,6 +3569,8 @@ interface StreamRead {
   readonly capacityView: boolean;
   mark?: number;
   capacity?: string | undefined;
+  /** The run queue revision a queue-showing read began at, if it shows one. */
+  queue?: string | undefined;
 }
 
 interface ErrorBody {
@@ -3616,8 +3619,8 @@ export class HttpCardiganClient implements CardiganClient {
    * window before a first stream connection began. A read whose mark is at
    * or past the stream's started after the stream's cursors, or no event was
    * appended in between; a read still on its way is waited for (bounded). A
-   * failed read, one without a mark, a different capacity revision or a
-   * timeout answer false, which keeps the re-read on open.
+   * failed read, one without a mark, a different queue or capacity revision
+   * or a timeout answer false, which keeps the re-read on open.
    */
   async streamCovered(
     projectId: string,
@@ -3642,7 +3645,11 @@ export class HttpCardiganClient implements CardiganClient {
         read.mark >= mark &&
         (opening.capacity === undefined ||
           !read.capacityView ||
-          read.capacity === opening.capacity),
+          read.capacity === opening.capacity) &&
+        // Queue positions move with other projects' runs too, which no event
+        // of this project marks: a read showing the queue must have seen the
+        // stream's opening queue.
+        (read.queue === undefined || read.queue === opening.queue),
     );
   }
 
@@ -5406,6 +5413,8 @@ export class HttpCardiganClient implements CardiganClient {
         if (Number.isSafeInteger(mark)) tracked.mark = mark;
         tracked.capacity =
           response.headers.get(CAPACITY_REVISION_HEADER) ?? undefined;
+        tracked.queue =
+          response.headers.get(QUEUE_REVISION_HEADER) ?? undefined;
       });
     } finally {
       tracked?.settle();

@@ -161,6 +161,8 @@ import { serveStatic } from "./static.js";
 import {
   CAPACITY_REVISION_HEADER,
   parseAfter,
+  QUEUE_READ_ROUTE,
+  QUEUE_REVISION_HEADER,
   queueRevision,
   STREAM_MARK_HEADER,
   type StreamCursor,
@@ -1082,6 +1084,11 @@ async function serveProjectRoute(
       STREAM_MARK_HEADER,
       String(store.uow.read(() => store.eventMark(project_id))),
     );
+  // C-1008: queue positions also move with other projects' runs on shared
+  // machines, which no event of this project marks. Reads that show queued
+  // runs carry the run queue revision the stream compares as well.
+  if (req.method === "GET" && QUEUE_READ_ROUTE.test(rest))
+    res.setHeader(QUEUE_REVISION_HEADER, queueRevision(store, project_id));
 
   if (rest === "/worker-wizards" || rest.startsWith("/worker-wizards/")) {
     admin();

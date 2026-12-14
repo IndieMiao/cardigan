@@ -110,8 +110,35 @@ test("C-1008: reads and the stream's first frame carry comparable event marks", 
     const first = await frames(harness.port, cookie);
     await until(() => first.list.length >= 2);
     expect(first.list[0]?.event).toBe("opened");
-    const opened = first.list[0]?.data as { mark: string; capacity?: string };
+    const opened = first.list[0]?.data as {
+      mark: string;
+      queue?: string;
+      capacity?: string;
+    };
     expect(opened.mark).toBe(String(before));
+    // Reads that show queued runs carry the queue revision the stream opens
+    // on (queue positions also move with other projects' runs, which no
+    // event of this project marks); other reads carry none.
+    expect(opened.queue).toMatch(/^[0-9a-f]{16}$/u);
+    for (const path of ["/cards", "/cards/C-1", "/execution/capacity"]) {
+      const read = await call(
+        harness.port,
+        `/api/projects/${project_id}${path}`,
+        { cookie },
+      );
+      expect(read.headers["x-cardigan-queue-revision"], path).toBe(
+        opened.queue,
+      );
+    }
+    expect(first.list.find((frame) => frame.event === "queue")?.data).toEqual({
+      revision: opened.queue,
+    });
+    const version = await call(
+      harness.port,
+      `/api/projects/${project_id}/needs-you/version`,
+      { cookie },
+    );
+    expect(version.headers["x-cardigan-queue-revision"]).toBeUndefined();
     // Its capacity revision is the one the capacity view answered with.
     const capacity = await call(
       harness.port,

@@ -207,6 +207,10 @@ export const SSE_SHUTDOWN_FRAME = "event: shutdown\ndata: {}\n\n";
 export const STREAM_MARK_HEADER = "X-Cardigan-Stream-Mark";
 /** C-1008: the revision of the capacity view a GET answered. */
 export const CAPACITY_REVISION_HEADER = "X-Cardigan-Capacity-Revision";
+/** C-1008: the project's run queue revision when a queue-showing read began. */
+export const QUEUE_REVISION_HEADER = "X-Cardigan-Queue-Revision";
+/** C-1008: project routes whose answers show queued runs and their positions. */
+export const QUEUE_READ_ROUTE = /^\/(?:cards|execution)(?:\/|$)/u;
 
 /**
  * Open the stream and keep it open until the client goes away. Resolves when the
@@ -367,13 +371,17 @@ export async function serveStream(options: StreamOptions): Promise<void> {
   });
   res.write(`retry: ${SSE_RETRY_MS}\n\n`);
   // C-1008: before the opening revisions, the mark this connection's cursors
-  // start from and its opening capacity revision. A first connection whose
-  // reads all carried a mark at or past it (and saw this capacity) needs no
-  // re-read on open: nothing it shows changed before the stream began.
+  // start from and its opening queue and capacity revisions. A first
+  // connection whose reads all carried a mark at or past it (and saw this
+  // queue and capacity) needs no re-read on open: nothing it shows changed
+  // before the stream began.
   if (mark !== undefined)
     res.write(
       `event: opened\ndata: ${JSON.stringify({
         mark: String(mark),
+        ...(joined.revisions === undefined
+          ? {}
+          : { queue: joined.revisions.queue }),
         ...(joined.revisions?.capacity === undefined
           ? {}
           : { capacity: joined.revisions.capacity }),

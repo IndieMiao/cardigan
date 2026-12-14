@@ -26,6 +26,8 @@ export interface StreamCallbacks {
 export interface StreamOpening {
   /** The project's event mark the connection's cursors start from. */
   readonly mark: string;
+  /** The connection's opening run queue revision. */
+  readonly queue?: string;
   /** The connection's opening capacity revision, when capacity is shared. */
   readonly capacity?: string;
 }
@@ -129,6 +131,7 @@ export function subscribeProject(
       if (
         !covered ||
         typeof frame?.mark !== "string" ||
+        (frame.queue !== undefined && typeof frame.queue !== "string") ||
         (frame.capacity !== undefined && typeof frame.capacity !== "string")
       ) {
         reread();
@@ -137,6 +140,7 @@ export function subscribeProject(
       firstOpen = "checking";
       covered({
         mark: frame.mark,
+        ...(frame.queue === undefined ? {} : { queue: frame.queue }),
         ...(frame.capacity === undefined ? {} : { capacity: frame.capacity }),
       }).then(
         (proven) => {

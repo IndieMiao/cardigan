@@ -62,7 +62,7 @@ function callbacks(covered?: StreamCallbacks["covered"]) {
 function open(c: Connection, opening: StreamOpening = { mark: "5" }) {
   c.emit("open");
   c.emit("opened", opening);
-  c.emit("queue", { revision: "q1" });
+  c.emit("queue", { revision: opening.queue ?? "q1" });
   c.emit("context", { revision: "x1" });
   if (opening.capacity) c.emit("capacity", { revision: opening.capacity });
 }
@@ -79,7 +79,8 @@ test("C-1008: a proven first connection does not re-read; a reconnect always doe
   await flush();
   expect(c.covered).toHaveBeenCalledWith({ mark: "7", capacity: "c1" });
   expect(c.ready).not.toHaveBeenCalled();
-  // The opening capacity and queue revisions were part of the proof.
+  // The proof (here a stub; see the client tests below) compared the
+  // opening mark, queue and capacity: their first frames need no re-read.
   expect(c.capacity).not.toHaveBeenCalled();
   // Context samples carry no mark: their first revision is reported.
   expect(c.context).toHaveBeenCalledTimes(1);
@@ -150,6 +151,7 @@ test("C-1008: callers without a proof keep the old open behaviour", () => {
 function server() {
   let mark = 5;
   let capacity = "c1";
+  let queue = "q1";
   const pending: (() => void)[] = [];
   const calls: string[] = [];
   let hold = false;
@@ -164,6 +166,9 @@ function server() {
     };
     if (path.endsWith("/execution/capacity"))
       headers["X-Cardigan-Capacity-Revision"] = capacity;
+    // Reads that show queued runs carry the queue revision they began at.
+    if (/\/api\/projects\/[^/]+\/(?:cards|execution)(?:\/|\?|$)/u.test(path))
+      headers["X-Cardigan-Queue-Revision"] = queue;
     if (hold) await new Promise<void>((resolve) => pending.push(resolve));
     if (fail && path.endsWith(fail))
       return new Response(
@@ -180,6 +185,9 @@ function server() {
     calls,
     write() {
       mark += 1;
+    },
+    set queue(value: string) {
+      queue = value;
     },
     set capacity(value: string) {
       capacity = value;
@@ -207,15 +215,23 @@ test("C-1008: reads at or past the stream's mark cover it; a write in between do
   await client.executionCapacity("p-1");
   // Nothing happened between the reads and the stream's cursors.
   expect(
-    await client.streamCovered("p-1", { mark: s.mark, capacity: "c1" }),
+    await client.streamCovered("p-1", {
+      mark: s.mark,
+      queue: "q1",
+      capacity: "c1",
+    }),
   ).toBe(true);
   // An event appended after the reads began, before the stream opened.
   s.write();
-  expect(await client.streamCovered("p-1", { mark: s.mark })).toBe(false);
+  expect(await client.streamCovered("p-1", { mark: s.mark, queue: "q1" })).toBe(
+    false,
+  );
   // Reading again past the event covers it again.
   await client.preferences("p-1");
   await client.executionCapacity("p-1");
-  expect(await client.streamCovered("p-1", { mark: s.mark })).toBe(true);
+  expect(await client.streamCovered("p-1", { mark: s.mark, queue: "q1" })).toBe(
+    true,
+  );
   // Another project's reads are not this project's proof.
   expect(await client.streamCovered("p-2", { mark: "0" })).toBe(true);
 });
@@ -227,19 +243,31 @@ test("C-1008: a different capacity, a failed read or a read without a mark keeps
   s.capacity = "c2";
   // The stream opened on a newer capacity than the one on screen.
   expect(
-    await client.streamCovered("p-1", { mark: s.mark, capacity: "c2" }),
+    await client.streamCovered("p-1", {
+      mark: s.mark,
+      queue: "q1",
+      capacity: "c2",
+    }),
   ).toBe(false);
   await client.executionCapacity("p-1");
   expect(
-    await client.streamCovered("p-1", { mark: s.mark, capacity: "c2" }),
+    await client.streamCovered("p-1", {
+      mark: s.mark,
+      queue: "q1",
+      capacity: "c2",
+    }),
   ).toBe(true);
 
   s.fail = "/preferences";
   await expect(client.preferences("p-1")).rejects.toThrow();
-  expect(await client.streamCovered("p-1", { mark: s.mark })).toBe(false);
+  expect(await client.streamCovered("p-1", { mark: s.mark, queue: "q1" })).toBe(
+    false,
+  );
   s.fail = undefined;
   await client.preferences("p-1");
-  expect(await client.streamCovered("p-1", { mark: s.mark })).toBe(true);
+  expect(await client.streamCovered("p-1", { mark: s.mark, queue: "q1" })).toBe(
+    true,
+  );
   expect(await client.streamCovered("p-1", { mark: "not a number" })).toBe(
     false,
   );
@@ -298,4 +326,45 @@ test("C-1008: the client's own stream skips the first re-read only with proof", 
   await flush();
   expect(again.ready).toHaveBeenCalledTimes(1);
   stopAgain();
+});
+
+test("C-1008: a queue moved by another project's run keeps the re-read", async () => {
+  const s = server();
+  const client = new HttpCardiganClient(s.fetch, undefined, noRetry);
+  // The capacity view is a queue-showing read (`/execution/...`).
+  await client.executionCapacity("p-1");
+  await client.preferences("p-1");
+  // Same machine, other project: a run there is dispatched. This project's
+  // event mark does not move, but its queue positions (and revision) do.
+  expect(
+    await client.streamCovered("p-1", {
+      mark: s.mark,
+      queue: "q2",
+      capacity: "c1",
+    }),
+  ).toBe(false);
+  // The stream on that queue: the full client re-reads on open.
+  const p = pool();
+  const streaming = new HttpCardiganClient(s.fetch, p.create, noRetry);
+  await streaming.executionCapacity("p-1");
+  const c = callbacks();
+  const stop = streaming.subscribe("p-1", c);
+  open(p.last, { mark: s.mark, queue: "q2", capacity: "c1" });
+  await flush();
+  expect(c.ready).toHaveBeenCalledTimes(1);
+  stop();
+  // A read that saw the opening queue is covered.
+  s.queue = "q2";
+  await client.executionCapacity("p-1");
+  expect(
+    await client.streamCovered("p-1", {
+      mark: s.mark,
+      queue: "q2",
+      capacity: "c1",
+    }),
+  ).toBe(true);
+  // Reads that show no queue (preferences) never block the proof on it.
+  expect(await client.streamCovered("p-1", { mark: s.mark, queue: "q2" })).toBe(
+    true,
+  );
 });
