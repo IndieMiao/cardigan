@@ -19,8 +19,12 @@ export interface CardDependencyState {
   readonly work_items: readonly WorkItem[];
 }
 
-/** The only event types completion evidence reads. */
-const COMPLETION_EVIDENCE_TYPES = [
+/**
+ * The only event types completion evidence reads. C-1009: dependency reads
+ * look at a state's `events` only through these types, so a reader may hand
+ * them just these events (and keep that array while none of them changes).
+ */
+export const CARD_DEPENDENCY_EVIDENCE_TYPES: readonly string[] = [
   "card_merged",
   "card_marked_done",
   "review_submitted",
@@ -39,7 +43,7 @@ function historyFor(events: readonly Event[], card: Card) {
   let byCard = cardHistories.get(events);
   if (!byCard) {
     const grouped = new Map<CardId, Event[]>();
-    for (const event of eventsOfTypes(events, COMPLETION_EVIDENCE_TYPES)) {
+    for (const event of eventsOfTypes(events, CARD_DEPENDENCY_EVIDENCE_TYPES)) {
       if (!event.card_id) continue;
       const entries = grouped.get(event.card_id);
       if (entries) entries.push(event);

@@ -269,7 +269,11 @@ test("C-960 a linked board loads its scope in one round", () => {
     return reads / 2;
   };
   expect(rounds({ cardEventsFromLog: true })).toBeGreaterThan(2);
-  expect(rounds({ cardEventsFromLog: true, cachedEntities: true })).toBe(1);
+  // C-1009: at most one round; an unchanged scope read before keeps its
+  // entities (cards-scope-reuse.test.ts), so asking again reads none.
+  const cached = { cardEventsFromLog: true, cachedEntities: true };
+  expect(rounds(cached)).toBeLessThanOrEqual(1);
+  expect(rounds(cached)).toBe(0);
 });
 
 test("C-960 a cached collection missing a row falls back to SQL", () => {

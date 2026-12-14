@@ -1,3 +1,5 @@
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import type {
   CardId,
   CommandState,
@@ -60,6 +62,8 @@ export type WorkbenchReadOp =
       readonly url: string;
       readonly version: boolean;
       readonly cache: CardsCacheOptions;
+      /** C-1009: the client accepts a gzip-encoded body. */
+      readonly acceptGzip?: boolean | undefined;
     }
   | {
       readonly kind: "card";
@@ -136,6 +140,21 @@ export type WorkbenchReadOp =
       readonly project: ProjectId;
       readonly attempt: string;
     };
+
+/** Smaller JSON bodies are not worth a compression pass (as the detail's). */
+export const JSON_GZIP_MIN_BYTES = 1024;
+const gzipAsync = promisify(gzip);
+/**
+ * C-1009: a card page answer's body and, once a client accepting gzip asked,
+ * its compression, kept with the answer object. A full answer is one object
+ * per cache entry, and an entry is one session's and member's (`cards-cache`),
+ * so a body or its compression never reaches another session. The
+ * compression runs on the thread pool, off the thread that called the read.
+ */
+const cardsAnswers = new WeakMap<
+  object,
+  { readonly body: string; gzip?: Promise<Uint8Array> | undefined }
+>();
 
 /** JSON routes answer `body` (already serialized); log lookups answer `value`. */
 export interface WorkbenchReadResult {
@@ -289,9 +308,24 @@ async function readOp(
       );
       // C-949: the last part of `read_query`.
       const started = performance.now();
-      const body = JSON.stringify(page);
+      let answer = cardsAnswers.get(page);
+      if (!answer) {
+        answer = { body: JSON.stringify(page) };
+        cardsAnswers.set(page, answer);
+      }
       timings.read_query_serialize = performance.now() - started;
-      return { body, timings };
+      if (!op.acceptGzip || answer.body.length < JSON_GZIP_MIN_BYTES)
+        return { body: answer.body, timings };
+      const zipping = performance.now();
+      try {
+        answer.gzip ??= gzipAsync(answer.body);
+        const gzip = await answer.gzip;
+        timings.read_query_gzip = performance.now() - zipping;
+        return { gzip, timings };
+      } catch {
+        answer.gzip = undefined;
+        return { body: answer.body, timings };
+      }
     }
     case "card": {
       const url = new URL(op.url);

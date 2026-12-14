@@ -1,10 +1,13 @@
 import {
+  CARD_DEPENDENCY_EVIDENCE_TYPES,
   type Card,
   type CardDependencyRef,
   type CardDependencyState,
   type CardId,
   cardDependencyComplete,
   deriveCardStatus,
+  type Event,
+  eventsOfTypes,
   type ProjectId,
 } from "@cardigan/domain";
 import { loadCommandState } from "@cardigan/mcp-server";
@@ -13,6 +16,38 @@ import {
   readCardDependencyEvents,
   type Store,
 } from "@cardigan/store";
+
+/**
+ * C-1009: the project's completion evidence, as the same array while it holds
+ * the same events. The command state's history is a new array after any event
+ * (a run heartbeat, a comment), but dependency reads look only at evidence
+ * (`CARD_DEPENDENCY_EVIDENCE_TYPES`), and their per-state caches (critical
+ * path lengths, completed predecessors) are keyed by the events array: kept,
+ * a board refresh no longer recomputes every card's completion.
+ */
+const evidence = new WeakMap<Store, Map<ProjectId, readonly Event[]>>();
+function sameEvidence(
+  store: Store,
+  project: ProjectId,
+  events: readonly Event[],
+): readonly Event[] {
+  let projects = evidence.get(store);
+  if (!projects) {
+    projects = new Map();
+    evidence.set(store, projects);
+  }
+  const kept = projects.get(project);
+  if (
+    kept &&
+    kept.length === events.length &&
+    kept.every((event, i) => event === events[i])
+  )
+    return kept;
+  // A copy: the history index's own answer is not ours to keep.
+  const copy = [...events];
+  projects.set(project, copy);
+  return copy;
+}
 
 /** Page-local cards are insufficient for DAG evidence and successor lengths. */
 export function readCardDependencies(
@@ -45,7 +80,14 @@ export function readCardDependencies(
     cards,
     events:
       fromCommandState && tx.events.listStreams
-        ? loadCommandState(tx, project).events
+        ? sameEvidence(
+            store,
+            project,
+            eventsOfTypes(
+              loadCommandState(tx, project).events,
+              CARD_DEPENDENCY_EVIDENCE_TYPES,
+            ),
+          )
         : readCardDependencyEvents(store.database, project),
     card_templates: tx.card_templates.list(project),
     work_items: tx.work_items.list(project),
