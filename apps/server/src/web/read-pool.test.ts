@@ -621,15 +621,29 @@ test("C-774: on real workers a project's polls keep one version beside another p
     { cookie },
   );
   expect(detail.status).toBe(200);
-  const phases = logs
+  const line = logs
     .filter(
       (e) =>
         e.event === "web_http" &&
         e.route === "/api/projects/:project_id/cards/:id",
     )
-    .map((e) => e.phases_ms as Record<string, number>)
     .at(-1);
+  const phases = line?.phases_ms as Record<string, number> | undefined;
   expect(phases).toBeDefined();
+  // C-1011: the worker thread, and the wait, work and send split of a read.
+  expect(line).toMatchObject({
+    read_worker: 0,
+    section: "full",
+    cache_hit: false,
+    queue_ms: phases?.read_queue,
+    compute_ms: expect.any(Number),
+    send_ms: expect.any(Number),
+    main_thread_busy_ms: expect.any(Number),
+  });
+  expect((line?.queue_ms as number) + (line?.compute_ms as number)).toBeCloseTo(
+    phases?.to_headers ?? -1,
+    5,
+  );
   for (const stage of [
     "read_queue",
     "read_worker",

@@ -44,7 +44,14 @@ interface LockSamples {
   timeouts: number;
 }
 
-interface Latencies {
+/** C-1011: a fixed route template and section; never a path or query. */
+export interface RequestLabels {
+  readonly route?: string;
+  readonly section?: string;
+}
+
+interface Latencies extends RequestLabels {
+  readonly channel: string;
   busy: number[];
   idle: number[];
 }
@@ -321,16 +328,25 @@ export class TickProfiler {
     }
   }
 
-  /** A finished HTTP request; `busy` when its lifetime overlapped any tick. */
-  request(channel: string, durationMs: number): void {
+  /**
+   * A finished HTTP request; `busy` when its lifetime overlapped any tick.
+   * C-1011: `labels` (a route template and a section from a fixed list)
+   * split the channel's summary.
+   */
+  request(
+    channel: string,
+    durationMs: number,
+    labels: RequestLabels = {},
+  ): void {
     if (!Number.isFinite(durationMs)) return;
     const busy =
       this.activeLoops().length > 0 ||
       this.#lastTickEnd >= performance.now() - durationMs;
-    let bucket = this.#requests.get(channel);
+    const key = JSON.stringify([channel, labels.route, labels.section]);
+    let bucket = this.#requests.get(key);
     if (!bucket) {
-      bucket = { busy: [], idle: [] };
-      this.#requests.set(channel, bucket);
+      bucket = { channel, ...labels, busy: [], idle: [] };
+      this.#requests.set(key, bucket);
     }
     (busy ? bucket.busy : bucket.idle).push(durationMs);
   }
@@ -344,10 +360,12 @@ export class TickProfiler {
       max_ms: nsToMs(this.#window.max),
     });
     this.#window.reset();
-    for (const [channel, bucket] of this.#requests)
+    for (const bucket of this.#requests.values())
       this.#log({
         event: "request_latency",
-        channel,
+        channel: bucket.channel,
+        ...(bucket.route === undefined ? {} : { route: bucket.route }),
+        ...(bucket.section === undefined ? {} : { section: bucket.section }),
         during_tick: summary(bucket.busy),
         idle: summary(bucket.idle),
       });

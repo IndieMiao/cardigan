@@ -1,3 +1,4 @@
+import { request as httpRequest } from "node:http";
 import { expect, test, vi } from "vitest";
 import { call, webHarness } from "../../test-support/web.js";
 import { project_id, seedWebProject } from "../../test-support/web-data.js";
@@ -189,6 +190,126 @@ test("C-949 project reads log their registered project and the card query's shap
     const logs = JSON.stringify(entries);
     expect(logs).not.toContain("query-secret");
     expect(logs).not.toContain("path-secret");
+  } finally {
+    await f.close();
+  }
+});
+
+test("C-1011 read lines carry route, section, cache, bytes and the queue/compute/send split, never raw URLs, ids, cookies or bodies", async () => {
+  const entries: Readonly<Record<string, unknown>>[] = [];
+  const password = "fictional-password-for-log-test";
+  const f = await webHarness({ password, log: (event) => entries.push(event) });
+  try {
+    seedWebProject(f.store, f.dataDir);
+    const cookie = await f.login(password);
+    const request = async (
+      path: string,
+      headers: Record<string, string> = {},
+    ) => {
+      const before = entries.length;
+      const response = await call(f.port, path, {
+        cookie,
+        headers: { origin: f.server.url, ...headers },
+      });
+      expect(entries).toHaveLength(before + 1);
+      const line = entries.at(-1) ?? {};
+      expect(line.route, path).not.toBe("unmatched");
+      // The split adds up to the whole request.
+      const queue = line.queue_ms as number;
+      const compute = line.compute_ms as number;
+      const send = line.send_ms as number;
+      expect(queue).toBeGreaterThanOrEqual(0);
+      expect(compute).toBeGreaterThanOrEqual(0);
+      expect(send).toBeGreaterThanOrEqual(0);
+      expect(queue + compute + send).toBeCloseTo(line.duration_ms as number, 5);
+      expect(line.main_thread_busy_ms).toEqual(expect.any(Number));
+      expect(line.response_bytes, path).toBe(response.bytes.byteLength);
+      expect(line.compressed, path).toBe(
+        response.headers["content-encoding"] !== undefined,
+      );
+      return line;
+    };
+    expect(
+      await request(`/api/projects/${project_id}/needs-you/counts`),
+    ).toMatchObject({
+      route: "/api/projects/:project_id/needs-you/counts",
+      status: 200,
+    });
+    expect(
+      await request(`/api/projects/${project_id}/needs-you?section=decisions`),
+    ).toMatchObject({
+      route: "/api/projects/:project_id/needs-you",
+      section: "decisions",
+    });
+    expect(
+      await request(
+        `/api/projects/${project_id}/cards/C-1/attachment-refs?ids=attachment-91,attachment-92`,
+      ),
+    ).toMatchObject({
+      route: "/api/projects/:project_id/cards/:id/attachment-refs",
+      status: 200,
+    });
+    const detail = `/api/projects/${project_id}/cards/C-1?section=timeline&limit=20&note=param-secret`;
+    expect(await request(detail, { "accept-encoding": "gzip" })).toMatchObject({
+      route: "/api/projects/:project_id/cards/:id",
+      section: "timeline",
+      cache_hit: false,
+    });
+    expect(await request(detail, { "accept-encoding": "gzip" })).toMatchObject({
+      section: "timeline",
+      cache_hit: true,
+    });
+    expect(
+      await request(`/api/projects/${project_id}/cards/C-1?section=sql-secret`),
+    ).toMatchObject({ section: "other", status: 400 });
+    const board = `/api/projects/${project_id}/cards?view=summary&mode=board&q=query-secret`;
+    expect(await request(board)).toMatchObject({ cache_hit: false });
+    expect(await request(board)).toMatchObject({ cache_hit: true });
+
+    // C-1011: an event stream's opening time is its own column.
+    const before = entries.length;
+    await new Promise<void>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: "127.0.0.1",
+          port: f.port,
+          path: `/api/projects/${project_id}/stream`,
+          headers: { cookie, origin: f.server.url },
+        },
+        (res) => {
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    await vi.waitFor(() => expect(entries.length).toBe(before + 1));
+    const stream = entries.at(-1) ?? {};
+    expect(stream).toMatchObject({
+      route: "/api/projects/:project_id/stream",
+      connect_ms: expect.any(Number),
+    });
+    expect(stream.connect_ms).toBe(
+      (stream.phases_ms as Record<string, number>).to_headers,
+    );
+    expect(stream.response_bytes).toBeGreaterThan(0);
+
+    const logs = JSON.stringify(entries);
+    for (const secret of [
+      password,
+      cookie,
+      "C-1",
+      "attachment-91",
+      "param-secret",
+      "sql-secret",
+      "query-secret",
+      "ids=",
+      "?",
+    ])
+      expect(logs).not.toContain(secret);
   } finally {
     await f.close();
   }
