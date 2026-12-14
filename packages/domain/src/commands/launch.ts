@@ -40,6 +40,10 @@ import {
 import { EXTERNAL_ASSIGNMENT_START_ERROR } from "../standing.js";
 import { transition } from "../transitions.js";
 import {
+  closedCardUnstartedRun,
+  settleClosedCardRun,
+} from "./closed-card-run.js";
+import {
   type CommandDraft,
   type CommandPorts,
   type CommandState,
@@ -1113,7 +1117,8 @@ export const ACK_REFUSAL_MESSAGE_MAX = 500;
 /**
  * C-735: record why the caller's own dispatched Run could not be acknowledged,
  * so dispatch patrol, host ops and PM see the cause instead of a silent
- * startup failure. A repeat of the same refusal changes nothing.
+ * startup failure. A repeat of the same refusal changes nothing. C-1015: a
+ * Run whose card has closed is ended instead (returned as `cancelled`).
  */
 export function recordRunAckRefusal(
   state: CommandState,
@@ -1128,6 +1133,13 @@ export function recordRunAckRefusal(
     const code = String(p.code).slice(0, 64) || "unknown";
     const message =
       String(p.message).trim().slice(0, ACK_REFUSAL_MESSAGE_MAX) || code;
+    // C-1015: on a closed card the refusal is final; end the Run instead.
+    if (closedCardUnstartedRun(state, run))
+      return settleClosedCardRun(d, run, {
+        by: "ack_refused",
+        code,
+        message,
+      });
     if (run.ack_refusal?.code === code && run.ack_refusal.message === message)
       return run;
     const next: Run = { ...run, ack_refusal: { code, message, at: d.now } };

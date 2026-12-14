@@ -57,7 +57,9 @@ export function acknowledgeDispatchedRun(
   if (!result.ok) {
     // C-735: keep the reason on the Run and the card so dispatch patrol, host
     // ops and PM can see it; the tool call still reports the failure.
-    recordRefusal(store, identity, dispatched, result.error, now);
+    // C-1015: a Run of a closed card is ended there instead, and the call
+    // goes on as for a session with nothing to acknowledge.
+    if (recordRefusal(store, identity, dispatched, result.error, now)) return;
     // A run that another request already acknowledged is not an error for this
     // request; anything else is surfaced by the tool call itself.
     throw Object.assign(new Error(result.error.message), {
@@ -72,19 +74,22 @@ function recordRefusal(
   run_id: Parameters<typeof recordRunAckRefusal>[2]["run_id"],
   error: { code: string; message: string },
   now: () => string,
-): void {
+): boolean {
   const { actor } = identity;
   try {
-    store.uow.run((tx) => {
+    return store.uow.run((tx) => {
       const effect = recordRunAckRefusal(
         loadCommandState(tx, actor.project_id),
         actor,
         { run_id, code: error.code, message: error.message },
         { clock: { now }, ids: tx.ids },
       );
-      if (effect.ok) persistEffect(tx, actor.project_id, effect.value);
+      if (!effect.ok) return false;
+      persistEffect(tx, actor.project_id, effect.value);
+      return effect.value.data.status === "cancelled";
     });
   } catch {
     // Best effort: the refusal itself is still thrown to the caller.
+    return false;
   }
 }
