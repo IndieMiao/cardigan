@@ -10,8 +10,10 @@ import {
 } from "./cors.js";
 import {
   type LoopDelay,
+  type LoopDelaySource,
   loopDelaySlow,
   processLoopDelay,
+  processLoopDelaySource,
 } from "./loop-delay.js";
 import {
   bucketOrigin,
@@ -46,6 +48,8 @@ export interface OffsiteOptions {
   readonly role: string;
   readonly now?: () => Date;
   readonly transport?: OssTransport;
+  /** C-1012: this process's event-loop delay; the process monitor by default. */
+  readonly loopDelay?: LoopDelaySource;
 }
 
 export const attachmentKey = (digest: string) => `attachments/${digest}`;
@@ -592,7 +596,7 @@ export class Offsite {
       if (budget !== undefined && estimate > budget) alerts.push("over_budget");
     }
     // C-628: the syncing process and this one (MCP and web) stay responsive.
-    const own = processLoopDelay().snapshot();
+    const own = (this.options.loopDelay ?? processLoopDelaySource)();
     const delay: { sync?: LoopDelay; server?: LoopDelay } = {
       ...(sync?.loop_delay ? { sync: sync.loop_delay } : {}),
       ...(own ? { server: own } : {}),

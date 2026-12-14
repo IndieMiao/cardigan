@@ -15,7 +15,9 @@ import {
   artifactKey,
   attachmentKey,
   fileAttachmentStore,
+  LOOP_DELAY_LIMIT_MS,
   Offsite,
+  processLoopDelay,
   registerOffsite,
 } from "@cardigan/mcp-server";
 import type { Store } from "@cardigan/store";
@@ -25,6 +27,10 @@ import {
   startFakeOss,
   writeStorageConfig,
 } from "../../../packages/mcp-server/test-support/fake-oss.js";
+import {
+  calmLoop,
+  stallEventLoop,
+} from "../../../packages/mcp-server/test-support/loop-delay.js";
 import { OFFSITE_RESCAN_MS, OffsiteSync } from "./offsite-sync.js";
 
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
@@ -64,11 +70,17 @@ async function harness(configured = true) {
     storageDir,
     role: "background",
     now: () => clock,
+    loopDelay: calmLoop,
   });
   unregister = registerOffsite(offsite);
   return {
     offsite,
-    sync: new OffsiteSync({ offsite, store, now: () => clock }),
+    sync: new OffsiteSync({
+      offsite,
+      store,
+      now: () => clock,
+      loopDelay: calmLoop,
+    }),
     status: async () =>
       JSON.parse(
         await readFile(join(dataDir, "offsite", "status.json"), "utf8"),
@@ -236,6 +248,11 @@ test("a corrupt local file is never copied", async () => {
 test("without a configuration nothing is sent and the status says so", async () => {
   await attachment("local only");
   const h = await harness(false);
+  // C-1012: a test runner stalled past the alert threshold changes nothing.
+  await stallEventLoop();
+  expect(processLoopDelay().snapshot()?.max_ms).toBeGreaterThan(
+    LOOP_DELAY_LIMIT_MS,
+  );
   await h.sync.tick();
   expect(fake.requests).toEqual([]);
   expect(await h.status()).toMatchObject({ configured: "absent" });
@@ -356,6 +373,7 @@ test("an idle, fully synced copy still notices an outage or a refused key, and r
     // While down, every tick checks again, so recovery shows promptly.
     fake.mode = "up";
     clock = new Date(clock.getTime() + 30_000);
+    await stallEventLoop();
     await h.sync.tick();
     expect(await h.status()).toMatchObject({ reachable: true });
     expect(h.offsite.status().alerts).toEqual([]);

@@ -10,6 +10,7 @@ import {
   cardWatchesPending,
   finishSystemReviewLimitRaise,
   flowAtLeast,
+  maintainOfficeHandoffs,
   maintainPmCoordination,
   maintainStorySummaries,
   type ProjectId,
@@ -106,6 +107,7 @@ export function runSystemRules(
     authorPrecheckFailureLimit,
     frameworkWaitReminderMs,
     storySummaryHandoffMs,
+    officeHandoffMs,
     workDependencyStallMs,
     declaredWaitStallMs,
     branchBaselines,
@@ -115,6 +117,8 @@ export function runSystemRules(
     authorPrecheckFailureLimit?: number;
     frameworkWaitReminderMs?: number;
     storySummaryHandoffMs?: number;
+    /** C-999: how long an external Office may leave an item before PM Ops gets it. */
+    officeHandoffMs?: number;
     workDependencyStallMs?: number;
     /** C-978: how long a merged prerequisite declared only in a comment may sit unanswered. */
     declaredWaitStallMs?: number;
@@ -170,6 +174,9 @@ export function runSystemRules(
       state.cards.some((c) => c.story && !c.story.summary_entry_id)
         ? maintainStorySummaries(state, actor, ports, storySummaryHandoffMs)
         : undefined,
+    // C-999: items an external Office left unhandled go to PM Ops once.
+    (state, ports) =>
+      maintainOfficeHandoffs(state, actor, ports, officeHandoffMs),
     // C-738: once per ready deployment, retry preparation failures from before it.
     (state, ports) => {
       if (!preparationAwaitsDeployment(state, clock.now())) return undefined;
