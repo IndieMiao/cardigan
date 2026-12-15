@@ -450,3 +450,104 @@ test("C-805 regression (C-175 order): after a returned completion the regenerate
     stale: false,
   });
 });
+
+/** C-1019: a non-target code producer delivered before the independent review. */
+async function reviewedWithOtherCode() {
+  const f = await setup();
+  const product = await f.code();
+  f.review(2, "reviewer", product);
+  f.state = {
+    ...f.state,
+    work_items: [
+      ...f.state.work_items,
+      {
+        ...present(f.state.work_items.find((w) => w.id === CODE)),
+        id: RELEASE,
+        title: "Artwork",
+        role_id: "release_ops",
+        status: "in_progress",
+        assignment_id: id("assignment", 50),
+        template_key: "signing",
+      } as WorkItem,
+    ],
+  };
+  const art = await f.signed({ kind: "git_head", value: "d".repeat(40) });
+  f.review(40, "independent_reviewer", product);
+  const check = present(f.independentCheck());
+  expect(check).toMatchObject({ status: "passed", stale: false });
+  expect(check.checked_versions?.map((v) => v.delivery_id)).toEqual([
+    product.id,
+    art.id,
+  ]);
+  return { f, product, art };
+}
+
+test("C-1019: a non-target producer redelivering the same full SHA keeps the independent review current", async () => {
+  const { f, art } = await reviewedWithOtherCode();
+  const again = await f.signed({ kind: "git_head", value: "d".repeat(40) });
+  expect(again.id).not.toBe(art.id);
+  expect(f.current(RELEASE).id).toBe(again.id);
+  expect(f.independentCheck()).toMatchObject({
+    status: "passed",
+    stale: false,
+  });
+});
+
+test("C-1019: a non-target producer delivering a different SHA still makes the independent review stale", async () => {
+  const { f } = await reviewedWithOtherCode();
+  await f.signed({ kind: "git_head", value: "e".repeat(40) });
+  expect(f.independentCheck()).toMatchObject({
+    status: "pending",
+    stale: true,
+  });
+});
+
+test("C-1019: the reviewed target stays bound to its delivery ID and SHA", async () => {
+  const { f, product } = await reviewedWithOtherCode();
+  const rebind = (delivery_id: Delivery["id"], subject?: string) => {
+    f.state = {
+      ...f.state,
+      cards: f.state.cards.map((c) =>
+        c.id === id("card", 1)
+          ? {
+              ...c,
+              pre_merge_checks: (c.pre_merge_checks ?? []).map((check) =>
+                check.label === "独立复核"
+                  ? {
+                      ...check,
+                      checked_versions: (check.checked_versions ?? []).map(
+                        (v) =>
+                          v.work_item_id === CODE
+                            ? {
+                                ...v,
+                                delivery_id,
+                                subject: subject ?? v.subject,
+                              }
+                            : v,
+                      ),
+                    }
+                  : check,
+              ),
+            }
+          : c,
+      ),
+    };
+  };
+  // Same SHA, another delivery ID of the target without a recorded reuse.
+  rebind(id("delivery", 999));
+  expect(f.independentCheck()).toMatchObject({
+    status: "pending",
+    stale: true,
+  });
+  // Same delivery ID but a different SHA of the target.
+  rebind(product.id, "b".repeat(40));
+  expect(f.independentCheck()).toMatchObject({
+    status: "pending",
+    stale: true,
+  });
+  rebind(product.id, product.subject.value);
+  expect(f.independentCheck()).toMatchObject({
+    status: "passed",
+    stale: false,
+  });
+});
