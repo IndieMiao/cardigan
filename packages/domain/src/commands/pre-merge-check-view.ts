@@ -71,6 +71,25 @@ export const samePreMergeCheckVersions = (
         v.delivery_id === b[i]?.delivery_id),
   );
 
+/** The producers the card's live independent review items target. */
+function independentReviewTargets(
+  card: Pick<Card, "id">,
+  workItems: readonly WorkItem[],
+): ReadonlySet<string> {
+  return new Set(
+    workItems.flatMap((w) =>
+      w.card_id === card.id &&
+      w.kind === "verify" &&
+      w.role_id === "independent_reviewer" &&
+      w.status !== "cancelled" &&
+      !w.replaced_by_work_item_id &&
+      w.target_work_item_id
+        ? [w.target_work_item_id]
+        : [],
+    ),
+  );
+}
+
 /**
  * C-805: the versions an independent review conclusion speaks for. A review
  * covers its target producers; another producer only counts when it brings
@@ -84,18 +103,7 @@ export function independentReviewVersions(
   deliveries: readonly Delivery[],
   versions: readonly PreMergeCheckedVersion[],
 ): readonly PreMergeCheckedVersion[] {
-  const targets = new Set(
-    workItems.flatMap((w) =>
-      w.card_id === card.id &&
-      w.kind === "verify" &&
-      w.role_id === "independent_reviewer" &&
-      w.status !== "cancelled" &&
-      !w.replaced_by_work_item_id &&
-      w.target_work_item_id
-        ? [w.target_work_item_id]
-        : [],
-    ),
-  );
+  const targets = independentReviewTargets(card, workItems);
   if (!targets.size) return versions;
   const reviewed = new Set(
     versions.filter((v) => targets.has(v.work_item_id)).map((v) => v.subject),
@@ -106,6 +114,40 @@ export function independentReviewVersions(
     const kind = deliveries.find((d) => d.id === v.delivery_id)?.subject.kind;
     return (kind ?? "git_head") === "git_head" && !reviewed.has(v.subject);
   });
+}
+
+/**
+ * C-1019: whether an independent review conclusion still holds. A reviewed
+ * target stays bound to its delivery ID and full SHA (same-SHA redeliveries of
+ * the target are rebound only by reuseIndependentReviewCheck). The review did
+ * not judge another producer's delivery, only the code it adds, so a
+ * non-target version is the same while its full SHA is unchanged.
+ */
+function sameIndependentReviewVersions(
+  card: Pick<Card, "id">,
+  workItems: readonly WorkItem[],
+  deliveries: readonly Delivery[],
+  checked: readonly PreMergeCheckedVersion[] | undefined,
+  current: readonly PreMergeCheckedVersion[],
+): boolean {
+  const targets = independentReviewTargets(card, workItems);
+  if (!targets.size || checked === undefined)
+    return samePreMergeCheckVersions(
+      checked,
+      current,
+      INDEPENDENT_REVIEW_CHECK_LABEL,
+    );
+  const a = independentReviewVersions(card, workItems, deliveries, checked);
+  const b = independentReviewVersions(card, workItems, deliveries, current);
+  return (
+    a.length === b.length &&
+    a.every(
+      (v, i) =>
+        v.work_item_id === b[i]?.work_item_id &&
+        v.subject === b[i]?.subject &&
+        (!targets.has(v.work_item_id) || v.delivery_id === b[i]?.delivery_id),
+    )
+  );
 }
 
 export interface EffectivePreMergeCheck extends PreMergeCheck {
@@ -125,19 +167,23 @@ export function effectivePreMergeChecks(
   screenshotEnforced = false,
 ): readonly EffectivePreMergeCheck[] {
   const current = currentPreMergeVersions(card, workItems, deliveries);
-  const scoped = (versions: readonly PreMergeCheckedVersion[]) =>
-    independentReviewVersions(card, workItems, deliveries, versions);
   return (card.pre_merge_checks ?? []).map((c) => {
-    const independent = c.label === INDEPENDENT_REVIEW_CHECK_LABEL;
-    return c.status !== "pending" &&
-      !samePreMergeCheckVersions(
-        independent && c.checked_versions
-          ? scoped(c.checked_versions)
-          : c.checked_versions,
-        independent ? scoped(current) : current,
-        c.label,
-        screenshotEnforced,
-      )
+    const same =
+      c.label === INDEPENDENT_REVIEW_CHECK_LABEL
+        ? sameIndependentReviewVersions(
+            card,
+            workItems,
+            deliveries,
+            c.checked_versions,
+            current,
+          )
+        : samePreMergeCheckVersions(
+            c.checked_versions,
+            current,
+            c.label,
+            screenshotEnforced,
+          );
+    return c.status !== "pending" && !same
       ? { ...c, status: "pending", stale: true }
       : { ...c, stale: false };
   });
