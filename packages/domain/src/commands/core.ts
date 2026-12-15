@@ -18,6 +18,7 @@ import { assignmentExternalError } from "../standing.js";
 import { storyProgress, storyTerminal } from "../story.js";
 import type { CardTemplate } from "../templates.js";
 import { transition } from "../transitions.js";
+import { cardClosedStatus, closeCardWorkItems } from "./closed-card-work.js";
 import { dependencyReadyActivations } from "./dependency-activation.js";
 import { workCompleted } from "./work-status.js";
 
@@ -178,6 +179,7 @@ export type CommandName =
   | "refresh_human_action_follow_ups"
   | "cancel_human_action"
   | "refresh_cancelled_human_actions"
+  | "settle_closed_card_work_items"
   | "auto_assign_verifier"
   | "auto_assign_producer"
   | "migrate_queued_run"
@@ -490,6 +492,7 @@ export class CommandDraft {
       "settle_verified_deliveries",
       "refresh_human_action_follow_ups",
       "refresh_cancelled_human_actions",
+      "settle_closed_card_work_items",
       "auto_assign_verifier",
       "auto_assign_producer",
       "migrate_queued_run",
@@ -973,6 +976,17 @@ export function command<T>(
       if (status !== card.status) draft.put("cards", { ...card, status });
     }
     afterOperation?.(draft);
+    // C-1021: a card closed by this command (merge, mark done, cancel, system
+    // completion) leaves no work item open; edge-triggered like below.
+    const closing = new Set<I.CardId>();
+    for (const change of draft.changes) {
+      if (change.collection !== "cards") continue;
+      if (!cardClosedStatus(change.entity.status)) continue;
+      const before = stateIndex(state.cards).get(change.entity.id);
+      if (before && !cardClosedStatus(before.status))
+        closing.add(change.entity.id);
+    }
+    for (const id of closing) closeCardWorkItems(draft, id);
     // Edge-triggered from the final draft, including merge and human completion.
     const parents = new Set<I.CardId>();
     for (const change of draft.changes) {

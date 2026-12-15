@@ -25,6 +25,8 @@ export * from "./commands/capacity-override.js";
 export * from "./commands/card-close.js";
 export * from "./commands/card-dependencies.js";
 export * from "./commands/card-watch.js";
+export * from "./commands/closed-card-work.js";
+export * from "./commands/closed-card-work-sweep.js";
 export * from "./commands/comment-edit.js";
 export * from "./commands/context-usage.js";
 export * from "./commands/coordination.js";
