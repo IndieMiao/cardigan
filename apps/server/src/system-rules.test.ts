@@ -1116,12 +1116,16 @@ test("C-1020 a producer added to an in-progress card is reported once while unst
       p,
     ),
   ).data;
+  const deferred = () =>
+    f.state().events.filter((e) => e.type === "system_assignment_deferred");
+  // PM's own assignment wins during the grace period.
   cycle();
-  const deferred = f
-    .state()
-    .events.filter((e) => e.type === "system_assignment_deferred");
-  expect(deferred).toHaveLength(1);
-  expect(deferred[0]?.payload).toMatchObject({
+  expect(deferred()).toHaveLength(0);
+  f.advance(5 * 60_000);
+  cycle();
+  cycle();
+  expect(deferred()).toHaveLength(1);
+  expect(deferred()[0]?.payload).toMatchObject({
     added_producer: true,
     work_item_id: added.id,
   });

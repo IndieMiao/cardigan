@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  ADDED_PRODUCER_GRACE_MS,
   autoAssignProducer,
   type CardHold,
   type CommandState,
@@ -68,8 +69,11 @@ function addProducer(
   return { state: apply(state, effect), item: effect.data as WorkItem };
 }
 
-const auto = (state: CommandState, item: WorkItemId) =>
-  value(autoAssignProducer(state, system, { work_item_id: item }, ports()));
+const auto = (
+  state: CommandState,
+  item: WorkItemId,
+  iso = later(ADDED_PRODUCER_GRACE_MS),
+) => value(autoAssignProducer(state, system, { work_item_id: item }, at(iso)));
 
 const patrol = (state: CommandState, iso: string) =>
   value(reportUnassignedStalls(state, system, at(iso)));
@@ -79,6 +83,10 @@ const stalls = (effect: ReturnType<typeof patrol>) =>
 
 test("a producer added to an in-progress card is assigned automatically and only once", () => {
   const { state, item } = addProducer(base());
+  // PM gets the grace period to assign it themselves.
+  const early = auto(state, item.id, later(ADDED_PRODUCER_GRACE_MS - 1));
+  expect(early.data).toBeNull();
+  expect(early.events).toEqual([]);
   const effect = auto(state, item.id);
   expect(effect.data).toMatchObject({
     work_item_id: item.id,
@@ -343,6 +351,33 @@ test("a project with dispatchable work but no Run for the threshold is reported 
       patrol(apply(idle, effect), later(4 * DEFAULT_UNASSIGNED_STALL_MS)),
     ).filter((e) => (e.payload as { kind: string }).kind === "project_idle"),
   ).toEqual([]);
+  // A standing PM session answering the notice does not open a new stretch.
+  const { work_item_id: _w, ...pmBase } = idle.assignments[0] as Extract<
+    CommandState["assignments"][number],
+    { scope: "work_item" }
+  >;
+  const answered: CommandState = {
+    ...apply(idle, effect),
+    assignments: [
+      ...idle.assignments,
+      { ...pmBase, id: id("assignment", 80), scope: "standing", role_id: "pm" },
+    ],
+    runs: [
+      ...idle.runs,
+      {
+        ...(idle.runs[0] as CommandState["runs"][number]),
+        id: id("run", 80),
+        assignment_id: id("assignment", 80),
+        started_at: later(DEFAULT_UNASSIGNED_STALL_MS),
+        finished_at: later(DEFAULT_UNASSIGNED_STALL_MS + 60_000),
+      },
+    ],
+  };
+  expect(
+    stalls(patrol(answered, later(4 * DEFAULT_UNASSIGNED_STALL_MS))).filter(
+      (e) => (e.payload as { kind: string }).kind === "project_idle",
+    ),
+  ).toEqual([]);
   // No dispatchable work: nothing to report.
   const quiet: CommandState = {
     ...idle,
@@ -351,4 +386,60 @@ test("a project with dispatchable work but no Run for the threshold is reported 
   expect(stalls(patrol(quiet, later(4 * DEFAULT_UNASSIGNED_STALL_MS)))).toEqual(
     [],
   );
+});
+
+test("queued Runs count as dispatchable work only when the host may start them", () => {
+  const f = base();
+  // Card 1's producer owner has a queued Run; nothing is executing.
+  const queued: CommandState = {
+    ...f,
+    runs: f.runs.map((r) =>
+      r.assignment_id === id("assignment", 1)
+        ? { ...r, status: "queued", queue_entered_at: now }
+        : {
+            ...r,
+            status: "completed",
+            outcome: "completed",
+            started_at: now,
+            finished_at: now,
+          },
+    ),
+  };
+  const idle = (s: CommandState) =>
+    stalls(patrol(s, later(DEFAULT_UNASSIGNED_STALL_MS))).filter(
+      (e) => (e.payload as { kind: string }).kind === "project_idle",
+    );
+  expect(idle(queued)[0]?.payload).toMatchObject({
+    queued_runs: [id("run", 1)],
+    work_items: [],
+  });
+  for (const held of [
+    {
+      ...queued,
+      cards: queued.cards.map((c) =>
+        c.id === id("card", 1) ? { ...c, hold: holdOf() } : c,
+      ),
+    },
+    {
+      ...queued,
+      runs: queued.runs.map((r) =>
+        r.id === id("run", 1)
+          ? {
+              ...r,
+              preparation_retry: {
+                source_run_id: id("run", 2),
+                ready_at: later(2 * DEFAULT_UNASSIGNED_STALL_MS),
+              },
+            }
+          : r,
+      ),
+    },
+    {
+      ...queued,
+      assignments: queued.assignments.map((a) =>
+        a.id === id("assignment", 1) ? { ...a, external: true } : a,
+      ),
+    },
+  ])
+    expect(idle(held)).toEqual([]);
 });

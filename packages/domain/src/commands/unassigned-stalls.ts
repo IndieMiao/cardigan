@@ -67,11 +67,12 @@ function waitingProducers(d: CommandDraft): Waiting[] {
       .flatMap((q) => q.affected_work_items),
   );
   let deps: ReturnType<typeof dependencyState> | undefined;
+  const all = new Map(d.list("cards").map((c) => [c.id, c]));
   const cards = new Map<CardId, Card | null>();
   const open = (id: CardId) => {
     let card = cards.get(id);
     if (card === undefined) {
-      const found = d.list("cards").find((c) => c.id === id);
+      const found = all.get(id);
       const active =
         !!found && !found.hold && !found.story && ACTIVE_CARD.has(found.status);
       if (active) deps ??= dependencyState(d);
@@ -199,7 +200,10 @@ export function reportUnassignedStalls(
   });
 }
 
-/** ③: dispatchable work, yet not one Run active for the whole threshold. */
+/**
+ * ③: dispatchable work, yet no work-item Run active for the whole threshold.
+ * Once per idle stretch, keyed by the last work-item Run activity.
+ */
 function reportProjectIdle(
   d: CommandDraft,
   waiting: readonly Waiting[],
@@ -207,23 +211,37 @@ function reportProjectIdle(
   now: number,
   stallMs: number,
 ) {
-  const runs = d.list("runs");
-  if (runs.some((r) => EXECUTING_RUN.has(r.status))) return;
   const assignments = new Map(d.list("assignments").map((a) => [a.id, a]));
+  // Only work-item Runs count: a standing PM session answering this notice
+  // neither hides the idle project nor starts a new idle stretch.
+  const runs = d.list("runs").filter((r) => {
+    const owner = assignments.get(r.assignment_id);
+    return owner?.scope === "work_item" && !owner.external;
+  });
+  if (runs.some((r) => EXECUTING_RUN.has(r.status))) return;
   const items = new Map(d.list("work_items").map((w) => [w.id, w]));
   const cards = new Map(d.list("cards").map((c) => [c.id, c]));
+  let deps: ReturnType<typeof dependencyState> | undefined;
+  const depsAllow = (card: Card) => {
+    deps ??= dependencyState(d);
+    return cardDependenciesAllowStart(deps, card);
+  };
   let queuedAt: Map<string, string> | undefined;
   const queued = runs.flatMap((r) => {
     if (r.status !== "queued") return [];
+    // Held on purpose until the preparation backoff ends.
+    if (r.preparation_retry && r.preparation_retry.ready_at > d.now) return [];
     const owner = assignments.get(r.assignment_id);
-    // An external session is not dispatched by this host.
-    if (owner?.status !== "active" || owner.external) return [];
-    if (owner.scope === "work_item") {
-      const item = items.get(owner.work_item_id);
-      const card = item ? cards.get(item.card_id) : undefined;
-      if (!card || card.hold || ["done", "cancelled"].includes(card.status))
-        return [];
-    }
+    if (owner?.scope !== "work_item" || owner.status !== "active") return [];
+    const item = items.get(owner.work_item_id);
+    const card = item ? cards.get(item.card_id) : undefined;
+    if (
+      !card ||
+      card.hold ||
+      ["backlog", "done", "cancelled"].includes(card.status) ||
+      !depsAllow(card)
+    )
+      return [];
     if (!r.queue_entered_at && !queuedAt) {
       queuedAt = new Map();
       for (const e of eventsOfType(d.state.events, "run_queued")) {
@@ -257,7 +275,7 @@ function reportProjectIdle(
     .sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0))
     .slice(0, 10)
     .map((w) => w.label);
-  const notice = `项目已 ${minutes(idle)} 分钟没有任何 Run 在运行，但有可派的工作：${shown.join("、")}${work.length > shown.length ? ` 等 ${work.length} 项` : ""}。请 PM Ops 核对派工和机器状态。`;
+  const notice = `项目已 ${minutes(idle)} 分钟没有任何工作项的 Run 在运行，但有可派的工作：${shown.join("、")}${work.length > shown.length ? ` 等 ${work.length} 项` : ""}。请 PM Ops 核对派工和机器状态。`;
   d.emit(DISPATCH_STALL_ATTENTION, undefined, {
     kind: PROJECT_IDLE_STALL,
     cause_id: cause,

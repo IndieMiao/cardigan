@@ -107,6 +107,12 @@ export function autoAssignVerifier(
   );
 }
 
+/**
+ * C-1020: PM's own `assign` right after `create_work_item` (or a slot swap)
+ * wins; only then does the system pick an owner.
+ */
+export const ADDED_PRODUCER_GRACE_MS = 5 * 60_000;
+
 /** C-1020: card states in which a newly added or replacement producer waits for work. */
 export const ACTIVE_PRODUCER_CARD_STATUSES: readonly Card["status"][] = [
   "in_progress",
@@ -116,8 +122,8 @@ export const ACTIVE_PRODUCER_CARD_STATUSES: readonly Card["status"][] = [
 /**
  * Why the system may assign this producer, if at all: a scheduled card's
  * first producer (C-384), or a producer created with `create_work_item` on a
- * card already in progress, including one that took over the primary slot
- * (C-1020). Never historical ownership: an item that ever had an Assignment
+ * card already in progress, including one that took over the primary slot,
+ * once PM has had `ADDED_PRODUCER_GRACE_MS` to assign it (C-1020). Never historical ownership: an item that ever had an Assignment
  * is left to PM.
  */
 function producerAutoAssignment(
@@ -126,6 +132,27 @@ function producerAutoAssignment(
 ): "first_producer" | "added_producer" | undefined {
   if (item.kind !== "produce") return;
   const card = d.card(item.card_id);
+  let why: "first_producer" | "added_producer";
+  if (card.status === "todo") {
+    if (
+      item.template_key !== resolveCardTemplate(d, card).primary_work_item_key
+    )
+      return;
+    why = "first_producer";
+  } else if (
+    !card.story &&
+    ACTIVE_PRODUCER_CARD_STATUSES.includes(card.status) &&
+    ["todo", "ready"].includes(item.status)
+  ) {
+    // Template items (e.g. a release chain's later steps) stay with PM as before.
+    const added = addedAt(d, item);
+    if (
+      !added ||
+      Date.parse(d.now) - Date.parse(added) < ADDED_PRODUCER_GRACE_MS
+    )
+      return;
+    why = "added_producer";
+  } else return;
   if (
     !openItem(d, item) ||
     !noAssignment(d, item) ||
@@ -137,32 +164,40 @@ function producerAutoAssignment(
           q.blocking &&
           ["open", "provisional"].includes(q.status) &&
           q.affected_work_items.includes(item.id),
-      )
-  )
-    return;
-  if (card.status === "todo") {
-    const template = resolveCardTemplate(d, card);
-    return item.template_key === template.primary_work_item_key &&
-      !d
+      ) ||
+    (why === "first_producer" &&
+      d
         .list("work_items")
         .some(
           (w) =>
             w.card_id === card.id &&
             w.kind === "produce" &&
             !noAssignment(d, w),
-        )
-      ? "first_producer"
-      : undefined;
-  }
-  // Template items (e.g. a release chain's later steps) stay with PM as before.
-  return !card.story &&
-    ["todo", "ready"].includes(item.status) &&
-    ACTIVE_PRODUCER_CARD_STATUSES.includes(card.status) &&
-    eventsOfType(d.state.events, "work_item_created").some(
-      (e) => e.card_id === card.id && payload(e).work_item_id === item.id,
+        ))
+  )
+    return;
+  return why;
+}
+
+/**
+ * C-1020: when PM last created this producer with `create_work_item` or
+ * moved the primary slot to it; undefined for template items.
+ */
+function addedAt(d: CommandDraft, item: WorkItem): string | undefined {
+  let at: string | undefined;
+  for (const e of eventsOfTypes(d.state.events, [
+    "work_item_created",
+    "primary_work_item_replaced",
+  ]))
+    if (
+      e.card_id === item.card_id &&
+      (e.type === "work_item_created"
+        ? payload(e).work_item_id === item.id
+        : payload(e).replacement_work_item_id === item.id) &&
+      (!at || e.created_at > at)
     )
-    ? "added_producer"
-    : undefined;
+      at = e.created_at;
+  return at;
 }
 
 /** C-384 / C-1020: a scheduled card's first producer, or one added to an active card. */
