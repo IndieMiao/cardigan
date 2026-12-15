@@ -1,6 +1,7 @@
 import { cardCriticalPathLengths } from "./card-dependencies.js";
 import { referenceReadState } from "./card-read.js";
 import { refreshCardDependencies } from "./commands/card-dependencies.js";
+import { settleClosedCardWorkItems } from "./commands/closed-card-work-sweep.js";
 import type { CommandPorts, CommandState } from "./commands/core.js";
 import {
   decisionHistory,
@@ -209,6 +210,10 @@ export function compareHotState(
     [
       "refresh_cancelled_human_actions",
       (s) => refreshCancelledHumanActions(s, system, ports()),
+    ],
+    [
+      "settle_closed_card_work_items",
+      (s) => settleClosedCardWorkItems(s, system, ports()),
     ],
     ["resume_work_waits", (s) => resumeWorkWaits(s, system, {}, ports())],
     ["project_snapshot", (s) => projectSnapshot(s, human)],

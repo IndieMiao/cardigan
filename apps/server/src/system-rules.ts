@@ -8,6 +8,7 @@ import {
   type CommandState,
   cardCriticalPathLengths,
   cardWatchesPending,
+  closedCardWorkPending,
   finishSystemReviewLimitRaise,
   flowAtLeast,
   maintainOfficeHandoffs,
@@ -28,6 +29,7 @@ import {
   retryPreparationAfterDeployment,
   type SystemReviewLimitOutcome,
   settleCardWatches,
+  settleClosedCardWorkItems,
   settleVerifiedDeliveries,
   systemCompleteCard,
   validRoleRulePaths,
@@ -150,6 +152,11 @@ export function runSystemRules(
         ? refreshCancelledHumanActions(state, actor, ports)
         : undefined;
     },
+    // C-1021: work items left open on cards closed before they were settled.
+    (state, ports) =>
+      closedCardWorkPending(state)
+        ? settleClosedCardWorkItems(state, actor, ports)
+        : undefined,
     (state, ports) =>
       resumeWorkWaits(
         state,
