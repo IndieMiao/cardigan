@@ -1096,6 +1096,114 @@ test("C-384 first producer is assigned before routing and routine delivery readi
   ).toBe(true);
 });
 
+test("C-1020 a producer added to an in-progress card is reported once while unstaffed, then assigned and started", () => {
+  f.start(f.coder);
+  expect(f.state().cards.find((c) => c.id === f.card.id)?.status).toBe(
+    "in_progress",
+  );
+  const added = f.apply((s, a, p) =>
+    createWorkItem(
+      s,
+      a,
+      {
+        card_id: f.card.id,
+        title: "Sound effects",
+        kind: "produce",
+        role_id: "coder",
+        required: true,
+        completion_criteria: ["done"],
+      },
+      p,
+    ),
+  ).data;
+  const deferred = () =>
+    f.state().events.filter((e) => e.type === "system_assignment_deferred");
+  // PM's own assignment wins during the grace period.
+  cycle();
+  expect(deferred()).toHaveLength(0);
+  f.advance(5 * 60_000);
+  cycle();
+  cycle();
+  expect(deferred()).toHaveLength(1);
+  expect(deferred()[0]?.payload).toMatchObject({
+    added_producer: true,
+    work_item_id: added.id,
+  });
+  const stalls = () =>
+    f
+      .state()
+      .events.filter(
+        (e) =>
+          e.type === "dispatch_stall_attention" &&
+          (e.payload as { kind?: string }).kind === "unassigned_producer",
+      );
+  expect(stalls()).toHaveLength(0);
+  f.advance(30 * 60_000);
+  cycle();
+  cycle();
+  expect(stalls()).toHaveLength(1);
+  const [stall] = stalls();
+  expect(stall?.card_id).toBe(f.card.id);
+  expect(
+    f.store
+      .listNotifications({ project_id: f.id })
+      .filter((n) => n.event_id === stall?.id)
+      .map((n) => n.recipient.kind),
+  ).toEqual(["pm_ops"]);
+  expect(
+    f
+      .state()
+      .timeline.filter(
+        (t) =>
+          t.card_id === f.card.id &&
+          t.author === "system" &&
+          t.work_item_id === added.id &&
+          t.body.includes("没有指派"),
+      ),
+  ).toHaveLength(1);
+  f.store.uow.run((tx) =>
+    tx.employees.put({
+      id: "E-101",
+      name: "Sound designer",
+      title: "Coder",
+      bio: "",
+      avatar: null,
+      role_id: "coder",
+      launch_profile_ref: null,
+      status: "active",
+      created_at: f.clock.now(),
+      updated_at: f.clock.now(),
+    } as Employee),
+  );
+  cycle();
+  const item = required(f.state().work_items.find((w) => w.id === added.id));
+  const assigned = f
+    .state()
+    .events.filter(
+      (e) =>
+        e.type === "work_item_assigned" &&
+        (e.payload as { work_item_id?: string }).work_item_id === added.id,
+    );
+  expect(assigned).toHaveLength(1);
+  expect(assigned[0]?.payload).toMatchObject({
+    added_producer: true,
+    assigned_by: "system",
+    employee_id: "E-101",
+  });
+  expect(
+    f.store
+      .listNotifications({ project_id: f.id })
+      .some(
+        (n) =>
+          n.recipient.kind === "assignment" &&
+          n.recipient.assignment_id === item.assignment_id,
+      ),
+  ).toBe(true);
+  f.advance(60 * 60_000);
+  cycle();
+  expect(stalls()).toHaveLength(1);
+});
+
 test("C-383 maintenance cancels legacy open actions on cancelled cards exactly once", () => {
   const original = f.card;
   f.store.uow.run((tx) => {

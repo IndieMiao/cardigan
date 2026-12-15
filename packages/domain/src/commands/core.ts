@@ -197,6 +197,7 @@ export type CommandName =
   | "refresh_card_dependencies"
   | "refresh_work_waits"
   | "remind_declared_waits"
+  | "report_unassigned_stalls"
   | "settle_card_watches"
   | "system_confirm_merge"
   | "auto_confirm_merge"
@@ -510,6 +511,7 @@ export class CommandDraft {
       "refresh_card_dependencies",
       "refresh_work_waits",
       "remind_declared_waits",
+      "report_unassigned_stalls",
       "settle_card_watches",
       "system_confirm_merge",
       "auto_confirm_merge",

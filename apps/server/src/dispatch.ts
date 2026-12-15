@@ -287,6 +287,8 @@ export interface DispatcherOptions {
   ) => Promise<string | undefined>;
   /** C-978: see `runSystemRules`. */
   readonly declaredWaitStallMs?: number;
+  /** C-1020: see `runSystemRules`. */
+  readonly unassignedStallMs?: number;
   readonly mergeGateEnabled?: (project: ProjectId) => boolean;
   readonly frameworkWaitReminderMs?: number;
   readonly storySummaryHandoffMs?: number;

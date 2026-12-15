@@ -1753,6 +1753,68 @@ test("C-370 dependency events notify PM; ready early work also notifies its actu
   );
 });
 
+test("C-1020 domain dispatch stalls go to PM Ops; host patrol kinds are left to the host", () => {
+  const system = { actor: { kind: "system" as const, project_id } };
+  const stalled = routeEvent({
+    event: event(
+      "dispatch_stall_attention",
+      {
+        kind: "unassigned_producer",
+        work_item_id: "W-9",
+        notice: "W-9 没有指派",
+      },
+      system,
+    ),
+    snapshot: snapshot({
+      work_items: [workItem("W-9", { status: "todo" })],
+    }),
+  });
+  expect(recipients(stalled)).toEqual(["pm_ops"]);
+  expect(stalled.notifications[0]).toMatchObject({
+    kind: "run_attention",
+    rule: "C-1020/dispatch stall",
+    summary: "W-9 没有指派",
+    work_item_id: "W-9",
+  });
+  expect(
+    recipients(
+      routeEvent({
+        event: event(
+          "dispatch_stall_attention",
+          { kind: "project_idle", notice: "项目没有 Run" },
+          { ...system, card: false },
+        ),
+        snapshot: snapshot(),
+      }),
+    ),
+  ).toEqual(["pm_ops"]);
+  for (const [payload, options] of [
+    // Host patrol rows record their own notifications.
+    [{ kind: "running_wait", assignment_id: "A-1", notice: "x" }, system],
+    // Only the system reports stalls.
+    [{ kind: "project_idle", notice: "x" }, {}],
+  ] as const)
+    expect(
+      routeEvent({
+        event: event("dispatch_stall_attention", payload, options),
+        snapshot: snapshot(),
+      }).notifications,
+    ).toEqual([]);
+  // A cancelled item no longer needs an owner.
+  expect(
+    routeEvent({
+      event: event(
+        "dispatch_stall_attention",
+        { kind: "unassigned_producer", work_item_id: "W-9", notice: "x" },
+        system,
+      ),
+      snapshot: snapshot({
+        work_items: [workItem("W-9", { status: "cancelled" })],
+      }),
+    }).notifications,
+  ).toEqual([]);
+});
+
 test("C-414 explicit waits avoid empty-run escalation and automatic recovery sends one PM notice", () => {
   expect(
     routeEvent({
