@@ -24,6 +24,7 @@ import {
   refreshWorkWaits,
   remindDeclaredWaits,
   remindSystemWaits,
+  reportUnassignedStalls,
   resumeWorkWaits,
   retryPreparationAfterDeployment,
   type SystemReviewLimitOutcome,
@@ -110,6 +111,7 @@ export function runSystemRules(
     officeHandoffMs,
     workDependencyStallMs,
     declaredWaitStallMs,
+    unassignedStallMs,
     branchBaselines,
   }: {
     mergeGateEnabled?: (project: ProjectId) => boolean;
@@ -122,6 +124,8 @@ export function runSystemRules(
     workDependencyStallMs?: number;
     /** C-978: how long a merged prerequisite declared only in a comment may sit unanswered. */
     declaredWaitStallMs?: number;
+    /** C-1020: how long dispatchable work may sit without an owner or any Run. */
+    unassignedStallMs?: number;
     /** C-978: tips of the card baseline branches other than the project's. */
     branchBaselines?: readonly { branch: string; sha: string }[];
   } = {},
@@ -312,6 +316,9 @@ export function runSystemRules(
     // C-978: a prerequisite declared only in a comment merged; nobody moved.
     (current, ports) =>
       remindDeclaredWaits(current, actor, ports, declaredWaitStallMs),
+    // C-1020: required producers nobody was assigned to; a project with work but no Run.
+    (current, ports) =>
+      reportUnassignedStalls(current, actor, ports, unassignedStallMs),
   ]);
 }
 

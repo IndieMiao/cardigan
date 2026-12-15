@@ -107,7 +107,65 @@ export function autoAssignVerifier(
   );
 }
 
-/** C-384: only a scheduled card's first producer, never historical ownership. */
+/** C-1020: card states in which a newly added or replacement producer waits for work. */
+export const ACTIVE_PRODUCER_CARD_STATUSES: readonly Card["status"][] = [
+  "in_progress",
+  "review",
+];
+
+/**
+ * Why the system may assign this producer, if at all: a scheduled card's
+ * first producer (C-384), or a producer created with `create_work_item` on a
+ * card already in progress, including one that took over the primary slot
+ * (C-1020). Never historical ownership: an item that ever had an Assignment
+ * is left to PM.
+ */
+function producerAutoAssignment(
+  d: CommandDraft,
+  item: WorkItem,
+): "first_producer" | "added_producer" | undefined {
+  if (item.kind !== "produce") return;
+  const card = d.card(item.card_id);
+  if (
+    !openItem(d, item) ||
+    !noAssignment(d, item) ||
+    !canStartWork({ item, work_items: d.list("work_items") }) ||
+    d
+      .list("decisions")
+      .some(
+        (q) =>
+          q.blocking &&
+          ["open", "provisional"].includes(q.status) &&
+          q.affected_work_items.includes(item.id),
+      )
+  )
+    return;
+  if (card.status === "todo") {
+    const template = resolveCardTemplate(d, card);
+    return item.template_key === template.primary_work_item_key &&
+      !d
+        .list("work_items")
+        .some(
+          (w) =>
+            w.card_id === card.id &&
+            w.kind === "produce" &&
+            !noAssignment(d, w),
+        )
+      ? "first_producer"
+      : undefined;
+  }
+  // Template items (e.g. a release chain's later steps) stay with PM as before.
+  return !card.story &&
+    ["todo", "ready"].includes(item.status) &&
+    ACTIVE_PRODUCER_CARD_STATUSES.includes(card.status) &&
+    eventsOfType(d.state.events, "work_item_created").some(
+      (e) => e.card_id === card.id && payload(e).work_item_id === item.id,
+    )
+    ? "added_producer"
+    : undefined;
+}
+
+/** C-384 / C-1020: a scheduled card's first producer, or one added to an active card. */
 export function autoAssignProducer(
   state: CommandState,
   actor: Actor,
@@ -118,32 +176,8 @@ export function autoAssignProducer(
     ensure(actor.kind === "system", "unauthorized", "只有系统可以自动派工");
     const item = d.work(p.work_item_id);
     const card = d.card(item.card_id);
-    const template = resolveCardTemplate(d, card);
-    if (
-      card.status !== "todo" ||
-      item.kind !== "produce" ||
-      item.template_key !== template.primary_work_item_key ||
-      !openItem(d, item) ||
-      !noAssignment(d, item) ||
-      !canStartWork({ item, work_items: d.list("work_items") }) ||
-      d
-        .list("work_items")
-        .some(
-          (w) =>
-            w.card_id === card.id &&
-            w.kind === "produce" &&
-            !noAssignment(d, w),
-        ) ||
-      d
-        .list("decisions")
-        .some(
-          (q) =>
-            q.blocking &&
-            ["open", "provisional"].includes(q.status) &&
-            q.affected_work_items.includes(item.id),
-        )
-    )
-      return null;
+    const why = producerAutoAssignment(d, item);
+    if (!why) return null;
     const selection = automaticEmployeeSelection(d, item);
     const result = attempt(() => {
       ensure(
@@ -158,7 +192,7 @@ export function autoAssignProducer(
           role_id: item.role_id,
           employee_id: selection.employee.id,
         },
-        "first_producer",
+        why,
       );
     });
     if (result.ok) return result.value;
@@ -174,7 +208,7 @@ export function autoAssignProducer(
       !eventsOfType(state.events, "system_assignment_deferred").some(
         (e) =>
           payload(e).work_item_id === item.id &&
-          payload(e).first_producer === true &&
+          payload(e)[why] === true &&
           payload(e).reason === reason,
       )
     )
@@ -183,14 +217,14 @@ export function autoAssignProducer(
         card.id,
         {
           rule: "C-225/auto-assign",
-          first_producer: true,
+          [why]: true,
           work_item_id: item.id,
           reason,
           candidates,
         },
         {
           type: "system",
-          body: `首个产出项 ${item.id} 自动指派未完成：${reason}`,
+          body: `${why === "first_producer" ? "首个产出项" : "进行中卡片的新产出项"} ${item.id} 自动指派未完成：${reason}`,
           work_item_id: item.id,
         },
       );
@@ -696,6 +730,7 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
     if (
       e.type === "system_assignment_deferred" &&
       (p.first_producer === true ||
+        p.added_producer === true ||
         pref.system_auto_assign_verifiers === true ||
         state.cards.some((c) => c.id === e.card_id && flowAtLeast(c, 5)))
     ) {
@@ -708,7 +743,9 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
           ? item.kind !== "produce" ||
             d.card(item.card_id).status !== "todo" ||
             !canStartWork({ item, work_items: d.list("work_items") })
-          : reviewTarget(d, item)?.id !== p.delivery_id)
+          : p.added_producer === true
+            ? producerAutoAssignment(d, item) !== "added_producer"
+            : reviewTarget(d, item)?.id !== p.delivery_id)
       )
         continue;
       latest.set(`assign:${item.id}`, e);

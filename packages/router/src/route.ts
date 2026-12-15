@@ -2293,6 +2293,45 @@ export function routeEvent(input: RouteInput): RouteResult {
         );
       break;
     }
+    // C-1020: the domain patrol's unassigned producer / idle project notices.
+    // The host dispatch patrol records its own notifications for other kinds.
+    case "dispatch_stall_attention": {
+      const kind = payloadString(input.event.payload, "kind");
+      const message = payloadString(input.event.payload, "notice");
+      if (
+        input.event.actor.kind !== "system" ||
+        (kind !== "unassigned_producer" && kind !== "project_idle") ||
+        !message
+      )
+        break;
+      if (kind === "unassigned_producer") {
+        const item = itemOf(
+          input,
+          payloadString(input.event.payload, "work_item_id") as
+            | WorkItemId
+            | undefined,
+        );
+        if (!item || item.status === "cancelled") break;
+        note(
+          input,
+          draft,
+          recipient.pm_ops(),
+          "run_attention",
+          "C-1020/dispatch stall",
+          message,
+          { work_item_id: item.id },
+        );
+      } else
+        note(
+          input,
+          draft,
+          recipient.pm_ops(),
+          "run_attention",
+          "C-1020/dispatch stall",
+          message,
+        );
+      break;
+    }
     case "card_dependencies_attention":
     case "card_dependencies_backlog_ready":
     case "card_dependencies_released":
@@ -3343,12 +3382,17 @@ export function routeEvent(input: RouteInput): RouteResult {
             ? card.status !== "todo" ||
               item?.kind !== "produce" ||
               !canStartWork({ item, work_items: input.snapshot.work_items })
-            : !interactive &&
-              !input.snapshot.deliveries.some(
-                (v) =>
-                  v.id === payloadString(input.event.payload, "delivery_id") &&
-                  v.status !== "superseded",
-              )))
+            : payloadObject(input.event.payload).added_producer === true
+              ? !["in_progress", "review"].includes(card.status) ||
+                item?.kind !== "produce" ||
+                !canStartWork({ item, work_items: input.snapshot.work_items })
+              : !interactive &&
+                !input.snapshot.deliveries.some(
+                  (v) =>
+                    v.id ===
+                      payloadString(input.event.payload, "delivery_id") &&
+                    v.status !== "superseded",
+                )))
       )
         break;
       if (
@@ -3382,7 +3426,7 @@ export function routeEvent(input: RouteInput): RouteResult {
         "escalation",
         "6.4/system rules",
         payloadString(input.event.payload, "body") ??
-          `${subject(input)} ${item?.id ?? ""} ${payloadString(input.event.payload, "delivery_id") ?? ""} 系统未能指派${payloadObject(input.event.payload).first_producer === true ? "首个产出项" : "验证项"}：${payloadString(input.event.payload, "reason") ?? "请安排负责人"}`,
+          `${subject(input)} ${item?.id ?? ""} ${payloadString(input.event.payload, "delivery_id") ?? ""} 系统未能指派${payloadObject(input.event.payload).first_producer === true ? "首个产出项" : payloadObject(input.event.payload).added_producer === true ? "新产出项" : "验证项"}：${payloadString(input.event.payload, "reason") ?? "请安排负责人"}`,
         item ? { work_item_id: item.id } : {},
       );
       break;

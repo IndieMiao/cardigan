@@ -67,7 +67,7 @@ function completionVerifier(
 export function assignWorkItem(
   d: CommandDraft,
   p: AssignWorkItemParams,
-  automaticTarget?: DeliveryId | "first_producer",
+  automaticTarget?: DeliveryId | "first_producer" | "added_producer",
 ) {
   ensure(
     p.role_id !== "host_ops",
@@ -396,7 +396,9 @@ export function assignWorkItem(
             rule: "C-225/auto-assign",
             ...(automaticTarget === "first_producer"
               ? { first_producer: true }
-              : { delivery_id: automaticTarget }),
+              : automaticTarget === "added_producer"
+                ? { added_producer: true }
+                : { delivery_id: automaticTarget }),
             assigned_by: "system",
             selection_order: [
               "active_assignments_ascending",
@@ -414,7 +416,7 @@ export function assignWorkItem(
       type: "status_change",
       body: `${
         automaticTarget
-          ? `系统按角色 ${role.role_id} 自动指派 ${item.id} 给 ${employee?.id}（${automaticTarget === "first_producer" ? "首个产出项" : `交付 ${automaticTarget}`}；活跃 Assignment 数 ${selection ?? 0}，负载最少、员工编号依次优先）`
+          ? `系统按角色 ${role.role_id} 自动指派 ${item.id} 给 ${employee?.id}（${automaticTarget === "first_producer" ? "首个产出项" : automaticTarget === "added_producer" ? "进行中卡片的新产出项" : `交付 ${automaticTarget}`}；活跃 Assignment 数 ${selection ?? 0}，负载最少、员工编号依次优先）`
           : confirmSameMachine && retry
             ? `${d.author} 确认 ${item.id} 在首发失败的原机器 ${machine_id} 重试：${previous?.id} → ${id}`
             : confirmSameMachine

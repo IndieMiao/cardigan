@@ -143,6 +143,7 @@ export * from "./commands/system-rules.js";
 export * from "./commands/templates.js";
 export * from "./commands/test-review.js";
 export * from "./commands/test-review-limits.js";
+export * from "./commands/unassigned-stalls.js";
 export * from "./commands/upstream-health.js";
 export * from "./commands/upstream-outage.js";
 export * from "./commands/verifier-settlement.js";
