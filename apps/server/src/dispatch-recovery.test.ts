@@ -10,10 +10,19 @@ beforeEach(() => {
   f = recoveryFixture();
 });
 afterEach(() => f.close());
-const alerts = (kind = "pm_ops") =>
-  f.store
+// C-1022: a fixture card left in progress with no Run for an hour also gets
+// the project-idle patrol notice; these tests count the dispatch alerts only.
+const alerts = (kind = "pm_ops") => {
+  const idle = new Set(
+    f
+      .state()
+      .events.filter((e) => e.type === "dispatch_stall_attention")
+      .map((e) => e.id),
+  );
+  return f.store
     .listNotifications({ project_id: f.project })
-    .filter((n) => n.recipient.kind === kind);
+    .filter((n) => n.recipient.kind === kind && !idle.has(n.event_id));
+};
 
 test("§3.3 retries at 1/2/4/8 minutes, reuses the original Run and escalates once after the final ACK window", async () => {
   f.comment();
