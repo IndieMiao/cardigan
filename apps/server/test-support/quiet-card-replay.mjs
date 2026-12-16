@@ -17,11 +17,20 @@
  * the snapshot is not seen, and a status the events do not record falls back
  * to the current one. Every hit therefore still needs a look at the card.
  *
- * Output: one JSON line per notice, then a summary line; with `--expect`
- * the process exits 1 unless that card got a manual-item notice by then.
+ * C-1023: a work item's `required` flag is rebuilt too (cancelling an item
+ * clears it, and SEN-C-876's tester item was made optional before it was
+ * cancelled); a card counts as closed from the event that closed it, or its
+ * last change when no event names the closure (cancelled through
+ * `update_card`, done without a merge).
+ *
+ * Output: one JSON line per notice, then the notices the patrol actually
+ * recorded in the window (`recorded`, with any closed card they list), then
+ * a summary line; with `--expect` the process exits 1 unless that card got a
+ * manual-item notice by then.
  */
 import { parseArgs } from "node:util";
 import {
+  DISPATCH_STALL_ATTENTION,
   MANUAL_ITEM_STALL,
   PROJECT_IDLE_STALL,
   reportUnassignedStalls,
@@ -56,9 +65,27 @@ const rows = (table) =>
     .prepare(`SELECT doc FROM ${table} WHERE project_id = ?`)
     .all(project)
     .map((r) => JSON.parse(r.doc));
+// Events of one command share a timestamp; their sequence keeps the order.
 const byTime = (a, b) =>
-  a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0;
-const allEvents = rows("events").sort(byTime);
+  a.created_at < b.created_at
+    ? -1
+    : a.created_at > b.created_at
+      ? 1
+      : (a.seq ?? 0) - (b.seq ?? 0);
+const NOTICE_KINDS = new Set([MANUAL_ITEM_STALL, PROJECT_IDLE_STALL]);
+const isNotice = (e) =>
+  e.type === DISPATCH_STALL_ATTENTION &&
+  e.actor?.kind === "system" &&
+  NOTICE_KINDS.has(e.payload?.kind);
+const logged = rows("events").sort(byTime);
+// The replay sends its own notices; the recorded ones are compared after.
+const allEvents = logged.filter((e) => !isNotice(e));
+const recordedNotices = logged.filter(
+  (e) =>
+    isNotice(e) &&
+    e.created_at >= new Date(from).toISOString() &&
+    e.created_at <= new Date(to).toISOString(),
+);
 const allTimeline = rows("timeline").sort(byTime);
 store.close();
 
@@ -90,7 +117,7 @@ const closedAction = firstBy(
 );
 const created = firstBy(/^work_item_created$/, "work_item_id");
 const cancelled = firstBy(
-  /^work_item_(cancelled|replaced)$|^card_work_items_closed$/,
+  /^(primary_)?work_item_(cancelled|replaced)$|^card_work_items_closed$/,
   "work_item_id",
 );
 const queuedAt = firstBy(/^run_queued$/, "run_id");
@@ -104,6 +131,111 @@ for (const e of allEvents)
   }
 const firstOnCard = (card, types) =>
   (cardEvents.get(card) ?? []).find((e) => types.test(e.type))?.created_at;
+/** Same list as `quiet-cards.ts`: events that report on a card without changing it. */
+const NOT_A_CHANGE =
+  /attention|stall|remind|nudge|overdue|escalat|^bell_|_due$|notices_read|cross_card_read/;
+const lastChange = (card) =>
+  (cardEvents.get(card) ?? []).findLast((e) => !NOT_A_CHANGE.test(e.type))
+    ?.created_at;
+/** Accepted deliveries mostly carry no event: the last passing review accepted them. */
+function acceptedAt(v) {
+  const at = accepted.get(v.id);
+  if (at || v.status !== "accepted") return at;
+  const times = current.reviews
+    .filter((r) => r.delivery_id === v.id && r.verdict === "pass")
+    .flatMap((r) => {
+      const t = reviewed.get(r.id);
+      return t ? [t] : [];
+    })
+    .sort();
+  return times.at(-1) ?? submitted.get(v.id);
+}
+const itemCard = new Map(current.work_items.map((w) => [w.id, w.card_id]));
+/** When the card's latest completion request was accepted. */
+function completedAt(card) {
+  const latest = current.deliveries
+    .filter(
+      (v) =>
+        v.kind === "card_completion" && itemCard.get(v.work_item_id) === card,
+    )
+    .sort((a, b) => Number(a.id.slice(2)) - Number(b.id.slice(2)))
+    .at(-1);
+  return latest ? acceptedAt(latest) : undefined;
+}
+const CLOSING = /^card_(merged|closed|marked_done|cancelled|superseded)$/;
+/** When a now closed card closed: its closing event, else its completion or last change. */
+function closedAt(c) {
+  if (!["done", "cancelled"].includes(c.status)) return;
+  const explicit = (cardEvents.get(c.id) ?? []).find(
+    (e) =>
+      CLOSING.test(e.type) ||
+      (e.type === "card_updated" &&
+        ["done", "cancelled"].includes(p(e).status)),
+  )?.created_at;
+  return (
+    explicit ??
+    (c.status === "done" ? completedAt(c.id) : undefined) ??
+    lastChange(c.id) ??
+    c.created_at
+  );
+}
+const merged = new Set(
+  allEvents.flatMap((e) =>
+    e.type === "card_merged" && e.card_id ? [e.card_id] : [],
+  ),
+);
+function cardStatusAt(c, at) {
+  const until = (t) => t !== undefined && t <= at;
+  if (until(closedAt(c))) return c.status;
+  const started = firstOnCard(c.id, /^(work_item_assigned|run_queued)$/);
+  if (!until(started)) return c.status === "backlog" ? "backlog" : "todo";
+  // Waiting for the merge since the completion was accepted.
+  if (
+    (c.status === "awaiting_merge" ||
+      (c.status === "done" && merged.has(c.id))) &&
+    until(completedAt(c.id))
+  )
+    return "awaiting_merge";
+  return c.status === "review" ? "review" : "in_progress";
+}
+/**
+ * `required` per work item over time. Updates now record it; an older update
+ * did not, so a later optional item may have been made optional by one.
+ */
+const requiredChanges = new Map();
+for (const e of allEvents) {
+  const q = p(e);
+  const id = q.work_item_id;
+  if (typeof id !== "string") continue;
+  let change;
+  if (e.type === "work_item_updated")
+    change =
+      typeof q.previous_required === "boolean"
+        ? { at: e.created_at, before: q.previous_required }
+        : { at: e.created_at, legacy: true };
+  else if (
+    e.type === "work_item_cancelled" &&
+    typeof q.previous_required === "boolean"
+  )
+    change = { at: e.created_at, before: q.previous_required };
+  else if (/^(primary_)?work_item_replaced$/.test(e.type))
+    change = { at: e.created_at, before: true };
+  if (!change) continue;
+  const list = requiredChanges.get(id) ?? [];
+  list.push(change);
+  requiredChanges.set(id, list);
+}
+function requiredAt(w, at) {
+  const list = requiredChanges.get(w.id) ?? [];
+  const next = list.find((c) => c.at > at && !c.legacy);
+  const value = next ? next.before : w.required;
+  if (
+    !value &&
+    list.some((c) => c.legacy && c.at > at && (!next || c.at <= next.at))
+  )
+    return { value: true, inferred: true };
+  return { value };
+}
 const manualChanges = allEvents.filter(
   (e) =>
     e.type === "work_item_updated" &&
@@ -112,28 +244,13 @@ const manualChanges = allEvents.filter(
 );
 
 /** The project as it stood at `at`, rebuilt from the current entities. */
-function asOf(at, emitted) {
+function asOf(at, emitted, inferred) {
   const until = (t) => t !== undefined && t <= at;
   const events = [...allEvents.filter((e) => e.created_at <= at), ...emitted];
   const timeline = allTimeline.filter((t) => t.created_at <= at);
   const cards = current.cards.flatMap((c) => {
     if (c.created_at > at) return [];
-    const closed = firstOnCard(
-      c.id,
-      /^card_(merged|closed|marked_done|cancelled|superseded)$/,
-    );
-    const started = firstOnCard(c.id, /^(work_item_assigned|run_queued)$/);
-    const status = until(closed)
-      ? ["done", "cancelled"].includes(c.status)
-        ? c.status
-        : "done"
-      : until(started)
-        ? ["review", "awaiting_merge"].includes(c.status) && !closed
-          ? c.status
-          : "in_progress"
-        : c.status === "backlog"
-          ? "backlog"
-          : "todo";
+    const status = cardStatusAt(c, at);
     const holds = (cardEvents.get(c.id) ?? []).filter(
       (e) =>
         e.created_at <= at &&
@@ -212,7 +329,7 @@ function asOf(at, emitted) {
           Number(o.id.slice(2)) > Number(v.id.slice(2))) &&
         until(submitted.get(o.id)),
     );
-    const status = until(accepted.get(v.id))
+    const status = until(acceptedAt(v))
       ? "accepted"
       : until(rejected.get(v.id))
         ? "rejected"
@@ -284,12 +401,20 @@ function asOf(at, emitted) {
       assignment_id: _a,
       reported_blocker,
       standby_wait,
+      replaced_by_work_item_id,
+      required: _r,
       ...rest
     } = w;
+    const required = requiredAt(w, at);
+    if (required.inferred) inferred.add(w.id);
     return [
       {
         ...rest,
         status,
+        required: required.value,
+        ...(replaced_by_work_item_id && status === "cancelled"
+          ? { replaced_by_work_item_id }
+          : {}),
         ...(manual ? { manual_assign: true } : {}),
         ...(a ? { assignment_id: a.id } : {}),
         ...(reported_blocker && reported_blocker.reported_at <= at
@@ -355,7 +480,12 @@ const ports = (iso) => ({
 const hits = [];
 for (let t = from; t <= to; t += step) {
   const iso = new Date(t).toISOString();
-  const result = reportUnassignedStalls(asOf(iso, emitted), system, ports(iso));
+  const inferred = new Set();
+  const result = reportUnassignedStalls(
+    asOf(iso, emitted, inferred),
+    system,
+    ports(iso),
+  );
   if (!result.ok) throw new Error(`${iso}: ${JSON.stringify(result.error)}`);
   for (const e of result.value.events) {
     emitted.push(e);
@@ -374,6 +504,9 @@ for (let t = from; t <= to; t += step) {
       since: q.since ?? q.idle_since ?? null,
       repeat: !!q.repeat_of,
     };
+    // Items whose `required` came from an older update that did not record it.
+    const guessed = hit.work_items.filter((w) => inferred.has(w));
+    if (guessed.length) hit.inferred_required = guessed;
     hits.push(hit);
     console.log(JSON.stringify(hit));
   }
@@ -382,6 +515,36 @@ const firstManual = new Map();
 for (const h of hits)
   if (h.kind === MANUAL_ITEM_STALL && !firstManual.has(h.card_id))
     firstManual.set(h.card_id, h.at);
+const cardsById = new Map(current.cards.map((c) => [c.id, c]));
+const recordedManual = new Map();
+const closedListed = new Set();
+for (const e of recordedNotices) {
+  const q = e.payload;
+  const listed = q.cards ?? [];
+  // Cards a recorded notice listed although they were closed by then.
+  const closed = listed.filter((id) => {
+    const c = cardsById.get(id);
+    return c && ["done", "cancelled"].includes(cardStatusAt(c, e.created_at));
+  });
+  for (const id of closed) closedListed.add(id);
+  if (q.kind === MANUAL_ITEM_STALL && !recordedManual.has(q.card_id))
+    recordedManual.set(q.card_id, e.created_at);
+  console.log(
+    JSON.stringify({
+      recorded: {
+        at: e.created_at,
+        kind: q.kind,
+        card_id: q.card_id ?? null,
+        work_items: q.work_item_ids ?? q.work_items ?? [],
+        cards: listed,
+        closed_cards: closed,
+        since: q.since ?? q.idle_since ?? null,
+        repeat: !!q.repeat_of,
+      },
+    }),
+  );
+}
+const only = (a, b) => [...a.keys()].filter((k) => !b.has(k));
 const summary = {
   project,
   window: [values.from, values.to],
@@ -389,6 +552,17 @@ const summary = {
   notices: hits.length,
   manual_item_cards: Object.fromEntries(firstManual),
   project_idle: hits.filter((h) => h.kind === PROJECT_IDLE_STALL).length,
+  recorded: {
+    notices: recordedNotices.length,
+    manual_item_cards: Object.fromEntries(recordedManual),
+    project_idle: recordedNotices.filter(
+      (e) => e.payload.kind === PROJECT_IDLE_STALL,
+    ).length,
+    closed_cards_listed: [...closedListed],
+    // Manual-item cards only one side reported, for the false/missed review.
+    manual_item_only_recorded: only(recordedManual, firstManual),
+    manual_item_only_replayed: only(firstManual, recordedManual),
+  },
 };
 let ok = true;
 if (values.expect) {

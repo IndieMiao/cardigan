@@ -14,6 +14,7 @@ import {
   PROJECT_IDLE_STALL,
   type Run,
   reportUnassignedStalls,
+  updateWorkItem,
   type WorkItem,
 } from "../index.js";
 import {
@@ -469,4 +470,52 @@ test("a closed child does not keep its parent out of the idle report", () => {
   expect(
     idle(patrol(state, later(DEFAULT_PROJECT_IDLE_MS)))[0]?.payload,
   ).toMatchObject({ cards: [id("card", 1)] });
+});
+
+test.each(["done", "cancelled", "awaiting_merge"] as const)(
+  "C-1023: a %s card is never a quiet card or listed as idle",
+  (status) => {
+    for (const state of [sen876(), quietProject()]) {
+      const effect = patrol(
+        withCard(state, 1, { status }),
+        later(4 * DEFAULT_PROJECT_IDLE_MS),
+      );
+      expect(manual(effect)).toEqual([]);
+      expect(idle(effect)).toEqual([]);
+    }
+  },
+);
+
+test("C-1023: every work item update records whether the item is required before and after", () => {
+  const optional = value(
+    updateWorkItem(
+      sen876(),
+      human,
+      { work_item_id: tester, required: false },
+      ports(),
+    ),
+  );
+  expect(
+    optional.events.find((e) => e.type === "work_item_updated")?.payload,
+  ).toMatchObject({
+    work_item_id: tester,
+    required: false,
+    previous_required: true,
+  });
+  const manualOnly = value(
+    updateWorkItem(
+      sen876(),
+      human,
+      { work_item_id: tester, manual_assign: false },
+      ports(),
+    ),
+  );
+  expect(
+    manualOnly.events.find((e) => e.type === "work_item_updated")?.payload,
+  ).toMatchObject({
+    work_item_id: tester,
+    manual_assign: false,
+    required: true,
+    previous_required: true,
+  });
 });
