@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { parse } from "yaml";
 import { githubCheckRunName } from "./github-check-executor.js";
 import {
@@ -542,12 +542,12 @@ test("trusted workflow executes full or affected test arguments without shell ex
           .trim()
           .split("\n")
           .map((line) => JSON.parse(line));
+        // C-1024: no --maxWorkers; it would override each project's limit.
         expect(calls).toEqual([
           [
             "exec",
             "vitest",
             "run",
-            expect.stringMatching(/^--maxWorkers=\d+$/),
             `--shard=${shard}`,
             ...(scope === "full"
               ? []
@@ -571,6 +571,34 @@ test("trusted workflow executes full or affected test arguments without shell ex
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("C-1024: on GitHub the config, not the command line, sets workers, so web keeps its 2", async () => {
+  type Project = { test: { name: string; maxWorkers?: number } };
+  const load = async (actions: string) => {
+    vi.stubEnv("GITHUB_ACTIONS", actions);
+    try {
+      const href = new URL("vitest.config.ts", root).href;
+      const loaded = (await import(`${href}?github-actions=${actions}`))
+        .default as { test: { maxWorkers?: number; projects: Project[] } };
+      return {
+        root: loaded.test.maxWorkers,
+        projects: Object.fromEntries(
+          loaded.test.projects.map((p) => [p.test.name, p.test.maxWorkers]),
+        ),
+      };
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+  // A --maxWorkers flag would replace every project's limit (Vitest applies
+  // the CLI value to each project); the shard step passes none.
+  expect(await load("true")).toEqual({
+    root: availableParallelism(),
+    projects: { node: undefined, web: 2, "process-contract": undefined },
+  });
+  // Local runs keep Vitest's default and the employee worker guard.
+  expect((await load("false")).root).toBeUndefined();
 });
 
 test("only the trusted complete merge diff grants environment retries (including the old side of a rename)", () => {

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import {
   HcCore,
   isHerdrCoreProcess,
@@ -97,14 +97,32 @@ test("a cleanup handle refuses hc calls after the final stop", async () => {
   await expect(client.available()).resolves.toBe(false);
   expect(core.lateCalls).toHaveLength(0);
   await core.finalStop();
-  await expect(client.exec(["get", "t1", "--json"])).rejects.toThrow(
-    /hc refused: the fixture-session session is stopped \(get t1 --json\)/,
-  );
-  await expect(client.available()).rejects.toThrow(/session is stopped/);
-  // Streams are refused before a child process can be started.
-  expect(() => client.lines(["events", "--json"])).toThrow(
-    /session is stopped \(events --json \(stream\)\)/,
-  );
+  // C-1024: the guard reports each late call on stderr with its stack. Keep
+  // this deliberate report out of the check log: its "Error: hc get t1 --json"
+  // stack line was the first error-looking line there, so the check summary
+  // showed it beside whichever unrelated case had failed.
+  const reported: string[] = [];
+  const stderr = vi
+    .spyOn(process.stderr, "write")
+    .mockImplementation((chunk: string | Uint8Array) => {
+      reported.push(String(chunk));
+      return true;
+    });
+  try {
+    await expect(client.exec(["get", "t1", "--json"])).rejects.toThrow(
+      /hc refused: the fixture-session session is stopped \(get t1 --json\)/,
+    );
+    await expect(client.available()).rejects.toThrow(/session is stopped/);
+    // Streams are refused before a child process can be started.
+    expect(() => client.lines(["events", "--json"])).toThrow(
+      /session is stopped \(events --json \(stream\)\)/,
+    );
+  } finally {
+    stderr.mockRestore();
+  }
+  expect(reported).toHaveLength(3);
+  expect(reported[0]).toContain("[hc-cleanup] hc ran after cleanup:");
+  expect(reported[0]).toContain("hc get t1 --json (session fixture-session)");
   // The stack is kept so the late caller can be found from the failure alone.
   expect(core.lateCalls).toHaveLength(3);
   expect(core.lateCalls[0]).toContain("hc get t1 --json");
