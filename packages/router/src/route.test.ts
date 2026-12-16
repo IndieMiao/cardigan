@@ -1815,6 +1815,43 @@ test("C-1020 domain dispatch stalls go to PM Ops; host patrol kinds are left to 
   ).toEqual([]);
 });
 
+test("C-1022 manual-item stalls go to PM Ops while an item is still waiting", () => {
+  const system = { actor: { kind: "system" as const, project_id } };
+  const stalled = (status: "todo" | "cancelled", ids = ["W-9"]) =>
+    routeEvent({
+      event: event(
+        "dispatch_stall_attention",
+        {
+          kind: "manual_item",
+          card_id: "C-1",
+          work_item_ids: ids,
+          notice: "C-1 下一步是手动项 W-9",
+        },
+        system,
+      ),
+      snapshot: snapshot({
+        work_items: [
+          workItem("W-9", { status }),
+          workItem("W-10", { status: "ready" }),
+        ],
+      }),
+    });
+  const routed = stalled("todo");
+  expect(recipients(routed)).toEqual(["pm_ops"]);
+  expect(routed.notifications[0]).toMatchObject({
+    kind: "run_attention",
+    rule: "C-1022/manual item stall",
+    summary: "C-1 下一步是手动项 W-9",
+    work_item_id: "W-9",
+  });
+  // Several items: card-level notice.
+  expect(
+    stalled("todo", ["W-9", "W-10"]).notifications[0]?.work_item_id,
+  ).toBeUndefined();
+  // Already handled before routing.
+  expect(stalled("cancelled").notifications).toEqual([]);
+});
+
 test("C-414 explicit waits avoid empty-run escalation and automatic recovery sends one PM notice", () => {
   expect(
     routeEvent({

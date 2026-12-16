@@ -66,6 +66,7 @@ export type RuleId =
   | "6.4/card dependencies"
   | "C-851/dependencies changed"
   | "C-1020/dispatch stall"
+  | "C-1022/manual item stall"
   | "C-877/dependencies met after run"
   | "C-853/dependency cancelled"
   | "C-763/card watch"

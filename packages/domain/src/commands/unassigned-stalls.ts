@@ -10,6 +10,7 @@ import {
   command,
   ensure,
 } from "./core.js";
+import { type QuietCard, quietCards } from "./quiet-cards.js";
 import { canStartWork } from "./workflow.js";
 
 /** C-1020: how long dispatchable work may sit without an owner or a Run. */
@@ -18,6 +19,12 @@ export const DEFAULT_UNASSIGNED_STALL_MS = 30 * 60_000;
 export const DISPATCH_STALL_ATTENTION = "dispatch_stall_attention";
 export const UNASSIGNED_PRODUCER_STALL = "unassigned_producer";
 export const PROJECT_IDLE_STALL = "project_idle";
+/** C-1022: a quiet card whose next step is a `manual_assign` item. */
+export const MANUAL_ITEM_STALL = "manual_item";
+/** C-1022: the same quiet-card state is repeated at most this often. */
+export const DEFAULT_MANUAL_ITEM_REPEAT_MS = 2 * 60 * 60_000;
+/** C-1022: a project with only quiet cards and no Run for this long is idle. */
+export const DEFAULT_PROJECT_IDLE_MS = 60 * 60_000;
 
 const payload = (e: Event) => e.payload as Record<string, unknown>;
 /** Card states whose required producers are expected to be worked on. */
@@ -149,19 +156,28 @@ export function reportUnassignedStalls(
   actor: Actor,
   ports: CommandPorts,
   stallMs = DEFAULT_UNASSIGNED_STALL_MS,
+  {
+    idleMs = DEFAULT_PROJECT_IDLE_MS,
+    repeatMs = DEFAULT_MANUAL_ITEM_REPEAT_MS,
+  }: { readonly idleMs?: number; readonly repeatMs?: number } = {},
 ) {
   return command(state, actor, "report_unassigned_stalls", ports, (d) => {
-    ensure(
-      Number.isSafeInteger(stallMs) && stallMs > 0,
-      "validation_failed",
-      "派工停滞提醒时限须为正整数毫秒",
-    );
+    for (const ms of [stallMs, idleMs, repeatMs])
+      ensure(
+        Number.isSafeInteger(ms) && ms > 0,
+        "validation_failed",
+        "派工停滞提醒时限须为正整数毫秒",
+      );
     const now = Date.parse(d.now);
-    const sent = new Set(
-      eventsOfType(d.state.events, DISPATCH_STALL_ATTENTION)
-        .filter((e) => e.actor.kind === "system")
-        .map((e) => payload(e).cause_id),
-    );
+    // Latest notice per cause: most causes are reported once, a quiet card's
+    // manual step again after `repeatMs`.
+    const sent = new Map<unknown, string>();
+    for (const e of eventsOfType(d.state.events, DISPATCH_STALL_ATTENTION))
+      if (e.actor.kind === "system") {
+        const cause = payload(e).cause_id;
+        const prior = sent.get(cause);
+        if (!prior || e.created_at > prior) sent.set(cause, e.created_at);
+      }
     const waiting = waitingProducers(d);
     for (const { item, previous, since } of waiting) {
       const cause = JSON.stringify([
@@ -193,23 +209,89 @@ export function reportUnassignedStalls(
           work_item_id: item.id,
         },
       );
-      sent.add(cause);
+      sent.set(cause, d.now);
     }
-    reportProjectIdle(d, waiting, sent, now, stallMs);
+    const quiet = quietCards(d);
+    reportManualItems(d, quiet, sent, now, stallMs, repeatMs);
+    reportProjectIdle(d, waiting, quiet, sent, now, stallMs, idleMs);
     return null;
   });
 }
 
 /**
+ * C-1022 ①: a quiet card whose next step is a `manual_assign` item nobody
+ * holds (SEN-C-876: the tester item waited on PM Ops, noted only in a
+ * comment). Reported `stallMs` after the card's last change, then at most
+ * every `repeatMs` while that state lasts; any change starts a new state.
+ */
+function reportManualItems(
+  d: CommandDraft,
+  quiet: ReadonlyMap<CardId, QuietCard>,
+  sent: Map<unknown, string>,
+  now: number,
+  stallMs: number,
+  repeatMs: number,
+) {
+  for (const { card, since, manual } of quiet.values()) {
+    if (!manual.length) continue;
+    const waited = now - Date.parse(since);
+    const cause = JSON.stringify([MANUAL_ITEM_STALL, card.id, since]);
+    const last = sent.get(cause);
+    if (
+      !(waited >= stallMs) ||
+      (last !== undefined && !(now - Date.parse(last) >= repeatMs))
+    )
+      continue;
+    const items = manual.map(({ item, delivery }) =>
+      delivery
+        ? `${item.id}「${item.title}」（${item.role_id}，待审交付 ${delivery.id}）`
+        : `${item.id}「${item.title}」（${item.role_id}）`,
+    );
+    const deliveries = [
+      ...new Set(manual.flatMap((m) => (m.delivery ? [m.delivery.id] : []))),
+    ];
+    const notice = `${card.id} 已 ${minutes(waited)} 分钟没有变化：没有 Run 在跑或排队，也没有在等人工待办、拍板或登记的等待，下一步是手动安排的必需工作项 ${items.join("、")}，目前没有人负责。请 PM Ops 指派、调整或取消这些工作项。`;
+    d.emit(
+      DISPATCH_STALL_ATTENTION,
+      card.id,
+      {
+        kind: MANUAL_ITEM_STALL,
+        cause_id: cause,
+        card_id: card.id,
+        work_item_ids: manual.map((m) => m.item.id),
+        ...(deliveries.length ? { delivery_ids: deliveries } : {}),
+        since,
+        waited_ms: waited,
+        ...(last ? { repeat_of: last } : {}),
+        notice,
+      },
+      {
+        type: "system",
+        author: "system",
+        body: notice,
+        ...(manual.length === 1 && manual[0]
+          ? { work_item_id: manual[0].item.id }
+          : {}),
+      },
+    );
+    sent.set(cause, d.now);
+  }
+}
+
+/**
  * ③: dispatchable work, yet no work-item Run active for the whole threshold.
- * Once per idle stretch, keyed by the last work-item Run activity.
+ * C-1022 ②: quiet cards count as work too, after `idleMs`, so a project whose
+ * next step has not been created yet is still reported. Once per idle
+ * stretch, keyed by the last work-item Run activity.
  */
 function reportProjectIdle(
   d: CommandDraft,
   waiting: readonly Waiting[],
-  sent: ReadonlySet<unknown>,
+  quiet: ReadonlyMap<CardId, QuietCard>,
+  sent: ReadonlyMap<unknown, string>,
   now: number,
   stallMs: number,
+  idleMs: number,
 ) {
   const assignments = new Map(d.list("assignments").map((a) => [a.id, a]));
   // Only work-item Runs count: a standing PM session answering this notice
@@ -253,37 +335,67 @@ function reportProjectIdle(
     const at = r.queue_entered_at ?? queuedAt?.get(r.id);
     return at ? [{ run: r, since: at }] : [];
   });
-  const work = [
-    ...waiting.map((w) => ({ label: w.item.id, since: w.since })),
+  const covered = new Set(waiting.map((w) => w.item.card_id));
+  const work: {
+    kind: "item" | "run" | "card";
+    id: string;
+    label: string;
+    since: string;
+    threshold: number;
+  }[] = [
+    ...waiting.map((w) => ({
+      kind: "item" as const,
+      id: w.item.id,
+      label: w.item.id,
+      since: w.since,
+      threshold: stallMs,
+    })),
     ...queued.map((q) => ({
+      kind: "run" as const,
+      id: q.run.id,
       label: `${q.run.id}（排队）`,
       since: q.since,
+      threshold: stallMs,
     })),
+    // C-1022 ②: active cards nobody works on or waits for.
+    ...[...quiet.values()]
+      .filter((q) => !covered.has(q.card.id))
+      .map((q) => ({
+        kind: "card" as const,
+        id: q.card.id,
+        label: q.card.id,
+        since: q.since,
+        threshold: idleMs,
+      })),
   ];
-  if (!work.length) return;
   let last: string | undefined;
   for (const r of runs)
     for (const at of [r.started_at, r.finished_at, r.heartbeat_at])
       if (at && (!last || at > last)) last = at;
-  // Idle since the later of the last Run activity and the oldest waiting work.
-  const oldest = work.map((w) => w.since).sort()[0] ?? d.now;
-  const idleSince = last && last > oldest ? last : oldest;
-  const idle = now - Date.parse(idleSince);
   const cause = JSON.stringify([PROJECT_IDLE_STALL, last ?? null]);
-  if (sent.has(cause) || !(idle >= stallMs)) return;
-  const shown = work
-    .sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0))
-    .slice(0, 10)
-    .map((w) => w.label);
-  const notice = `项目已 ${minutes(idle)} 分钟没有任何工作项的 Run 在运行，但有可派的工作：${shown.join("、")}${work.length > shown.length ? ` 等 ${work.length} 项` : ""}。请 PM Ops 核对派工和机器状态。`;
+  if (sent.has(cause)) return;
+  // Each piece of work counts once both it and the project have been idle
+  // for its threshold.
+  const due = work
+    .map((w) => ({ ...w, from: last && last > w.since ? last : w.since }))
+    .filter((w) => now - Date.parse(w.from) >= w.threshold)
+    .sort((a, b) => (a.since < b.since ? -1 : a.since > b.since ? 1 : 0));
+  if (!due.length) return;
+  const idleSince = due.map((w) => w.from).sort()[0] ?? d.now;
+  const idle = now - Date.parse(idleSince);
+  const shown = due.slice(0, 10).map((w) => w.label);
+  const notice = `项目已 ${minutes(idle)} 分钟没有任何工作项的 Run 在运行，但有可派的工作或没人推进的进行中卡片：${shown.join("、")}${due.length > shown.length ? ` 等 ${due.length} 项` : ""}。请 PM Ops 核对派工和机器状态。`;
+  const ids = (kind: "item" | "run" | "card") =>
+    due.flatMap((w) => (w.kind === kind ? [w.id] : []));
   d.emit(DISPATCH_STALL_ATTENTION, undefined, {
     kind: PROJECT_IDLE_STALL,
     cause_id: cause,
     ...(last ? { last_run_activity_at: last } : {}),
     idle_since: idleSince,
     idle_ms: idle,
-    work_items: waiting.map((w) => w.item.id),
-    queued_runs: queued.map((q) => q.run.id),
+    work_items: ids("item"),
+    queued_runs: ids("run"),
+    cards: ids("card"),
     notice,
   });
 }
