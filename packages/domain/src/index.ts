@@ -107,6 +107,7 @@ export * from "./commands/preferences.js";
 export * from "./commands/preparation-recovery.js";
 export * from "./commands/queries.js";
 export * from "./commands/queued-run-migration.js";
+export * from "./commands/quiet-cards.js";
 export * from "./commands/readonly-checkout.js";
 export * from "./commands/release.js";
 export * from "./commands/release-notes.js";

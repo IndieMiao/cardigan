@@ -14,6 +14,7 @@ import {
   PROJECT_IDLE_STALL,
   type Run,
   reportUnassignedStalls,
+  updateWorkItem,
   type WorkItem,
 } from "../index.js";
 import {
@@ -469,4 +470,97 @@ test("a closed child does not keep its parent out of the idle report", () => {
   expect(
     idle(patrol(state, later(DEFAULT_PROJECT_IDLE_MS)))[0]?.payload,
   ).toMatchObject({ cards: [id("card", 1)] });
+});
+
+test.each(["done", "cancelled", "awaiting_merge"] as const)(
+  "C-1023: a %s card is never a quiet card or listed as idle",
+  (status) => {
+    for (const state of [sen876(), quietProject()]) {
+      const effect = patrol(
+        withCard(state, 1, { status }),
+        later(4 * DEFAULT_PROJECT_IDLE_MS),
+      );
+      expect(manual(effect)).toEqual([]);
+      expect(idle(effect)).toEqual([]);
+    }
+  },
+);
+
+test("C-1023: every work item update records whether the item is required before and after", () => {
+  const optional = value(
+    updateWorkItem(
+      sen876(),
+      human,
+      { work_item_id: tester, required: false },
+      ports(),
+    ),
+  );
+  expect(
+    optional.events.find((e) => e.type === "work_item_updated")?.payload,
+  ).toMatchObject({
+    work_item_id: tester,
+    required: false,
+    previous_required: true,
+  });
+  const manualOnly = value(
+    updateWorkItem(
+      sen876(),
+      human,
+      { work_item_id: tester, manual_assign: false },
+      ports(),
+    ),
+  );
+  expect(
+    manualOnly.events.find((e) => e.type === "work_item_updated")?.payload,
+  ).toMatchObject({
+    work_item_id: tester,
+    manual_assign: false,
+    required: true,
+    previous_required: true,
+  });
+});
+
+test("C-1023 SEN-C-876: session housekeeping and host operations' patrol records do not restart the quiet clock", () => {
+  let state = sen876();
+  // The production sequence after the review: session maintenance, an idle
+  // session replaced, host operations' patrol comment, more maintenance.
+  state = change(state, later(1 * MIN), "session_maintenance_changed");
+  state = change(state, later(23 * MIN), "session_replaced");
+  state = {
+    ...state,
+    events: [
+      ...state.events,
+      {
+        id: "evt-host-ops-comment",
+        card_id: id("card", 1),
+        seq: state.events.length + 1,
+        type: "comment_posted",
+        actor: {
+          kind: "assignment",
+          project_id: human.project_id,
+          assignment_id: id("assignment", 9),
+          role_id: "host_ops",
+          role_version: 1,
+        },
+        payload: { body: "patrol record" },
+        created_at: later(23 * MIN),
+      } as unknown as Event,
+    ],
+  };
+  state = change(state, later(24 * MIN), "session_maintenance_changed");
+  state = change(state, later(25 * MIN), "idle_session_retirement_started");
+  const [event] = manual(patrol(state, later(DEFAULT_UNASSIGNED_STALL_MS)));
+  expect(event?.payload).toMatchObject({
+    kind: MANUAL_ITEM_STALL,
+    since: now,
+    work_item_ids: [tester],
+  });
+  // A person's comment is still a change.
+  const commented = change(state, later(23 * MIN));
+  expect(manual(patrol(commented, later(DEFAULT_UNASSIGNED_STALL_MS)))).toEqual(
+    [],
+  );
+  expect(
+    manual(patrol(commented, later(23 * MIN + DEFAULT_UNASSIGNED_STALL_MS))),
+  ).toHaveLength(1);
 });

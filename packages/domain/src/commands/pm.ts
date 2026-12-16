@@ -1358,6 +1358,10 @@ export function updateWorkItem(
       {
         work_item_id: item.id,
         resume_work_items: resumed ? [item.id] : [],
+        // C-1023: always recorded, so a replay can tell which update made the
+        // item optional (SEN-C-876's tester item was made optional, then cancelled).
+        required: result.required,
+        previous_required: item.required,
         ...(p.requirements === undefined
           ? {}
           : {

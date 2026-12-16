@@ -1,5 +1,5 @@
 import { cardDependenciesAllowStart } from "../card-dependencies.js";
-import type { Card, Delivery, Run, WorkItem } from "../entities.js";
+import type { Card, Delivery, Event, Run, WorkItem } from "../entities.js";
 import { streamEvents } from "../event-index.js";
 import type { CardId } from "../ids.js";
 import { dependencyState } from "./card-dependencies.js";
@@ -32,6 +32,23 @@ const CLOSED_CARD = new Set<Card["status"]>(["done", "cancelled"]);
  */
 const NOT_A_CHANGE =
   /attention|stall|remind|nudge|overdue|escalat|^bell_|_due$|notices_read|cross_card_read/;
+/**
+ * C-1023: session and worker housekeeping recorded on the card stream. SEN-C-876
+ * waited from 12:16Z, but session maintenance at 12:17Z, 12:40Z and 13:17Z kept
+ * restarting the 30-minute clock.
+ */
+const HOUSEKEEPING =
+  /^(session_|idle_session_|standing_session_|context_|upstream_|remote_worker_|worker_|mcp_session_)/;
+
+/**
+ * Whether an event on a card's stream moved the card. Notices, reminders,
+ * session housekeeping and host operations' patrol records (anything a
+ * `host_ops` assignment wrote) report on the card without moving it.
+ */
+export function isCardChange(e: Event): boolean {
+  if (NOT_A_CHANGE.test(e.type) || HOUSEKEEPING.test(e.type)) return false;
+  return !(e.actor.kind === "assignment" && e.actor.role_id === "host_ops");
+}
 
 const number = (id: string) => Number(/\d+$/.exec(id)?.[0] ?? 0);
 const resumes = (w: { auto_resume_disabled?: boolean } & object) =>
@@ -76,8 +93,7 @@ function waitsOnOthers(
 function lastChange(d: CommandDraft, card: Card) {
   let since = card.created_at;
   for (const e of streamEvents(d.state.events, card.id))
-    if (!NOT_A_CHANGE.test(e.type) && e.created_at > since)
-      since = e.created_at;
+    if (isCardChange(e) && e.created_at > since) since = e.created_at;
   return since;
 }
 
