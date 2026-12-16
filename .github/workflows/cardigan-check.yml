@@ -324,13 +324,14 @@ jobs:
           CHECK_SCOPE: ${{ steps.scope.outputs.scope }}
           AFFECTED_PATHS: ${{ steps.scope.outputs.affected_paths }}
           TEST_SHARD: ${{ matrix.shard }}/2
+        # C-1024: worker counts come from vitest.config.ts (every vCPU for
+        # node, 2 for web). A --maxWorkers flag here would override both.
         run: |
-          workers="$(getconf _NPROCESSORS_ONLN)"
           [[ "$TEST_SHARD" =~ ^[12]/2$ ]]
           if [[ "$CHECK_SCOPE" == affected ]]; then
             read -r -a affected <<< "$AFFECTED_PATHS"
             # A few affected files may leave one shard empty.
-            pnpm exec vitest run --maxWorkers="$workers" --shard="$TEST_SHARD" --passWithNoTests "${affected[@]}"
+            pnpm exec vitest run --shard="$TEST_SHARD" --passWithNoTests "${affected[@]}"
           else
-            pnpm exec vitest run --maxWorkers="$workers" --shard="$TEST_SHARD"
+            pnpm exec vitest run --shard="$TEST_SHARD"
           fi

@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import { configDefaults, defineConfig } from "vitest/config";
 import {
   checkFlakeCases,
@@ -31,8 +32,17 @@ const processContracts = [
   "packages/runtime-herdr/src/runtime.acceptance.test.ts",
 ];
 
+// C-1024: GitHub checks use every vCPU for the node project. Set here rather
+// than with `--maxWorkers` on the command line: a CLI value overrides every
+// project's own limit, so the web project ran 4 DOM workers instead of 2.
+const ciWorkers =
+  process.env.GITHUB_ACTIONS === "true"
+    ? { maxWorkers: availableParallelism() }
+    : {};
+
 export default defineConfig({
   test: {
+    ...ciWorkers,
     reporters: isolated
       ? [...ciReporters, isolatedReceipts(retryCases)]
       : ciReporters,

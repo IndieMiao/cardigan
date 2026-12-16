@@ -271,4 +271,8 @@ test("C-311: MCP proposes only; authenticated HTTP confirms atomically and Store
   } finally {
     await f.close();
   }
-});
+  // C-1024: like the other m5Cross cases, this builds the full cross-process
+  // fixture (Store, MCP, HTTP, Agent sessions) and walks delivery, review,
+  // completion and two HTTP confirmations: 2.4 s alone on an idle 12-core
+  // host, past the default 5 s on a busy 4-vCPU check runner.
+}, 30_000);
