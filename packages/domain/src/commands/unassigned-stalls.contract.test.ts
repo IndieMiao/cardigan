@@ -378,10 +378,26 @@ test("a project with dispatchable work but no Run for the threshold is reported 
       (e) => (e.payload as { kind: string }).kind === "project_idle",
     ),
   ).toEqual([]);
-  // No dispatchable work: nothing to report.
+  // No dispatchable work and every active card waits on a person: nothing
+  // to report. (C-1022: an active card nobody waits on is itself reported.)
   const quiet: CommandState = {
     ...idle,
     work_items: idle.work_items.filter((w) => w.id !== item.id),
+    human_actions: [1, 2].map(
+      (n) =>
+        ({
+          id: id("human_action", n),
+          key: id("human_action", n),
+          card_id: id("card", n),
+          requested_by: "human",
+          instructions: "x",
+          why_human: "x",
+          expected_return: "x",
+          blocked_work_items: [],
+          status: "open",
+          created_at: now,
+        }) as unknown as CommandState["human_actions"][number],
+    ),
   };
   expect(stalls(patrol(quiet, later(4 * DEFAULT_UNASSIGNED_STALL_MS)))).toEqual(
     [],

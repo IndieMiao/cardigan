@@ -1,0 +1,401 @@
+/**
+ * C-1022: replay the dispatch stall patrol (`reportUnassignedStalls`) over a
+ * past window of a production snapshot copy, read-only, and print every
+ * notice it would have sent. Build the workspace first (`pnpm build`), then:
+ *
+ *   node apps/server/test-support/quiet-card-replay.mjs --db COPY/cardigan.db \
+ *     --project sensen-godot --from 2026-12-09T00:00:00Z \
+ *     --to 2026-12-16T16:00:00Z [--step-min 5] \
+ *     [--expect C-876@2026-12-16T12:47:00Z]
+ *
+ * The store keeps only the current entities, so each instant is rebuilt
+ * from them: events and timeline up to the instant; Runs and Assignments by
+ * their own timestamps; deliveries, reviews, decisions, human actions, card
+ * holds, `manual_assign` and cancellations by the events that recorded them;
+ * card and work item status derived from those. Approximations (listed in
+ * docs/plans/C-1022.md): a blocker or standby wait that was cleared before
+ * the snapshot is not seen, and a status the events do not record falls back
+ * to the current one. Every hit therefore still needs a look at the card.
+ *
+ * Output: one JSON line per notice, then a summary line; with `--expect`
+ * the process exits 1 unless that card got a manual-item notice by then.
+ */
+import { parseArgs } from "node:util";
+import {
+  MANUAL_ITEM_STALL,
+  PROJECT_IDLE_STALL,
+  reportUnassignedStalls,
+} from "@cardigan/domain";
+import { loadCommandState } from "@cardigan/mcp-server";
+import { Store } from "@cardigan/store";
+
+const { values } = parseArgs({
+  args: process.argv.slice(2).filter((arg) => arg !== "--"),
+  options: {
+    db: { type: "string" },
+    project: { type: "string" },
+    from: { type: "string" },
+    to: { type: "string" },
+    "step-min": { type: "string", default: "5" },
+    expect: { type: "string" },
+  },
+});
+for (const key of ["db", "project", "from", "to"])
+  if (!values[key]) throw new Error(`--${key} is required`);
+const project = values.project;
+const from = Date.parse(values.from);
+const to = Date.parse(values.to);
+const step = Number(values["step-min"]) * 60_000;
+if (!(from < to) || !(step > 0)) throw new Error("Invalid window or step");
+
+const store = Store.open({ dbPath: values.db, migrate: false });
+store.database.exec("PRAGMA query_only = ON");
+const current = store.uow.read((tx) => loadCommandState(tx, project));
+const rows = (table) =>
+  store.database
+    .prepare(`SELECT doc FROM ${table} WHERE project_id = ?`)
+    .all(project)
+    .map((r) => JSON.parse(r.doc));
+const byTime = (a, b) =>
+  a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0;
+const allEvents = rows("events").sort(byTime);
+const allTimeline = rows("timeline").sort(byTime);
+store.close();
+
+const p = (e) => e.payload ?? {};
+/** First event time per (type pattern, payload key value). */
+function firstBy(types, key) {
+  const found = new Map();
+  for (const e of allEvents) {
+    if (!types.test(e.type)) continue;
+    const ids = [p(e)[key]].flat();
+    for (const id of ids)
+      if (typeof id === "string" && !found.has(id)) found.set(id, e.created_at);
+  }
+  return found;
+}
+const submitted = firstBy(/^delivery_submitted$/, "delivery_id");
+const accepted = firstBy(/^delivery_accepted$/, "delivery_id");
+const rejected = firstBy(/^delivery_rejected$/, "delivery_id");
+const reviewed = firstBy(/^review_submitted$/, "review_id");
+const asked = firstBy(/^decision_requested$/, "decision_id");
+const settled = firstBy(
+  /^decision_(resolved|superseded|withdrawn|revoked)$/,
+  "decision_id",
+);
+const requested = firstBy(/^human_action_requested$/, "human_action_id");
+const closedAction = firstBy(
+  /^human_action_(completed|cancelled)$/,
+  "human_action_id",
+);
+const created = firstBy(/^work_item_created$/, "work_item_id");
+const cancelled = firstBy(
+  /^work_item_(cancelled|replaced)$|^card_work_items_closed$/,
+  "work_item_id",
+);
+const queuedAt = firstBy(/^run_queued$/, "run_id");
+const eventTime = new Map(allEvents.map((e) => [e.id, e.created_at]));
+const cardEvents = new Map();
+for (const e of allEvents)
+  if (e.card_id) {
+    const list = cardEvents.get(e.card_id) ?? [];
+    list.push(e);
+    cardEvents.set(e.card_id, list);
+  }
+const firstOnCard = (card, types) =>
+  (cardEvents.get(card) ?? []).find((e) => types.test(e.type))?.created_at;
+const manualChanges = allEvents.filter(
+  (e) =>
+    e.type === "work_item_updated" &&
+    typeof p(e).manual_assign === "boolean" &&
+    typeof p(e).work_item_id === "string",
+);
+
+/** The project as it stood at `at`, rebuilt from the current entities. */
+function asOf(at, emitted) {
+  const until = (t) => t !== undefined && t <= at;
+  const events = [...allEvents.filter((e) => e.created_at <= at), ...emitted];
+  const timeline = allTimeline.filter((t) => t.created_at <= at);
+  const cards = current.cards.flatMap((c) => {
+    if (c.created_at > at) return [];
+    const closed = firstOnCard(
+      c.id,
+      /^card_(merged|closed|marked_done|cancelled|superseded)$/,
+    );
+    const started = firstOnCard(c.id, /^(work_item_assigned|run_queued)$/);
+    const status = until(closed)
+      ? ["done", "cancelled"].includes(c.status)
+        ? c.status
+        : "done"
+      : until(started)
+        ? ["review", "awaiting_merge"].includes(c.status) && !closed
+          ? c.status
+          : "in_progress"
+        : c.status === "backlog"
+          ? "backlog"
+          : "todo";
+    const holds = (cardEvents.get(c.id) ?? []).filter(
+      (e) =>
+        e.created_at <= at &&
+        /^card_(hold_set|held|hold_released)$/.test(e.type),
+    );
+    const held = holds.length
+      ? holds.at(-1).type !== "card_hold_released"
+      : false;
+    const { hold: _hold, ...rest } = c;
+    return [
+      {
+        ...rest,
+        status,
+        ...(held
+          ? {
+              hold: c.hold ?? { reason: "replay", set_by: "human", set_at: at },
+            }
+          : {}),
+      },
+    ];
+  });
+  const cardIds = new Set(cards.map((c) => c.id));
+  const assignments = current.assignments.flatMap((a) =>
+    a.created_at > at
+      ? []
+      : [
+          {
+            ...a,
+            status:
+              a.released_at && a.released_at <= at
+                ? "released"
+                : a.status === "released"
+                  ? "active"
+                  : a.status,
+          },
+        ],
+  );
+  const owner = new Map();
+  for (const a of assignments)
+    if (a.scope === "work_item") {
+      const seen = owner.get(a.work_item_id);
+      if (!seen || a.created_at >= seen.created_at)
+        owner.set(a.work_item_id, a);
+    }
+  const runs = current.runs.flatMap((r) => {
+    const queued = r.queue_entered_at ?? queuedAt.get(r.id);
+    if (!until(queued) && !until(r.started_at)) return [];
+    const done = until(r.finished_at);
+    const wait = r.wait_for;
+    return [
+      {
+        ...r,
+        status: done ? r.status : until(r.started_at) ? "running" : "queued",
+        ...(done ? {} : { outcome: null, finished_at: undefined }),
+        ...(until(r.heartbeat_at) ? {} : { heartbeat_at: undefined }),
+        ...(r.started_at && !until(r.started_at)
+          ? { started_at: undefined }
+          : {}),
+        wait_for:
+          done && wait
+            ? wait.resumed_by && !until(eventTime.get(wait.resumed_by))
+              ? { condition: wait.condition }
+              : wait
+            : undefined,
+      },
+    ];
+  });
+  const deliveries = current.deliveries.flatMap((v) => {
+    if (!until(submitted.get(v.id))) return [];
+    const later = current.deliveries.some(
+      (o) =>
+        o.id !== v.id &&
+        o.work_item_id === v.work_item_id &&
+        o.kind === v.kind &&
+        (o.supersedes === v.id ||
+          Number(o.id.slice(2)) > Number(v.id.slice(2))) &&
+        until(submitted.get(o.id)),
+    );
+    const status = until(accepted.get(v.id))
+      ? "accepted"
+      : until(rejected.get(v.id))
+        ? "rejected"
+        : later
+          ? "superseded"
+          : "submitted";
+    return [{ ...v, status }];
+  });
+  const reviews = current.reviews.filter((r) => until(reviewed.get(r.id)));
+  const latest = new Map();
+  for (const v of deliveries)
+    if (v.kind !== "card_completion") {
+      const seen = latest.get(v.work_item_id);
+      if (!seen || Number(v.id.slice(2)) > Number(seen.id.slice(2)))
+        latest.set(v.work_item_id, v);
+    }
+  const work_items = current.work_items.flatMap((w) => {
+    if (
+      !cardIds.has(w.card_id) ||
+      (created.has(w.id) && !until(created.get(w.id)))
+    )
+      return [];
+    const manual = (() => {
+      const changes = manualChanges.filter((e) => p(e).work_item_id === w.id);
+      const before = changes.filter((e) => e.created_at <= at).at(-1);
+      if (before) return p(before).manual_assign;
+      const after = changes.find((e) => e.created_at > at);
+      return after ? p(after).previous_manual_assign === true : w.manual_assign;
+    })();
+    const a = owner.get(w.id);
+    let status;
+    if (until(cancelled.get(w.id))) status = "cancelled";
+    else if (w.kind === "produce") {
+      const v = latest.get(w.id);
+      status = !v
+        ? a
+          ? "in_progress"
+          : "todo"
+        : v.status === "accepted"
+          ? "accepted"
+          : v.status === "rejected"
+            ? "changes_requested"
+            : "delivered";
+    } else {
+      const target = w.target_work_item_id
+        ? latest.get(w.target_work_item_id)
+        : undefined;
+      const verdict = target
+        ? reviews
+            .filter(
+              (r) =>
+                r.work_item_id === w.id &&
+                r.delivery_id === target.id &&
+                !r.withdrawn,
+            )
+            .at(-1)?.verdict
+        : undefined;
+      status =
+        verdict === "pass"
+          ? "passed"
+          : a && a.status !== "released"
+            ? "in_progress"
+            : w.status === "ready"
+              ? "ready"
+              : "todo";
+    }
+    const {
+      manual_assign: _m,
+      assignment_id: _a,
+      reported_blocker,
+      standby_wait,
+      ...rest
+    } = w;
+    return [
+      {
+        ...rest,
+        status,
+        ...(manual ? { manual_assign: true } : {}),
+        ...(a ? { assignment_id: a.id } : {}),
+        ...(reported_blocker && reported_blocker.reported_at <= at
+          ? { reported_blocker }
+          : {}),
+        ...(standby_wait && standby_wait.registered_at <= at
+          ? { standby_wait }
+          : {}),
+      },
+    ];
+  });
+  const decisions = current.decisions.flatMap((q) => {
+    const raised = asked.get(q.id);
+    if (raised !== undefined && raised > at) return [];
+    return [{ ...q, status: until(settled.get(q.id)) ? q.status : "open" }];
+  });
+  const human_actions = current.human_actions.flatMap((h) => {
+    const raised = requested.get(h.id) ?? h.created_at;
+    if (raised !== undefined && raised > at) return [];
+    const { ready_released, ...rest } = h;
+    return [
+      {
+        ...rest,
+        status: until(closedAction.get(h.id) ?? h.result?.at)
+          ? h.status === "open"
+            ? "done"
+            : h.status
+          : "open",
+        ...(ready_released && ready_released.at <= at
+          ? { ready_released }
+          : {}),
+      },
+    ];
+  });
+  return {
+    ...current,
+    cards,
+    assignments,
+    runs,
+    deliveries,
+    reviews,
+    work_items,
+    decisions,
+    human_actions,
+    events,
+    timeline,
+  };
+}
+
+const system = { kind: "system", project_id: project };
+const emitted = [];
+let n = 0;
+const ports = (iso) => ({
+  clock: { now: () => iso },
+  ids: {
+    next: (_p, kind) => `${kind}-replay-${++n}`,
+    nextTimelineEntryId: (_p, card) => `${card}#replay-${++n}`,
+    nextEventId: () => `replay${String(++n).padStart(20, "0")}`,
+    nextEventSequence: () => 1_000_000 + ++n,
+    nextAttachmentId: () => `attachment-replay-${++n}`,
+  },
+});
+const hits = [];
+for (let t = from; t <= to; t += step) {
+  const iso = new Date(t).toISOString();
+  const result = reportUnassignedStalls(asOf(iso, emitted), system, ports(iso));
+  if (!result.ok) throw new Error(`${iso}: ${JSON.stringify(result.error)}`);
+  for (const e of result.value.events) {
+    emitted.push(e);
+    const q = e.payload;
+    const hit = {
+      at: iso,
+      kind: q.kind,
+      card_id: q.card_id ?? null,
+      work_items:
+        q.work_item_ids ??
+        q.work_items ??
+        (q.work_item_id ? [q.work_item_id] : []),
+      deliveries: q.delivery_ids ?? [],
+      cards: q.cards ?? [],
+      queued_runs: q.queued_runs ?? [],
+      since: q.since ?? q.idle_since ?? null,
+      repeat: !!q.repeat_of,
+    };
+    hits.push(hit);
+    console.log(JSON.stringify(hit));
+  }
+}
+const firstManual = new Map();
+for (const h of hits)
+  if (h.kind === MANUAL_ITEM_STALL && !firstManual.has(h.card_id))
+    firstManual.set(h.card_id, h.at);
+const summary = {
+  project,
+  window: [values.from, values.to],
+  step_min: Number(values["step-min"]),
+  notices: hits.length,
+  manual_item_cards: Object.fromEntries(firstManual),
+  project_idle: hits.filter((h) => h.kind === PROJECT_IDLE_STALL).length,
+};
+let ok = true;
+if (values.expect) {
+  const [card, by] = values.expect.split("@");
+  const at = firstManual.get(card);
+  ok = !!at && at <= new Date(Date.parse(by)).toISOString();
+  summary.expect = { card, by, first_notice: at ?? null, ok };
+}
+console.log(JSON.stringify({ summary }));
+if (!ok) process.exitCode = 1;

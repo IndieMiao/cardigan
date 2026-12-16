@@ -1394,6 +1394,13 @@ test.each([
           .filter((a) => a.scope === "work_item" && !a.external)
           .map((a) => a.id),
       );
+      // C-1022: the fixture card sits in progress with no Run for an hour, so
+      // the project-idle patrol reports it; unrelated to the external Office.
+      const idle = new Set(
+        state.events
+          .filter((e) => e.type === "dispatch_stall_attention")
+          .map((e) => e.id),
+      );
       return {
         state: {
           ...state,
@@ -1404,16 +1411,19 @@ test.each([
           }),
           events: state.events.filter(
             (e) =>
-              e.type !== "session_maintenance_changed" ||
-              !internal.has(
-                (e.payload as { assignment_id: typeof external.id })
-                  .assignment_id,
-              ),
+              !idle.has(e.id) &&
+              (e.type !== "session_maintenance_changed" ||
+                !internal.has(
+                  (e.payload as { assignment_id: typeof external.id })
+                    .assignment_id,
+                )),
           ),
         },
         tokens: tokensForAssignment(f.store.database, f.project, external.id),
         attempts: listBellAttempts(f.store.database, f.project),
-        notes: f.store.listNotifications({ project_id: f.project }),
+        notes: f.store
+          .listNotifications({ project_id: f.project })
+          .filter((n) => !idle.has(n.event_id)),
       };
     };
     const before = snapshot();

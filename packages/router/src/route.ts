@@ -2300,10 +2300,31 @@ export function routeEvent(input: RouteInput): RouteResult {
       const message = payloadString(input.event.payload, "notice");
       if (
         input.event.actor.kind !== "system" ||
-        (kind !== "unassigned_producer" && kind !== "project_idle") ||
+        (kind !== "unassigned_producer" &&
+          kind !== "project_idle" &&
+          kind !== "manual_item") ||
         !message
       )
         break;
+      // C-1022: a quiet card whose next step is a manual item PM must place.
+      if (kind === "manual_item") {
+        const ids = payloadStrings(input.event.payload, "work_item_ids");
+        const items = ids.flatMap((id) => {
+          const item = itemOf(input, id as WorkItemId);
+          return item && ["todo", "ready"].includes(item.status) ? [item] : [];
+        });
+        if (!items.length) break;
+        note(
+          input,
+          draft,
+          recipient.pm_ops(),
+          "run_attention",
+          "C-1022/manual item stall",
+          message,
+          items.length === 1 && items[0] ? { work_item_id: items[0].id } : {},
+        );
+        break;
+      }
       if (kind === "unassigned_producer") {
         const item = itemOf(
           input,
