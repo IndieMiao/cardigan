@@ -9,6 +9,7 @@ import {
   MANUAL_ITEM_STALL,
   PROJECT_IDLE_STALL,
   type Runtime,
+  requestDecision,
   updateCard,
   updateWorkItem,
 } from "@cardigan/domain";
@@ -199,7 +200,11 @@ test("C-1022 SEN-C-876: the manual next step reaches PM Ops' queue and standing-
 });
 
 /** Run the replay script over the fixture's database. */
-async function replay(from: string, expect?: string) {
+async function replay(
+  from: string,
+  expect?: string,
+  explain: readonly string[] = [],
+) {
   // A missed expectation exits 1; the summary line still says why.
   const { stdout } = await promisify(execFile)(
     process.execPath,
@@ -214,6 +219,7 @@ async function replay(from: string, expect?: string) {
       "--to",
       f.clock.now(),
       ...(expect ? ["--expect", expect] : []),
+      ...explain.flatMap((e) => ["--explain", e]),
     ],
     { cwd: import.meta.dirname },
   ).catch((e: { stdout?: string; stderr?: string }) => {
@@ -329,6 +335,32 @@ test("C-1023 replay script: SEN-C-876 is still reported after its tester item wa
     status: "cancelled",
     required: false,
   });
+  // Later still the card waits on its merge confirmation, a blocking
+  // decision raised by `system_merge_pending` rather than `decision_requested`.
+  const confirmation = f.apply((s, a, p) =>
+    requestDecision(
+      s,
+      a,
+      {
+        card_id: f.card.id,
+        category: "general",
+        kind: "choose",
+        decider: "human",
+        question: "Merge?",
+        context: "fixture",
+        blocking: true,
+        affected_cards: [f.card.id],
+        affected_work_items: [],
+        options: [{ key: "merge", description: "Merge", impact: "Merged" }],
+        recommended: "merge",
+        plain_summary: { changed: "合并", impact: "上线", risk: "无" },
+      },
+      p,
+    ),
+  ).data;
+  f.store.database.exec(
+    "UPDATE events SET type = 'system_merge_pending', doc = json_set(doc, '$.type', 'system_merge_pending') WHERE type = 'decision_requested'",
+  );
   const from = iso(-10 * MIN);
   const by = iso(35 * MIN);
   const check = (lines: ReturnType<typeof JSON.parse>[], legacy: boolean) => {
@@ -357,6 +389,27 @@ test("C-1023 replay script: SEN-C-876 is still reported after its tester item wa
     );
   };
   check(await replay(from, `${f.card.id}@${by}`), false);
+  // --explain shows what the rebuilt state held for the card at a moment.
+  const [explained] = (
+    await replay(from, undefined, [`${f.card.id}@${iso(20 * MIN)}`])
+  ).filter((l) => l.explain);
+  expect(explained.explain).toMatchObject({
+    card: f.card.id,
+    decisions: [],
+    human_actions: [],
+    runs: expect.any(Array),
+  });
+  expect(
+    explained.explain.work_items.find(
+      (w: { id: string }) => w.id === manual.id,
+    ),
+  ).toMatchObject({ required: true, manual_assign: true, status: "todo" });
+  const [later] = (
+    await replay(from, undefined, [`${f.card.id}@${f.clock.now()}`])
+  ).filter((l) => l.explain);
+  expect(later.explain.decisions).toEqual([
+    expect.objectContaining({ id: confirmation.id, status: "open" }),
+  ]);
   // Production's update events predate the recorded `required`.
   f.store.database.exec(
     "UPDATE events SET doc = json_remove(doc, '$.payload.required', '$.payload.previous_required') WHERE type = 'work_item_updated'",

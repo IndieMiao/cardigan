@@ -6,7 +6,8 @@
  *   node apps/server/test-support/quiet-card-replay.mjs --db COPY/cardigan.db \
  *     --project sensen-godot --from 2026-12-09T00:00:00Z \
  *     --to 2026-12-16T16:00:00Z [--step-min 5] \
- *     [--expect C-876@2026-12-16T12:47:00Z]
+ *     [--expect C-876@2026-12-16T12:47:00Z] \
+ *     [--explain C-876@2026-12-16T13:00:00Z]
  *
  * The store keeps only the current entities, so each instant is rebuilt
  * from them: events and timeline up to the instant; Runs and Assignments by
@@ -47,6 +48,7 @@ const { values } = parseArgs({
     to: { type: "string" },
     "step-min": { type: "string", default: "5" },
     expect: { type: "string" },
+    explain: { type: "string", multiple: true },
   },
 });
 for (const key of ["db", "project", "from", "to"])
@@ -105,7 +107,9 @@ const submitted = firstBy(/^delivery_submitted$/, "delivery_id");
 const accepted = firstBy(/^delivery_accepted$/, "delivery_id");
 const rejected = firstBy(/^delivery_rejected$/, "delivery_id");
 const reviewed = firstBy(/^review_submitted$/, "review_id");
-const asked = firstBy(/^decision_requested$/, "decision_id");
+// C-1023: a merge confirmation is raised by `system_merge_pending`, not
+// `decision_requested`; the first event naming a decision raised it.
+const asked = firstBy(/./, "decision_id");
 const settled = firstBy(
   /^decision_(resolved|superseded|withdrawn|revoked)$/,
   "decision_id",
@@ -429,7 +433,8 @@ function asOf(at, emitted, inferred) {
   const decisions = current.decisions.flatMap((q) => {
     const raised = asked.get(q.id);
     if (raised !== undefined && raised > at) return [];
-    return [{ ...q, status: until(settled.get(q.id)) ? q.status : "open" }];
+    const closed = settled.get(q.id) ?? q.resolution?.at;
+    return [{ ...q, status: until(closed) ? q.status : "open" }];
   });
   const human_actions = current.human_actions.flatMap((h) => {
     const raised = requested.get(h.id) ?? h.created_at;
@@ -477,6 +482,96 @@ const ports = (iso) => ({
     nextAttachmentId: () => `attachment-replay-${++n}`,
   },
 });
+/**
+ * C-1023 `--explain CARD@TIME`: what the rebuilt state holds for one card at
+ * one instant, i.e. every input `quietCards` and `manualWaiting` look at, so
+ * a missing notice can be traced to the condition that held it back.
+ */
+function explain(card, at) {
+  const s = asOf(at, [], new Set());
+  const c = s.cards.find((x) => x.id === card);
+  if (!c) return { card, at, exists: false };
+  const items = s.work_items.filter((w) => w.card_id === card);
+  const ids = new Set(items.map((w) => w.id));
+  const owners = s.assignments.filter(
+    (a) => a.scope === "work_item" && ids.has(a.work_item_id),
+  );
+  const ownerIds = new Set(owners.map((a) => a.id));
+  const runs = s.runs.filter((r) => ownerIds.has(r.assignment_id));
+  const touches = (x) =>
+    x.card_id === card ||
+    (x.affected_cards ?? []).includes(card) ||
+    [...(x.affected_work_items ?? []), ...(x.blocked_work_items ?? [])].some(
+      (w) => ids.has(w),
+    );
+  const delivered = new Map(
+    s.deliveries
+      .filter((v) => ids.has(v.work_item_id))
+      .map((v) => [v.id, v.status]),
+  );
+  return {
+    card,
+    at,
+    status: c.status,
+    hold: !!c.hold,
+    story: !!c.story,
+    early_start: !!c.early_start,
+    depends_on_cards: c.depends_on_cards ?? [],
+    open_children: s.cards
+      .filter(
+        (x) =>
+          x.parent_card_id === card &&
+          !["done", "cancelled"].includes(x.status),
+      )
+      .map((x) => x.id),
+    last_change: (cardEvents.get(card) ?? [])
+      .filter((e) => e.created_at <= at && !NOT_A_CHANGE.test(e.type))
+      .at(-1)?.type,
+    runs: runs.map((r) => ({
+      id: r.id,
+      status: r.status,
+      wait_for: r.wait_for ?? r.pending_finish?.wait_for ?? null,
+    })),
+    human_actions: s.human_actions
+      .filter((h) => h.status === "open" && touches(h))
+      .map((h) => ({
+        id: h.id,
+        ready_when: !!h.ready_when,
+        ready_released: !!h.ready_released,
+      })),
+    decisions: s.decisions
+      .filter((q) => q.blocking && touches(q))
+      .map((q) => ({ id: q.id, status: q.status, raised: asked.get(q.id) })),
+    work_items: items.map((w) => ({
+      id: w.id,
+      kind: w.kind,
+      status: w.status,
+      required: w.required,
+      manual_assign: !!w.manual_assign,
+      owner: owners.find(
+        (a) => a.work_item_id === w.id && a.status !== "released",
+      )?.id,
+      replaced_by: w.replaced_by_work_item_id,
+      reported_blocker: w.reported_blocker
+        ? {
+            needs: w.reported_blocker.needs,
+            resume_when: w.reported_blocker.resume_when?.kind ?? null,
+          }
+        : undefined,
+      standby: w.standby_wait?.condition?.kind,
+      target: w.target_work_item_id,
+    })),
+    deliveries: Object.fromEntries(delivered),
+  };
+}
+for (const spec of values.explain ?? []) {
+  const [card, at] = spec.split("@");
+  console.log(
+    JSON.stringify({
+      explain: explain(card, new Date(Date.parse(at)).toISOString()),
+    }),
+  );
+}
 const hits = [];
 for (let t = from; t <= to; t += step) {
   const iso = new Date(t).toISOString();
