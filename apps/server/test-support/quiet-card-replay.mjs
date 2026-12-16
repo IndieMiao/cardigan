@@ -32,6 +32,7 @@
 import { parseArgs } from "node:util";
 import {
   DISPATCH_STALL_ATTENTION,
+  isCardChange,
   MANUAL_ITEM_STALL,
   PROJECT_IDLE_STALL,
   reportUnassignedStalls,
@@ -135,12 +136,8 @@ for (const e of allEvents)
   }
 const firstOnCard = (card, types) =>
   (cardEvents.get(card) ?? []).find((e) => types.test(e.type))?.created_at;
-/** Same list as `quiet-cards.ts`: events that report on a card without changing it. */
-const NOT_A_CHANGE =
-  /attention|stall|remind|nudge|overdue|escalat|^bell_|_due$|notices_read|cross_card_read/;
 const lastChange = (card) =>
-  (cardEvents.get(card) ?? []).findLast((e) => !NOT_A_CHANGE.test(e.type))
-    ?.created_at;
+  (cardEvents.get(card) ?? []).findLast(isCardChange)?.created_at;
 /** Accepted deliveries mostly carry no event: the last passing review accepted them. */
 function acceptedAt(v) {
   const at = accepted.get(v.id);
@@ -525,8 +522,19 @@ function explain(card, at) {
       )
       .map((x) => x.id),
     last_change: (cardEvents.get(card) ?? [])
-      .filter((e) => e.created_at <= at && !NOT_A_CHANGE.test(e.type))
+      .filter((e) => e.created_at <= at && isCardChange(e))
       .at(-1)?.type,
+    // The card's latest events up to the instant and whether each counted
+    // as a change (restarting the quiet clock).
+    recent_events: (cardEvents.get(card) ?? [])
+      .filter((e) => e.created_at <= at)
+      .slice(-12)
+      .map((e) => ({
+        at: e.created_at,
+        type: e.type,
+        actor: e.actor?.kind === "assignment" ? e.actor.role_id : e.actor?.kind,
+        change: isCardChange(e),
+      })),
     runs: runs.map((r) => ({
       id: r.id,
       status: r.status,
