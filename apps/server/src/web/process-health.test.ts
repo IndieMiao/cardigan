@@ -1,5 +1,12 @@
 /** C-638: heap use against the V8 limit on the control host's health page. */
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { call, type WebHarness, webHarness } from "../../test-support/web.js";
@@ -24,11 +31,24 @@ import { requestRoute } from "./http.js";
 
 const PASSWORD = "process-health-password";
 let h: WebHarness | undefined;
+const dirs: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   await h?.close();
   h = undefined;
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
 });
+/**
+ * C-1024: cases that only read and write the sample files get a bare data
+ * directory. Starting a web server for them cost most of their run time on a
+ * busy check runner, and faked Date/setInterval must not reach a live server.
+ */
+function dataDirectory(): string {
+  const dir = mkdtempSync(join(tmpdir(), "cardigan-process-health-"));
+  dirs.push(dir);
+  return dir;
+}
 
 test("the web process shows its own heap and the background process's published sample", async () => {
   h = await webHarness({ password: PASSWORD, processRole: "web" });
@@ -91,8 +111,7 @@ test("a single server process shows only itself, even beside an old background f
 });
 
 test("missing, stale, oversized or malformed background samples are not shown", async () => {
-  h = await webHarness();
-  const dataDir = h.dataDir;
+  const dataDir = dataDirectory();
   expect(readProcessHealth(dataDir, "background")).toBeUndefined();
   const sample = sampleProcessHealth("background", new Date(0));
   writeProcessHealth(dataDir, sample);
@@ -126,12 +145,12 @@ test("missing, stale, oversized or malformed background samples are not shown", 
 });
 
 test("the background role publishes a sample at once and keeps it fresh", async () => {
-  h = await webHarness();
-  const stop = publishProcessHealth(h.dataDir, "background", {
+  const dataDir = dataDirectory();
+  const stop = publishProcessHealth(dataDir, "background", {
     intervalMs: 60_000,
   });
   try {
-    expect(readProcessHealth(h.dataDir, "background")).toMatchObject({
+    expect(readProcessHealth(dataDir, "background")).toMatchObject({
       role: "background",
     });
   } finally {
@@ -171,8 +190,7 @@ const point = (
 });
 
 test("C-835: each process keeps an hourly history that survives restarts, one segment per start", async () => {
-  h = await webHarness();
-  const dataDir = h.dataDir;
+  const dataDir = dataDirectory();
   vi.useFakeTimers({
     toFake: ["Date", "setInterval", "clearInterval"],
     now: Date.UTC(2026, 10, 27, 8),
@@ -224,8 +242,7 @@ test("C-835: each process keeps an hourly history that survives restarts, one se
 });
 
 test("C-835: history keeps only the newest points (48 by default), so the file stays bounded", async () => {
-  h = await webHarness();
-  const dataDir = h.dataDir;
+  const dataDir = dataDirectory();
   for (let i = 0; i < 60; i++)
     appendProcessHealthHistory(
       dataDir,
@@ -324,8 +341,7 @@ test("C-835: the health endpoint returns each process's history and per-run grow
 });
 
 test("C-835: invalid, oversized or foreign history files are ignored point by point", async () => {
-  h = await webHarness();
-  const dataDir = h.dataDir;
+  const dataDir = dataDirectory();
   appendProcessHealthHistory(dataDir, "web", point(BOOT_A, 0, 1));
   const file = join(processHealthDirectory(dataDir), "web-history.json");
   const good = point(BOOT_A, 1, 2);

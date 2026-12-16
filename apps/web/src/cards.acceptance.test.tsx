@@ -135,11 +135,16 @@ test("U01 §8.1: shell shows session loading, failure, login, then project navig
     "Session unavailable",
   );
   shell.unmount();
+  // C-1024: the session read, login, the project list and the first card page
+  // are real HTTP followed by the full shell render. The default 1 s is an
+  // idle-machine budget; a busy check runner had rendered the shell but not
+  // yet the card. Same explicit ceiling as U04 below.
+  const UI_WAIT = { timeout: 10_000 } as const;
   render(<App client={f.client} />);
-  const password = await screen.findByLabelText(/密码/);
+  const password = await screen.findByLabelText(/密码/, undefined, UI_WAIT);
   fireEvent.change(password, { target: { value: f.passwordText } });
   fireEvent.click(screen.getByRole("button", { name: /登录/ }));
-  await screen.findByRole("link", { name: new RegExp(f.card.title) });
+  await screen.findByRole("link", { name: new RegExp(f.card.title) }, UI_WAIT);
   expect(screen.getByRole("combobox", { name: /项目/ })).toBeTruthy();
   for (const name of ["卡片", "Needs You", "项目快照", "执行视图", "项目动态"])
     expect(screen.getByRole("link", { name })).toBeTruthy();
@@ -147,7 +152,7 @@ test("U01 §8.1: shell shows session loading, failure, login, then project navig
   await waitFor(() =>
     expect(window.location.hash).toContain("/cards?view=list"),
   );
-});
+}, 30_000);
 
 test("U02 §3.2: login explains missing password setup, reports bad passwords and succeeds through HTTP", async () => {
   const loggedIn = vi.fn();

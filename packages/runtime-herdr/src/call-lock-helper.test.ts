@@ -122,6 +122,16 @@ async function holder(path: string) {
   };
 }
 const linux = test.skipIf(process.platform !== "linux");
+/**
+ * C-1024: the queue wait is both the budget for starting the Python helper
+ * (spawn and its "ready" line) and, in these unlock-stall cases, the release
+ * budget the stalled unlock runs into. 100 ms left no room for the start on a
+ * busy check runner: the helper came up late, the call failed as
+ * runtime_queue_timeout before any IO and the case asserted the wrong error.
+ * One second covers the start under load and still ends the stalled unlock
+ * promptly; the asserted errors are unchanged.
+ */
+const UNLOCK_STALL_WAIT_MS = 1000;
 linux.each([
   "missing",
   "malformed",
@@ -157,7 +167,7 @@ linux(
   "a stalled unlock fails as unavailable after IO and closes the owned helper",
   async () => {
     state.mode = "unlock-stall";
-    const f = await fixture(100);
+    const f = await fixture(UNLOCK_STALL_WAIT_MS);
     await expect(f.client.exec(["get", "t1"])).rejects.toMatchObject({
       code: "runtime_unavailable",
     });
@@ -173,7 +183,7 @@ linux(
   "cleanup failure preserves the actual command error and detail",
   async () => {
     state.mode = "unlock-stall";
-    const f = await fixture(100);
+    const f = await fixture(UNLOCK_STALL_WAIT_MS);
     const failure = new RuntimeFailure("runtime_conflict", "command refused", {
       exit_code: 2,
       stderr: "fixture diagnostic",
