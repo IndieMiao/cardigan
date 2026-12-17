@@ -273,6 +273,9 @@ export function workerNextAction(
   config: WorkerOnboardingConfig,
 ): string {
   const e = config.worker.execution;
+  // C-1025: through a relay, the SSH step also depends on the relay leg.
+  if (step === "ssh" && e.jump)
+    return `${WORKER_NEXT_ACTION.ssh}\n经跳板连接：核对 worker-jump-key 与 worker-jump-known-hosts（别名 ${e.jump.hostKeyAlias}），以及中转机专用账号 authorized_keys 的 permitopen 是否指向这台 worker 的 SSH 端口；详见 docs/${config.worker.os === "darwin" ? "macos" : "linux"}-worker.md 的“经跳板连接”。`;
   if (step === "directories") {
     return workerDirectoryCommand(
       config.worker.os === "darwin",

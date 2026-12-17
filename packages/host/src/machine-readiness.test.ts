@@ -22,13 +22,17 @@ import { AGENT_TOOLS_CAPABILITY } from "./agent-tools.js";
 import { refreshMachineObservations } from "./machine-capabilities.js";
 import {
   CLEANUP_SCRIPT,
+  ECHO_SCRIPT,
   observeReadiness,
   READINESS_SCRIPT,
   RELEASED_GRACE_MS,
   type ReadinessRunner,
   recordReadiness,
+  runEchoProcess,
   runScriptProcess,
+  runUploadProcess,
   THROUGHPUT_SCRIPT,
+  UPLOAD_SCRIPT,
 } from "./machine-readiness.js";
 import {
   DEFAULT_READINESS_CONFIG,
@@ -77,7 +81,7 @@ const ok = { blockers: [], capability_failures: [] };
 function runner(
   answers: Partial<
     Record<
-      "readiness" | "throughput" | "cleanup",
+      "readiness" | "throughput" | "cleanup" | "upload" | "echo",
       unknown | ((request: Record<string, unknown>) => unknown)
     >
   >,
@@ -686,4 +690,104 @@ test("cleanup script removes only owned spare directories and keeps sessions", a
     expect(existsSync(join(derived, "App-abc"))).toBe(false);
   }
   expect(existsSync(join(home, ".npm/_cacache"))).toBe(false);
+});
+
+const relayed = {
+  ...execution,
+  host: "100.64.0.9",
+  jump: {
+    host: "relay.example.ts.net",
+    port: 22,
+    user: "cardigan-relay",
+    identityFile: "/test/jump-identity",
+    knownHostsFile: "/test/jump-hosts",
+    hostKeyAlias: "worker-a-jump",
+  },
+};
+test("C-1025: through a relay both directions, the SSH round trip and the relay itself are measured", async () => {
+  const store = fixtureStore();
+  const run = runner({
+    readiness: healthy,
+    throughput: fast,
+    upload: { bytes: 4 * 1024 * 1024, seconds: 0.8, complete: true },
+    echo: { rtt_ms: 151.6 },
+  });
+  const jumpProbe = vi.fn(async () => ({ ok: true as const, connect_ms: 420 }));
+  const { readiness } = await observe(store, run, {
+    execution: relayed,
+    jumpProbe,
+  });
+  expect(jumpProbe).toHaveBeenCalledWith(relayed);
+  expect(item(readiness, "jump")).toEqual({
+    key: "jump",
+    status: "ok",
+    detail: "跳板连通，经跳板到 worker 建连 420 ms",
+  });
+  expect(item(readiness, "network")).toEqual({
+    key: "network",
+    status: "ok",
+    detail: "下行 16.8 MB/s，上行 5.2 MB/s，SSH 往返 152 ms，到 MCP 往返 40 ms",
+  });
+  expect(readiness.metrics).toMatchObject({
+    throughput_bytes_per_s: 16777216,
+    upload_bytes_per_s: 5242880,
+    ssh_rtt_ms: 152,
+    jump_connect_ms: 420,
+    rtt_ms: 40,
+  });
+
+  // A slow upload alone is a slow link; a failed relay names its reason.
+  const slow = await observe(
+    store,
+    runner({
+      readiness: healthy,
+      throughput: fast,
+      upload: { bytes: 1024 * 1024, seconds: 10, complete: true },
+      echo: { rtt_ms: 150 },
+    }),
+    {
+      execution: relayed,
+      jumpProbe: async () => ({ ok: false, code: "jump_auth_failed" }),
+    },
+  );
+  expect(item(slow.readiness, "network")?.status).toBe("warning");
+  expect(item(slow.readiness, "network")?.detail).toContain("上行 0.1 MB/s");
+  expect(item(slow.readiness, "jump")).toEqual({
+    key: "jump",
+    status: "warning",
+    detail: "跳板拒绝了专用账号或密钥（jump_auth_failed）",
+  });
+
+  // A direct worker keeps its old items, text and probes.
+  const direct = runner({ readiness: healthy, throughput: fast });
+  const plain = await observe(store, direct, { jumpProbe });
+  expect(item(plain.readiness, "jump")).toBeUndefined();
+  expect(direct.mock.calls.map(([, script]) => script).sort()).toEqual([
+    "readiness",
+    "throughput",
+  ]);
+  expect(jumpProbe).toHaveBeenCalledTimes(1);
+});
+
+test("C-1025: upload and echo scripts time the worker-to-controller direction and the session round trip", async () => {
+  const upload = (await runUploadProcess(
+    python(UPLOAD_SCRIPT, { bytes: 1024 * 1024 }),
+    1024 * 1024,
+    { timeoutMs: 20000 },
+  )) as { bytes: number; seconds: number; complete: boolean };
+  expect(upload.complete).toBe(true);
+  expect(upload.bytes).toBeLessThanOrEqual(1024 * 1024);
+  expect(upload.seconds).toBeGreaterThanOrEqual(0);
+  expect(
+    await runUploadProcess(python(UPLOAD_SCRIPT, { bytes: 1024 }), 4096, {
+      timeoutMs: 20000,
+    }),
+  ).toMatchObject({ complete: false });
+  const echo = (await runEchoProcess(python(ECHO_SCRIPT, {}), 5, {
+    timeoutMs: 20000,
+  })) as { rtt_ms: number };
+  expect(echo.rtt_ms).toBeGreaterThanOrEqual(0);
+  await expect(
+    runEchoProcess(python("print('nope')", {}), 5, { timeoutMs: 20000 }),
+  ).rejects.toThrow("readiness_failed");
 });

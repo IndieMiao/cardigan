@@ -1951,6 +1951,10 @@ export interface WorkerWizardInput {
   readonly uid: number;
   readonly gid: number;
   readonly mcp_url: string;
+  /** C-1025: optional relay, all three together. */
+  readonly jump_host?: string;
+  readonly jump_port?: number;
+  readonly jump_user?: string;
 }
 /** C-565: what the host already knows for a new worker (owner only). */
 export interface WorkerWizardDefaults {

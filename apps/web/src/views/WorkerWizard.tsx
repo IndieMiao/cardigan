@@ -212,6 +212,9 @@ interface Form {
   uid: string;
   gid: string;
   mcp_url: string;
+  jump_host: string;
+  jump_port: string;
+  jump_user: string;
 }
 const EMPTY_FORM: Form = {
   machine_id: "",
@@ -224,6 +227,9 @@ const EMPTY_FORM: Form = {
   uid: "",
   gid: "",
   mcp_url: "",
+  jump_host: "",
+  jump_port: "22",
+  jump_user: "",
 };
 const integer = (value: string) =>
   /^\d+$/u.test(value.trim()) ? Number(value.trim()) : Number.NaN;
@@ -262,6 +268,21 @@ function validate(
   const port = integer(form.port);
   if (!(port >= 1 && port <= 65535))
     errors.port = "SSH 端口须为 1～65535 的整数。";
+  // C-1025: an optional relay; leaving its address empty means a direct link.
+  const jumpHost = form.jump_host.trim(),
+    jumpUser = form.jump_user.trim(),
+    jumpPort = integer(form.jump_port);
+  if (jumpHost) {
+    if (
+      !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u.test(jumpHost) &&
+      !(/^[0-9A-Fa-f:.]+$/u.test(jumpHost) && jumpHost.split(":").length > 2)
+    )
+      errors.jump_host = "跳板地址只填域名或 IP，不带用户名、端口或路径。";
+    if (!(jumpPort >= 1 && jumpPort <= 65535))
+      errors.jump_port = "跳板端口须为 1～65535 的整数。";
+    if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u.test(jumpUser))
+      errors.jump_user = "请填写跳板上的专用账号。";
+  } else if (jumpUser) errors.jump_host = "填了跳板账号时请填写跳板地址。";
   if (!/^cg_[a-z0-9_]{1,26}$/u.test(form.account.trim()))
     errors.account = "专用账号须以 cg_ 开头，只含小写字母、数字和下划线。";
   const uid = integer(form.uid),
@@ -286,6 +307,9 @@ function validate(
     uid,
     gid,
     mcp_url: mcp,
+    ...(jumpHost
+      ? { jump_host: jumpHost, jump_port: jumpPort, jump_user: jumpUser }
+      : {}),
   };
   return { input };
 }
@@ -1228,6 +1252,24 @@ function WizardForm({
             "控制主机能用 SSH 连上的目标机域名或 IP，通常是 tailnet 名（如 worker-a.<tailnet>.ts.net），不带用户名。",
           )}
           {text("port", "SSH 端口", "目标机 sshd 监听的端口，默认 22。", true)}
+          {text(
+            "jump_host",
+            "跳板地址（可选）",
+            "经中转机连接时填中转机的域名或 IP，主机地址改填中转机能连到的目标机地址；直连留空。",
+          )}
+          {form.jump_host.trim() !== "" &&
+            text(
+              "jump_port",
+              "跳板端口",
+              "中转机 sshd 的端口，默认 22。",
+              true,
+            )}
+          {form.jump_host.trim() !== "" &&
+            text(
+              "jump_user",
+              "跳板账号",
+              "中转机上只允许转发到这台目标机 SSH 端口的专用账号。",
+            )}
           {text(
             "account",
             "专用账号",

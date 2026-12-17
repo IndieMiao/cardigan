@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { checkLockName } from "./agent-files.js";
 import { fail, type HcClient } from "./client.js";
-import { type ExecutionConfig, shellQuote } from "./execution.js";
+import { type ExecutionConfig, type SshJump, shellQuote } from "./execution.js";
 import { isHcVersionCompatible, warnIfHcUntested } from "./hc-version.js";
 import { MACOS_CORE_SCRIPT } from "./macos-core.js";
 
@@ -34,6 +34,7 @@ export function validateSshConfig(config: AgentConfig) {
     (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)
   )
     fail("invalid_launch", "SSH port must be an integer from 1 to 65535");
+  if (config.jump !== undefined) validateJump(config);
   // -i and -o values expand %-tokens and ${VAR}; -o values have their own
   // parser. Require one literal absolute path, not a list or expanded name.
   if (!literalPath(config.knownHostsFile))
@@ -63,6 +64,111 @@ export function validateSshConfig(config: AgentConfig) {
   )
     fail("invalid_launch", "Invalid SSH executable path");
 }
+const SSH_NAME = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/u;
+const sshHost = (value: unknown) =>
+  typeof value === "string" &&
+  (SSH_NAME.test(value) ||
+    (/^[a-fA-F0-9:.]+$/u.test(value) && isIP(value) === 6));
+/**
+ * C-1025: the relay is its own pinned SSH peer. Its account and key are
+ * dedicated (never the worker's), and the worker is dialed by an explicit
+ * host and port, so neither a %-token nor ssh_config can redirect it.
+ */
+function validateJump(config: AgentConfig) {
+  const jump = config.jump as SshJump | undefined;
+  if (
+    !jump ||
+    typeof jump !== "object" ||
+    !sshHost(jump.host) ||
+    typeof jump.user !== "string" ||
+    !SSH_NAME.test(jump.user) ||
+    typeof jump.hostKeyAlias !== "string" ||
+    !SSH_NAME.test(jump.hostKeyAlias) ||
+    !Number.isInteger(jump.port) ||
+    jump.port < 1 ||
+    jump.port > 65535 ||
+    !literalPath(jump.identityFile) ||
+    !literalPath(jump.knownHostsFile) ||
+    jump.identityFile === config.identityFile ||
+    jump.identityFile === config.knownHostsFile ||
+    jump.knownHostsFile === config.identityFile ||
+    jump.identityFile === jump.knownHostsFile ||
+    jump.hostKeyAlias === (config.hostKeyAlias ?? "cardigan-agent-local")
+  )
+    fail("invalid_launch", "Invalid SSH jump configuration");
+}
+const pinnedOptions = (
+  knownHostsFile: string,
+  hostKeyAlias: string,
+  clearForwardings = true,
+) =>
+  [
+    "BatchMode=yes",
+    "IdentitiesOnly=yes",
+    "IdentityAgent=none",
+    "ForwardAgent=no",
+    // The relay leg's only forward is its own -W; -F /dev/null adds none.
+    ...(clearForwardings ? ["ClearAllForwardings=yes"] : []),
+    "PasswordAuthentication=no",
+    "KbdInteractiveAuthentication=no",
+    "StrictHostKeyChecking=yes",
+    `UserKnownHostsFile=${knownHostsFile}`,
+    "GlobalKnownHostsFile=/dev/null",
+    `HostKeyAlias=${hostKeyAlias}`,
+    "HostKeyAlgorithms=ssh-ed25519",
+    "ConnectTimeout=10",
+  ].flatMap((option) => ["-o", option]);
+/** `host:port` as `ssh -W` parses it. */
+function forwardTarget(config: AgentConfig) {
+  const host = config.host ?? "localhost";
+  return `${isIP(host) === 6 ? `[${host}]` : host}:${config.port ?? 22}`;
+}
+/**
+ * C-1025: the relay leg. It only opens one stdio forward to the configured
+ * worker endpoint (`-W`, no shell, no other forwarding) and is checked
+ * against its own pinned host key; a dead relay is noticed by keepalives.
+ */
+function jumpArguments(config: AgentConfig, jump: SshJump): string[] {
+  return [
+    "-F",
+    "/dev/null",
+    "-i",
+    jump.identityFile,
+    ...pinnedOptions(jump.knownHostsFile, jump.hostKeyAlias, false),
+    ...[
+      "ProxyCommand=none",
+      "ServerAliveInterval=15",
+      "ServerAliveCountMax=3",
+    ].flatMap((option) => ["-o", option]),
+    "-p",
+    String(jump.port),
+    "-W",
+    forwardTarget(config),
+    "--",
+    `${jump.user}@${jump.host}`,
+  ];
+}
+/**
+ * The ProxyCommand value. ssh hands it to a shell and expands %-tokens; every
+ * part is validated (no `%`, quotes or whitespace) and then shell-quoted.
+ */
+function jumpProxyCommand(config: AgentConfig, jump: SshJump): string {
+  return ["ssh", ...jumpArguments(config, jump)].map(shellQuote).join(" ");
+}
+/**
+ * C-1025: one bounded relay probe for the machine check: the relay leg alone,
+ * whose stdout starts with the worker's SSH banner when both the relay and
+ * the forward to the worker work. stdin stays open until the caller stops it.
+ */
+export async function agentJumpProbeCommand(config: AgentConfig) {
+  await checkAgentFiles(config);
+  const jump = config.jump;
+  if (!jump) return fail("invalid_launch", "No SSH jump configured");
+  return {
+    file: "ssh",
+    args: jumpArguments(config, jump),
+  };
+}
 /**
  * One literal absolute non-root path: no whitespace, control/format
  * characters, quotes, backslashes or the `%` / `$` expansions of ssh.
@@ -83,21 +189,14 @@ function sshArguments(config: AgentConfig): string[] {
     "-T",
     "-i",
     config.identityFile,
-    ...[
-      "BatchMode=yes",
-      "IdentitiesOnly=yes",
-      "IdentityAgent=none",
-      "ForwardAgent=no",
-      "ClearAllForwardings=yes",
-      "PasswordAuthentication=no",
-      "KbdInteractiveAuthentication=no",
-      "StrictHostKeyChecking=yes",
-      `UserKnownHostsFile=${config.knownHostsFile}`,
-      "GlobalKnownHostsFile=/dev/null",
-      `HostKeyAlias=${config.hostKeyAlias ?? "cardigan-agent-local"}`,
-      "HostKeyAlgorithms=ssh-ed25519",
-      "ConnectTimeout=10",
-    ].flatMap((option) => ["-o", option]),
+    ...pinnedOptions(
+      config.knownHostsFile,
+      config.hostKeyAlias ?? "cardigan-agent-local",
+    ),
+    // C-1025: through the relay the worker's own host key stays pinned above.
+    ...(config.jump
+      ? ["-o", `ProxyCommand=${jumpProxyCommand(config, config.jump)}`]
+      : []),
     ...(config.port === undefined ? [] : ["-p", String(config.port)]),
     "--",
     `${config.user ?? "agent"}@${config.host ?? "localhost"}`,
@@ -225,7 +324,13 @@ async function checkAgentFiles(config: AgentConfig) {
   validateSshConfig(config);
   if (process.platform !== "linux")
     fail("invalid_launch", "agent-ssh currently requires Linux");
-  for (const path of [config.identityFile, config.knownHostsFile]) {
+  for (const path of [
+    config.identityFile,
+    config.knownHostsFile,
+    ...(config.jump
+      ? [config.jump.identityFile, config.jump.knownHostsFile]
+      : []),
+  ]) {
     const entry = await lstat(path);
     if (
       !entry.isFile() ||

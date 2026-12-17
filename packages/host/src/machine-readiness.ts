@@ -26,6 +26,12 @@ import {
   manualUpgradeReason,
   softHelperMismatch,
 } from "./worker-helper-release.js";
+import {
+  JUMP_FAILURE_TEXT,
+  type JumpProbe,
+  type JumpProbeRunner,
+  probeWorkerJump,
+} from "./worker-jump.js";
 import { notifyWorkerMaintenance } from "./worker-maintenance.js";
 
 type Worker = Extract<ExecutionConfig, { mode: "agent-ssh" }>;
@@ -106,6 +112,29 @@ end = time.monotonic()
 print(json.dumps(dict(bytes=got - head, seconds=end - first if first else 0, complete=got >= n)))
 `;
 
+/** C-1025: worker-to-controller upload over the same SSH path; timed by the controller. */
+export const UPLOAD_SCRIPT = `
+import json, os, sys
+n = json.loads(sys.argv[1])['bytes']
+out = sys.stdout.buffer
+block = os.urandom(65536)
+while n > 0:
+    k = min(n, len(block))
+    out.write(block[:k])
+    n -= k
+out.flush()
+`;
+
+/** C-1025: line echo for the SSH path's round trip, after the session is up. */
+export const ECHO_SCRIPT = `
+import sys
+sys.stdout.write('ready\\n')
+sys.stdout.flush()
+for line in sys.stdin:
+    sys.stdout.write(line)
+    sys.stdout.flush()
+`;
+
 /** Deletes only directories owned by this account that are not symlinks. */
 export const CLEANUP_SCRIPT = `
 import json, os, pwd, re, shutil, stat, sys
@@ -155,11 +184,18 @@ if r['account_caches']:
 print(json.dumps(dict(before=before, after=free(), removed=removed, failed=failed)))
 `;
 
-export type ReadinessScript = "readiness" | "throughput" | "cleanup";
+export type ReadinessScript =
+  | "readiness"
+  | "throughput"
+  | "cleanup"
+  | "upload"
+  | "echo";
 const SCRIPTS: Record<ReadinessScript, string> = {
   readiness: READINESS_SCRIPT,
   throughput: THROUGHPUT_SCRIPT,
   cleanup: CLEANUP_SCRIPT,
+  upload: UPLOAD_SCRIPT,
+  echo: ECHO_SCRIPT,
 };
 export type ReadinessRunner = (
   execution: Worker,
@@ -174,18 +210,132 @@ export const runReadinessScript: ReadinessRunner = async (
   script,
   request,
   options,
-) =>
-  runScriptProcess(
-    await agentProcessCommand(execution, [
-      execution.fileHelper?.python ?? "python3",
-      "-I",
-      "-B",
-      "-c",
-      SCRIPTS[script],
-      JSON.stringify(request),
-    ]),
-    options,
-  );
+) => {
+  const command = await agentProcessCommand(execution, [
+    execution.fileHelper?.python ?? "python3",
+    "-I",
+    "-B",
+    "-c",
+    SCRIPTS[script],
+    JSON.stringify(request),
+  ]);
+  if (script === "upload")
+    return runUploadProcess(command, Number(request.bytes), options);
+  if (script === "echo")
+    return runEchoProcess(command, Number(request.count), options);
+  return runScriptProcess(command, options);
+};
+
+type ProcessOptions = { timeoutMs: number; signal?: AbortSignal };
+function boundedChild(
+  command: { file: string; args: readonly string[] },
+  { timeoutMs, signal }: ProcessOptions,
+  onTimeout: () => void,
+) {
+  const child = spawn(command.file, command.args, {
+    env: { PATH: "/usr/bin:/bin" },
+    stdio: ["pipe", "pipe", "ignore"],
+    ...(signal ? { signal } : {}),
+  });
+  const timer = setTimeout(() => {
+    onTimeout();
+    child.kill("SIGKILL");
+  }, timeoutMs);
+  child.stdin.on("error", () => undefined);
+  return { child, timer };
+}
+/** C-1025: counts the worker's bytes from the first chunk to the end of the stream. */
+export function runUploadProcess(
+  command: { file: string; args: readonly string[] },
+  bytes: number,
+  options: ProcessOptions,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let timedOut = false,
+      got = 0,
+      head = 0,
+      first: number | undefined;
+    const { child, timer } = boundedChild(command, options, () => {
+      timedOut = true;
+    });
+    child.stdin.end();
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (first === undefined) {
+        first = performance.now();
+        head = chunk.length;
+      }
+      got += chunk.length;
+      if (got > bytes) child.kill("SIGKILL");
+    });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      const end = performance.now();
+      if (timedOut) return reject(new Error("readiness_timeout"));
+      if (code !== 0) return reject(new Error("readiness_failed"));
+      resolve({
+        bytes: got - head,
+        seconds: first === undefined ? 0 : (end - first) / 1000,
+        complete: got === bytes,
+      });
+    });
+  });
+}
+/** C-1025: median of sequential one-line round trips over an open session. */
+export function runEchoProcess(
+  command: { file: string; args: readonly string[] },
+  count: number,
+  options: ProcessOptions,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    let timedOut = false,
+      buffer = "",
+      ready = false,
+      sent = 0,
+      at = 0;
+    const samples: number[] = [];
+    const { child, timer } = boundedChild(command, options, () => {
+      timedOut = true;
+    });
+    const ping = () => {
+      sent += 1;
+      at = performance.now();
+      child.stdin.write(`${sent}\n`);
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString("utf8");
+      if (buffer.length > 4096) return child.kill("SIGKILL");
+      for (;;) {
+        const index = buffer.indexOf("\n");
+        if (index < 0) break;
+        const line = buffer.slice(0, index);
+        buffer = buffer.slice(index + 1);
+        if (!ready) {
+          if (line !== "ready") return child.kill("SIGKILL");
+          ready = true;
+        } else if (line === String(sent)) samples.push(performance.now() - at);
+        else return child.kill("SIGKILL");
+        if (sent < count) ping();
+        else child.stdin.end();
+      }
+    });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error("readiness_timeout"));
+      if (code !== 0 || samples.length !== count || count < 1)
+        return reject(new Error("readiness_failed"));
+      const sorted = samples.sort((a, b) => a - b);
+      resolve({ rtt_ms: sorted[Math.floor(sorted.length / 2)] });
+    });
+  });
+}
 
 /** With a payload, the worker announces it is reading before the timed bytes are sent. */
 export function runScriptProcess(
@@ -309,6 +459,7 @@ export interface ReadinessInput {
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly config?: () => { config: ReadinessConfig; invalid: boolean };
   readonly run?: ReadinessRunner;
+  readonly jumpProbe?: JumpProbeRunner;
 }
 export interface ReadinessOutcome {
   readonly readiness: MachineReadiness;
@@ -470,15 +621,42 @@ export async function observeReadiness(
             config.payload_bytes,
           )
         : undefined;
-    const rate =
-      measured &&
-      measured.complete === true &&
-      finite(measured.bytes) &&
-      finite(measured.seconds)
-        ? measured.seconds > 0
-          ? measured.bytes / measured.seconds
+    const speed = (
+      m: { bytes?: unknown; seconds?: unknown; complete?: unknown } | undefined,
+    ) =>
+      m && m.complete === true && finite(m.bytes) && finite(m.seconds)
+        ? m.seconds > 0
+          ? m.bytes / m.seconds
           : Number.POSITIVE_INFINITY
         : undefined;
+    const rate = speed(measured);
+    // C-1025: through a relay, also time the relay itself, the reverse
+    // direction and the SSH session's own round trip (both paths are named).
+    const relay = execution.jump !== undefined;
+    let jump: JumpProbe | undefined,
+      upload: number | undefined,
+      sshRtt: unknown;
+    if (relay) {
+      jump = await (input.jumpProbe ?? probeWorkerJump)(execution).catch(
+        () => undefined,
+      );
+      sshRtt = (await probe<{ rtt_ms?: unknown }>("echo", { count: 5 }, 30_000))
+        ?.rtt_ms;
+      upload =
+        config.payload_bytes > 0
+          ? speed(
+              await probe<{
+                bytes?: unknown;
+                seconds?: unknown;
+                complete?: unknown;
+              }>("upload", { bytes: config.payload_bytes }, 30_000),
+            )
+          : undefined;
+      if (upload !== undefined && Number.isFinite(upload))
+        metrics.upload_bytes_per_s = Math.round(upload);
+      if (finite(sshRtt)) metrics.ssh_rtt_ms = Math.round(sshRtt);
+      if (jump?.ok) metrics.jump_connect_ms = jump.connect_ms;
+    }
     if (finite(rtt)) metrics.rtt_ms = Math.round(rtt);
     if (rate !== undefined && Number.isFinite(rate))
       metrics.throughput_bytes_per_s = Math.round(rate);
@@ -490,12 +668,49 @@ export async function observeReadiness(
         : Number.isFinite(rate)
           ? `下行 ${mbps(rate)}`
           : undefined,
-      finite(rtt) ? `往返 ${Math.round(rtt)} ms` : "往返未测到",
+      ...(relay
+        ? [
+            upload === undefined
+              ? config.payload_bytes > 0
+                ? "上行测速未完成"
+                : undefined
+              : Number.isFinite(upload)
+                ? `上行 ${mbps(upload)}`
+                : undefined,
+            finite(sshRtt)
+              ? `SSH 往返 ${Math.round(sshRtt)} ms`
+              : "SSH 往返未测到",
+          ]
+        : []),
+      finite(rtt)
+        ? `${relay ? "到 MCP " : ""}往返 ${Math.round(rtt)} ms`
+        : `${relay ? "到 MCP " : ""}往返未测到`,
     ].filter(Boolean);
     const tooSlow =
       (finite(rtt) && rtt > config.max_rtt_ms) ||
+      (relay && finite(sshRtt) && sshRtt > config.max_rtt_ms) ||
       (config.payload_bytes > 0 &&
-        (rate === undefined || rate < config.min_throughput_bytes_per_s));
+        (rate === undefined ||
+          rate < config.min_throughput_bytes_per_s ||
+          (relay &&
+            (upload === undefined ||
+              upload < config.min_throughput_bytes_per_s))));
+    if (relay)
+      items.push(
+        jump === undefined
+          ? { key: "jump", status: "unknown", detail: "跳板未能检查" }
+          : jump.ok
+            ? {
+                key: "jump",
+                status: "ok",
+                detail: `跳板连通，经跳板到 worker 建连 ${jump.connect_ms} ms`,
+              }
+            : {
+                key: "jump",
+                status: "warning",
+                detail: `${JUMP_FAILURE_TEXT[jump.code]}（${jump.code}）`,
+              },
+      );
     if (!observed && !measured)
       items.push({ key: "network", status: "unknown", detail: "链路未能测量" });
     else if (tooSlow) {

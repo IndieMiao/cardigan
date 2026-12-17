@@ -11,6 +11,7 @@ import type { Machine } from "@cardigan/domain";
 import { parseWorkerEnvironment } from "@cardigan/roles";
 import {
   type ExecutionConfig,
+  type SshJump,
   validateSshConfig,
   workerPublishLimits,
 } from "@cardigan/runtime-herdr";
@@ -124,6 +125,22 @@ const path = (value: unknown): string => {
     ? text
     : invalid();
 };
+/** C-1025: the optional relay a remote machine is dialed through. */
+function sshJump(value: unknown): SshJump {
+  const j = object(
+    value,
+    "host port user identity_file known_hosts_file host_key_alias",
+  );
+  if (!Number.isInteger(j.port)) return invalid();
+  return {
+    host: str(j.host),
+    port: j.port as number,
+    user: str(j.user),
+    identityFile: path(j.identity_file),
+    knownHostsFile: path(j.known_hosts_file),
+    hostKeyAlias: str(j.host_key_alias),
+  };
+}
 const overlaps = (a: string, b: string) =>
   a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
@@ -142,19 +159,24 @@ export function parseRuntimeWorkers(
     for (const entry of list(raw.machines)) {
       const m = object(
         entry,
-        "id os arch host port identity_file known_hosts_file host_key_alias projects",
+        "id os arch host port identity_file known_hosts_file host_key_alias jump projects",
       );
       const machine_id = id(m.id),
         host = str(m.host);
-      const endpoint = ["localhost", "127.0.0.1", "::1"].includes(
+      const jump = m.jump === undefined ? undefined : sshJump(m.jump);
+      const direct = ["localhost", "127.0.0.1", "::1"].includes(
         host.toLowerCase(),
       )
         ? "loopback"
         : host.toLowerCase();
+      // Through a relay the host is resolved by the relay: one endpoint per relay.
+      const endpoint = jump
+        ? `${jump.host.toLowerCase()}:${jump.port}>${direct}:${String(m.port)}`
+        : direct;
       if (machines.has(machine_id) || endpoints.has(endpoint)) return invalid();
       if (
         machine_id === "local" &&
-        !["localhost", "127.0.0.1", "::1"].includes(host)
+        (jump || !["localhost", "127.0.0.1", "::1"].includes(host))
       )
         return invalid();
       machines.add(machine_id);
@@ -223,6 +245,7 @@ export function parseRuntimeWorkers(
           identityFile: path(m.identity_file),
           knownHostsFile: path(m.known_hosts_file),
           hostKeyAlias: str(m.host_key_alias),
+          ...(jump ? { jump } : {}),
           path: str(p.path),
           ...(Object.keys(env).length ? { env } : {}),
           ...(darwin
@@ -275,7 +298,10 @@ export function parseRuntimeWorkers(
           !Number.isInteger(m.port) ||
           overlaps(root, dataDir) ||
           overlaps(root, execution.identityFile) ||
-          overlaps(root, execution.knownHostsFile)
+          overlaps(root, execution.knownHostsFile) ||
+          (jump !== undefined &&
+            (overlaps(root, jump.identityFile) ||
+              overlaps(root, jump.knownHostsFile)))
         )
           return invalid();
         validateSshConfig(execution);
