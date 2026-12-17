@@ -67,22 +67,31 @@ const publicKey = async (name: string) =>
     .join(" ");
 async function sshd(name: string, port: number, extra: string[]) {
   const config = join(root, `sshd-${name}.conf`);
-  await writeFile(
-    config,
-    [
-      `Port ${port}`,
-      "ListenAddress 127.0.0.1",
-      `HostKey ${join(root, `host-${name}`)}`,
-      `AuthorizedKeysFile ${join(root, `authorized-${name}`)}`,
-      "PidFile none",
-      "UsePAM no",
-      "StrictModes no",
-      "PasswordAuthentication no",
-      "KbdInteractiveAuthentication no",
-      ...extra,
-      "",
-    ].join("\n"),
-  );
+  const write = (options: string[]) =>
+    writeFile(
+      config,
+      [
+        `Port ${port}`,
+        "ListenAddress 127.0.0.1",
+        `HostKey ${join(root, `host-${name}`)}`,
+        `AuthorizedKeysFile ${join(root, `authorized-${name}`)}`,
+        "PidFile none",
+        "UsePAM no",
+        "StrictModes no",
+        "PasswordAuthentication no",
+        "KbdInteractiveAuthentication no",
+        ...options,
+        "",
+      ].join("\n"),
+    );
+  // OpenSSH 9.8+ refuses a source after the deliberate failures below
+  // (PerSourcePenalties); older servers do not know the option.
+  await write([...extra, "PerSourcePenalties no"]);
+  try {
+    execFileSync(SSHD, ["-t", "-f", config], { stdio: "ignore" });
+  } catch {
+    await write(extra);
+  }
   const child = spawn(SSHD, ["-D", "-e", "-f", config], {
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -277,6 +286,13 @@ test.skipIf(!available)(
         path: "/opt/x/worker-files.py",
       },
     };
+    // Relay fine, the worker's own key wrong: the worker is the one at fault.
+    expect(
+      await workerReadiness({
+        ...checked,
+        knownHostsFile: join(root, "known-wrong"),
+      }),
+    ).toEqual(["worker_unreachable"]);
     expect(
       await workerReadiness({
         ...checked,
@@ -289,13 +305,6 @@ test.skipIf(!available)(
         jump: { ...jump, port: closedPort },
       }),
     ).toEqual(["jump_unreachable"]);
-    // Relay fine, the worker's own key wrong: the worker is the one at fault.
-    expect(
-      await workerReadiness({
-        ...checked,
-        knownHostsFile: join(root, "known-wrong"),
-      }),
-    ).toEqual(["worker_unreachable"]);
   },
   60_000,
 );
