@@ -16,6 +16,12 @@ const BLOCKERS: Readonly<Record<string, string>> = {
   machine_observation_failed: "能力检查失败",
   machine_not_ready: "机器未就绪",
   machine_platform_mismatch: "OS 或架构与登记不一致",
+  jump_unreachable: "连不上跳板",
+  jump_auth_failed: "跳板拒绝专用账号或密钥",
+  jump_host_key_mismatch: "跳板主机公钥不符",
+  jump_forward_denied: "跳板不允许转发到 worker",
+  jump_target_unreachable: "跳板连不到 worker",
+  jump_failed: "跳板连接失败",
 };
 /** Host blocker codes; unknown codes stay visible as-is rather than hidden. */
 export function healthBlockerLabel(code: string): string {
@@ -35,6 +41,7 @@ const READINESS_TAGS: Readonly<
 const READINESS_KEYS: Readonly<Record<string, string>> = {
   disk: "磁盘",
   network: "到控制主机的链路",
+  jump: "跳板",
   mcp: "Card MCP",
   helper: "worker helper",
   agent_tools: "附件助手",

@@ -16,10 +16,16 @@ import {
   workerHelperDigests,
   workerUsageProtocol,
 } from "./worker-helper-release.js";
+import {
+  type JumpFailure,
+  type JumpProbeRunner,
+  probeWorkerJump,
+} from "./worker-jump.js";
 
 type Worker = Extract<ExecutionConfig, { mode: "agent-ssh" }>;
 export type WorkerReadinessFailure =
   | "worker_unreachable"
+  | JumpFailure
   | "hc_version"
   | "worker_directories"
   | "worker_helpers"
@@ -123,6 +129,7 @@ export function observedStaleGitHelpers(
 
 export async function workerReadiness(
   execution: Worker,
+  options: { readonly jumpProbe?: JumpProbeRunner } = {},
 ): Promise<readonly WorkerReadinessFailure[]> {
   const fingerprint = execution.target?.fingerprint;
   if (fingerprint !== undefined) {
@@ -218,6 +225,11 @@ export async function workerReadiness(
       ...(isHcVersionCompatible(version) ? [] : ["hc_version" as const]),
     ];
   } catch {
+    // C-1025: through a relay, name a broken relay leg instead of the worker.
+    if (execution.jump) {
+      const jump = await (options.jumpProbe ?? probeWorkerJump)(execution);
+      if (!jump.ok) return [jump.code];
+    }
     return ["worker_unreachable"];
   }
 }

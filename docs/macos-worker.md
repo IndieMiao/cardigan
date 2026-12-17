@@ -439,6 +439,80 @@ journal 与草案在 `$CARDIGAN_CONFIG_DIR/worker-onboarding/worker-a/`，目录
 
 Godot 项目可在私有任务流程中用 `deploy/godot-import.py` 替代**新可写工作区的第一次** `godot --headless --import`。不在机器登记或普通 worktree 检出时自动运行。预热、只读包发布、损坏回退和计时口径见 [C-498](plans/C-498.md)。
 
+### 6a. 经跳板连接（可选）
+
+worker 与控制主机直连很慢时（例如跨境 tailnet 走 UDP 只有 0.2～0.5 MB/s），可以让控制主机经一台中转机连 worker：控制主机先 SSH 到中转机，再由中转机把连接转发到 worker 的 SSH 端口。**所有**控制主机到 worker 的 SSH（启动和 hc 连接、Git 传输、文件 helper、helper 升级、worker check、机器检查等）都走这条路，没有例外。中转机只转发加密后的 SSH 字节流，看不到 worker 会话的内容；worker 自己的主机公钥照旧钉死在 `worker-known-hosts`，中转机的主机公钥另外钉死，任何一个不符都拒绝连接。
+
+**中转机（管理员，要 sudo）。** 新建一个只用来转发的专用账号（示例 `cardigan-relay`），不给登录 shell。它的 `~/.ssh/authorized_keys` 只放控制主机的跳板公钥一行，并限制只能转发到这台 worker 的 SSH 端口：
+
+```text
+restrict,port-forwarding,permitopen="<worker 地址>:22",command="/bin/false" ssh-ed25519 <控制主机 worker-jump-key.pub 的内容>
+```
+
+`<worker 地址>` 必须与下面配置里 `host` 写的**字面值**完全一致（sshd 按请求里的主机名比对，不解析后再比）。中转机 `sshd_config` 对该账号至少允许本地转发，例如：
+
+```text
+Match User cardigan-relay
+    AllowTcpForwarding local
+    PermitTTY no
+    X11Forwarding no
+    AllowAgentForwarding no
+    ForceCommand /bin/false
+```
+
+一个中转机可以服务多台 worker：每台 worker 在 `authorized_keys` 里多加一个 `permitopen="…"`，或每台用单独的账号和密钥。
+
+**控制主机（不要 sudo）。** 另建一把跳板专用密钥，不复用 `worker-key`：
+
+```sh
+umask 077
+ssh-keygen -t ed25519 -N '' -f "$CARDIGAN_CONFIG_DIR/worker-jump-key"
+```
+
+通过可信渠道从中转机控制台取得 `/etc/ssh/ssh_host_ed25519_key.pub` 并核对指纹，写入私有 `worker-jump-known-hosts`（0600），一行 `worker-a-jump ssh-ed25519 <公钥>`；开头是下面的 `host_key_alias`。不要用 `ssh-keyscan` 的输出代替。
+
+在机器条目里加 `jump`，`host` 改填**中转机能连到的** worker 地址（例如 worker 的 tailnet 名或 100.x 地址），`port` 是 worker 的 SSH 端口：
+
+```yaml
+runtime:
+  version: 1
+  machines:
+    - id: worker-a
+      host: worker-a.example.ts.net # 由中转机解析和连接
+      port: 22
+      identity_file: /absolute/private/worker-key
+      known_hosts_file: /absolute/private/worker-known-hosts
+      host_key_alias: worker-a
+      jump:
+        host: relay.example.ts.net
+        port: 22
+        user: cardigan-relay
+        identity_file: /absolute/private/worker-jump-key
+        known_hosts_file: /absolute/private/worker-jump-known-hosts
+        host_key_alias: worker-a-jump
+      projects:
+        # 与直连时相同
+```
+
+规则：`jump` 六项都必填；跳板密钥不能与 worker 密钥或任何 known_hosts 是同一个文件，`host_key_alias` 不能与 worker 的相同；`local` 机器不能配跳板；跳板文件同样必须是控制主机账号所有、权限 0600 的普通文件，不能放在 worker 工作根下。不配 `jump` 时一切照旧。Workbench 的“添加 worker”向导填了“跳板地址（可选）”后会多出“跳板端口”和“跳板账号”，草案里的密钥文件固定为配置目录下的 `worker-jump-key` 和 `worker-jump-known-hosts`，别名固定为 `<机器编号>-jump`。
+
+**已登记过的机器改走跳板。** hc 里登记的连接入口会变，旧 alias 会故意报 `invalid_launch`（“already points to another SSH endpoint”），不会自动覆盖。按[从旧 LaunchDaemon 迁移](#从旧-launchdaemon-迁移张良现场执行)里的同一步骤：确认该 alias 没有活跃引用后执行 `hc machine rm <alias>`，重载控制主机配置，再执行 `cardigan machine check worker-a --project example` 由新入口登记。
+
+**worker 回连控制主机（MCP、附件）。** 这一路不经跳板：`mcp_url` 仍填控制主机自己的 `https://<控制主机>.<tailnet>.ts.net/mcp`，TLS 在控制主机终止，中转机经手不到明文。MCP 是小 JSON，直连慢也够用；慢的只有 Agent 在 worker 上收发大附件。经 SSH 反向通道加速这一路的方案见 C-1026。不要为了速度把 `mcp_url` 改成在中转机上终止 TLS 的地址——那样中转机能看到 MCP 明文和 Token；只有所有者明确同意的过渡例外才这样做，并在卡上记录。
+
+**排障。** 经跳板时机器检查不再笼统报 `worker_unreachable`，而是先单独探测跳板这一段，给出跳板专属的原因码：
+
+| 原因码 | 含义 | 处理 |
+|---|---|---|
+| `jump_unreachable` | 连不上中转机（拒绝、超时、解析失败） | 核对 `jump.host`/`jump.port`、中转机 sshd 与防火墙 |
+| `jump_auth_failed` | 中转机拒绝专用账号或密钥 | 核对 `jump.user`、`worker-jump-key` 与中转机 `authorized_keys` |
+| `jump_host_key_mismatch` | 中转机主机公钥与 `worker-jump-known-hosts` 不符 | 经可信渠道重新核对中转机公钥；不要关闭 StrictHostKeyChecking |
+| `jump_forward_denied` | 中转机不允许转发到这个地址 | `permitopen` 与配置 `host:port` 字面值不一致，或 sshd 没开 `AllowTcpForwarding` |
+| `jump_target_unreachable` | 中转机连不到 worker 的 SSH 端口 | 中转机到 worker 的网络、worker 的 sshd |
+| `jump_failed` | 其它跳板错误 | 在控制主机手工执行同样的 ssh 命令查看详细输出 |
+
+跳板这一段正常、而 worker 自己的主机公钥、账号或 sshd 出问题时，仍报 `worker_unreachable`。就绪巡检多一项“跳板”（显示经跳板到 worker 的建连毫秒数），“到控制主机的链路”一项同时给出下行、上行吞吐、SSH 会话往返和到 MCP 的往返；任一方向低于阈值（`machine-readiness.yaml` 的 `network.min_throughput_mb_s`）或往返超过 `network.max_rtt_ms` 时告警“链路慢”。指标里分别是 `throughput_bytes_per_s`、`upload_bytes_per_s`、`ssh_rtt_ms`、`jump_connect_ms` 和 `rtt_ms`。
+
 #### 可选：为已登记的 Mac 接入受限 helper 升级
 
 旧安装器只可用向导维护唯一且能核实的 `worker.json`。出现命名配置时先核验并更新安装器，不要手改命令指向旧绑定。人工升级复用已匹配的共享发行目录；不同版本只作原子交换，不支持则停止。若有中断留下的备份或暂存目录，保留现场，按 `docs/plans/C-551.md` 核对。

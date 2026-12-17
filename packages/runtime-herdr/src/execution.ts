@@ -9,6 +9,19 @@ export interface WorkerPublishLimits {
   readonly timeout_ms: number;
 }
 
+/**
+ * C-1025: a dedicated relay account that may only forward to the worker's
+ * SSH port. Its host key and identity are pinned like the worker's own.
+ */
+export interface SshJump {
+  readonly host: string;
+  readonly port: number;
+  readonly user: string;
+  readonly identityFile: string;
+  readonly knownHostsFile: string;
+  readonly hostKeyAlias: string;
+}
+
 export interface ExecutionEnv {
   readonly HOME?: string | undefined;
   readonly CARDIGAN_RUNTIME_MODE?: string | undefined;
@@ -53,6 +66,8 @@ export type ExecutionConfig = {
       readonly port?: number;
       readonly user?: string;
       readonly hostKeyAlias?: string;
+      /** C-1025: optional relay; the worker host/port are dialed from it. */
+      readonly jump?: SshJump;
       readonly path?: string;
       /** Project tool variables for Runs and capability checks, not SSH or host helpers. */
       readonly env?: Readonly<Record<string, string>>;

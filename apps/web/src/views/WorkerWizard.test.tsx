@@ -1771,3 +1771,34 @@ test("C-846: the detail page offers it only when the host says so, and explains 
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
   expect(storedWizard("p-1")).toBeUndefined();
 });
+
+test("C-1025: a relay is optional; its port and account appear once its address is typed and are sent together", async () => {
+  const fake = backend([]);
+  const dialog = drawer(fake.client);
+  const box = (name: string) =>
+    dialog.getByRole("textbox", { name }) as HTMLInputElement;
+  expect(box("跳板地址（可选）").value).toBe("");
+  expect(dialog.queryByRole("textbox", { name: "跳板端口" })).toBeNull();
+  expect(dialog.queryByRole("textbox", { name: "跳板账号" })).toBeNull();
+  await fill(dialog);
+  fireEvent.change(box("跳板地址（可选）"), {
+    target: { value: "relay@dmit" },
+  });
+  expect(box("跳板端口").value).toBe("22");
+  fireEvent.click(dialog.getByRole("button", { name: "预览配置" }));
+  await dialog.findByText("跳板地址只填域名或 IP，不带用户名、端口或路径。");
+  await dialog.findByText("请填写跳板上的专用账号。");
+  expect(fake.client.createWorkerWizard).not.toHaveBeenCalled();
+  fireEvent.change(box("跳板地址（可选）"), {
+    target: { value: "dmit-lax.example.ts.net" },
+  });
+  fireEvent.change(box("跳板账号"), { target: { value: "cardigan-relay" } });
+  fireEvent.click(dialog.getByRole("button", { name: "预览配置" }));
+  await dialog.findByRole("button", { name: "确认写入配置" });
+  expect(fake.client.createWorkerWizard).toHaveBeenCalledWith("p-1", {
+    ...input,
+    jump_host: "dmit-lax.example.ts.net",
+    jump_port: 22,
+    jump_user: "cardigan-relay",
+  });
+});

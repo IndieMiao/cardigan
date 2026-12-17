@@ -1051,3 +1051,57 @@ test("placement reads current project opt-in and unexpired observations in the c
     store.close();
   }
 });
+
+test("C-1025: a relay block is parsed into the pinned SSH target and validated like the worker's own", () => {
+  const original = workerConfig().machines[0];
+  const jump = {
+    host: "relay.example-tailnet.ts.net",
+    port: 22,
+    user: "cardigan-relay",
+    identity_file: "/private/jump-identity",
+    known_hosts_file: "/private/jump-known-hosts",
+    host_key_alias: "worker-a-jump",
+  };
+  const parse = (machines: unknown[]) =>
+    parseRuntimeWorkers({ version: 1, machines }, "/private/data");
+  const [worker] = parse([{ ...original, jump }]);
+  expect(worker?.execution.jump).toEqual({
+    host: "relay.example-tailnet.ts.net",
+    port: 22,
+    user: "cardigan-relay",
+    identityFile: "/private/jump-identity",
+    knownHostsFile: "/private/jump-known-hosts",
+    hostKeyAlias: "worker-a-jump",
+  });
+  expect(worker?.execution.host).toBe("worker-a.invalid");
+  // Without the block the target is unchanged.
+  expect(parse([original])[0]?.execution).not.toHaveProperty("jump");
+  // One relay can serve two machines; the same machine twice cannot.
+  expect(
+    parse([
+      { ...original, jump },
+      {
+        ...original,
+        id: "worker-b",
+        host: "worker-b.invalid",
+        jump,
+        projects: [],
+      },
+    ]),
+  ).toHaveLength(1);
+  for (const bad of [
+    { ...jump, extra: true },
+    { ...jump, port: "22" },
+    { ...jump, host: "relay%h" },
+    { ...jump, identity_file: "relative" },
+    { ...jump, identity_file: "/private/identity" },
+    { ...jump, host_key_alias: "worker-a" },
+    { ...jump, known_hosts_file: "/workers/a/known" },
+  ])
+    expect(() => parse([{ ...original, jump: bad }])).toThrow(
+      "configuration invalid",
+    );
+  expect(() =>
+    parse([{ ...original, id: "local", host: "localhost", jump }]),
+  ).toThrow("configuration invalid");
+});

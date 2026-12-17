@@ -87,6 +87,13 @@ export function workerDraftForm(
     host: field(m, "host"),
     port: field(m, "port"),
     mcp_url: field(raw, "mcp_url"),
+    ...(field(m, "jump") === undefined
+      ? {}
+      : {
+          jump_host: field(field(m, "jump"), "host"),
+          jump_port: field(field(m, "jump"), "port"),
+          jump_user: field(field(m, "jump"), "user"),
+        }),
     ...(linux && field(binding, "root") === homeWorkRoot(project)
       ? { layout: "home" }
       : {}),
@@ -121,6 +128,9 @@ export function workerWizardForm(
     port = 22,
     mcp_url,
     layout,
+    jump_host,
+    jump_port = 22,
+    jump_user,
   } = form;
   if (
     Object.keys(form).some(
@@ -137,8 +147,18 @@ export function workerWizardForm(
           "port",
           "mcp_url",
           "layout",
+          "jump_host",
+          "jump_port",
+          "jump_user",
         ].includes(k),
     ) ||
+    // C-1025: a relay is all or nothing; its key files are fixed below.
+    (jump_host === undefined) !== (jump_user === undefined) ||
+    (jump_host === undefined && form.jump_port !== undefined) ||
+    (jump_host !== undefined &&
+      (typeof jump_host !== "string" ||
+        typeof jump_user !== "string" ||
+        typeof jump_port !== "number")) ||
     typeof machine !== "string" ||
     typeof label !== "string" ||
     !label.trim() ||
@@ -192,6 +212,18 @@ export function workerWizardForm(
           identity_file: join(root, "worker-key"),
           known_hosts_file: join(root, "worker-known-hosts"),
           host_key_alias: machine,
+          ...(jump_host === undefined
+            ? {}
+            : {
+                jump: {
+                  host: jump_host,
+                  port: jump_port,
+                  user: jump_user,
+                  identity_file: join(root, "worker-jump-key"),
+                  known_hosts_file: join(root, "worker-jump-known-hosts"),
+                  host_key_alias: `${machine}-jump`,
+                },
+              }),
           projects: [
             {
               project_id: project,

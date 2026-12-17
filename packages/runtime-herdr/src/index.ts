@@ -80,6 +80,7 @@ export {
   type AgentCheckPaths,
   type AgentListRunner,
   agentCleanupCheckCommand,
+  agentJumpProbeCommand,
   agentListChecks,
   agentPrepareCheckCommand,
   agentProcessCommand,
@@ -144,6 +145,7 @@ export {
   LOCAL_RUNTIME_WARNING,
   resolveDataDirectory,
   resolveExecutionConfig,
+  type SshJump,
 } from "./execution.js";
 
 export {
