@@ -791,3 +791,124 @@ test("C-1025: upload and echo scripts time the worker-to-controller direction an
     runEchoProcess(python("print('nope')", {}), 5, { timeoutMs: 20000 }),
   ).rejects.toThrow("readiness_failed");
 });
+
+const tunnelled = {
+  ...relayed,
+  mcp: {
+    url: "https://control.example.ts.net:18443/mcp",
+    timeoutMs: 10000,
+    tunnel: { host: "control.example.ts.net", port: 443 },
+  },
+};
+test("C-1026: the MCP tunnel's state and the worker's hosts entry are their own item", async () => {
+  const store = fixtureStore();
+  const answers = (loopback: unknown) =>
+    runner({
+      readiness: { ...healthy, mcp_loopback: loopback },
+      throughput: fast,
+      upload: fast,
+      echo: { rtt_ms: 150 },
+    });
+  const jumpProbe = async () => ({ ok: true as const, connect_ms: 400 });
+  const at = (
+    tunnel: Parameters<typeof observeReadiness>[0]["tunnel"],
+    loopback: unknown = true,
+    blockers: string[] = [],
+  ) =>
+    observe(store, answers(loopback), {
+      execution: tunnelled,
+      jumpProbe,
+      tunnel,
+      health: { blockers, capability_failures: [] },
+    });
+  const up = await at(() => ({ state: "up", since: later }));
+  expect(item(up.readiness, "tunnel")).toEqual({
+    key: "tunnel",
+    status: "ok",
+    detail: "回连隧道已连通",
+  });
+  // A loopback connect says nothing about the link: no MCP round trip.
+  expect(item(up.readiness, "network")?.detail).not.toContain("MCP");
+  expect(up.readiness.metrics).not.toHaveProperty("rtt_ms");
+  // The worker only resolves the name; it never times a loopback connect.
+  const run = answers(true);
+  await observe(store, run, {
+    execution: tunnelled,
+    jumpProbe,
+    tunnel: () => ({ state: "up", since: later }),
+  });
+  expect(
+    run.mock.calls.find(([, script]) => script === "readiness")?.[2],
+  ).toMatchObject({
+    mcp: { host: "control.example.ts.net", port: 18443, resolve_only: true },
+  });
+
+  expect(
+    item(
+      (await at(() => ({ state: "up", since: later }), false)).readiness,
+      "tunnel",
+    ),
+  ).toEqual({
+    key: "tunnel",
+    status: "warning",
+    detail:
+      "回连隧道已连通，但 worker 上控制主机名没有指向本机回环，MCP 未经隧道",
+  });
+  const retrying = await at(
+    () => ({
+      state: "retrying",
+      failure: "tunnel_forward_failed",
+      attempts: 3,
+      next_attempt_at: later,
+    }),
+    true,
+    ["mcp_tunnel_down"],
+  );
+  expect(item(retrying.readiness, "tunnel")).toEqual({
+    key: "tunnel",
+    status: "failed",
+    detail:
+      "回连隧道未连通：worker 拒绝反向转发或回环端口已被占用（tunnel_forward_failed），已失败 3 次，自动重连中",
+  });
+  expect(item(retrying.readiness, "mcp")?.status).toBe("failed");
+  expect(
+    item((await at(() => ({ state: "stopped" }))).readiness, "tunnel"),
+  ).toEqual({ key: "tunnel", status: "warning", detail: "回连隧道未运行" });
+  expect(
+    item(
+      (await at(() => ({ state: "connecting", since: later }))).readiness,
+      "tunnel",
+    ),
+  ).toEqual({ key: "tunnel", status: "warning", detail: "回连隧道正在建立" });
+
+  // Without a tunnel nothing changes.
+  const plain = await observe(store, answers(true), {
+    execution: relayed,
+    jumpProbe,
+  });
+  expect(item(plain.readiness, "tunnel")).toBeUndefined();
+  expect(item(plain.readiness, "network")?.detail).toContain(
+    "到 MCP 往返 40 ms",
+  );
+});
+
+test("C-1026: the readiness script reports whether the MCP name resolves to the loopback", async () => {
+  const root = temp();
+  const request = (host: string, resolve_only: boolean) => ({
+    root,
+    env: {},
+    mcp: { host, port: 9, resolve_only },
+    avds: [],
+    simulators: [],
+  });
+  const loop = await runScriptProcess(
+    python(READINESS_SCRIPT, request("127.0.0.1", true)),
+    { timeoutMs: 20000 },
+  );
+  expect(loop).toMatchObject({ mcp_loopback: true, rtt_ms: null });
+  const away = await runScriptProcess(
+    python(READINESS_SCRIPT, request("192.0.2.1", true)),
+    { timeoutMs: 20000 },
+  );
+  expect(away).toMatchObject({ mcp_loopback: false, rtt_ms: null });
+});

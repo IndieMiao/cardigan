@@ -267,7 +267,10 @@ function knownMcpUrl(
   }
   const urls = (list: typeof workers) => [
     ...new Set(
-      list.flatMap((w) => (w.execution.mcp ? [w.execution.mcp.url] : [])),
+      // C-1026: a tunnel's loopback port is that binding's own, not a default.
+      list.flatMap((w) =>
+        w.execution.mcp && !w.execution.mcp.tunnel ? [w.execution.mcp.url] : [],
+      ),
     ),
   ];
   const own = urls(workers.filter((w) => w.project_id === project));

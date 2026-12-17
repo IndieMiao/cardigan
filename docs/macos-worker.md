@@ -498,7 +498,38 @@ runtime:
 
 **已登记过的机器改走跳板。** hc 里登记的连接入口会变，旧 alias 会故意报 `invalid_launch`（“already points to another SSH endpoint”），不会自动覆盖。按[从旧 LaunchDaemon 迁移](#从旧-launchdaemon-迁移张良现场执行)里的同一步骤：确认该 alias 没有活跃引用后执行 `hc machine rm <alias>`，重载控制主机配置，再执行 `cardigan machine check worker-a --project example` 由新入口登记。
 
-**worker 回连控制主机（MCP、附件）。** 这一路不经跳板：`mcp_url` 仍填控制主机自己的 `https://<控制主机>.<tailnet>.ts.net/mcp`，TLS 在控制主机终止，中转机经手不到明文。MCP 是小 JSON，直连慢也够用；慢的只有 Agent 在 worker 上收发大附件。经 SSH 反向通道加速这一路的方案见 C-1026。不要为了速度把 `mcp_url` 改成在中转机上终止 TLS 的地址——那样中转机能看到 MCP 明文和 Token；只有所有者明确同意的过渡例外才这样做，并在卡上记录。
+**worker 回连控制主机（MCP、附件）。** 默认这一路不经跳板：`mcp_url` 填控制主机自己的 `https://<控制主机>.<tailnet>.ts.net/mcp`，TLS 在控制主机终止，中转机经手不到明文。直连太慢时改用下面的 SSH 反向转发。不要为了速度把 `mcp_url` 改成在中转机上终止 TLS 的地址——那样中转机能看到 MCP 明文和 Token。
+
+**MCP 和附件经 SSH 反向转发（可选，需要跳板）。** 控制主机为这个项目绑定常驻一条 SSH 会话（经同一跳板、同样钉死两端主机公钥），只带一个反向转发：worker 本机 `127.0.0.1:<端口>` → 控制主机自己的 HTTPS（默认 `<控制主机名>:443`）。worker 上把控制主机名映射到 `127.0.0.1`，Agent 仍按控制主机名连接、校验控制主机的证书，TLS 在控制主机终止；中转机和 SSH 通道只经手加密字节。同机其它账号即使在隧道断开时抢先占了这个端口，也拿不出控制主机名的合法证书，MCP 客户端在发送 Token 前就会拒绝（`mcp_tls_failed`）。不提供回环明文 HTTP 的做法。
+
+1. worker（管理员，要 sudo）：项目专用账号的 `authorized_keys` 那一行在 `restrict` 后加上反向转发许可，只允许监听这一个回环端口（每个项目绑定用不同端口，≥1024）：
+
+   ```text
+   restrict,port-forwarding,permitlisten="127.0.0.1:18443" ssh-ed25519 <控制主机 worker-key.pub 的内容>
+   ```
+
+   worker 的 `sshd_config` 不能对该账号设 `AllowTcpForwarding no` 或 `local`（默认 `yes` 即可）。
+2. worker（管理员，要 sudo）：`/etc/hosts` 加一行 `127.0.0.1 <控制主机>.<tailnet>.ts.net`，只映射 IPv4 回环，不要再加 `::1`。改完执行 `sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder`。映射对整台机器生效：这台 worker 上所有项目的 `mcp_url` 都要改走各自的隧道端口。
+3. 控制主机：该项目绑定的 `mcp_url` 写控制主机名加隧道端口，并加 `mcp_tunnel`：
+
+   ```yaml
+         mcp_url: https://control.example.ts.net:18443/mcp
+         mcp_tunnel: {}           # 可选 target_host（默认取 mcp_url 的主机名）、target_port（默认 443）
+   ```
+
+   `mcp_tunnel` 只能用在配了 `jump` 的机器上；`mcp_url` 必须写明端口（≥1024），同一台机器上的绑定端口不能重复。控制主机按 `target_host:target_port` 连自己的 Tailscale Serve。重载配置后，后台进程几秒内建立隧道，状态写在数据目录的 `mcp-tunnels.json`（仅控制主机账号可读写）。
+4. 执行 `cardigan machine check worker-a --project example`：就绪巡检多一项“回连隧道”。
+
+隧道断开时自动重连（1 秒起，加倍到最多 60 秒）。重连期间这台机器的 MCP 地址没有人监听，机器检查报 `mcp_tunnel_down` 并暂停派发；不会改走直连、明文或中转机。“回连隧道”一项的原因码：
+
+| 原因码 | 含义 | 处理 |
+|---|---|---|
+| `tunnel_forward_failed` | worker 拒绝反向转发，或回环端口已被占用 | 核对 `authorized_keys` 的 `permitlisten` 与 `mcp_url` 端口一致、sshd 允许转发；`lsof -nP -iTCP:<端口> -sTCP:LISTEN` 查看谁占了端口 |
+| `tunnel_connect_failed` | 连不上 worker 的 SSH | 看同一次机器检查的跳板原因码或 `worker_unreachable` |
+| `tunnel_dropped` | 已连通的隧道断开 | 一般是网络抖动，自动重连；反复出现时查跳板和链路 |
+| `tunnel_failed` | 其它错误 | 在控制主机手工执行同样的 ssh 命令查看详细输出 |
+
+“回连隧道已连通，但 worker 上控制主机名没有指向本机回环”表示第 2 步没生效，MCP 仍在直连。
 
 **排障。** 经跳板时机器检查不再笼统报 `worker_unreachable`，而是先单独探测跳板这一段，给出跳板专属的原因码：
 

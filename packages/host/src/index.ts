@@ -91,6 +91,7 @@ export * from "./maintenance.js";
 export * from "./maintenance-activity.js";
 export * from "./maintenance-config.js";
 export * from "./maintenance-node.js";
+export * from "./mcp-tunnel.js";
 export * from "./mcp-url.js";
 export * from "./merge-check-capacity.js";
 export * from "./merge-gate-config.js";

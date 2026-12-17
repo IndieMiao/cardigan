@@ -20,6 +20,11 @@ import {
   type ReadinessConfig,
 } from "./machine-readiness-config.js";
 import {
+  MCP_TUNNEL_FAILURE_TEXT,
+  type McpTunnelView,
+  readMcpTunnel,
+} from "./mcp-tunnel.js";
+import {
   gitHelperDrift,
   helperMismatch,
   manualGitHelperMismatch,
@@ -38,7 +43,7 @@ type Worker = Extract<ExecutionConfig, { mode: "agent-ssh" }>;
 
 /** Fixed probe run as the project's worker account. Only numbers and fixed words leave it. */
 export const READINESS_SCRIPT = `
-import json, os, pwd, socket, subprocess, sys, time
+import ipaddress, json, os, pwd, socket, subprocess, sys, time
 r = json.loads(sys.argv[1])
 account = pwd.getpwuid(os.getuid())
 env = dict(r.get('env') or {}, PATH=os.environ.get('PATH', '/usr/bin:/bin'), HOME=account.pw_dir, USER=account.pw_name, LOGNAME=account.pw_name, LC_ALL='C')
@@ -50,16 +55,18 @@ except Exception: pass
 m = r.get('mcp')
 if m:
     try:
-        family, kind, proto, _, address = socket.getaddrinfo(m['host'], m['port'], type=socket.SOCK_STREAM)[0]
+        found = socket.getaddrinfo(m['host'], m['port'], type=socket.SOCK_STREAM)
+        out['mcp_loopback'] = all(ipaddress.ip_address(a[4][0].split('%')[0]).is_loopback for a in found)
+        family, kind, proto, _, address = found[0]
         samples = []
-        for _ in range(3):
+        for _ in range(0 if m.get('resolve_only') else 3):
             c = socket.socket(family, kind, proto)
             c.settimeout(5)
             started = time.monotonic()
             try: c.connect(address)
             finally: c.close()
             samples.append((time.monotonic() - started) * 1000)
-        out['rtt_ms'] = sorted(samples)[1]
+        if samples: out['rtt_ms'] = sorted(samples)[1]
     except Exception: pass
 def avd(name):
     user = env.get('ANDROID_USER_HOME') or os.path.join(account.pw_dir, '.android')
@@ -460,6 +467,8 @@ export interface ReadinessInput {
   readonly config?: () => { config: ReadinessConfig; invalid: boolean };
   readonly run?: ReadinessRunner;
   readonly jumpProbe?: JumpProbeRunner;
+  /** C-1026: the binding's MCP tunnel state; defaults to the supervisor's record. */
+  readonly tunnel?: () => McpTunnelView | undefined;
 }
 export interface ReadinessOutcome {
   readonly readiness: MachineReadiness;
@@ -497,6 +506,10 @@ export async function observeReadiness(
   const declared = config.projects[project];
   const remote = machine !== "local";
   const endpoint = remote ? mcpEndpoint(execution) : undefined;
+  // C-1026: the MCP address is the worker's own loopback end of the tunnel.
+  const tunnel = remote
+    ? (input.tunnel ?? (() => readMcpTunnel(execution)))()
+    : undefined;
   const env = (() => {
     try {
       return execution.env ? parseWorkerEnvironment(execution.env) : {};
@@ -530,6 +543,7 @@ export async function observeReadiness(
   const observed = await probe<{
     disk?: { free?: unknown; total?: unknown } | null;
     rtt_ms?: unknown;
+    mcp_loopback?: unknown;
     avds?: Record<string, unknown>;
     simulators?: Record<string, unknown>;
   }>(
@@ -537,7 +551,9 @@ export async function observeReadiness(
     {
       root: execution.agentRoot,
       env,
-      ...(endpoint ? { mcp: endpoint } : {}),
+      ...(endpoint
+        ? { mcp: tunnel ? { ...endpoint, resolve_only: true } : endpoint }
+        : {}),
       avds,
       simulators,
     },
@@ -607,7 +623,8 @@ export async function observeReadiness(
   // Network: a slow link is reported as such, not only as an MCP timeout.
   let slow: string | undefined;
   if (remote) {
-    const rtt = observed?.rtt_ms;
+    // Through a tunnel a loopback connect says nothing about the link.
+    const rtt = tunnel ? undefined : observed?.rtt_ms;
     const measured =
       config.payload_bytes > 0
         ? await probe<{
@@ -682,9 +699,11 @@ export async function observeReadiness(
               : "SSH 往返未测到",
           ]
         : []),
-      finite(rtt)
-        ? `${relay ? "到 MCP " : ""}往返 ${Math.round(rtt)} ms`
-        : `${relay ? "到 MCP " : ""}往返未测到`,
+      tunnel
+        ? undefined
+        : finite(rtt)
+          ? `${relay ? "到 MCP " : ""}往返 ${Math.round(rtt)} ms`
+          : `${relay ? "到 MCP " : ""}往返未测到`,
     ].filter(Boolean);
     const tooSlow =
       (finite(rtt) && rtt > config.max_rtt_ms) ||
@@ -710,6 +729,14 @@ export async function observeReadiness(
                 status: "warning",
                 detail: `${JUMP_FAILURE_TEXT[jump.code]}（${jump.code}）`,
               },
+      );
+    if (tunnel)
+      items.push(
+        tunnelItem(
+          tunnel,
+          observed?.mcp_loopback,
+          health.blockers.some((b) => b.startsWith("mcp_")),
+        ),
       );
     if (!observed && !measured)
       items.push({ key: "network", status: "unknown", detail: "链路未能测量" });
@@ -811,6 +838,44 @@ export async function observeReadiness(
       ...(Object.keys(metrics).length ? { metrics } : {}),
     },
     ...(repaired ? { repaired } : {}),
+  };
+}
+
+/**
+ * C-1026: the MCP tunnel as its supervisor reports it, and whether the worker
+ * sends the control host's name to its loopback at all (otherwise the MCP
+ * connection bypasses the tunnel). Not up is a stop when MCP failed too.
+ */
+function tunnelItem(
+  tunnel: McpTunnelView,
+  loopback: unknown,
+  mcpFailed: boolean,
+): MachineReadinessItem {
+  const down = mcpFailed ? "failed" : "warning";
+  if (tunnel.state === "stopped")
+    return { key: "tunnel", status: down, detail: "回连隧道未运行" };
+  if (tunnel.state === "connecting")
+    return { key: "tunnel", status: down, detail: "回连隧道正在建立" };
+  if (tunnel.state === "retrying")
+    return {
+      key: "tunnel",
+      status: down,
+      detail: `回连隧道未连通：${MCP_TUNNEL_FAILURE_TEXT[tunnel.failure]}（${tunnel.failure}），已失败 ${tunnel.attempts} 次，自动重连中`,
+    };
+  if (loopback === false)
+    return {
+      key: "tunnel",
+      status: "warning",
+      detail:
+        "回连隧道已连通，但 worker 上控制主机名没有指向本机回环，MCP 未经隧道",
+    };
+  return {
+    key: "tunnel",
+    status: loopback === true ? "ok" : "unknown",
+    detail:
+      loopback === true
+        ? "回连隧道已连通"
+        : "回连隧道已连通，worker 上的主机名映射未能检查",
   };
 }
 

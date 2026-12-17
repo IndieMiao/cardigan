@@ -22,6 +22,7 @@ import { Store } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { governHcClient } from "../../runtime-herdr/src/call-queue.js";
 import { HerdrRuntime } from "../../runtime-herdr/src/index.js";
+import { mcpTunnelKey, mcpTunnelStatusPath } from "./mcp-tunnel.js";
 import {
   observeRegisteredMachine,
   RuntimeTargets,
@@ -1499,6 +1500,61 @@ test.each([
     ),
   ).toMatchObject({ ok: false });
   expect(calls.mock.calls.some((c) => c[1] === "provision")).toBe(false);
+});
+
+test("C-1026: a failed MCP check over a tunnel that is not up names the tunnel", async () => {
+  workers = workers.map((w) => ({
+    ...w,
+    execution: {
+      ...w.execution,
+      jump: {
+        host: "relay.invalid",
+        port: 22,
+        user: "relay",
+        identityFile: "/private/jump-key",
+        knownHostsFile: "/private/jump-known",
+        hostKeyAlias: `${w.machine_id}-jump`,
+      },
+      mcp: {
+        url: "https://control.example-tailnet.ts.net:18443/mcp",
+        timeoutMs: 10000,
+        tunnel: { host: "control.example-tailnet.ts.net", port: 443 },
+      },
+    },
+  }));
+  mcpReachability.mockRejectedValue(new WorkerMcpError("mcp_unreachable"));
+  // No supervisor record: the tunnel is not running.
+  expect(value(await router.check("fixture", "worker-a"))).toMatchObject({
+    blockers: ["mcp_tunnel_down"],
+    launch_enabled: false,
+  });
+  await expect(
+    router.forLaunch("fixture", assignment("worker-a")),
+  ).rejects.toMatchObject({ reason: "mcp_tunnel_down", transient: true });
+  // With the tunnel up, the MCP failure itself (a wrong certificate) stays.
+  const worker = workers[0];
+  if (worker?.execution.mode !== "agent-ssh") throw new Error("fixture");
+  await writeFile(
+    mcpTunnelStatusPath(root),
+    JSON.stringify({
+      version: 1,
+      owner_pid: process.pid,
+      updated_at: new Date().toISOString(),
+      tunnels: [
+        {
+          project_id: "fixture",
+          machine_id: "worker-a",
+          key: mcpTunnelKey(worker.execution),
+          view: { state: "up", since: new Date().toISOString() },
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  );
+  mcpReachability.mockRejectedValue(new WorkerMcpError("mcp_tls_failed"));
+  expect(value(await router.check("fixture", "worker-a"))).toMatchObject({
+    blockers: ["mcp_tls_failed"],
+  });
 });
 
 test("missing MCP config rejects before any network probe", async () => {

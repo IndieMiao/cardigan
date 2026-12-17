@@ -54,6 +54,7 @@ import {
   type CheckResult,
   MachineCheckJournal,
 } from "./machine-check-journal.js";
+import { readMcpTunnel } from "./mcp-tunnel.js";
 import { targetProbe } from "./resource-probe.js";
 import {
   machineCheckBlockers,
@@ -636,6 +637,9 @@ export class RuntimeTargets implements Runtime {
       );
       return [];
     } catch (error) {
+      // C-1026: a tunnel that is not up is the cause, not the worker's MCP.
+      const tunnel = readMcpTunnel(execution);
+      if (tunnel && tunnel.state !== "up") return ["mcp_tunnel_down"];
       return [
         error instanceof WorkerMcpError ? error.code : "mcp_worker_failed",
       ];

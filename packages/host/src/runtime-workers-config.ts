@@ -141,6 +141,40 @@ function sshJump(value: unknown): SshJump {
     hostKeyAlias: str(j.host_key_alias),
   };
 }
+/**
+ * C-1026: a relayed binding may carry its Card MCP connection over a
+ * control-host-owned SSH reverse forward. The worker maps the control host's
+ * name to its loopback, so the URL keeps that name (and its certificate) and
+ * only its port is the worker's loopback port: an explicit, unprivileged
+ * port, one per binding on the machine. The control host dials `target_host`
+ * (default: the URL's own name) on `target_port` (default 443).
+ */
+function mcpWithTunnel(
+  mcp: { url: string; timeoutMs: number },
+  value: unknown,
+  jump: SshJump | undefined,
+  ports: Set<number>,
+) {
+  if (value === undefined) return mcp;
+  const t = object(value, "target_host target_port");
+  const url = new URL(mcp.url);
+  const port = Number(url.port);
+  const targetPort = t.target_port ?? 443;
+  const host = t.target_host === undefined ? url.hostname : str(t.target_host);
+  if (
+    !jump ||
+    !Number.isInteger(port) ||
+    port < 1024 ||
+    ports.has(port) ||
+    !Number.isInteger(targetPort) ||
+    (targetPort as number) < 1 ||
+    (targetPort as number) > 65535 ||
+    !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/u.test(host)
+  )
+    return invalid();
+  ports.add(port);
+  return { ...mcp, tunnel: { host, port: targetPort as number } };
+}
 const overlaps = (a: string, b: string) =>
   a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 
@@ -182,6 +216,7 @@ export function parseRuntimeWorkers(
       machines.add(machine_id);
       endpoints.add(endpoint);
       if (!["linux", "darwin", "macos"].includes(str(m.os))) return invalid();
+      const tunnelPorts = new Set<number>();
       const users = new Set<string>(),
         groups = new Set<number>(),
         projects = new Set<string>(),
@@ -189,7 +224,7 @@ export function parseRuntimeWorkers(
       for (const binding of list(m.projects)) {
         const p = object(
           binding,
-          "project_id user gid alias session root path env generation publication preparation_cooldown preparation_evidence_ttl_ms python file_helper git_helper allow_remote_launch mcp_url mcp_timeout_ms retired_launchd_label",
+          "project_id user gid alias session root path env generation publication preparation_cooldown preparation_evidence_ttl_ms python file_helper git_helper allow_remote_launch mcp_url mcp_timeout_ms mcp_tunnel retired_launchd_label",
         );
         const project_id = id(p.project_id),
           user = str(p.user),
@@ -261,7 +296,14 @@ export function parseRuntimeWorkers(
             : {}),
           ...(machine_id === "local"
             ? {}
-            : { mcp: workerMcpConfig(p.mcp_url, p.mcp_timeout_ms) }),
+            : {
+                mcp: mcpWithTunnel(
+                  workerMcpConfig(p.mcp_url, p.mcp_timeout_ms),
+                  p.mcp_tunnel,
+                  jump,
+                  tunnelPorts,
+                ),
+              }),
           ...(p.preparation_cooldown === undefined
             ? {}
             : { preparationCooldown: cooldown(p.preparation_cooldown) }),
@@ -291,7 +333,9 @@ export function parseRuntimeWorkers(
         };
         if (
           (machine_id === "local" &&
-            (p.mcp_url !== undefined || p.mcp_timeout_ms !== undefined)) ||
+            (p.mcp_url !== undefined ||
+              p.mcp_timeout_ms !== undefined ||
+              p.mcp_tunnel !== undefined)) ||
           (p.python !== undefined &&
             p.file_helper === undefined &&
             p.git_helper === undefined) ||

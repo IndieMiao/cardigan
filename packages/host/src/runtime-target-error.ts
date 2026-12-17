@@ -8,6 +8,7 @@ export class RuntimeTargetError extends Error {
       "mcp_protocol_error",
       "mcp_gateway_error",
       "mcp_unreachable",
+      "mcp_tunnel_down",
       "worker_unreachable",
       "jump_unreachable",
       "jump_target_unreachable",

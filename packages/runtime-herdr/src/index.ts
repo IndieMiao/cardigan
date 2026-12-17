@@ -85,8 +85,11 @@ export {
   agentPrepareCheckCommand,
   agentProcessCommand,
   agentReceivePack,
+  agentTunnelCommand,
   agentUploadPack,
+  type McpTunnelForward,
   mirrorReceivePack,
+  TUNNEL_READY_LOG,
   validateSshConfig,
 } from "./agent-ssh.js";
 export {
@@ -143,6 +146,7 @@ export {
   executionPaths,
   executionPermissions,
   LOCAL_RUNTIME_WARNING,
+  type McpTunnelTarget,
   resolveDataDirectory,
   resolveExecutionConfig,
   type SshJump,

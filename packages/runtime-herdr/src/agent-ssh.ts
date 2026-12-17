@@ -181,7 +181,7 @@ function literalPath(value: unknown): value is string {
     !/[\s\p{Cc}\p{Cf}"'\\%$]/u.test(value)
   );
 }
-function sshArguments(config: AgentConfig): string[] {
+function sshArguments(config: AgentConfig, remoteForward?: string): string[] {
   validateSshConfig(config);
   return [
     "-F",
@@ -192,7 +192,12 @@ function sshArguments(config: AgentConfig): string[] {
     ...pinnedOptions(
       config.knownHostsFile,
       config.hostKeyAlias ?? "cardigan-agent-local",
+      remoteForward === undefined,
     ),
+    // C-1026: the one forward a tunnel session carries; any refusal ends it.
+    ...(remoteForward === undefined
+      ? []
+      : ["-o", "ExitOnForwardFailure=yes", "-R", remoteForward]),
     // C-1025: through the relay the worker's own host key stays pinned above.
     ...(config.jump
       ? ["-o", `ProxyCommand=${jumpProxyCommand(config, config.jump)}`]
@@ -247,6 +252,59 @@ export function agentCoreCommand(config: AgentConfig, session: string): string {
     .map(shellQuote)
     .join(" ");
   return ["sh", "-c", `exec ${command}`, "sh"].map(shellQuote).join(" ");
+}
+/** C-1026: one reverse forward from the worker's loopback to a control-host endpoint. */
+export interface McpTunnelForward {
+  /** Bound on the worker's 127.0.0.1 only; never a privileged port. */
+  readonly listenPort: number;
+  /** Resolved and dialed by the control host. */
+  readonly targetHost: string;
+  readonly targetPort: number;
+}
+/** What OpenSSH logs (debug1) once the server accepted a remote forward. */
+export const TUNNEL_READY_LOG = "remote forward success for:";
+/**
+ * C-1026: the control host's long-lived SSH session that carries a worker's
+ * Card MCP connection. It is the normal pinned entry (relay included) plus
+ * exactly one `-R 127.0.0.1:<port>:<target>`; the session runs `cat` so it
+ * ends with its stdin, i.e. with the process that supervises it. Bytes pass
+ * through unchanged: TLS still ends at the target on the control host.
+ */
+export async function agentTunnelCommand(
+  config: AgentConfig,
+  forward: McpTunnelForward,
+) {
+  await checkAgentFiles(config);
+  if (
+    !Number.isInteger(forward.listenPort) ||
+    forward.listenPort < 1024 ||
+    forward.listenPort > 65535 ||
+    !Number.isInteger(forward.targetPort) ||
+    forward.targetPort < 1 ||
+    forward.targetPort > 65535 ||
+    typeof forward.targetHost !== "string" ||
+    !SSH_NAME.test(forward.targetHost)
+  )
+    fail("invalid_launch", "Invalid MCP tunnel forward");
+  return {
+    file: "ssh",
+    args: [
+      "-o",
+      "ServerAliveInterval=15",
+      "-o",
+      "ServerAliveCountMax=3",
+      // Only the ready marker and fixed failure texts are read from stderr.
+      "-o",
+      "LogLevel=DEBUG1",
+      ...sshArguments(
+        config,
+        `127.0.0.1:${forward.listenPort}:${forward.targetHost}:${forward.targetPort}`,
+      ),
+      ["env", "-i", `PATH=${config.path ?? AGENT_PATH}`, "cat"]
+        .map(shellQuote)
+        .join(" "),
+    ],
+  };
 }
 /** A streaming, credential-checked entry; the caller supplies an explicit environment. */
 export async function agentProcessCommand(

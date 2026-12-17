@@ -1105,3 +1105,99 @@ test("C-1025: a relay block is parsed into the pinned SSH target and validated l
     parse([{ ...original, id: "local", host: "localhost", jump }]),
   ).toThrow("configuration invalid");
 });
+
+test("C-1026: an MCP tunnel needs a relay and an explicit unprivileged port, one per machine", () => {
+  const original = workerConfig().machines[0];
+  const binding = original?.projects[0];
+  if (!original || !binding) throw new Error("Missing fixture");
+  const jump = {
+    host: "relay.example-tailnet.ts.net",
+    port: 22,
+    user: "cardigan-relay",
+    identity_file: "/private/jump-identity",
+    known_hosts_file: "/private/jump-known-hosts",
+    host_key_alias: "worker-a-jump",
+  };
+  const tunnelled = {
+    ...binding,
+    mcp_url: "https://control.example-tailnet.ts.net:18443/mcp",
+    mcp_tunnel: {},
+  };
+  const parse = (projects: unknown[], relay: unknown = jump) =>
+    parseRuntimeWorkers(
+      {
+        version: 1,
+        machines: [
+          { ...original, ...(relay ? { jump: relay } : {}), projects },
+        ],
+      },
+      "/private/data",
+    );
+  // The URL keeps the control host's name; it dials its own HTTPS port.
+  expect(parse([tunnelled])[0]?.execution.mcp).toEqual({
+    url: "https://control.example-tailnet.ts.net:18443/mcp",
+    timeoutMs: 10000,
+    tunnel: { host: "control.example-tailnet.ts.net", port: 443 },
+  });
+  expect(
+    parse([
+      {
+        ...tunnelled,
+        mcp_tunnel: { target_host: "100.64.0.1", target_port: 8443 },
+      },
+    ])[0]?.execution.mcp?.tunnel,
+  ).toEqual({ host: "100.64.0.1", port: 8443 });
+  // Without the block nothing changes, relay or not.
+  expect(parse([binding])[0]?.execution.mcp).toEqual({
+    url: "https://control.example-tailnet.ts.net/mcp",
+    timeoutMs: 10000,
+  });
+  const second = {
+    ...tunnelled,
+    project_id: "other",
+    user: "project_b",
+    gid: 2002,
+    alias: "other-b",
+    session: "other-b",
+    root: "/workers/b",
+  };
+  expect(
+    parse([
+      second,
+      {
+        ...tunnelled,
+        mcp_url: "https://control.example-tailnet.ts.net:18444/mcp",
+      },
+    ]),
+  ).toHaveLength(2);
+  for (const [projects, relay] of [
+    [[tunnelled], false],
+    [[{ ...tunnelled, mcp_url: binding.mcp_url }], jump],
+    [
+      [
+        {
+          ...tunnelled,
+          mcp_url: "https://control.example-tailnet.ts.net:443/mcp",
+        },
+      ],
+      jump,
+    ],
+    [
+      [
+        {
+          ...tunnelled,
+          mcp_url: "https://control.example-tailnet.ts.net:1023/mcp",
+        },
+      ],
+      jump,
+    ],
+    [[tunnelled, second], jump],
+    [[{ ...tunnelled, mcp_tunnel: { extra: 1 } }], jump],
+    [[{ ...tunnelled, mcp_tunnel: { target_port: 0 } }], jump],
+    [[{ ...tunnelled, mcp_tunnel: { target_port: "443" } }], jump],
+    [[{ ...tunnelled, mcp_tunnel: { target_host: "a b" } }], jump],
+    [[{ ...tunnelled, mcp_tunnel: { target_host: "%h" } }], jump],
+    [[{ ...tunnelled, mcp_tunnel: true }], jump],
+  ] as const)
+    expect(() => parse([...projects], relay)).toThrow("configuration invalid");
+});
