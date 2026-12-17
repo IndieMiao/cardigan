@@ -10,6 +10,7 @@ import {
   agentProcessCommand,
   agentReceivePack,
   agentSshCommand,
+  agentTunnelCommand,
   agentUploadPack,
   mirrorReceivePack,
   validateSshConfig,
@@ -192,5 +193,69 @@ test.skipIf(!existsSync("/usr/bin/ssh"))(
     expect(line).toBe(`proxycommand ${relayLeg().map(shellQuote).join(" ")}`);
     expect(config).toContain("hostkeyalias mac-mini-2\n");
     expect(config).toContain("stricthostkeychecking true\n");
+  },
+);
+
+const forward = {
+  listenPort: 18443,
+  targetHost: "control.example.ts.net",
+  targetPort: 443,
+};
+test("C-1026: the MCP tunnel is the pinned relayed entry plus exactly one loopback reverse forward", async () => {
+  const { file, args } = await agentTunnelCommand(worker, forward);
+  expect(file).toBe("ssh");
+  expect(args.filter((a) => a === "-R")).toHaveLength(1);
+  expect(args[args.indexOf("-R") + 1]).toBe(
+    "127.0.0.1:18443:control.example.ts.net:443",
+  );
+  expect(args).toContain("ExitOnForwardFailure=yes");
+  expect(args).not.toContain("ClearAllForwardings=yes");
+  expect(args).not.toContain("-N");
+  expect(args.filter((a) => a.startsWith("ProxyCommand="))).toEqual([proxy()]);
+  expect(args).toContain("StrictHostKeyChecking=yes");
+  expect(args).toContain("HostKeyAlias=mac-mini-2");
+  // The session lives exactly as long as its stdin.
+  expect(args.slice(args.indexOf("--") + 1)).toEqual([
+    "cg_cardigan@mac-mini-2",
+    `${shellQuote("env")} ${shellQuote("-i")} ${shellQuote("PATH=/usr/bin:/bin")} ${shellQuote("cat")}`,
+  ]);
+  // Every other entry still clears forwardings.
+  expect((await agentProcessCommand(worker, ["true"])).args).toContain(
+    "ClearAllForwardings=yes",
+  );
+});
+
+test.each([
+  ["a privileged listen port", { listenPort: 443 }],
+  ["listen port 0", { listenPort: 0 }],
+  ["a fractional port", { listenPort: 18443.5 }],
+  ["target port 0", { targetPort: 0 }],
+  ["a %-token target", { targetHost: "%h" }],
+  ["a target with a colon", { targetHost: "fd7a::1" }],
+  ["a target with a space", { targetHost: "a b" }],
+])("C-1026: a tunnel with %s is refused", async (_, change) => {
+  await expect(
+    agentTunnelCommand(worker, { ...forward, ...change }),
+  ).rejects.toThrow(/tunnel/);
+});
+
+test.skipIf(!existsSync("/usr/bin/ssh"))(
+  "C-1026: OpenSSH reads the tunnel's forward and keeps the relay as its proxy",
+  async () => {
+    const { args } = await agentTunnelCommand(worker, forward);
+    const config = execFileSync(
+      "/usr/bin/ssh",
+      ["-G", ...args.slice(0, args.indexOf("--") + 2)],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
+    );
+    expect(config).toContain(
+      "remoteforward [127.0.0.1]:18443 [control.example.ts.net]:443\n",
+    );
+    expect(config).not.toContain("localforward");
+    expect(config).toContain("exitonforwardfailure yes\n");
+    expect(config).toContain("clearallforwardings no\n");
+    expect(config.split("\n").find((l) => l.startsWith("proxycommand "))).toBe(
+      `proxycommand ${relayLeg().map(shellQuote).join(" ")}`,
+    );
   },
 );

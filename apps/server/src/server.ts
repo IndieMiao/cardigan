@@ -23,6 +23,7 @@ import {
   loadRunCapacityConfig,
   loadRuntimeWorkers,
   MachineLeases,
+  McpTunnels,
   machineRunCapacity,
   RuntimeTargets,
   recordRevokedTokenSighting,
@@ -1050,9 +1051,34 @@ async function assembleServer(
   let probeLoop: TimerLoop | undefined;
   let macosLoop: TimerLoop | undefined;
   let dbOptimizeLoop: TimerLoop | undefined;
+  let tunnelLoop: TimerLoop | undefined;
+  let tunnels: McpTunnels | undefined;
+  // C-1026: the tunnel loop first, so no sync restarts a tunnel being stopped.
+  const stopTunnels = async () => {
+    await tunnelLoop?.stop();
+    await tunnels?.stop();
+  };
   let extSender: LiveExtMessageSender | undefined;
   if (options.dispatcher !== undefined && options.role !== "web") {
     try {
+      // C-1026: relayed workers' Card MCP tunnels live with the background work.
+      const supervisor = new McpTunnels({
+        dataDir: config.dataDir,
+        workers: () =>
+          loadRuntimeWorkers(
+            config.dataDir,
+            runtimeWorkersPath({ ...runtimeEnv }),
+          ),
+        log: (entry) => process.stdout.write(`${JSON.stringify(entry)}\n`),
+      });
+      tunnels = supervisor;
+      tunnelLoop = startTimerLoop({
+        name: "mcp-tunnels",
+        startup: startup.promise,
+        intervalMs: 5000,
+        tick: async () => supervisor.sync(),
+        onError: () => warnLine("MCP 回连隧道同步未完成，将重试"),
+      });
       probeLoop = startTimerLoop({
         name: "probes",
         startup: startup.promise,
@@ -1344,6 +1370,7 @@ async function assembleServer(
         probeLoop?.stop(),
         macosLoop?.stop(),
         dbOptimizeLoop?.stop(),
+        stopTunnels(),
         offsiteLoop?.stop(),
         plane?.stop(),
       ]);
@@ -1412,6 +1439,7 @@ async function assembleServer(
       probeLoop?.stop(),
       macosLoop?.stop(),
       dbOptimizeLoop?.stop(),
+      stopTunnels(),
       offsiteLoop?.stop(),
       plane?.stop(),
     ]);
@@ -1475,6 +1503,7 @@ async function assembleServer(
         probeLoop?.stop(),
         macosLoop?.stop(),
         dbOptimizeLoop?.stop(),
+        stopTunnels(),
         (offsiteSync?.stop(), offsiteLoop?.stop()),
         // C-601: in-flight signing helpers end inside the shutdown grace (a
         // margin before the forced exit), never as orphans of this process.

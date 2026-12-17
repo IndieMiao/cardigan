@@ -22,6 +22,15 @@ export interface SshJump {
   readonly hostKeyAlias: string;
 }
 
+/**
+ * C-1026: where the control host's end of a worker's MCP reverse forward
+ * connects: its own HTTPS endpoint, which still terminates TLS.
+ */
+export interface McpTunnelTarget {
+  readonly host: string;
+  readonly port: number;
+}
+
 export interface ExecutionEnv {
   readonly HOME?: string | undefined;
   readonly CARDIGAN_RUNTIME_MODE?: string | undefined;
@@ -87,7 +96,15 @@ export type ExecutionConfig = {
       readonly gitHelper?: { readonly python: string; readonly path: string };
       readonly fileHelper?: { readonly python: string; readonly path: string };
       /** Private controller configuration for this target's MCP preflight. */
-      readonly mcp?: { readonly url: string; readonly timeoutMs: number };
+      readonly mcp?: {
+        readonly url: string;
+        readonly timeoutMs: number;
+        /**
+         * C-1026: the worker reaches the URL's port on its own loopback, which
+         * a control-host-owned SSH reverse forward carries to this target.
+         */
+        readonly tunnel?: McpTunnelTarget;
+      };
     }
 );
 export const LOCAL_RUNTIME_WARNING =

@@ -22,6 +22,7 @@ const BLOCKERS: Readonly<Record<string, string>> = {
   jump_forward_denied: "跳板不允许转发到 worker",
   jump_target_unreachable: "跳板连不到 worker",
   jump_failed: "跳板连接失败",
+  mcp_tunnel_down: "回连隧道未连通",
 };
 /** Host blocker codes; unknown codes stay visible as-is rather than hidden. */
 export function healthBlockerLabel(code: string): string {
@@ -42,6 +43,7 @@ const READINESS_KEYS: Readonly<Record<string, string>> = {
   disk: "磁盘",
   network: "到控制主机的链路",
   jump: "跳板",
+  tunnel: "回连隧道",
   mcp: "Card MCP",
   helper: "worker helper",
   agent_tools: "附件助手",
