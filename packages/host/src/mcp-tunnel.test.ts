@@ -88,9 +88,23 @@ async function certificates() {
   openssl(
     ...["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"],
     ...["-nodes", "-days", "2", "-subj", "/CN=Cardigan Test CA"],
+    ...["-addext", "basicConstraints=critical,CA:TRUE"],
+    ...["-addext", "keyUsage=critical,keyCertSign,cRLSign"],
     ...["-keyout", file("ca.key"), "-out", file("ca.pem")],
   );
-  await writeFile(file("san.ext"), `subjectAltName=DNS:${CONTROL}\n`);
+  // Python 3.13+ verifies strictly (VERIFY_X509_STRICT): a complete leaf.
+  await writeFile(
+    file("san.ext"),
+    [
+      `subjectAltName=DNS:${CONTROL}`,
+      "basicConstraints=critical,CA:FALSE",
+      "keyUsage=critical,digitalSignature",
+      "extendedKeyUsage=serverAuth",
+      "subjectKeyIdentifier=hash",
+      "authorityKeyIdentifier=keyid,issuer",
+      "",
+    ].join("\n"),
+  );
   openssl(
     ...["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256"],
     ...["-nodes", "-subj", `/CN=${CONTROL}`],
@@ -319,9 +333,16 @@ const state = (execution = worker) => readMcpTunnel(execution);
  */
 function mcpProbe(token: string) {
   const hosts = [
-    "import socket",
+    "import socket, ssl",
     "_resolve = socket.getaddrinfo",
     `socket.getaddrinfo = lambda host, *a, **k: _resolve('127.0.0.1' if host == ${JSON.stringify(CONTROL)} else host, *a, **k)`,
+    // Every Python verifies like 3.13+, whichever one runs the test.
+    "_context = ssl.create_default_context",
+    "def _strict(*a, **k):",
+    "    c = _context(*a, **k)",
+    "    c.verify_flags |= ssl.VERIFY_X509_STRICT",
+    "    return c",
+    "ssl.create_default_context = _strict",
   ].join("\n");
   return new Promise<string>((resolve) => {
     const child = spawn(
