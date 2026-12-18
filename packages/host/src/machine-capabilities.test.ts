@@ -573,36 +573,117 @@ test("a late initialization failure cannot overwrite a newer successful observat
   }
 });
 
-test("iOS simulator requires an available iOS runtime", () => {
-  const accepts = BUILTIN_MACHINE_CAPABILITIES.find(
+// `xcrun simctl list runtimes available` on mac-mini (Xcode 26.6), 155 bytes.
+const SIMCTL_RUNTIMES_AVAILABLE = [
+  "== Runtimes ==",
+  "iOS 18.6 (18.6 - 22G86) - com.apple.CoreSimulator.SimRuntime.iOS-18-6",
+  "iOS 26.5 (26.5 - 23F77) - com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+  "",
+].join("\n");
+const iosSimulator = () => {
+  const entry = BUILTIN_MACHINE_CAPABILITIES.find(
     (c) => c.key === "ios.simulator",
-  )?.acceptsOutput;
-  expect(accepts?.('{"runtimes":[]}')).toBe(false);
+  );
+  if (!entry?.acceptsOutput) throw new Error("Missing ios.simulator check");
+  return { ...entry, acceptsOutput: entry.acceptsOutput };
+};
+
+test("iOS simulator requires an available iOS runtime", () => {
+  const { acceptsOutput: accepts } = iosSimulator();
+  expect(accepts(SIMCTL_RUNTIMES_AVAILABLE)).toBe(true);
   expect(
-    accepts?.(
-      JSON.stringify({
-        runtimes: [
-          {
-            identifier: "com.apple.CoreSimulator.SimRuntime.iOS-18-0",
-            isAvailable: false,
-          },
-        ],
-      }),
+    accepts(
+      "== Runtimes ==\r\niOS 26.5 (26.5 - 23F77) - com.apple.CoreSimulator.SimRuntime.iOS-26-5\r\n",
+    ),
+  ).toBe(true);
+  expect(accepts("")).toBe(false);
+  expect(accepts("== Runtimes ==\n")).toBe(false);
+  expect(
+    accepts(
+      [
+        "== Runtimes ==",
+        "tvOS 26.5 (26.5 - 23L5) - com.apple.CoreSimulator.SimRuntime.tvOS-26-5",
+        "watchOS 26.5 (26.5 - 23R5) - com.apple.CoreSimulator.SimRuntime.watchOS-26-5",
+        "visionOS 26.5 (26.5 - 23O5) - com.apple.CoreSimulator.SimRuntime.xrOS-26-5",
+        "",
+      ].join("\n"),
     ),
   ).toBe(false);
   expect(
-    accepts?.(
-      JSON.stringify({
-        runtimes: [
-          {
-            identifier: "com.apple.CoreSimulator.SimRuntime.iOS-18-0",
-            isAvailable: true,
-          },
-        ],
-      }),
+    accepts(
+      "== Runtimes ==\niOS 17.0 (17.0 - 21A328) - com.apple.CoreSimulator.SimRuntime.iOS-17-0 (unavailable, runtime path not found)\n",
     ),
-  ).toBe(true);
-  expect(accepts?.("malformed")).toBe(false);
+  ).toBe(false);
+  expect(accepts('{"runtimes":[]}')).toBe(false);
+});
+
+test("iOS simulator check stays within the worker output bound", () => {
+  const entry = iosSimulator();
+  expect(entry.check).toEqual([
+    "xcrun",
+    "simctl",
+    "list",
+    "runtimes",
+    "available",
+  ]);
+  // Two runtimes with their supportedDeviceTypes, as `--json` prints them.
+  const json = JSON.stringify(
+    {
+      runtimes: ["18-6", "26-5"].map((v) => ({
+        identifier: `com.apple.CoreSimulator.SimRuntime.iOS-${v}`,
+        isAvailable: true,
+        supportedDeviceTypes: Array.from({ length: 80 }, (_, i) => ({
+          bundlePath: `/Library/Developer/CoreSimulator/Profiles/DeviceTypes/iPhone ${i}.simdevicetype`,
+          name: `iPhone ${i}`,
+          identifier: `com.apple.CoreSimulator.SimDeviceType.iPhone-${i}`,
+          productFamily: "iPhone",
+        })),
+      })),
+    },
+    null,
+    2,
+  );
+  expect(json.length).toBeGreaterThan(16384);
+  const bin = temp();
+  writeFileSync(join(bin, "runtimes.json"), json);
+  writeFileSync(join(bin, "runtimes.txt"), SIMCTL_RUNTIMES_AVAILABLE);
+  writeFileSync(
+    join(bin, "xcrun"),
+    `#!/bin/sh\ncase "$4" in --json) exec cat '${bin}/runtimes.json';; available) exec cat '${bin}/runtimes.txt';; esac\nexit 64\n`,
+  );
+  chmodSync(join(bin, "xcrun"), 0o755);
+  const probe = (argv: CapabilityCommand) =>
+    JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-I",
+          "-B",
+          "-c",
+          CAPABILITY_PROBE_SCRIPT,
+          JSON.stringify({ os: process.platform, argv, timeout_ms: 5000 }),
+        ],
+        {
+          encoding: "utf8",
+          timeout: 10_000,
+          env: { PATH: `${bin}:${process.env.PATH}` },
+        },
+      ),
+    );
+  const legacy = ["xcrun", "simctl", "list", "runtimes", "--json"];
+  // The command itself succeeds; only the worker's 16 KB bound rejects it.
+  expect(
+    execFileSync(join(bin, "xcrun"), legacy.slice(1), {
+      encoding: "utf8",
+    }),
+  ).toBe(json);
+  expect(probe(legacy)).toEqual({
+    ok: false,
+    output: "",
+  });
+  const result = probe(entry.check);
+  expect(result).toEqual({ ok: true, output: SIMCTL_RUNTIMES_AVAILABLE });
+  expect(entry.acceptsOutput(result.output)).toBe(true);
 });
 
 test("worker-side timeout terminates a sleeping command without retaining its output", () => {
