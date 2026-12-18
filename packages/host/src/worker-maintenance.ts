@@ -2,6 +2,7 @@ import {
   type Clock,
   type HumanAction,
   requestDeploymentAction,
+  resolveWorkerMaintenanceAction,
   retireVerifiedHelperAction,
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect, unwrap } from "@cardigan/mcp-server";
@@ -27,6 +28,27 @@ export function notifyWorkerMaintenance(
         loadCommandState(tx, project),
         { kind: "system", project_id: project },
         { key, reason: "worker_maintenance", instructions, ...fields },
+        { ids: tx.ids, clock },
+      ),
+    ),
+  );
+}
+/** C-1028: close the open readiness notice of this key; a no-op when none is open. */
+export function resolveWorkerMaintenance(
+  tx: StoreTransactionContext,
+  project: string,
+  clock: Clock,
+  key: string,
+  text: string,
+) {
+  persistEffect(
+    tx,
+    project,
+    unwrap(
+      resolveWorkerMaintenanceAction(
+        loadCommandState(tx, project),
+        { kind: "system", project_id: project },
+        { key, text },
         { ids: tx.ids, clock },
       ),
     ),

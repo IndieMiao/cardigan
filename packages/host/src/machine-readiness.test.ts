@@ -22,6 +22,7 @@ import { AGENT_TOOLS_CAPABILITY } from "./agent-tools.js";
 import { refreshMachineObservations } from "./machine-capabilities.js";
 import {
   CLEANUP_SCRIPT,
+  carryStreaks,
   ECHO_SCRIPT,
   observeReadiness,
   READINESS_SCRIPT,
@@ -500,10 +501,152 @@ test("timeline records changes and repairs; host ops hears about each new proble
     status: "failed" as const,
     detail: "Card MCP 不可达（mcp_timeout），暂停向该机器派发",
   };
+  // C-1028: an unreachable MCP alerts once it repeats, not on a first blip.
   record(unchanged, [disk, slow, helper, mcp]);
+  expect(events()).toHaveLength(3);
+  expect(actions()).toHaveLength(1);
+  record(at([disk, slow, helper, mcp]), [disk, slow, helper, mcp]);
   expect(events()).toHaveLength(3);
   expect(actions()).toHaveLength(2);
   expect(actions()[1]?.instructions).not.toContain("继续派发");
+});
+
+test("C-1028: a recovered item closes its open notice in the same transaction with the new check text", () => {
+  const store = fixtureStore();
+  const at = (items: MachineReadiness["items"]): MachineReadiness => ({
+    checked_at: later,
+    items,
+  });
+  const record = (
+    previous: MachineReadiness | undefined,
+    items: MachineReadiness["items"],
+    observation = "obs-1",
+  ) => {
+    const outcome = carryStreaks(previous, { readiness: at(items) });
+    store.uow.run((tx) =>
+      recordReadiness(
+        tx,
+        project,
+        machine,
+        previous,
+        outcome,
+        later,
+        observation,
+      ),
+    );
+    return outcome.readiness;
+  };
+  const actions = () => store.uow.read((tx) => tx.human_actions.list(project));
+  const completions = () =>
+    store.uow
+      .read((tx) => tx.events.listAfter(project, undefined, 0))
+      .filter((e) => e.type === "human_action_completed");
+  const disk = { key: "disk", status: "ok" as const, detail: "可用 50.0 GiB" };
+  const slow = {
+    key: "network",
+    status: "warning" as const,
+    detail: "链路慢：下行 1.2 MB/s",
+  };
+  const slower = {
+    key: "network",
+    status: "failed" as const,
+    detail: "链路慢：下行 0.2 MB/s",
+  };
+  const fast = {
+    key: "network",
+    status: "ok" as const,
+    detail: "下行 4.9 MB/s",
+  };
+  const helper = {
+    key: "helper",
+    status: "warning" as const,
+    detail: digestMismatch,
+  };
+  let last = record(undefined, [disk, slow, helper]);
+  expect(actions()).toMatchObject([{ status: "open" }]);
+  // Still slow, or a different problem of the same item: neither closed nor repeated.
+  last = record(last, [disk, { ...slow, detail: "链路慢：下行 0.9 MB/s" }]);
+  last = record(last, [disk, slower]);
+  expect(actions()).toMatchObject([{ status: "open" }]);
+  expect(completions()).toEqual([]);
+  // Back to ok: closed with the new check text and observation id.
+  last = record(last, [disk, fast, helper], "obs-9");
+  const [closed] = actions();
+  expect(closed).toMatchObject({ status: "done" });
+  expect(closed?.result?.text).toContain("下行 4.9 MB/s");
+  expect(closed?.result?.text).toContain("巡检 obs-9");
+  expect(completions().map((e) => e.payload)).toEqual([
+    {
+      human_action_id: closed?.id,
+      basis: "readiness_recovered",
+      resume_work_items: [],
+    },
+  ]);
+  // Staying ok closes nothing again; a new failure is a new notice.
+  last = record(last, [disk, fast]);
+  expect(completions()).toHaveLength(1);
+  last = record(last, [disk, slow]);
+  expect(actions().map((a) => a.status)).toEqual(["done", "open"]);
+  // One a person cancelled is neither closed again nor reopened.
+  const second = actions()[1];
+  if (!second) throw new Error("missing notice");
+  store.uow.run((tx) =>
+    tx.human_actions.put(project, {
+      ...second,
+      status: "cancelled",
+      cancellation: {
+        reason: "已核",
+        by: "human",
+        at: later,
+        source: "human",
+      },
+    }),
+  );
+  last = record(last, [disk, slow]);
+  last = record(last, [disk, fast]);
+  last = record(last, [disk, fast]);
+  expect(actions().map((a) => a.status)).toEqual(["done", "cancelled"]);
+  expect(completions()).toHaveLength(1);
+});
+
+test("C-1028: a transient tunnel blip never opens a notice; a repeated one opens one, once", () => {
+  const store = fixtureStore();
+  const at = (items: MachineReadiness["items"]): MachineReadiness => ({
+    checked_at: later,
+    items,
+  });
+  const record = (
+    previous: MachineReadiness | undefined,
+    items: MachineReadiness["items"],
+  ) => {
+    const outcome = carryStreaks(previous, { readiness: at(items) });
+    store.uow.run((tx) =>
+      recordReadiness(tx, project, machine, previous, outcome, later, "obs"),
+    );
+    return outcome.readiness;
+  };
+  const actions = () => store.uow.read((tx) => tx.human_actions.list(project));
+  const up = { key: "tunnel", status: "ok" as const, detail: "回连隧道已连通" };
+  const connecting = {
+    key: "tunnel",
+    status: "warning" as const,
+    detail: "回连隧道正在建立",
+  };
+  let last = record(undefined, [up]);
+  last = record(last, [connecting]);
+  expect(last.items).toEqual([connecting]);
+  last = record(last, [up]);
+  expect(actions()).toEqual([]);
+  last = record(last, [connecting]);
+  last = record(last, [connecting]);
+  expect(last.items).toEqual([{ ...connecting, streak: 2 }]);
+  expect(actions()).toMatchObject([{ status: "open" }]);
+  // Further repeats keep the count and never repeat the notice.
+  last = record(last, [connecting]);
+  expect(last.items).toEqual([{ ...connecting, streak: 3 }]);
+  expect(actions()).toHaveLength(1);
+  record(last, [up]);
+  expect(actions()).toMatchObject([{ status: "done" }]);
 });
 
 test("refreshMachineObservations stores readiness with the health and never lets it fail the check", async () => {

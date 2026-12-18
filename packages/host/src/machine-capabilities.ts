@@ -51,6 +51,7 @@ import {
   probeMachineCapability,
 } from "./machine-capability-probe.js";
 import {
+  carryStreaks,
   observeReadiness,
   type ReadinessInput,
   type ReadinessOutcome,
@@ -388,18 +389,21 @@ export async function refreshMachineObservations(
       readinessReachable(health.blockers)
     ) {
       try {
-        readiness = await observe({
-          store,
-          project,
-          machine,
-          now,
-          os: target.machine.os,
-          execution: target.execution,
-          health,
-          capabilities: capabilities.map((c) => c.key),
-          signal: options.signal,
-          env: options.env,
-        });
+        readiness = carryStreaks(
+          previousReadiness,
+          await observe({
+            store,
+            project,
+            machine,
+            now,
+            os: target.machine.os,
+            execution: target.execution,
+            health,
+            capabilities: capabilities.map((c) => c.key),
+            signal: options.signal,
+            env: options.env,
+          }),
+        );
         health = { ...health, readiness: readiness.readiness };
       } catch {
         // Readiness is advisory; it never changes the machine check outcome.
@@ -457,6 +461,7 @@ export async function refreshMachineObservations(
           previousReadiness,
           outcome,
           now(),
+          observation,
         ),
       );
     } catch {
