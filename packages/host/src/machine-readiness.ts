@@ -37,7 +37,10 @@ import {
   type JumpProbeRunner,
   probeWorkerJump,
 } from "./worker-jump.js";
-import { notifyWorkerMaintenance } from "./worker-maintenance.js";
+import {
+  notifyWorkerMaintenance,
+  resolveWorkerMaintenance,
+} from "./worker-maintenance.js";
 
 type Worker = Extract<ExecutionConfig, { mode: "agent-ssh" }>;
 
@@ -892,14 +895,46 @@ function softHelperText(reason: string) {
 }
 
 // Helper drift and attachment tools already have their own upgrade tasks (C-548/C-599).
+const ownTasks = (item: MachineReadinessItem) =>
+  item.key === "helper" || item.key === "agent_tools";
 const alerting = (item: MachineReadinessItem) =>
-  item.key !== "helper" &&
-  item.key !== "agent_tools" &&
-  (item.status === "warning" || item.status === "failed");
+  !ownTasks(item) && (item.status === "warning" || item.status === "failed");
+/**
+ * C-1028: items that flap while a binding switches its connection (e.g. the
+ * tunnel being established); a host ops notice waits for a second consecutive
+ * observation with the same problem.
+ */
+const TRANSIENT = new Set(["tunnel", "mcp"]);
+
+const streakOf = (
+  old: MachineReadinessItem | undefined,
+  item: MachineReadinessItem,
+) => (old && old.status === item.status ? (old.streak ?? 1) + 1 : 1);
+
+/** C-1028: carry each item's consecutive-status count from the previous stored readiness. */
+export function carryStreaks(
+  previous: MachineReadiness | undefined,
+  outcome: ReadinessOutcome,
+): ReadinessOutcome {
+  const before = new Map(previous?.items.map((i) => [i.key, i]) ?? []);
+  return {
+    ...outcome,
+    readiness: {
+      ...outcome.readiness,
+      items: outcome.readiness.items.map((item) => {
+        const { streak: _streak, ...rest } = item;
+        const streak = streakOf(before.get(item.key), item);
+        return streak > 1 ? { ...rest, streak } : rest;
+      }),
+    },
+  };
+}
 
 /**
  * Timeline and host ops follow-up in the observation's own transaction. Only a
- * new or changed problem alerts; an unchanged one is not repeated.
+ * new or changed problem alerts (a transient item once it repeats); an
+ * unchanged one is not repeated. C-1028: an item back to ok closes the open
+ * notice of its key with the new check text.
  */
 export function recordReadiness(
   tx: StoreTransactionContext,
@@ -908,6 +943,7 @@ export function recordReadiness(
   previous: MachineReadiness | undefined,
   outcome: ReadinessOutcome,
   now: string,
+  observation?: string,
 ) {
   const before = new Map(previous?.items.map((i) => [i.key, i]) ?? []);
   const items = outcome.readiness.items;
@@ -930,15 +966,28 @@ export function recordReadiness(
     event("machine_readiness_changed", {
       items: items.map(({ key, status, detail }) => ({ key, status, detail })),
     });
+  const clock = { now: () => now };
   for (const item of items) {
-    if (!alerting(item)) continue;
     const old = before.get(item.key);
-    if (old && old.status === item.status) continue;
+    const key = `worker-readiness:${machine}:${item.key}`;
+    if (item.status === "ok" && !ownTasks(item)) {
+      if (old?.status !== "ok")
+        resolveWorkerMaintenance(
+          tx,
+          project,
+          clock,
+          key,
+          `项目 ${project} 的机器 ${machine} 就绪巡检已恢复：${item.detail}（${observation ? `巡检 ${observation}，` : ""}${outcome.readiness.checked_at}）。系统已自动结项。`,
+        );
+      continue;
+    }
+    if (!alerting(item)) continue;
+    if (streakOf(old, item) !== (TRANSIENT.has(item.key) ? 2 : 1)) continue;
     notifyWorkerMaintenance(
       tx,
       project,
-      { now: () => now },
-      `worker-readiness:${machine}:${item.key}`,
+      clock,
+      key,
       `项目 ${project} 的机器 ${machine} 就绪巡检：${item.detail}。${item.status === "failed" ? "" : "系统已继续派发能做的任务，"}处理后等待下次巡检确认。`,
     );
   }

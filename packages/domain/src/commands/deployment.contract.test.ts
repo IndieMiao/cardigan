@@ -12,9 +12,11 @@ import {
   recordDeploymentStop,
   recordHelperUpgradeChecks,
   requestDeploymentAction,
+  resolveWorkerMaintenanceAction,
   retireVerifiedHelperAction,
   retireWorkerMaintenanceActions,
 } from "./deployment.js";
+import { cancelHumanAction } from "./human-action-lifecycle.js";
 import { listNeedsYou } from "./queries.js";
 
 test("deployment controls are human-only and bind exact versions without forging merge evidence", () => {
@@ -861,6 +863,121 @@ test("C-599: only system retires stale open notices of one machine's refreshable
   const again = open(`${prefix}old`);
   expect(again).not.toBe(old);
   expect(status(again)).toBe("open");
+});
+
+test("C-1028: only system closes the open notice of a recovered readiness key, once", () => {
+  const io = ports();
+  let state = fixture();
+  const system = { kind: "system", project_id: state.project_id } as const;
+  const open = (key: string) => {
+    const effect = value(
+      requestDeploymentAction(
+        state,
+        system,
+        { key, instructions: key, reason: "worker_maintenance" },
+        io,
+      ),
+    );
+    state = apply(state, effect);
+    return effect.data.id;
+  };
+  const key = "worker-readiness:mac-mini-2:network";
+  const slow = open(key),
+    neighbor = open("worker-readiness:mac-mini:network"),
+    tunnel = open("worker-readiness:mac-mini-2:tunnel");
+  const target = { key, text: "就绪巡检已恢复：下行 4.9 MB/s（巡检 o-1）" };
+  for (const caller of [
+    human,
+    actor(5, "host_ops"),
+    { ...system, project_id: "other" },
+  ])
+    expect(resolveWorkerMaintenanceAction(state, caller, target, io).ok).toBe(
+      false,
+    );
+  // Never helper drift, attachment tools or another namespace (C-548/C-599).
+  for (const bad of [
+    { key: "worker-readiness:mac-mini-2:helper" },
+    { key: "worker-readiness:mac-mini-2:agent_tools" },
+    { key: "worker-cooldown:mac-mini-2:network" },
+    { key: "worker-readiness::network" },
+    { text: " " },
+  ])
+    expect(
+      resolveWorkerMaintenanceAction(state, system, { ...target, ...bad }, io)
+        .ok,
+    ).toBe(false);
+  const result = value(
+    resolveWorkerMaintenanceAction(state, system, target, io),
+  );
+  expect(result.data).toEqual([slow]);
+  expect(result.events.map((e) => [e.type, e.payload])).toEqual([
+    [
+      "human_action_completed",
+      {
+        human_action_id: slow,
+        basis: "readiness_recovered",
+        resume_work_items: [],
+      },
+    ],
+  ]);
+  state = apply(state, result);
+  const find = (id: string) => state.human_actions.find((h) => h.id === id);
+  expect(find(slow)).toMatchObject({
+    status: "done",
+    result: { text: target.text, attachments: [] },
+  });
+  expect([neighbor, tunnel].map((id) => find(id)?.status)).toEqual([
+    "open",
+    "open",
+  ]);
+  // Already done: nothing is closed twice.
+  expect(
+    value(resolveWorkerMaintenanceAction(state, system, target, io)).events,
+  ).toEqual([]);
+  // A person's completion or cancellation stays as the person left it.
+  state = apply(
+    state,
+    value(
+      completeHumanAction(
+        state,
+        human,
+        { human_action_id: neighbor, text: "已换网线" },
+        io,
+      ),
+    ),
+  );
+  state = apply(
+    state,
+    value(
+      cancelHumanAction(
+        state,
+        human,
+        { human_action_id: tunnel, reason: "瞬时状态" },
+        io,
+      ),
+    ),
+  );
+  const closedBefore = [find(neighbor), find(tunnel)];
+  for (const k of [
+    "worker-readiness:mac-mini:network",
+    "worker-readiness:mac-mini-2:tunnel",
+  ])
+    expect(
+      value(
+        resolveWorkerMaintenanceAction(
+          state,
+          system,
+          { ...target, key: k },
+          io,
+        ),
+      ).events,
+    ).toEqual([]);
+  expect([find(neighbor), find(tunnel)]).toEqual(closedBefore);
+  expect(closedBefore.map((a) => a?.status)).toEqual(["done", "cancelled"]);
+  // A key that fails again after recovery is a new open notice.
+  const again = open(key);
+  expect(again).not.toBe(slow);
+  expect(find(again)?.status).toBe("open");
 });
 
 test("patrol completes only a matching open helper action with two passed checks, once", () => {

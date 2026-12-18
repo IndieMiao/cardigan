@@ -710,6 +710,78 @@ export function retireWorkerMaintenanceActions(
   });
 }
 
+/** C-1028: one readiness item of one machine; never helper drift or attachment tools. */
+const READINESS_KEY =
+  /^worker-readiness:[a-zA-Z0-9][a-zA-Z0-9._-]*:(?!helper$|agent_tools$)[a-z][a-z0-9_]*$/u;
+
+/**
+ * C-1028 internal system handoff: the readiness item of this key is ok again,
+ * so its open maintenance notices are done. Only open notices the project's
+ * system raised for this exact key are closed; one a person or PM already
+ * completed or cancelled stays as it is.
+ */
+export function resolveWorkerMaintenanceAction(
+  state: CommandState,
+  actor: Actor,
+  target: { key: string; text: string },
+  ports: CommandPorts,
+) {
+  return command(state, actor, "record_deployment", ports, (d) => {
+    ensure(
+      READINESS_KEY.test(target.key) && target.text.trim().length > 0,
+      "validation_failed",
+      "只能按恢复的就绪巡检项结掉对应的维护待办",
+    );
+    const actions = new Map(d.list("human_actions").map((h) => [h.id, h]));
+    const closed: HumanActionId[] = [];
+    for (const e of eventsOfType(
+      state.events,
+      "host_deployment_action_requested",
+    )) {
+      const p = e.payload as {
+        key?: unknown;
+        reason?: unknown;
+        human_action_id?: unknown;
+      };
+      if (
+        e.actor.kind !== "system" ||
+        e.actor.project_id !== state.project_id ||
+        e.card_id ||
+        p.reason !== "worker_maintenance" ||
+        p.key !== target.key
+      )
+        continue;
+      const action = actions.get(p.human_action_id as HumanActionId);
+      if (
+        action?.status !== "open" ||
+        action.requested_by !== "system" ||
+        action.card_id ||
+        action.blocked_work_items.length
+      )
+        continue;
+      d.put("human_actions", {
+        ...action,
+        status: unwrap(transition("human_action", action.status, "complete")),
+        result: { text: target.text, attachments: [], at: d.now },
+      });
+      // No `result` in the payload: a recovered check is not an owner notice.
+      d.emit(
+        "human_action_completed",
+        undefined,
+        {
+          human_action_id: action.id,
+          basis: "readiness_recovered",
+          resume_work_items: [],
+        },
+        { type: "human_action", human_action_id: action.id, body: target.text },
+      );
+      actions.delete(action.id);
+      closed.push(action.id);
+    }
+    return closed;
+  });
+}
+
 export function requestDeploymentAction(
   state: CommandState,
   actor: Actor,

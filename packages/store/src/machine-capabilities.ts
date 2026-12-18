@@ -77,6 +77,8 @@ export interface MachineReadinessItem {
   readonly key: string;
   readonly status: MachineReadinessStatus;
   readonly detail: string;
+  /** C-1028: consecutive observations with this status, this one included; absent is 1. */
+  readonly streak?: number;
 }
 export interface MachineReadiness {
   readonly checked_at: string;
