@@ -6,6 +6,7 @@ import {
   type PromptObservation,
   type Run,
   type Runtime,
+  type RuntimeRef,
 } from "@cardigan/domain";
 import type {
   HarnessActivityInspection,
@@ -18,6 +19,7 @@ import {
   resolveProfile,
 } from "@cardigan/roles";
 import { afterEach, expect, test, vi } from "vitest";
+import { boundPrompt } from "../../../packages/runtime-herdr/src/bound-prompt.js";
 import { dispatchFixture } from "../test-support/dispatch.js";
 import { Dispatcher } from "./dispatch.js";
 import type { UpstreamOutageRecovery } from "./dispatch-upstream-outage.js";
@@ -55,6 +57,30 @@ const launch = {
   },
 } as unknown as LaunchConfig;
 
+/** C-1030: an hc terminal running Claude Code that shows `screen`. */
+function claudeTerminal(
+  address: string,
+  binding: PromptObservation,
+  screen: string,
+) {
+  return {
+    exec: async (args: string[]) =>
+      args[0] === "read"
+        ? screen
+        : JSON.stringify({
+            address,
+            state: "live",
+            status: { state: "error" },
+            labels: {
+              project: binding.project_id,
+              assignment: binding.assignment_id,
+            },
+            created_ms: 10,
+            foreground: { name: "claude", pid: 10 },
+          }),
+  };
+}
+
 /**
  * C-821 field case: a relay without accounts; every Claude Code session of
  * that relay stops on `API Error: 503 No available accounts`.
@@ -75,6 +101,11 @@ function outage(
       profile: string,
       signal: AbortSignal,
     ) => Promise<UpstreamModelProbe>;
+    /**
+     * C-1030: the stuck sessions' terminal text, read through the real
+     * bound-prompt check of a Claude Code worker instead of a fixed answer.
+     */
+    screen?: string;
   } = {},
 ) {
   const f = dispatchFixture();
@@ -127,13 +158,20 @@ function outage(
   f.advance(session.quietMs ?? 16 * 60_000);
   const stuck = new Set(targets.map((t) => t.a.runtime_ref!.terminal_ref));
   const sent: string[] = [];
+  const screen = session.screen;
   const observe = vi.fn(
     async (ref: { terminal_ref: string }, binding: PromptObservation) => ({
       ok: true as const,
-      value:
-        binding.require_upstream_error ===
-          (error === "disconnect" ? "disconnect" : true) &&
-        stuck.has(ref.terminal_ref),
+      value: screen
+        ? stuck.has(ref.terminal_ref) &&
+          !!(await boundPrompt(
+            claudeTerminal(ref.terminal_ref, binding, screen),
+            ref as RuntimeRef,
+            binding,
+          ))
+        : binding.require_upstream_error ===
+            (error === "disconnect" ? "disconnect" : true) &&
+          stuck.has(ref.terminal_ref),
     }),
   );
   const runtime = {
@@ -414,6 +452,67 @@ test("C-842: a session stopped on a dropped connection is resumed once the provi
   expect(t.f.state().human_actions).toEqual([]);
   expect(t.runtime.release).not.toHaveBeenCalled();
 });
+
+/**
+ * C-1030 field case: C-1029 A-2973 (R-15388) stopped on the newer wording of
+ * a dropped connection, with the resend placeholder in its empty editor.
+ */
+const r15388 = [
+  "● 正在实现。",
+  "● API Error: The response stopped arriving. The response above may be incomplete.",
+  "─".repeat(20),
+  "❯ Resend your message to try again",
+  "─".repeat(20),
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+].join("\n");
+
+test("C-1030: the R-15388 screen is a dropped connection: no resume while the relay fails, one resume once it answers", async () => {
+  const t = outage(1, "disconnect", { screen: r15388 });
+  await t.tick();
+  t.f.advance(61_000);
+  await t.tick();
+  expect(t.events("upstream_outage_started")[0]?.payload).toMatchObject({
+    provider: "relay",
+    cause: "disconnect",
+  });
+  expect(t.events("upstream_outage_session_added")[0]?.payload).toMatchObject({
+    error: "disconnect",
+  });
+  expect(t.sent).toEqual([]);
+  t.recover();
+  t.f.advance(61_000);
+  await t.tick();
+  await t.tick();
+  expect(t.events("upstream_outage_resolved")).toHaveLength(1);
+  expect(t.sent).toEqual([
+    `上一条回复因与模型服务 relay 的连接中断没有完成，服务现在可用。请从中断处继续当前 ${t.targets[0]!.run.id} 的工作。`,
+  ]);
+  expect(t.events("run_inactive")).toEqual([]);
+});
+
+test.each([
+  [
+    "a safeguards refusal",
+    "⎿  API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+  ],
+  ["used-up credit", "● API Error: 402 Insufficient credit balance"],
+  ["an authentication error", "● API Error: 401 Invalid bearer token"],
+])(
+  "C-1030: %s under the same placeholder is no dropped connection and gets no resume",
+  async (_name, error) => {
+    const t = outage(1, "disconnect", {
+      screen: r15388.replace(
+        "● API Error: The response stopped arriving. The response above may be incomplete.",
+        error,
+      ),
+    });
+    t.recover();
+    await t.tick();
+    await t.tick();
+    expect(t.events("upstream_outage_session_added")).toEqual([]);
+    expect(t.sent).toEqual([]);
+  },
+);
 
 test("C-842: no resume while the provider does not answer the probe", async () => {
   const t = outage(1, "disconnect");

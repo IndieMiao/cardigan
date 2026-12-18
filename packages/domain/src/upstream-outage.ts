@@ -22,7 +22,8 @@ import type { AssignmentId, CardId, EventId, RunId } from "./ids.js";
  *   working again counts as the outage's recovery.
  *
  * C-842: a session stopped on a dropped connection ("Connection lost
- * mid-response", "stream disconnected") at its empty editor joins the same
+ * mid-response", C-1030 "The response stopped arriving", "stream
+ * disconnected") at its empty editor joins the same
  * flow with `error: "disconnect"`: Claude Code does not retry it on its own,
  * so the provider is probed and the session gets one resume message. Unlike
  * an outage a Run may come back for another disconnect, at most
@@ -42,6 +43,18 @@ export interface UpstreamOutagePolicy {
    * stopped session; the first is due this long after the outage started.
    */
   readonly trial_resume_interval_ms: number;
+  /**
+   * C-1030: resume messages client recovery (C-842) may send one Run in
+   * place. Each one after the first needs verified progress after the one
+   * before; past the limit host ops takes over.
+   */
+  readonly client_resume_limit: number;
+  /**
+   * C-1030: how long client recovery waits for the resumed session's first
+   * new progress before handing it to host ops. A resumed turn may think for
+   * over a minute before its first output (R-15388: 61 s).
+   */
+  readonly client_progress_wait_ms: number;
 }
 export const DEFAULT_UPSTREAM_OUTAGE_POLICY: UpstreamOutagePolicy = {
   probe_interval_ms: 60_000,
@@ -49,6 +62,8 @@ export const DEFAULT_UPSTREAM_OUTAGE_POLICY: UpstreamOutagePolicy = {
   resume_window_ms: 10 * 60_000,
   disconnect_resume_limit: 2,
   trial_resume_interval_ms: 10 * 60_000,
+  client_resume_limit: 3,
+  client_progress_wait_ms: 5 * 60_000,
 };
 
 /** The policy with the configured values over the defaults. */
@@ -66,6 +81,9 @@ export function resolveUpstreamOutagePolicy(
       set?.disconnect_resume_limit ?? d.disconnect_resume_limit,
     trial_resume_interval_ms:
       set?.trial_resume_interval_ms ?? d.trial_resume_interval_ms,
+    client_resume_limit: set?.client_resume_limit ?? d.client_resume_limit,
+    client_progress_wait_ms:
+      set?.client_progress_wait_ms ?? d.client_progress_wait_ms,
   };
 }
 
@@ -348,7 +366,12 @@ const STATUS =
   /(?:API Error:?|unexpected status|last status:?)\s*\(?(\d{3})\b/iu;
 const OUTAGE_TEXT =
   /No available accounts|overloaded|Service Unavailable|Bad Gateway|Gateway Timeout/iu;
-const DISCONNECT = /Connection lost mid-response|stream disconnected/iu;
+/**
+ * C-842: a dropped connection. C-1030: newer Claude Code words it "API Error:
+ * The response stopped arriving. The response above may be incomplete."
+ */
+const DISCONNECT =
+  /Connection lost mid-response|The response stopped arriving|stream disconnected/iu;
 /**
  * C-924: the model's own refusal, e.g. "API Error: Opus 5.5's safeguards
  * flagged this message … Claude Code can't respond to this message with

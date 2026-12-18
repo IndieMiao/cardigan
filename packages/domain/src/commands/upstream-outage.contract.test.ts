@@ -7,6 +7,7 @@ import {
 } from "../upstream-health.js";
 import {
   modelApiErrorShown,
+  modelRefusalCategory,
   resolveUpstreamOutagePolicy,
   runAwaitingUpstreamResume,
   runHeldByUpstreamOutage,
@@ -539,7 +540,51 @@ describe("upstreamApiError (C-842)", () => {
         resume_window_ms: 10 * 60_000,
         disconnect_resume_limit: 3,
         trial_resume_interval_ms: 10 * 60_000,
+        client_resume_limit: 3,
+        client_progress_wait_ms: 5 * 60_000,
       },
+    );
+  });
+});
+
+describe("upstreamApiError on the newer Claude Code wording (C-1030)", () => {
+  // C-1029 A-2973 (R-15388, cardigan-ci, 12-18 12:48Z): the line above the
+  // editor, whose placeholder read "Resend your message to try again".
+  const r15388 =
+    "● API Error: The response stopped arriving. The response above may be incomplete.";
+  test.each([
+    ["the R-15388 line", [r15388]],
+    ["after earlier output", ["● 正在写测试。", r15388]],
+    ["the macOS marker", [r15388.replace("●", "⏺")]],
+    ["the tool-result marker", [r15388.replace("● ", "⎿  ")]],
+    ["the turn-closing line", [r15388, "✻ Baked for 37s · done 6:03 PM"]],
+  ])("classifies %s as a disconnect", (_name, lines) => {
+    expect(modelApiErrorShown(lines)).toBe(true);
+    expect(upstreamApiError(lines)).toBe("disconnect");
+    expect(upstreamApiErrorShown(lines)).toBe(false);
+    expect(modelRefusalCategory(lines)).toBeUndefined();
+  });
+  test.each([
+    [
+      "a safeguards refusal",
+      [
+        "⎿  API Error: Opus 5.5's safeguards flagged this message",
+        "Details: [reasoning_extraction]",
+      ],
+    ],
+    [
+      "a usage policy refusal",
+      ["⎿  API Error: Claude Code is unable to respond to this request"],
+    ],
+    ["used-up credit", ["● API Error: 402 Insufficient credit balance"]],
+    ["a usage limit", ["● API Error: 403 Usage limit reached for this key"]],
+    ["authentication", ["● API Error: 401 Invalid bearer token"]],
+    ["later output", [r15388, "● 继续处理。"]],
+    ["prose", ["● 上次 The response stopped arriving 了，已经恢复。"]],
+    ["pi", [r15388]],
+  ])("does not classify %s as a disconnect", (name, lines) => {
+    expect(upstreamApiError(lines, name === "pi" ? "pi" : undefined)).not.toBe(
+      "disconnect",
     );
   });
 });

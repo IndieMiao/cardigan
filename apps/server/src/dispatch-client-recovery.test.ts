@@ -6,6 +6,7 @@ import type {
   Runtime,
 } from "@cardigan/domain";
 import { readSessionContexts } from "@cardigan/host";
+import type { LaunchConfig } from "@cardigan/roles";
 import { beginBellAttempt } from "@cardigan/store";
 import { expect, test, vi } from "vitest";
 import { boundPrompt } from "../../../packages/runtime-herdr/src/bound-prompt.js";
@@ -65,7 +66,7 @@ function disconnected(harness: "codex" | "claude-code") {
 }
 
 test.each(["codex", "claude-code"] as const)(
-  "%s disconnect: same running Run, one durable send, then one ops handoff",
+  "%s disconnect: same running Run, one durable send, then one ops handoff once the progress wait passes",
   async (harness) => {
     const { f, a, r, runtime, service, events } = disconnected(harness);
     await service().tick(f.state());
@@ -78,11 +79,18 @@ test.each(["codex", "claude-code"] as const)(
     });
     expect(events("client_resume_sent")).toHaveLength(1);
     await service().tick(f.state()); // Service restart cannot mint another send budget.
+    // C-1030: one patrol interval without output is not "no progress".
     f.advance(60000);
+    await service().tick(f.state());
+    expect(events("client_resume_attention")).toEqual([]);
+    f.advance(4 * 60000);
     await service().tick(f.state());
     await service().tick(f.state());
     expect(runtime.wake).toHaveBeenCalledTimes(1);
     expect(events("client_resume_attention")).toHaveLength(1);
+    expect(events("client_resume_attention")[0]?.payload).toMatchObject({
+      reason: expect.stringContaining("5 分钟内仍无本轮新进展"),
+    });
     expect(
       f.store
         .listNotifications({ project_id: f.project, assignment_id: f.ops.id })
@@ -297,7 +305,7 @@ test.each(["screen", "metadata", "foreign_progress", "rebound", "expired"])(
   },
 );
 
-test("attributable MCP progress closes the watch durably, but never replenishes the budget", async () => {
+test("C-1030: attributable MCP progress closes the watch durably; a fresh disconnect after it gets the next resume", async () => {
   const { f, a, original, service, runtime, events, setSample } =
     disconnected("claude-code");
   await service().tick(f.state());
@@ -317,11 +325,18 @@ test("attributable MCP progress closes the watch durably, but never replenishes 
   // Fresh, attributed disconnect with the confirmed terminal screen in the same Run.
   setSample({ ...original, updated_at: f.clock.now() });
   await service().tick(f.state());
-  expect(runtime.wake).toHaveBeenCalledOnce();
-  expect(events("client_resume_attention")).toHaveLength(1);
+  expect(runtime.wake).toHaveBeenCalledTimes(2);
+  expect(events("client_resume_claimed")).toHaveLength(2);
+  expect(events("client_resume_sent")).toHaveLength(2);
+  expect(events("client_resume_attention")).toHaveLength(0);
+  // A restart or a second patrol on the same evidence is no third send.
+  f.advance(60_000);
+  await service().tick(f.state());
+  await service().tick(f.state());
+  expect(runtime.wake).toHaveBeenCalledTimes(2);
 });
 
-test("new progress followed by another error between patrols is not a second send budget", async () => {
+test("C-1030: new progress followed by another error between patrols is the next resume, after the progress is recorded", async () => {
   const { f, original, service, runtime, events, setSample } =
     disconnected("codex");
   await service().tick(f.state());
@@ -338,10 +353,11 @@ test("new progress followed by another error between patrols is not a second sen
   expect(events("client_resume_progressed")[0]?.payload).toMatchObject({
     progress_at: latestProgress,
   });
+  expect(runtime.wake).toHaveBeenCalledOnce();
   f.advance(60000);
   await service().tick(f.state());
-  expect(runtime.wake).toHaveBeenCalledOnce();
-  expect(events("client_resume_attention")).toHaveLength(1);
+  expect(runtime.wake).toHaveBeenCalledTimes(2);
+  expect(events("client_resume_attention")).toHaveLength(0);
 });
 
 test("two observers of the same unclaimed Run compete at the durable send boundary", async () => {
@@ -495,6 +511,10 @@ test.each(["codex", "claude-code"] as const)(
       }
       f.advance(60000);
       await patrol();
+      // C-1030: without output, the handoff waits for the progress wait.
+      expect(events("client_resume_attention")).toHaveLength(0);
+      f.advance(4 * 60000);
+      await patrol();
       expect(events("client_resume_progressed")).toHaveLength(resumed ? 1 : 0);
       expect(events("client_resume_attention")).toHaveLength(resumed ? 0 : 1);
       if (resumed) {
@@ -503,19 +523,25 @@ test.each(["codex", "claude-code"] as const)(
         });
         await fault();
       }
+      // C-1030: the fault after verified output is resumed again; the
+      // unresumed session stays with host ops.
       for (let i = 0; i < 3; i++) {
         f.advance(60000);
         await patrol();
       }
-      expect(runtime.wake).toHaveBeenCalledOnce();
-      expect(events("client_resume_attention")).toHaveLength(1);
-      expect(
-        f.store
-          .listNotifications({ project_id: f.project, assignment_id: f.ops.id })
-          .filter(
-            (n) => n.event_id === events("client_resume_attention")[0]?.id,
-          ),
-      ).toHaveLength(1);
+      expect(runtime.wake).toHaveBeenCalledTimes(resumed ? 2 : 1);
+      expect(events("client_resume_attention")).toHaveLength(resumed ? 0 : 1);
+      if (!resumed)
+        expect(
+          f.store
+            .listNotifications({
+              project_id: f.project,
+              assignment_id: f.ops.id,
+            })
+            .filter(
+              (n) => n.event_id === events("client_resume_attention")[0]?.id,
+            ),
+        ).toHaveLength(1);
     }
   },
 );
@@ -585,15 +611,13 @@ test.each(["clear", "still disconnected", "unreadable", "draft", "rebound"])(
       f.advance(60000);
       await service().tick(f.state());
     }
-    expect(runtime.wake).toHaveBeenCalledOnce();
-    const alerts = events("client_resume_attention");
-    expect(alerts).toHaveLength(mode === "clear" ? 1 : 0);
-    if (mode === "clear")
-      expect(
-        f.store
-          .listNotifications({ project_id: f.project, assignment_id: f.ops.id })
-          .filter((n) => n.event_id === alerts[0]?.id),
-      ).toHaveLength(1);
+    // C-1030: only a verified clear -> disconnected transition after
+    // progress earns the next resume; nothing else sends or alerts.
+    expect(runtime.wake).toHaveBeenCalledTimes(mode === "clear" ? 2 : 1);
+    expect(events("client_resume_claimed")).toHaveLength(
+      mode === "clear" ? 2 : 1,
+    );
+    expect(events("client_resume_attention")).toHaveLength(0);
   },
 );
 
@@ -717,3 +741,274 @@ test.each(
     ).toHaveLength(1);
   },
 );
+
+test("C-1030: each disconnect after verified progress gets a resume, up to the limit; then one host ops handoff", async () => {
+  const { f, a, original, service, runtime, events, setSample } =
+    disconnected("claude-code");
+  await service().tick(f.state());
+  const progress = async () => {
+    f.advance(60_000);
+    f.store.uow.run((tx) =>
+      tx.assignments.put(f.project, {
+        ...tx.assignments.get(f.project, a.id)!,
+        last_mcp_activity_at: f.clock.now(),
+      }),
+    );
+    await service().tick(f.state());
+  };
+  const disconnect = async () => {
+    f.advance(60_000);
+    setSample({ ...original, updated_at: f.clock.now() });
+    await service().tick(f.state());
+  };
+  for (const n of [2, 3]) {
+    await progress();
+    await disconnect();
+    expect(runtime.wake).toHaveBeenCalledTimes(n);
+    expect(events("client_resume_claimed").at(-1)?.payload).toMatchObject({
+      reason: `客户端断流，领取本轮第 ${n} 次续跑提示（上限 3 次）`,
+    });
+  }
+  expect(events("client_resume_progressed")).toHaveLength(2);
+  expect(events("client_resume_attention")).toEqual([]);
+  // The fourth disconnect, after progress again, is past the limit.
+  await progress();
+  await disconnect();
+  await disconnect();
+  expect(runtime.wake).toHaveBeenCalledTimes(3);
+  expect(events("client_resume_sent")).toHaveLength(3);
+  const alerts = events("client_resume_attention");
+  expect(alerts).toHaveLength(1);
+  expect(alerts[0]?.payload).toMatchObject({
+    reason: expect.stringContaining("已自动续跑 3 次（上限 3 次）"),
+  });
+  expect(
+    f.store
+      .listNotifications({ project_id: f.project, assignment_id: f.ops.id })
+      .filter((n) => n.event_id === alerts[0]?.id),
+  ).toHaveLength(1);
+  // Host ops has it; nothing more is sent.
+  await progress();
+  await disconnect();
+  expect(runtime.wake).toHaveBeenCalledTimes(3);
+});
+
+test("C-1030: a disconnect without progress since the last resume is no next resume, and the limit is configurable", async () => {
+  const { f, original, runtime, events } = disconnected("claude-code");
+  const limited = () =>
+    new ClientRecovery(
+      {
+        ...f.options,
+        runtime,
+        harnessActivity: () => sample,
+        upstreamOutage: {
+          launch: () =>
+            ({
+              upstream_outage: {
+                client_resume_limit: 1,
+                client_progress_wait_ms: 120_000,
+              },
+            }) as LaunchConfig,
+        },
+      },
+      f.clock,
+      () => false,
+    );
+  let sample: HarnessActivity | undefined = original;
+  await limited().tick(f.state());
+  expect(runtime.wake).toHaveBeenCalledOnce();
+  // Still disconnected, no output: the configured wait, then host ops.
+  f.advance(60_000);
+  sample = { ...original, updated_at: f.clock.now() };
+  await limited().tick(f.state());
+  expect(runtime.wake).toHaveBeenCalledOnce();
+  expect(events("client_resume_attention")).toEqual([]);
+  f.advance(60_000);
+  await limited().tick(f.state());
+  expect(events("client_resume_attention")[0]?.payload).toMatchObject({
+    reason: expect.stringContaining("2 分钟内仍无本轮新进展"),
+  });
+  expect(runtime.wake).toHaveBeenCalledOnce();
+  // With a limit of one, a progressed session's next disconnect goes to host ops.
+  const second = disconnected("claude-code");
+  sample = second.original;
+  const once = () =>
+    new ClientRecovery(
+      {
+        ...second.f.options,
+        runtime: second.runtime,
+        harnessActivity: () => sample,
+        upstreamOutage: {
+          launch: () =>
+            ({ upstream_outage: { client_resume_limit: 1 } }) as LaunchConfig,
+        },
+      },
+      second.f.clock,
+      () => false,
+    );
+  await once().tick(second.f.state());
+  second.f.advance(60_000);
+  second.f.store.uow.run((tx) =>
+    tx.assignments.put(second.f.project, {
+      ...tx.assignments.get(second.f.project, second.a.id)!,
+      last_mcp_activity_at: second.f.clock.now(),
+    }),
+  );
+  await once().tick(second.f.state());
+  second.f.advance(60_000);
+  sample = { ...second.original, updated_at: second.f.clock.now() };
+  await once().tick(second.f.state());
+  expect(second.runtime.wake).toHaveBeenCalledOnce();
+  expect(second.events("client_resume_attention")[0]?.payload).toMatchObject({
+    reason: expect.stringContaining("已自动续跑 1 次（上限 1 次）"),
+  });
+});
+
+/**
+ * C-1030 regression: C-1029 A-2973, R-15388 on cardigan-ci (Claude Code over
+ * the relay), 12-18. 12:38:56 the one resume was claimed and sent; the
+ * resumed turn's first output came at 12:39:57, 61 s later, and the session
+ * worked until 12:48:17, when it stopped on "API Error: The response stopped
+ * arriving" under the resend placeholder. The patrol at 12:39:56 handed the
+ * working session to host ops as "no new progress", and the second disconnect
+ * was neither recognized nor resumed.
+ */
+test("C-1030: the R-15388 sequence records the progress and resumes the second disconnect", async () => {
+  const f = setup("cardigan-ci"),
+    a = f.target.assignment;
+  const r = f.session(a, false);
+  const ref = f.refFor(a);
+  f.store.uow.run((tx) => {
+    tx.runs.put(f.project, {
+      ...tx.runs.get(f.project, r.id)!,
+      harness: "claude-code",
+    });
+    tx.assignments.put(f.project, {
+      ...tx.assignments.get(f.project, a.id)!,
+      session_ref: "fixture-session",
+    });
+  });
+  const rule = "─".repeat(20);
+  const stopped = (error: string) =>
+    [
+      "● 正在实现。",
+      error,
+      rule,
+      "❯ Resend your message to try again",
+      rule,
+      `  cardigan | ${a.id} | ${r.id}`,
+      "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+    ].join("\n");
+  const working = [
+    "● 正在实现。",
+    "✻ Thinking… (12s · esc to interrupt)",
+    rule,
+    "❯",
+    rule,
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+  ].join("\n");
+  let screen = stopped(
+    "● API Error: Connection lost mid-response. The response above may be incomplete.",
+  );
+  const raw = {
+    exec: async (args: string[]) =>
+      args[0] === "read"
+        ? screen
+        : JSON.stringify({
+            address: ref.terminal_ref,
+            state: "live",
+            status: { state: "unknown" },
+            labels: { project: f.project, assignment: a.id },
+            created_ms: 10,
+            foreground: {
+              name: "node",
+              argv: [
+                "node",
+                "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+              ],
+              pid: 10,
+            },
+          }),
+  };
+  const bound = (binding: PromptObservation) => boundPrompt(raw, ref, binding);
+  const typed: string[] = [];
+  const runtime = {
+    ...f.runtime,
+    observe_prompt: vi.fn<NonNullable<Runtime["observe_prompt"]>>(
+      async (_ref, binding) => ({ ok: true, value: !!(await bound(binding)) }),
+    ),
+    wake: vi.fn<Runtime["wake"]>(async (_ref, message, options) => {
+      if (
+        (options?.prompt_binding && !(await bound(options.prompt_binding))) ||
+        (options?.before_send && !options.before_send())
+      )
+        return { ok: true, value: { sent: false, withdrawn: true } };
+      typed.push(message);
+      screen = working;
+      return { ok: true, value: { sent: true } };
+    }),
+  };
+  const base = stalledTranscript(f.state(), a.id)!;
+  let sample: HarnessActivity = base;
+  const patrol = () =>
+    new ClientRecovery(
+      { ...f.options, runtime, harnessActivity: () => sample },
+      f.clock,
+      () => false,
+    ).tick(f.state());
+  const events = (type: string) =>
+    f.state().events.filter((e) => e.type === type);
+  const at = (ms: number) => new Date(Date.parse(T0) + ms).toISOString();
+  // 12:38:?? the first drop; the transcript records an unclassified API error.
+  f.advance(45_000);
+  sample = { ...base, error: "unclassified", updated_at: f.clock.now() };
+  f.advance(16_000);
+  const T0 = f.clock.now(); // 12:38:56
+  await patrol();
+  expect(typed).toHaveLength(1);
+  expect(events("client_resume_sent")).toHaveLength(1);
+  // The resume is echoed into the transcript; the model is still thinking.
+  sample = { ...base, updated_at: T0 };
+  f.advance(60_000); // 12:39:56, one patrol later, before any output.
+  await patrol();
+  expect(events("client_resume_attention")).toEqual([]);
+  // 12:39:57 the first output, then steady work until 12:48.
+  for (let m = 1; m <= 9; m++) {
+    const output = at(61_000 + (m - 1) * 60_000);
+    sample = { ...base, model_output_at: output, updated_at: output };
+    f.advance(60_000);
+    await patrol();
+  }
+  expect(events("client_resume_progressed")).toHaveLength(1);
+  expect(events("client_resume_progressed")[0]?.payload).toMatchObject({
+    progress_at: at(61_000),
+  });
+  expect(events("client_resume_attention")).toEqual([]);
+  expect(typed).toHaveLength(1);
+  // 12:48:17 the relay drops the reply with the newer wording.
+  const last = at(61_000 + 8 * 60_000);
+  sample = {
+    ...base,
+    error: "unclassified",
+    model_output_at: last,
+    updated_at: at(9 * 60_000 + 21_000),
+  };
+  screen = stopped(
+    "● API Error: The response stopped arriving. The response above may be incomplete.",
+  );
+  f.advance(60_000); // 12:48:56
+  await patrol();
+  expect(runtime.observe_prompt).toHaveBeenLastCalledWith(ref, {
+    project_id: f.project,
+    assignment_id: a.id,
+    harness: "claude-code",
+    require_disconnect: true,
+  });
+  expect(typed).toEqual([
+    `请继续当前 ${r.id} 未完成的工作。`,
+    `请继续当前 ${r.id} 未完成的工作。`,
+  ]);
+  expect(events("client_resume_claimed")).toHaveLength(2);
+  expect(events("client_resume_sent")).toHaveLength(2);
+  expect(events("client_resume_attention")).toEqual([]);
+});
