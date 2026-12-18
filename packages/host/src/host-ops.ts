@@ -111,6 +111,7 @@ import { hostOpsLockHolder, tryHostOpsLock } from "./host-ops-lock.js";
 import { idleScarceSessions } from "./idle-scarce-sessions.js";
 import { releaseExitedAgent } from "./idle-session-retirement.js";
 import { stopIdleSession } from "./idle-session-stop.js";
+import type { IosSimulators } from "./ios-simulators.js";
 import { recordRunLaunchEvidence } from "./launch-evidence.js";
 import {
   listOrphanProcesses,
@@ -231,6 +232,8 @@ interface Options {
   resourceLimits?: ReadResourceLimits;
   /** C-927: the managed stop of processes Agent sessions left on workers. */
   orphanProcesses?: Pick<OrphanProcesses, "stopAssignment">;
+  /** C-1029: the managed shutdown of iOS simulators on macOS workers. */
+  iosSimulators?: Pick<IosSimulators, "stop">;
 }
 /** Requests commit first. The dispatch loop drains intents; a restart resumes unfinished work. */
 export class HostOpsService {
@@ -701,6 +704,8 @@ export class HostOpsService {
       idempotency_key: string;
       context_session_id?: string;
       dispatch_stall_id?: string;
+      machine_id?: string;
+      ios_simulator_udids?: readonly string[];
     },
   ) {
     const { store } = this.options,
@@ -1099,62 +1104,149 @@ export class HostOpsService {
   /**
    * C-927: stop what a released Assignment's sessions (or an exited session
    * of a live one, Linux) left running on its worker, after a fresh look.
+   * C-1029: on a macOS worker also shut down and delete the iOS simulators of
+   * its ended Runs; or, with a machine and UDIDs, exactly those simulators.
    */
   private async stopOrphans(
     context: ToolContext,
     project: ProjectId,
-    p: { target_id: string; reason?: string },
+    p: {
+      target_id: string;
+      reason?: string;
+      machine_id?: string;
+      ios_simulator_udids?: readonly string[];
+    },
   ) {
-    const { store, orphanProcesses } = this.options;
+    const { store, orphanProcesses, iosSimulators } = this.options;
     const actor = context.identity.actor;
     const reason = p.reason?.trim();
     if (!reason) throw new ToolError("validation_failed", "reason is required");
-    const a = store.uow.read((tx) => {
+    const udids = p.ios_simulator_udids ?? [];
+    const { a, machine } = store.uow.read((tx) => {
       const state = loadCommandState(tx, project);
       unwrap(
         checkHostOpsAccess(state, actor, "host_ops_stop_orphan_processes"),
       );
-      return state.assignments.find((v) => v.id === p.target_id);
+      const a = p.target_id
+        ? state.assignments.find((v) => v.id === p.target_id)
+        : undefined;
+      const machineId = p.machine_id ?? a?.machine_id;
+      return {
+        a,
+        machine: machineId
+          ? tx.machines.list(project).find((m) => m.id === machineId)
+          : undefined,
+      };
     });
-    if (!a || actor.kind !== "assignment")
+    if (actor.kind !== "assignment" || (p.target_id && !a))
       throw new ToolError("not_found", "Assignment not found");
-    if (a.external)
+    if (!a && (!p.machine_id || !udids.length))
+      throw new ToolError(
+        "validation_failed",
+        "需要 assignment_id，或 machine_id 加 ios_simulator_udids",
+      );
+    if (a && p.machine_id && p.machine_id !== a.machine_id)
+      throw new ToolError("validation_failed", "machine_id 不是该指派的机器");
+    if (!a && !machine) throw new ToolError("not_found", "Machine not found");
+    if (a?.external)
       throw new ToolError("illegal_transition", "外部指派的机器不受主机管理", {
         reason: "external",
       });
-    if (!orphanProcesses)
+    if (a && !orphanProcesses)
       throw new ToolError(
         "illegal_transition",
         "这台主机没有配置遗留进程巡检",
         { reason: "unconfigured" },
       );
-    const result = await orphanProcesses.stopAssignment(
-      project,
-      a,
-      () => this.clock.now(),
-      actor.assignment_id,
-    );
+    const machineId = a?.machine_id ?? String(p.machine_id);
+    const wantsIos = udids.length > 0 || machine?.os === "darwin";
+    if (!a && !iosSimulators)
+      throw new ToolError(
+        "illegal_transition",
+        "这台主机没有配置 iOS 模拟器清理",
+        {
+          reason: "unconfigured",
+        },
+      );
+    const result =
+      a && orphanProcesses
+        ? await orphanProcesses.stopAssignment(
+            project,
+            a,
+            () => this.clock.now(),
+            actor.assignment_id,
+          )
+        : undefined;
     context.revalidateToken?.();
-    if (!result)
+    if (a && !result)
       throw new ToolError(
         "illegal_transition",
         `${a.machine_id} 没有应答，未结束任何进程；稍后重试`,
         { reason: "machine_unreachable" },
       );
+    const ios =
+      wantsIos && iosSimulators
+        ? ((await iosSimulators.stop(
+            project,
+            { machine: machineId, ...(a ? { assignment: a } : {}), udids },
+            () => this.clock.now(),
+            actor.assignment_id,
+          )) ?? null)
+        : undefined;
+    context.revalidateToken?.();
+    if (!a && !ios)
+      throw new ToolError(
+        "illegal_transition",
+        `${machineId} 没有应答，未处理任何模拟器；稍后重试`,
+        { reason: "machine_unreachable" },
+      );
+    const iosLeft =
+      !!ios &&
+      ios.devices.some(
+        (d) => d.outcome === "failed" || d.outcome === "timeout",
+      );
+    const iosView =
+      ios === undefined
+        ? {}
+        : { ios_simulators: ios ?? { result: "machine_unreachable" as const } };
+    const iosMessage =
+      ios === undefined
+        ? ""
+        : ios === null
+          ? "iOS 模拟器：机器没有应答，未处理；稍后重试。"
+          : !ios.supported
+            ? "iOS 模拟器：这台机器不支持。"
+            : ios.devices.length
+              ? iosLeft
+                ? "iOS 模拟器：部分未能关闭或删除，见 ios_simulators；请交 PM 并说明。"
+                : "iOS 模拟器：已关闭或删除 ios_simulators 中列出的设备，事件已记录。"
+              : "iOS 模拟器：没有需要处理的设备。";
+    if (!a || !result)
+      return {
+        machine_id: machineId,
+        ...iosView,
+        result: iosLeft
+          ? ("stop_incomplete" as const)
+          : ("orphans_stopped" as const),
+        message: iosMessage,
+      };
+    const message =
+      result.found === 0
+        ? a.status === "released"
+          ? "该指派在机器上没有遗留进程。"
+          : "该指派仍在用；只有会话已退出（Linux）留下的进程才会结束，当前没有。"
+        : result.left.length
+          ? "部分进程未能结束，诊断的 orphan_processes 仍会列出；请交 PM 并说明。"
+          : "已结束该指派遗留的进程，事件已记录。";
     return {
       assignment_id: a.id,
       ...result,
-      result: result.left.length
-        ? ("stop_incomplete" as const)
-        : ("orphans_stopped" as const),
-      message:
-        result.found === 0
-          ? a.status === "released"
-            ? "该指派在机器上没有遗留进程。"
-            : "该指派仍在用；只有会话已退出（Linux）留下的进程才会结束，当前没有。"
-          : result.left.length
-            ? "部分进程未能结束，诊断的 orphan_processes 仍会列出；请交 PM 并说明。"
-            : "已结束该指派遗留的进程，事件已记录。",
+      ...iosView,
+      result:
+        result.left.length || iosLeft || ios === null
+          ? ("stop_incomplete" as const)
+          : ("orphans_stopped" as const),
+      message: iosMessage ? `${message}${iosMessage}` : message,
     };
   }
   /** C-852: answer a safe confirmation; refusals name why and go to PM. */

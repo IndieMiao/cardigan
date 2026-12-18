@@ -20,6 +20,7 @@ import {
 } from "@cardigan/domain";
 import {
   HostOpsService,
+  type IosSimulators,
   type OrphanProcesses,
   runCapacitySnapshot,
   scrubRunCredentials,
@@ -2394,6 +2395,129 @@ test("C-213: an outage recovery is withdrawn when the target resumes before exec
     }),
   );
   await service.close();
+});
+
+test("C-1029: host_ops_stop_orphan_processes also handles iOS simulators on a macOS worker, or exactly the named UDIDs on a machine", async () => {
+  const { assignment } = f.create();
+  const U = "1A2B3C4D-AAAA-BBBB-CCCC-DDDDDDDDDDDD";
+  const stopAssignment = vi.fn(
+    async (): Promise<
+      Awaited<ReturnType<OrphanProcesses["stopAssignment"]>>
+    > => ({
+      machine_id: "local",
+      released: false,
+      found: 0,
+      stopped: [],
+      left: [],
+    }),
+  );
+  const stop = vi.fn(
+    async (): Promise<Awaited<ReturnType<IosSimulators["stop"]>>> => ({
+      machine_id: "local",
+      supported: true,
+      devices: [
+        {
+          udid: U,
+          name: "iPhone 15",
+          basis: "booted_in_run",
+          outcome: "shutdown",
+        },
+      ],
+      kept: [],
+    }),
+  );
+  await service.close();
+  service = new HostOpsService({
+    store: f.store,
+    runtime,
+    snapshot,
+    clock: f.clock,
+    orphanProcesses: { stopAssignment },
+    iosSimulators: { stop },
+  });
+  // A Linux worker: processes only, as before.
+  const linux = await call("host_ops_stop_orphan_processes", {
+    assignment_id: assignment.id,
+    reason: "leftovers",
+    idempotency_key: "ios-0",
+  });
+  expect(stop).not.toHaveBeenCalled();
+  expect(linux).not.toHaveProperty("ios_simulators");
+  f.store.uow.run((tx) =>
+    tx.machines.put(f.project, {
+      id: "local",
+      label: "mac",
+      herdr_machine: "local",
+      os: "darwin",
+      arch: "arm64",
+      tags: [],
+      max_assignments: 4,
+      status: "online",
+      last_seen: f.clock.now(),
+    }),
+  );
+  const mac = await call("host_ops_stop_orphan_processes", {
+    assignment_id: assignment.id,
+    reason: "simulator left by an ended Run",
+    idempotency_key: "ios-1",
+  });
+  expect(stop).toHaveBeenCalledWith(
+    f.project,
+    {
+      machine: "local",
+      assignment: expect.objectContaining({ id: assignment.id }),
+      udids: [],
+    },
+    expect.any(Function),
+    ops.id,
+  );
+  expect(mac).toMatchObject({
+    assignment_id: assignment.id,
+    result: "orphans_stopped",
+    ios_simulators: { devices: [{ udid: U, outcome: "shutdown" }] },
+  });
+  // By UDID on a machine, without an Assignment: no process inspection.
+  const named = await call("host_ops_stop_orphan_processes", {
+    machine_id: "local",
+    ios_simulator_udids: [U],
+    reason: "B4D9B917 still booted",
+    idempotency_key: "ios-2",
+  });
+  expect(stopAssignment).toHaveBeenCalledTimes(2);
+  expect(stop).toHaveBeenLastCalledWith(
+    f.project,
+    { machine: "local", udids: [U] },
+    expect.any(Function),
+    ops.id,
+  );
+  expect(named).toMatchObject({
+    machine_id: "local",
+    result: "orphans_stopped",
+    ios_simulators: { supported: true },
+  });
+  await expect(
+    call("host_ops_stop_orphan_processes", {
+      reason: "nothing named",
+      idempotency_key: "ios-3",
+    }),
+  ).rejects.toThrow("machine_id 加 ios_simulator_udids");
+  await expect(
+    call("host_ops_stop_orphan_processes", {
+      machine_id: "nowhere",
+      ios_simulator_udids: [U],
+      reason: "unknown machine",
+      idempotency_key: "ios-4",
+    }),
+  ).rejects.toThrow("Machine not found");
+  stop.mockResolvedValueOnce(undefined);
+  await expect(
+    call("host_ops_stop_orphan_processes", {
+      machine_id: "local",
+      ios_simulator_udids: [U],
+      reason: "again",
+      idempotency_key: "ios-5",
+    }),
+  ).rejects.toThrow("没有应答");
 });
 
 test("C-927: host_ops_stop_orphan_processes hands the numbered Assignment to the managed stop and says what is left", async () => {

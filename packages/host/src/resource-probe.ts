@@ -4,6 +4,10 @@ import {
   adbTargetProbe,
   runOnTarget,
 } from "./adb-slot-probe.js";
+import {
+  type IosSimulatorProbe,
+  iosSimulatorTargetProbe,
+} from "./ios-simulator-probe.js";
 import { type OrphanProbe, orphanTargetProbe } from "./orphan-process-probe.js";
 import type { ProbeCommand } from "./resource-policy.js";
 
@@ -37,6 +41,8 @@ export type ResourceProbe = ((
   adb?: AdbProbe;
   /** C-927: processes Agent sessions left on the worker. */
   orphans?: OrphanProbe;
+  /** C-1029: iOS simulators on a macOS worker. */
+  ios?: IosSimulatorProbe;
 };
 type ResolveTarget = (
   project: string,
@@ -113,6 +119,14 @@ export function targetProbe(resolve: ResolveTarget): ResourceProbe {
   });
   // C-927: so does the inspection of what Agent sessions left running.
   probe.orphans = orphanTargetProbe(async (context, expectedTarget) => {
+    try {
+      return await resolveTarget(resolve, context, expectedTarget);
+    } catch {
+      return undefined;
+    }
+  });
+  // C-1029: and so does the iOS simulator cleanup.
+  probe.ios = iosSimulatorTargetProbe(async (context, expectedTarget) => {
     try {
       return await resolveTarget(resolve, context, expectedTarget);
     } catch {

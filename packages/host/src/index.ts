@@ -67,6 +67,8 @@ export * from "./idle-prompt.js";
 export * from "./idle-scarce-sessions.js";
 export * from "./idle-session-retirement.js";
 export * from "./idle-session-stop.js";
+export * from "./ios-simulator-probe.js";
+export * from "./ios-simulators.js";
 export * from "./launch.js";
 export * from "./launch-evidence.js";
 export * from "./launch-files-stamp.js";

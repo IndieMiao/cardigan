@@ -240,6 +240,17 @@ export const BUILTIN_CAPABILITY_NOTES: Readonly<Record<string, string>> =
     ].join("\n"),
   });
 
+/**
+ * C-1029: rules the host enforces for a capability, always put first in its
+ * note, before the project's own note or the built-in one; a project's note
+ * cannot replace them (the condensed prompt line keeps the start).
+ */
+export const CAPABILITY_SYSTEM_NOTES: Readonly<Record<string, string>> =
+  Object.freeze({
+    "ios.simulator":
+      "模拟器由系统按 Run 收尾：Run 结束时系统关闭本 Run 启动的 iOS 模拟器，关闭确认前名额不给下一个 Run。Run 里不用自己关，也不要跨 Run 保留模拟器。",
+  });
+
 export function builtinCapabilityNote(key: string): string | undefined {
   return Object.hasOwn(BUILTIN_CAPABILITY_NOTES, key)
     ? BUILTIN_CAPABILITY_NOTES[key]
@@ -277,11 +288,18 @@ export function mergeCapabilityGuides(
   // C-815: a key asked for by name falls back to its built-in note.
   const builtin = (key: string) =>
     options.capabilities ? builtinCapabilityNote(key) : undefined;
+  const note = (key: string) => {
+    const own = main.get(key) ?? builtin(key);
+    const rule = Object.hasOwn(CAPABILITY_SYSTEM_NOTES, key)
+      ? CAPABILITY_SYSTEM_NOTES[key]
+      : undefined;
+    return rule && own ? `${rule}\n\n${own}` : (rule ?? own ?? null);
+  };
   return {
     machine_id: machine,
     capabilities: keys.sort().map((key) => ({
       key,
-      usage_note: main.get(key) ?? builtin(key) ?? null,
+      usage_note: note(key),
       machine_note: supplement.get(key) ?? null,
     })),
     project_notes: project.sort((a, b) =>
