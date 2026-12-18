@@ -343,7 +343,11 @@ export class ClientRecovery {
             write(
               attention,
               "续跑提示送达不明；请主机运维核对原会话，不重复投递。",
-              evidence,
+              // The claim, once written, opened a new cycle the screen
+              // evidence no longer describes.
+              (state, owner, current) =>
+                ledger(state, current).claims === log.claims + 1 ||
+                evidence(state, owner, current),
             );
         } finally {
           await unlock();

@@ -546,80 +546,100 @@ test.each(["codex", "claude-code"] as const)(
   },
 );
 
-test.each(["clear", "still disconnected", "unreadable", "draft", "rebound"])(
-  "screen-only worker after MCP progress: %s",
-  async (mode) => {
-    const { f, a, r, runtime, service, events, setSample } =
-      disconnected("codex");
-    setSample(undefined);
-    f.store.uow.run((tx) =>
-      tx.runs.put(f.project, {
-        ...tx.runs.get(f.project, r.id)!,
-        bell_delivery: {
-          run_id: r.id,
-          runtime_ref: f.refFor(a),
-          session_ref: "fixture-session",
-          sent_at: f.clock.now(),
-          received_at: f.clock.now(),
-        },
-      }),
-    );
-    let screen = "disconnected";
-    runtime.observe_prompt.mockImplementation(async (_ref, binding) => {
-      if (screen === "unreadable") throw Error("unavailable");
-      return {
-        ok: true,
-        value:
-          binding.require_disconnect === true
-            ? screen === "disconnected"
-            : binding.require_disconnect === false && screen === "clear",
-      };
+test.each([
+  "clear",
+  "clear, unconfirmed",
+  "still disconnected",
+  "unreadable",
+  "draft",
+  "rebound",
+])("screen-only worker after MCP progress: %s", async (mode) => {
+  const { f, a, r, runtime, service, events, setSample } =
+    disconnected("codex");
+  setSample(undefined);
+  f.store.uow.run((tx) =>
+    tx.runs.put(f.project, {
+      ...tx.runs.get(f.project, r.id)!,
+      bell_delivery: {
+        run_id: r.id,
+        runtime_ref: f.refFor(a),
+        session_ref: "fixture-session",
+        sent_at: f.clock.now(),
+        received_at: f.clock.now(),
+      },
+    }),
+  );
+  let screen = "disconnected";
+  runtime.observe_prompt.mockImplementation(async (_ref, binding) => {
+    if (screen === "unreadable") throw Error("unavailable");
+    return {
+      ok: true,
+      value:
+        binding.require_disconnect === true
+          ? screen === "disconnected"
+          : binding.require_disconnect === false && screen === "clear",
+    };
+  });
+  f.advance(61000);
+  await service().tick(f.state());
+  expect(runtime.wake).toHaveBeenCalledOnce();
+  f.advance(60000);
+  f.store.uow.run((tx) =>
+    tx.assignments.put(f.project, {
+      ...tx.assignments.get(f.project, a.id)!,
+      last_mcp_activity_at: f.clock.now(),
+    }),
+  );
+  const unconfirmed = mode === "clear, unconfirmed";
+  if (unconfirmed)
+    runtime.wake.mockImplementation(async (_ref, _msg, guard) => {
+      expect(guard?.before_send?.()).toBe(true);
+      return { ok: false, error: { code: "unavailable", message: "lost" } };
     });
-    f.advance(61000);
-    await service().tick(f.state());
-    expect(runtime.wake).toHaveBeenCalledOnce();
-    f.advance(60000);
+  screen =
+    mode === "still disconnected"
+      ? "disconnected"
+      : mode === "rebound" || unconfirmed
+        ? "clear"
+        : mode;
+  await service().tick(f.state());
+  expect(events("client_resume_progressed")).toHaveLength(1);
+  expect(events("client_resume_screen_cleared")).toHaveLength(
+    mode === "clear" || mode === "rebound" || unconfirmed ? 1 : 0,
+  );
+  if (mode === "rebound")
     f.store.uow.run((tx) =>
       tx.assignments.put(f.project, {
         ...tx.assignments.get(f.project, a.id)!,
-        last_mcp_activity_at: f.clock.now(),
+        session_ref: "replacement",
       }),
     );
-    screen =
-      mode === "still disconnected"
-        ? "disconnected"
-        : mode === "rebound"
-          ? "clear"
-          : mode;
+  f.advance(61000);
+  await service().tick(f.state());
+  expect(events("client_resume_attention")).toHaveLength(0);
+  screen = "disconnected";
+  for (let i = 0; i < 5; i++) {
+    f.advance(60000);
     await service().tick(f.state());
-    expect(events("client_resume_progressed")).toHaveLength(1);
-    expect(events("client_resume_screen_cleared")).toHaveLength(
-      mode === "clear" || mode === "rebound" ? 1 : 0,
-    );
-    if (mode === "rebound")
-      f.store.uow.run((tx) =>
-        tx.assignments.put(f.project, {
-          ...tx.assignments.get(f.project, a.id)!,
-          session_ref: "replacement",
-        }),
-      );
-    f.advance(61000);
-    await service().tick(f.state());
-    expect(events("client_resume_attention")).toHaveLength(0);
-    screen = "disconnected";
-    for (let i = 0; i < 5; i++) {
-      f.advance(60000);
-      await service().tick(f.state());
-    }
-    // C-1030: only a verified clear -> disconnected transition after
-    // progress earns the next resume; nothing else sends or alerts.
-    expect(runtime.wake).toHaveBeenCalledTimes(mode === "clear" ? 2 : 1);
-    expect(events("client_resume_claimed")).toHaveLength(
-      mode === "clear" ? 2 : 1,
-    );
-    expect(events("client_resume_attention")).toHaveLength(0);
-  },
-);
+  }
+  // C-1030: only a verified clear -> disconnected transition after
+  // progress earns the next resume; nothing else sends or alerts.
+  const again = mode === "clear" || unconfirmed;
+  expect(runtime.wake).toHaveBeenCalledTimes(again ? 2 : 1);
+  expect(events("client_resume_claimed")).toHaveLength(again ? 2 : 1);
+  const alerts = events("client_resume_attention");
+  expect(alerts).toHaveLength(unconfirmed ? 1 : 0);
+  if (unconfirmed) {
+    expect(alerts[0]?.payload).toMatchObject({
+      reason: expect.stringContaining("续跑提示送达不明"),
+    });
+    expect(
+      f.store
+        .listNotifications({ project_id: f.project, assignment_id: f.ops.id })
+        .filter((n) => n.event_id === alerts[0]?.id),
+    ).toHaveLength(1);
+  }
+});
 
 // C-926: SEN-C-549 A-1707 (R-14312, cardigan-ci) as the terminal showed it.
 // Claude Code puts its resend placeholder into the empty editor.
