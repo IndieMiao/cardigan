@@ -66,25 +66,18 @@ export const BUILTIN_MACHINE_CAPABILITIES: readonly CapabilityDefinition[] = [
   tool("xcode", ["xcodebuild", "-version"], ["darwin"]),
   {
     ...tool("ios.simulator", ["xcodebuild", "-version"], ["darwin"]),
-    check: ["xcrun", "simctl", "list", "runtimes", "--json"],
-    acceptsOutput: (output) => {
-      try {
-        const result = JSON.parse(output);
-        return (
-          Array.isArray(result.runtimes) &&
-          result.runtimes.some(
-            (runtime: { isAvailable?: unknown; identifier?: unknown }) =>
-              runtime.isAvailable === true &&
-              typeof runtime.identifier === "string" &&
-              runtime.identifier.startsWith(
-                "com.apple.CoreSimulator.SimRuntime.iOS-",
-              ),
-          )
-        );
-      } catch {
-        return false;
-      }
-    },
+    // `--json` lists every supported device type per runtime (~40 KB with two
+    // runtimes), past the worker's 16 KB output bound; the text form is one
+    // line per available runtime.
+    check: ["xcrun", "simctl", "list", "runtimes", "available"],
+    acceptsOutput: (output) =>
+      output
+        .split("\n")
+        .some(
+          (line) =>
+            !line.includes("unavailable") &&
+            / - com\.apple\.CoreSimulator\.SimRuntime\.iOS-\S+\s*$/u.test(line),
+        ),
   },
   tool("docker", ["docker", "version", "--format", "{{.Server.Version}}"]),
   tool("node", ["node", "--version"]),
