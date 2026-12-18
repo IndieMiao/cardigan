@@ -905,6 +905,18 @@ const alerting = (item: MachineReadinessItem) =>
  * observation with the same problem.
  */
 const TRANSIENT = new Set(["tunnel", "mcp"]);
+/**
+ * C-1031: items that flap with the link itself (an idle WiFi worker's card
+ * buffers for a second or more, so the same machine swings between a few ms
+ * and seconds within minutes). Their notice opens on the second consecutive
+ * problem and closes only on the second consecutive ok, so an alternating
+ * sequence keeps at most one notice and never opens and closes it in turn.
+ */
+const FLAPPING = new Set(["network"]);
+const opensAt = (item: MachineReadinessItem) =>
+  TRANSIENT.has(item.key) || FLAPPING.has(item.key) ? 2 : 1;
+const closesAt = (item: MachineReadinessItem) =>
+  FLAPPING.has(item.key) ? 2 : 1;
 
 const streakOf = (
   old: MachineReadinessItem | undefined,
@@ -932,9 +944,10 @@ export function carryStreaks(
 
 /**
  * Timeline and host ops follow-up in the observation's own transaction. Only a
- * new or changed problem alerts (a transient item once it repeats); an
- * unchanged one is not repeated. C-1028: an item back to ok closes the open
- * notice of its key with the new check text.
+ * new or changed problem alerts (a transient or flapping item once it
+ * repeats); an unchanged one is not repeated. C-1028: an item back to ok
+ * closes the open notice of its key with the new check text (C-1031: a
+ * flapping item only once it stays ok).
  */
 export function recordReadiness(
   tx: StoreTransactionContext,
@@ -970,8 +983,9 @@ export function recordReadiness(
   for (const item of items) {
     const old = before.get(item.key);
     const key = `worker-readiness:${machine}:${item.key}`;
+    const streak = streakOf(old, item);
     if (item.status === "ok" && !ownTasks(item)) {
-      if (old?.status !== "ok")
+      if (streak === closesAt(item))
         resolveWorkerMaintenance(
           tx,
           project,
@@ -982,7 +996,7 @@ export function recordReadiness(
       continue;
     }
     if (!alerting(item)) continue;
-    if (streakOf(old, item) !== (TRANSIENT.has(item.key) ? 2 : 1)) continue;
+    if (streak !== opensAt(item)) continue;
     notifyWorkerMaintenance(
       tx,
       project,
