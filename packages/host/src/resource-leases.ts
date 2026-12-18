@@ -24,6 +24,7 @@ import {
 } from "./adb-slots.js";
 import { DeviceLeases } from "./device-leases.js";
 import { DEVICE_PROVIDERS } from "./device-providers.js";
+import { IosSimulators } from "./ios-simulators.js";
 import {
   CAPACITY_WAIT_REASON,
   type ResourceWaitKind,
@@ -119,6 +120,8 @@ export class MachineLeases {
   readonly devices: DeviceLeases;
   /** C-927: processes Agent sessions left on the project's machines. */
   readonly orphans: OrphanProcesses;
+  /** C-1029: iOS simulators are closed when their Run ends. */
+  readonly ios: IosSimulators;
   /** C-833: sessions launched before the machine's adb environment changed. */
   readonly sessions: AdbSessionEnvironments;
   constructor(
@@ -167,6 +170,7 @@ export class MachineLeases {
       (machine, id) => this.adb.usbHolder(machine, id),
     );
     this.orphans = new OrphanProcesses(store, probe.orphans);
+    this.ios = new IosSimulators(store, probe.ios);
     this.sessions = new AdbSessionEnvironments(store, config, (machine) =>
       this.devices.adbTypes(machine),
     );
@@ -467,6 +471,9 @@ export class MachineLeases {
       const device = this.devices.blocked(project, machine, keys, now);
       if (device) return device;
     }
+    // C-1029: the previous Run's simulators are not confirmed closed yet.
+    const ios = this.ios.blocked(machine, keys, now);
+    if (ios) return ios;
     if (!own?.adb) return this.adb.blocked(machine, keys);
   }
   /** Allocation, clearance, reservation and release-verification reasons. */
@@ -521,6 +528,7 @@ export class MachineLeases {
     if (this.policyBlock(project, machine, keys, now)) return "persistent";
     const device = this.devices.assemblyBlock(project, machine, keys, now);
     if (device === "persistent") return device;
+    if (this.ios.blocked(machine, keys, now)) return "transient";
     if (this.adb.blocked(machine, keys))
       return this.adb.freeCount(machine, keys) === 0
         ? "transient"
@@ -542,8 +550,11 @@ export class MachineLeases {
     );
   }
   /** C-943: free adb slots a Run needing `key` could take now, if adb slots apply. */
-  freeUnits(machine: string, key: string) {
-    return this.adb.freeCount(machine, [key]);
+  freeUnits(machine: string, key: string, now = new Date().toISOString()) {
+    return (
+      this.ios.freeCount(machine, key, now) ??
+      this.adb.freeCount(machine, [key])
+    );
   }
   /** C-943: see `DeviceLeases.idle`. */
   idleDevices(
@@ -956,6 +967,7 @@ export class MachineLeases {
   async reconcile(project: string, clock: () => string) {
     this.adb.kick(project, clock);
     this.orphans.kick(project, clock);
+    this.ios.kick(project, clock);
     this.devices.reconcile(project, clock);
     if (
       !this.store.database

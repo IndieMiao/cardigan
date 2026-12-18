@@ -3,6 +3,7 @@ import { ownerActor } from "./commands/test-fixtures.js";
 import {
   type Actor,
   authorizeCapabilityGuideWrite,
+  CAPABILITY_SYSTEM_NOTES,
   type CapabilityGuideEntry,
   credentialLikeContent,
   HOST_OPS_ROLE_TOOLS,
@@ -286,5 +287,43 @@ describe("merge capability × machine × project", () => {
       { key: "godot", usage_note: "godot main", machine_note: null },
       { key: "xcode", usage_note: null, machine_note: null },
     ]);
+  });
+});
+
+describe("C-1029: the host's simulator rule leads every ios.simulator note", () => {
+  const entry = (usage_note: string): CapabilityGuideEntry => ({
+    scope: "capability",
+    key: "ios.simulator",
+    machine_id: null,
+    usage_note,
+    updated_at: "2026-12-18T00:00:00.000Z",
+    updated_by: "human",
+  });
+  const rule = CAPABILITY_SYSTEM_NOTES["ios.simulator"] as string;
+  test("it says the system closes simulators per Run and not to keep them across Runs", () => {
+    expect(validateUsageNote(rule)).toEqual({ ok: true, value: rule });
+    for (const fact of ["系统按 Run 收尾", "不用自己关", "不要跨 Run 保留"])
+      expect(rule).toContain(fact);
+    // The condensed prompt line keeps the first 300 characters.
+    expect([...rule].length).toBeLessThan(300);
+  });
+  test("a project's own note follows it and cannot replace it; asked by name it stands alone", () => {
+    const [own] = mergeCapabilityGuides([entry("用 iPhone 15。")], {
+      machine_id: "mac-mini",
+      capabilities: ["ios.simulator"],
+    }).capabilities;
+    expect(own?.usage_note).toBe(`${rule}\n\n用 iPhone 15。`);
+    const [alone] = mergeCapabilityGuides([], {
+      capabilities: ["ios.simulator"],
+    }).capabilities;
+    expect(alone?.usage_note).toBe(rule);
+    // Index listing: only keys with a note of the project, rule first.
+    expect(
+      mergeCapabilityGuides([entry("x")]).capabilities.map((c) => c.usage_note),
+    ).toEqual([`${rule}\n\nx`]);
+    // Other capabilities are unchanged.
+    expect(
+      mergeCapabilityGuides([], { capabilities: ["xcode"] }).capabilities,
+    ).toEqual([{ key: "xcode", usage_note: null, machine_note: null }]);
   });
 });

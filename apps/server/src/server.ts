@@ -629,6 +629,7 @@ async function assembleServer(
           : {}),
         resourceLimits: runCapacity.resourcesForMachine,
         orphanProcesses: leases.orphans,
+        iosSimulators: leases.ios,
         onError: (error) =>
           options.dispatcher?.onError?.(
             new Error(

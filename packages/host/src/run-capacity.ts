@@ -213,6 +213,7 @@ function waitingRuns(store: Store, tx: ReadRepositories): readonly QueuedRun[] {
           run,
           cause,
         ),
+        ...resourceYield(cause),
         priority: Number(priority ?? 0),
         ...cardDependencyDispatchOrder(dependencyState, owner),
         project_id: project.id,
@@ -351,8 +352,8 @@ export interface AssemblyLeases {
     keys: readonly string[],
     now: string,
   ): "transient" | "persistent" | undefined;
-  /** Free adb slots for a Run needing `key`, if adb slots apply. */
-  freeUnits(machine: string, key: string): number | undefined;
+  /** Free adb slots (or C-1029 simulator units) for a Run needing `key`, if they apply. */
+  freeUnits(machine: string, key: string, now?: string): number | undefined;
   /** Idle devices of `key`'s type this project's Run with `keys` could take; undefined if no device key. */
   idleDevices(
     project: string,
@@ -453,7 +454,7 @@ export function assemblyHold(input: {
     const slot = resources.get(key);
     return Math.min(
       slot ? slot.limit - slot.occupied : Number.POSITIVE_INFINITY,
-      leases?.freeUnits(machine, key) ?? Number.POSITIVE_INFINITY,
+      leases?.freeUnits(machine, key, now) ?? Number.POSITIVE_INFINITY,
     );
   };
   /** Taking `key` for the later Run leaves the waiter without one it could use. */
@@ -495,6 +496,47 @@ export function assemblyHold(input: {
   };
 }
 
+/**
+ * C-1029: a Run the system woke because its owner gave up a resource
+ * (`resource_available`: the previous Run finished to let others have it).
+ * It queues behind every Run already waiting when it was woken, whatever
+ * their tier or card rank, so the owner cannot take the freed slot right
+ * back from an earlier waiter. Marked on the queue entry and on the order of
+ * the Run being admitted (dispatcher and host launch alike).
+ */
+export type ResourceYield = { readonly yielded_resource?: string };
+export function resourceYield(cause: Event | undefined): ResourceYield {
+  const p = cause?.payload as Record<string, unknown> | null | undefined;
+  const condition = p?.condition as Record<string, unknown> | undefined;
+  return cause?.type === "work_item_resume_requested" &&
+    cause.actor.kind === "system" &&
+    p?.automatic_wait === true &&
+    condition?.kind === "resource_available" &&
+    typeof condition.target_id === "string"
+    ? { yielded_resource: condition.target_id }
+    : {};
+}
+/**
+ * Whether `entry` is ahead of `order` in the machine's queue: the dispatch
+ * order, except that a yielded Run (C-1029) is behind every Run that was
+ * waiting before it was woken. Antisymmetric for any pair.
+ */
+export function queuedAhead(
+  entry: DispatchOrder & ResourceYield,
+  order: DispatchOrder & ResourceYield,
+  preferredProject?: string,
+) {
+  const priority =
+    Number(order.project_id === preferredProject) -
+    Number(entry.project_id === preferredProject);
+  if (priority) return priority < 0;
+  const mine = !!order.yielded_resource,
+    theirs = !!entry.yielded_resource;
+  if (mine && !theirs && entry.created_at < order.created_at) return true;
+  if (theirs && !mine && order.created_at < entry.created_at) return false;
+  return compareDispatchOrder(entry, order) < 0;
+}
+
 export type EarlierCapacityWaiter = {
   readonly entry: QueuedRun;
   /** C-943: held back for an earlier waiter still assembling its resources. */
@@ -511,7 +553,7 @@ export type EarlierCapacityWaiter = {
 export function earlierCapacityWaiter(
   tx: ReadRepositories,
   queue: readonly QueuedRun[],
-  order: DispatchOrder,
+  order: DispatchOrder & ResourceYield,
   machine: string,
   resources: MachineResources,
   now: string,
@@ -544,12 +586,9 @@ export function earlierCapacityWaiter(
     holds,
   } = options;
   for (const entry of queue) {
-    const priority =
-      Number(order.project_id === preferredProject) -
-      Number(entry.project_id === preferredProject);
     if (
       entry.machine_id !== machine ||
-      (priority || compareDispatchOrder(entry, order)) >= 0
+      !queuedAhead(entry, order, preferredProject)
     )
       continue;
     const owner = tx.assignments
@@ -575,7 +614,7 @@ export function earlierCapacityWaiter(
 export function hasEarlierCapacityWait(
   tx: ReadRepositories,
   queue: readonly QueuedRun[],
-  order: DispatchOrder,
+  order: DispatchOrder & ResourceYield,
   machine: string,
   resources: MachineResources,
   now: string,

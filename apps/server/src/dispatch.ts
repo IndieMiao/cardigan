@@ -112,6 +112,7 @@ import {
   recordRetainedWriterRefusal,
   recordRetirementDispatch,
   redactFailureLine,
+  resourceYield,
   retainedWriterRefusal,
   runCapacitySnapshot,
   runResourceClaim,
@@ -2635,6 +2636,8 @@ export class Dispatcher {
       assignment_id: a.id,
       created_at: trigger?.created_at ?? a.created_at,
       trigger_event_id: run.trigger_event_id,
+      // C-1029: woken after giving up a resource, it queues behind earlier waiters.
+      ...resourceYield(trigger),
     };
     const runnable = capacityWaiterRunnable(
       capacity,

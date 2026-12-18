@@ -32,6 +32,8 @@ export interface HostOpsToolOptions {
         idempotency_key: string;
         context_session_id?: string;
         dispatch_stall_id?: string;
+        machine_id?: string;
+        ios_simulator_udids?: readonly string[];
       },
     ): Promise<unknown> | unknown;
   };
@@ -138,17 +140,37 @@ export function hostOpsTools(options: HostOpsToolOptions = {}) {
     defineTool({
       name: "host_ops_stop_orphan_processes",
       description:
-        "Stop the processes a released Assignment's Agent sessions left on its worker (cwd, arguments or environment in its run directory, worktree or build checkout, or a descendant of such a process), and on Linux those of an exited session of a live Assignment. The host inspects the worker again first and signals only processes it still attributes to no live Assignment, by PID and start stamp (TERM, then KILL). Returns what was stopped and what is left.",
+        "Stop the processes a released Assignment's Agent sessions left on its worker (cwd, arguments or environment in its run directory, worktree or build checkout, or a descendant of such a process), and on Linux those of an exited session of a live Assignment. The host inspects the worker again first and signals only processes it still attributes to no live Assignment, by PID and start stamp (TERM, then KILL). On a macOS worker it also shuts down the iOS simulators the Assignment's ended Runs booted and deletes those they created (never one booted during a live iOS simulator Run); with machine_id and ios_simulator_udids it shuts down and deletes exactly those simulators of the project account, Assignment optional. Returns what was stopped and what is left, with the simulators handled in ios_simulators.",
       input: z.object({
-        assignment_id: id("assignment"),
+        assignment_id: id("assignment").optional(),
+        machine_id: z
+          .string()
+          .max(64)
+          .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u)
+          .optional(),
+        ios_simulator_udids: z
+          .array(
+            z
+              .string()
+              .regex(
+                /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/u,
+              ),
+          )
+          .min(1)
+          .max(32)
+          .optional(),
         reason,
         idempotency_key,
       }),
       handler: (p, c) =>
         host().execute(c, "host_ops_stop_orphan_processes", {
-          target_id: p.assignment_id,
+          target_id: p.assignment_id ?? "",
           reason: p.reason,
           idempotency_key: p.idempotency_key,
+          ...(p.machine_id === undefined ? {} : { machine_id: p.machine_id }),
+          ...(p.ios_simulator_udids === undefined
+            ? {}
+            : { ios_simulator_udids: p.ios_simulator_udids }),
         }),
     }),
     defineTool({
