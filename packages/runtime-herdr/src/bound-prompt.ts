@@ -22,7 +22,8 @@ interface Terminal {
 const STATUS_LINES = 4;
 /**
  * C-926: the placeholder Claude Code shows in its empty editor after a model
- * API error (SEN-C-549 A-1707: "Connection lost mid-response").
+ * API error (SEN-C-549 A-1707: "Connection lost mid-response"; C-1030
+ * R-15388: "The response stopped arriving").
  */
 const RESEND_PLACEHOLDER = /^❯\s+Resend your message to try again$/u;
 
@@ -56,7 +57,7 @@ function editor(screen: string, binding: PromptObservation) {
     );
   if (binding.require_disconnect === undefined) return true;
   const disconnected =
-    /^(?:[⎿●■⚠]\s*)?(?:API Error:\s*Connection lost mid-response|stream disconnected(?: before completion)?)(?:[.: ].*)?$/iu.test(
+    /^(?:[⎿●■⚠]\s*)?(?:API Error:\s*(?:Connection lost mid-response|The response stopped arriving)|stream disconnected(?: before completion)?)(?:[.: ].*)?$/iu.test(
       bottom.at(-1) ?? "",
     );
   return disconnected === binding.require_disconnect;

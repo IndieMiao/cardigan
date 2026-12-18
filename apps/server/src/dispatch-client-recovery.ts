@@ -5,20 +5,24 @@ import {
   type Clock,
   type CommandState,
   currentHarnessActivity,
-  eventsOfType,
+  type Event,
+  eventsOfTypes,
   type HarnessActivity,
   hasRunTarget,
   lastRunActivity,
   modelRefusalOfRun,
   type ProjectId,
+  type PromptBinding,
   type Run,
   type Runtime,
+  resolveUpstreamOutagePolicy,
   reviewReceiptTargetCurrent,
   runModelOutputTime,
   upstreamOutageOfRun,
 } from "@cardigan/domain";
 import { tryHostOpsLock, turnSessionKey, wakeIsCurrent } from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
+import type { LaunchConfig } from "@cardigan/roles";
 import { payloadString } from "@cardigan/router";
 import { type Store, unfinishedBellAttempts } from "@cardigan/store";
 
@@ -29,6 +33,8 @@ interface Options {
     project: ProjectId,
     owner: Assignment["id"],
   ) => HarnessActivity | undefined;
+  /** C-1030: the resume limit and progress wait come from `upstream_outage`. */
+  upstreamOutage?: { readonly launch: () => LaunchConfig | undefined };
   onError?: (error: unknown) => void;
 }
 
@@ -39,6 +45,8 @@ const claimed = "client_resume_claimed";
 const attention = "client_resume_attention";
 const progressed = "client_resume_progressed";
 const clearScreen = "client_resume_screen_cleared";
+const sent = "client_resume_sent";
+const receiptTypes = [claimed, sent, progressed, clearScreen, attention];
 function receivedOnBoundTerminal(run: Run, a: Assignment) {
   const bell = run.bell_delivery;
   return (
@@ -48,12 +56,27 @@ function receivedOnBoundTerminal(run: Run, a: Assignment) {
     JSON.stringify(bell.runtime_ref) === JSON.stringify(a.runtime_ref)
   );
 }
-function receipt(s: CommandState, run: Run, type: string) {
-  return eventsOfType(s.events, type).findLast(
+/**
+ * C-1030: this Run's resume receipts in order. A claim opens a cycle; its
+ * sent, progressed and screen-cleared receipts follow it. A Run may claim
+ * again only after the latest claim progressed, up to the resume limit. Any
+ * attention receipt hands the Run to host ops for good.
+ */
+function ledger(s: CommandState, run: Run) {
+  const all = eventsOfTypes(s.events, receiptTypes).filter(
     (e) =>
       e.actor.kind === "system" &&
-      (e.payload as { run_id?: string }).run_id === run.id,
+      (e.payload as { run_id?: string } | null)?.run_id === run.id,
   );
+  const last = all.findLastIndex((e) => e.type === claimed);
+  const cycle = last < 0 ? [] : all.slice(last + 1);
+  return {
+    claims: all.filter((e) => e.type === claimed).length,
+    claim: last < 0 ? undefined : (all[last] as Event),
+    attention: all.find((e) => e.type === attention),
+    /** The latest receipt of `type` since the latest claim. */
+    since: (type: string) => cycle.findLast((e) => e.type === type),
+  };
 }
 
 /** No launch, restart, ACK or new business Run. The write budget is taken in
@@ -134,6 +157,11 @@ export class ClientRecovery {
         .length
     );
   }
+  private policy() {
+    return resolveUpstreamOutagePolicy(
+      this.options.upstreamOutage?.launch()?.upstream_outage,
+    );
+  }
   async tick(s: CommandState) {
     const { runtime, store } = this.options;
     if (this.closing()) return;
@@ -146,21 +174,24 @@ export class ClientRecovery {
     );
     for (const k of this.next.keys())
       if (k.startsWith(`${project}/`) && !running.has(k)) this.next.delete(k);
+    const { client_resume_limit: limit, client_progress_wait_ms: wait } =
+      this.policy();
     for (const run of s.runs) {
       const key = `${project}/${run.id}`;
       if (
         run.status !== "running" ||
         (run.harness !== "codex" && run.harness !== "claude-code") ||
         this.closing() ||
-        (this.next.get(key) ?? 0) > now ||
-        receipt(s, run, attention)
+        (this.next.get(key) ?? 0) > now
       )
         continue;
+      const log = ledger(s, run);
+      if (log.attention) continue;
       const a = s.assignments.find((a) => a.id === run.assignment_id);
       const ref = a?.runtime_ref;
       if (!a || !ref) continue;
-      const previous = receipt(s, run, claimed);
-      const resolved = previous && receipt(s, run, progressed);
+      const previous = log.claim;
+      const resolved = previous && log.since(progressed);
       const watching = previous && !resolved;
       const proof = watching ? undefined : this.proof(s, a, run);
       const screenOnly = (
@@ -200,9 +231,18 @@ export class ClientRecovery {
             !current ||
             !wakeIsCurrent(state, a, run.id) ||
             !this.eligible(state, owner, current) ||
-            !valid(state, owner, current) ||
-            receipt(state, run, type) ||
-            (type === claimed && receipt(state, run, attention))
+            !valid(state, owner, current)
+          )
+            return false;
+          const book = ledger(state, current);
+          if (
+            book.attention ||
+            (type === claimed
+              ? // One claim per observed cycle, each after verified progress.
+                book.claims !== log.claims ||
+                book.claims >= limit ||
+                (!!book.claim && !book.since(progressed))
+              : type !== attention && !!book.since(type))
           )
             return false;
           dispatchAlert(tx, store, state, this.clock.now(), {
@@ -251,24 +291,74 @@ export class ClientRecovery {
           )
             continue;
         } else {
-          if (now - at >= interval)
+          // C-1030: a resumed turn may think for minutes before its first
+          // output; one patrol interval is not "no progress" (R-15388).
+          if (now - at >= wait)
             write(
               attention,
-              "领取续跑提示后仍无本轮新进展；请主机运维核对原会话，不重复投递。",
+              `领取续跑提示后 ${Math.round(wait / 60_000)} 分钟内仍无本轮新进展；请主机运维核对原会话，不重复投递。`,
               (state, owner, current) =>
-                !receipt(state, current, progressed) &&
+                !ledger(state, current).since(progressed) &&
                 progressTime(state, owner, current) <= at,
             );
           continue;
         }
         if (!monitorScreen) continue;
       }
+      const exhausted = log.claims >= limit;
+      const handoff = `已自动续跑 ${log.claims} 次（上限 ${limit} 次）`;
+      const resume = async (
+        binding: PromptBinding,
+        evidence: (
+          state: CommandState,
+          owner: Assignment,
+          current: Run,
+        ) => boolean,
+      ) => {
+        const unlock = await tryHostOpsLock(store, project, a.id, "launch");
+        if (!unlock) return;
+        try {
+          const result = await runtime
+            .wake(ref, `请继续当前 ${run.id} 未完成的工作。`, {
+              prompt_binding: binding,
+              ...(ref.machine_id !== "local"
+                ? { session_run: { assignment_id: a.id, run_id: run.id } }
+                : {}),
+              before_send: () =>
+                write(
+                  claimed,
+                  `客户端断流，领取本轮第 ${log.claims + 1} 次续跑提示（上限 ${limit} 次）`,
+                  evidence,
+                ),
+            })
+            .catch(() => undefined);
+          if (result?.ok && result.value.sent)
+            write(
+              sent,
+              "已向原会话发送续跑提示",
+              (state, _owner, current) =>
+                ledger(state, current).claims === log.claims + 1,
+            );
+          else if (!result?.ok || !result.value.withdrawn)
+            write(
+              attention,
+              "续跑提示送达不明；请主机运维核对原会话，不重复投递。",
+              // The claim, once written, opened a new cycle the screen
+              // evidence no longer describes.
+              (state, owner, current) =>
+                ledger(state, current).claims === log.claims + 1 ||
+                evidence(state, owner, current),
+            );
+        } finally {
+          await unlock();
+        }
+      };
       // No transcript timestamp exists on this worker. MCP progress says the
       // Run moved, not that the old error actually disappeared. Require a
       // positive clear -> disconnected transition on this very same terminal.
       // An unreadable screen is neither observation. Neither path can wake.
       if (monitorScreen) {
-        const clear = receipt(s, run, clearScreen);
+        const clear = log.since(clearScreen);
         if (
           !runtime.observe_prompt ||
           (clear &&
@@ -285,24 +375,45 @@ export class ClientRecovery {
             require_disconnect: !!clear,
           })
           .catch(() => undefined);
-        if (observation?.ok && observation.value) {
-          write(
-            clear ? attention : clearScreen,
-            clear
-              ? "本轮恢复后原终端再次断流；请主机运维接管，不再自动发送。"
-              : "已核实原终端不再显示上次断流。",
-            (state, owner, current) =>
-              screenOnly(state, owner, current) &&
-              lastRunActivity(current, owner) === lastRunActivity(run, a) &&
-              !!receipt(state, current, progressed) &&
-              !receipt(state, current, attention) &&
-              receipt(state, current, clearScreen)?.id === clear?.id,
+        if (!observation?.ok || !observation.value) continue;
+        const evidence = (
+          state: CommandState,
+          owner: Assignment,
+          current: Run,
+        ) => {
+          const book = ledger(state, current);
+          return (
+            screenOnly(state, owner, current) &&
+            lastRunActivity(current, owner) === lastRunActivity(run, a) &&
+            book.claim?.id === previous?.id &&
+            !!book.since(progressed) &&
+            book.since(clearScreen)?.id === clear?.id
           );
-        }
+        };
+        if (!clear)
+          write(clearScreen, "已核实原终端不再显示上次断流。", evidence);
+        else if (exhausted)
+          write(
+            attention,
+            `本轮恢复后原终端再次断流，${handoff}；请主机运维接管，不再自动发送。`,
+            evidence,
+          );
+        // C-1030: the resumed session progressed and disconnected again.
+        else
+          await resume(
+            {
+              project_id: project,
+              assignment_id: a.id,
+              harness: run.harness,
+              require_disconnect: true,
+            },
+            evidence,
+          );
         continue;
       }
-      // After verified progress, only a new disconnect can need handoff.
-      // In particular, a stale/missing sample cannot reopen this watch.
+      // After verified progress, only a new disconnect can need handoff or
+      // (C-1030) another resume. In particular, a stale/missing sample cannot
+      // reopen this watch.
       if (
         !proof ||
         !runtime.observe_prompt ||
@@ -346,42 +457,15 @@ export class ClientRecovery {
           );
         continue;
       }
-      if (previous) {
+      if (exhausted) {
         write(
           attention,
-          "续跑后本轮再次断流；请主机运维接管原会话，不再自动发送。",
+          `续跑后本轮再次断流，${handoff}；请主机运维接管原会话，不再自动发送。`,
           sameEvidence,
         );
         continue;
       }
-      const unlock = await tryHostOpsLock(store, project, a.id, "launch");
-      if (!unlock) continue;
-      try {
-        const result = await runtime
-          .wake(ref, `请继续当前 ${run.id} 未完成的工作。`, {
-            prompt_binding: binding,
-            ...(ref.machine_id !== "local"
-              ? { session_run: { assignment_id: a.id, run_id: run.id } }
-              : {}),
-            before_send: () =>
-              write(claimed, "客户端断流，领取本轮唯一续跑提示", sameEvidence),
-          })
-          .catch(() => undefined);
-        if (result?.ok && result.value.sent)
-          write(
-            "client_resume_sent",
-            "已向原会话发送续跑提示",
-            (state) => !!receipt(state, run, claimed),
-          );
-        else if (!result?.ok || !result.value.withdrawn)
-          write(
-            attention,
-            "续跑提示送达不明；请主机运维核对原会话，不重复投递。",
-            sameEvidence,
-          );
-      } finally {
-        await unlock();
-      }
+      await resume(binding, sameEvidence);
     }
   }
 }

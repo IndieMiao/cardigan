@@ -376,6 +376,46 @@ test.each(Object.keys(workers) as (keyof typeof workers)[])(
   },
 );
 
+// C-1030: C-1029 A-2973 (R-15388, cardigan-ci, 12-18 12:48Z). Newer Claude
+// Code words the dropped connection "The response stopped arriving".
+const r15388 =
+  "● API Error: The response stopped arriving. The response above may be incomplete.";
+
+test.each(Object.keys(workers) as (keyof typeof workers)[])(
+  "C-1030: the R-15388 dropped connection under the resend placeholder is a disconnect at the empty editor (%s)",
+  async (name) => {
+    const { hc, observe, refusal } = worker(name);
+    const a1707Error =
+      "● API Error: Connection lost mid-response. The response above may be incomplete.";
+    hc.screen = a1707.replace(a1707Error, r15388);
+    for (const state of ["unknown", "idle", "error"]) {
+      hc.state = state;
+      expect(await observe({ require_upstream_error: "disconnect" })).toBe(
+        state,
+      );
+      expect(await observe({ require_disconnect: true })).toBe(state);
+      expect(await observe({ require_upstream_error: true })).toBe(false);
+      expect(await observe({ require_disconnect: false })).toBe(false);
+      expect(await refusal()).toBeUndefined();
+    }
+    // C-924: a refusal, used-up credit or an authentication error under the
+    // same placeholder is never a disconnect.
+    for (const error of [
+      "⎿  API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+      "● API Error: 402 Insufficient credit balance",
+      "● API Error: 403 Usage limit reached for this key",
+      "● API Error: 401 Invalid bearer token",
+    ]) {
+      hc.screen = a1707.replace(a1707Error, error);
+      hc.state = "unknown";
+      expect(await observe({ require_upstream_error: "disconnect" })).toBe(
+        false,
+      );
+      expect(await observe({ require_disconnect: true })).toBe(false);
+    }
+  },
+);
+
 test("C-926: the resume is typed into the A-1707 editor once its placeholder proves the stop", async () => {
   const typed: string[] = [];
   let state = "error";

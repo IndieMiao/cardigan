@@ -182,6 +182,10 @@ export const launchConfigSchema = z.strictObject({
       disconnect_resume_limit: z.number().int().min(0).max(10).optional(),
       /** C-1014: trial resumes while no probe endpoint can be derived. */
       trial_resume_interval_ms: positiveMillis.optional(),
+      /** C-1030: client recovery resumes one Run may get in place. */
+      client_resume_limit: z.number().int().min(1).max(10).optional(),
+      /** C-1030: wait for a resumed session's first progress. */
+      client_progress_wait_ms: positiveMillis.optional(),
     })
     .optional(),
 });
