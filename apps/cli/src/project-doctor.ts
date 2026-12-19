@@ -21,6 +21,7 @@ import {
   type ObservedPreparation,
   observedWorktreePreparation,
   type RuntimeWorker,
+  readProjectNewState,
   readWorktreePreparation,
   runtimeTargetBinding,
   runtimeWorkersPath,
@@ -459,15 +460,36 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
         : "都已建好并在运行",
     fix: [...fixes].join("；"),
   });
-  items.push({
-    step: "11",
-    title: "给常驻 PM 发开工指令",
-    status: "manual",
-    detail: snapshot.cards.length
-      ? `项目有 ${snapshot.cards.length} 张卡；开工评论无法自动判断`
-      : "项目还没有卡，评论只能发在卡上",
-    fix: "建一张需求卡，在卡上用评论点名 PM",
-  });
+  // C-1045: `project new` records the kickoff card and its comment.
+  let kickoff: Awaited<ReturnType<typeof readProjectNewState>>;
+  try {
+    kickoff = await readProjectNewState(input.dataDir, project);
+  } catch {
+    kickoff = undefined;
+  }
+  const kickoffCard = kickoff?.outputs.kickoff_card;
+  const kickedOff =
+    kickoffCard !== undefined &&
+    kickoff?.outputs.kickoff_entry !== undefined &&
+    snapshot.cards.some((card) => card.id === kickoffCard);
+  items.push(
+    kickedOff
+      ? {
+          step: "11",
+          title: "给常驻 PM 发开工指令",
+          status: "ok",
+          detail: `开工需求卡 ${kickoffCard} 已点名 PM Office`,
+        }
+      : {
+          step: "11",
+          title: "给常驻 PM 发开工指令",
+          status: "manual",
+          detail: snapshot.cards.length
+            ? `项目有 ${snapshot.cards.length} 张卡；开工评论无法自动判断`
+            : "项目还没有卡，评论只能发在卡上",
+          fix: "建一张需求卡，在卡上用评论点名 PM",
+        },
+  );
 
   // 12–19: remote machines and the host's private YAML files.
   const configRoot = dirname(runtimeWorkersPath(io.env as NodeJS.ProcessEnv));
