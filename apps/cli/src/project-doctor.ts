@@ -265,7 +265,7 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
         : []),
       ...(profiles ? [] : ["读不了 launch.yaml，未核对启动配置"]),
     ].join("；"),
-    fix: `cardigan project copy-setup --from <现有项目> --project ${project}`,
+    fix: `cardigan project-template apply <项目模板> --project ${project}，或 cardigan project copy-setup --from <现有项目> --project ${project}`,
   });
   const staffed = new Set(snapshot.employees.map((e) => e.role_id));
   const unstaffedStanding = ["pm", "host_ops"].filter(
@@ -321,7 +321,7 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
         ? [`授权和门禁类（复制不带，由人设置）未设：${unsetGates.join("、")}`]
         : []),
     ].join("；"),
-    fix: `其余偏好用 cardigan project copy-setup --from <现有项目> --project ${project} 复制；流程版本和路径类由人按新仓库设置（cardigan preference set …）`,
+    fix: `用 cardigan project-template apply <项目模板> --project ${project} 按模板设置，或用 cardigan project copy-setup --from <现有项目> --project ${project} 复制；授权类和复制不带的流程版本、路径类由人设置（cardigan preference set …）`,
   });
 
   // 7–9: merge gate, GitHub and the baseline workflow.

@@ -21,6 +21,7 @@ import { runHcCommand, runMaintenanceCommand } from "./maintenance.js";
 import { runMemberCommand } from "./member.js";
 import { runMergeCommand } from "./merge.js";
 import { runPreferenceCommand } from "./preference.js";
+import { runProjectTemplateCommand } from "./project-template.js";
 import { resolveQualifiedArgs } from "./qualified-args.js";
 import { runReworkCommand } from "./rework.js";
 import { runModeCommand } from "./run-mode.js";
@@ -85,9 +86,10 @@ const TOP_LEVEL_USAGE = [
   "  maintenance begin|run|status|continue|end|abandon  人专用停服维护：暂停派活和自动部署，等在跑工作结束后停服，结束时核对并恢复",
   "  mode get|set normal|slow|rest [--until <时间>] [--patrol-interval <分钟>]  全局运行模式：正常、调慢巡检或休息（不派新 Run），到点自动回到正常（仅人类）",
   "  hc upgrade --version <版本>  人专用 hc 升级：核 SHA-256、分版本目录预置，经维护入口切换、冒烟，失败自动回退",
-  "  project create   创建项目（--code 必填，--from <现有项目> 同时复制角色和偏好）；project code 查看或登记项目代号",
+  "  project create   创建项目（--code 必填，--template <项目模板> 按模板设置，或 --from <现有项目> 复制角色和偏好）；project code 查看或登记项目代号",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
   "  project doctor   逐项检查新项目接入清单，列出缺失项（只读）",
+  "  project-template list|show|create|update|activate|deactivate|apply  管理新建项目用的项目模板（内置“通用”；仅人类）",
   "  role             列出、查看、创建、复制、修改、停用、恢复和回退角色；upgrade --from-default 按默认包追加新版本",
   "  pm create        建常驻 PM Assignment 并签发 Token（--office / --ops）",
   "  pm start         一键启动 PM Office 与 PM Ops（已在运行就跳过）",
@@ -283,6 +285,8 @@ export async function main(
     if (command === "assignment") {
       return await runAssignmentCommand(rest, io);
     }
+    if (command === "project-template")
+      return await runProjectTemplateCommand(rest, io);
     if (command === "preference") return await runPreferenceCommand(rest, io);
     if (command === "cpu-profile") return runCpuProfileCommand(rest, io);
     if (command === "capability") return await runCapabilityCommand(rest, io);
