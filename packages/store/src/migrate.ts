@@ -22,6 +22,10 @@ import {
   backfillProjectCodes,
   PROJECT_CODES_MIGRATION_NAME,
 } from "./project-codes.js";
+import {
+  hasDeletedProjects,
+  installDeletedProjectGuards,
+} from "./project-retirement.js";
 import { installSnapshotTriggers } from "./snapshot-migration.js";
 import {
   seedCardTemplates,
@@ -157,6 +161,17 @@ export function migrate(
       throw error;
     }
     newlyApplied.push({ version: migration.version, name: migration.name });
+  }
+  // C-1046: a table added since a project was deleted gets its guard too.
+  if (newlyApplied.length && hasDeletedProjects(db)) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      installDeletedProjectGuards(db);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   }
   return newlyApplied;
 }

@@ -8,6 +8,7 @@ import {
   formatProjectSetupCopy,
   runProjectCopySetup,
 } from "./project-copy.js";
+import { runProjectDelete, runProjectRestore } from "./project-delete.js";
 import { runProjectDoctor } from "./project-doctor.js";
 import { runProjectGithubBootstrap } from "./project-github.js";
 import { runProjectNew } from "./project-new.js";
@@ -21,6 +22,8 @@ const ADMIN_USAGE = [
   "用法：",
   "  cardigan init [--data-dir <目录>]",
   "  cardigan project new <项目名> [--repo <仓库地址>] [--code <代号>] [--template <项目模板> | --from <现有项目>]",
+  "  cardigan project delete <项目编号> [--archive] [--confirm <项目编号>] [--skip-github]",
+  "  cardigan project restore <项目编号>",
   "  cardigan project create <project_id> --code <代号> [--name <名字>] [--template <项目模板> | --from <现有项目>] [--data-dir <目录>]",
   "  cardigan project copy-setup --from <现有项目> [--project <p>]",
   "  cardigan project doctor [--project <p>]",
@@ -60,7 +63,7 @@ export function parseAdminArgs(args: readonly string[]): ParsedAdminArgs {
     const allowed = ["create", "set-repo", "code"] as const;
     if (next === undefined || !(allowed as readonly string[]).includes(next)) {
       throw new CliError(
-        "用法：cardigan project new|create|set-repo|code|copy-setup|doctor|github-bootstrap",
+        "用法：cardigan project new|delete|restore|create|set-repo|code|copy-setup|doctor|github-bootstrap",
         EXIT.usage,
         [ADMIN_USAGE],
       );
@@ -205,6 +208,10 @@ export async function runAdminCommand(
     return runProjectGithubBootstrap(args.slice(2), io);
   if (args[0] === "project" && args[1] === "new")
     return runProjectNew(args.slice(2), io);
+  if (args[0] === "project" && args[1] === "delete")
+    return runProjectDelete(args.slice(2), io);
+  if (args[0] === "project" && args[1] === "restore")
+    return runProjectRestore(args.slice(2), io);
   const { command, subcommand, options } = parseAdminArgs(args);
   const dataDir = announceDataDir(io, options.dataDir);
 
@@ -262,7 +269,9 @@ async function createProject(
           id: projectId,
           name: options.flags.name ?? projectId,
         }),
-        store.listProjects().flatMap((p) => (p.code ? [p.code] : [])),
+        store
+          .listProjects({ includeArchived: true })
+          .flatMap((p) => (p.code ? [p.code] : [])),
       );
       throw new CliError(
         `创建项目需要 --code <代号>（3–4 位大写字母或数字，首位是字母，登记后不可改）；建议：--code ${suggestion}`,
@@ -366,7 +375,9 @@ function projectCode(
     }
     const suggestion = suggestProjectCode(
       projectCodeSource(project ?? { id: projectId, name: projectId }),
-      store.listProjects().flatMap((p) => (p.code ? [p.code] : [])),
+      store
+        .listProjects({ includeArchived: true })
+        .flatMap((p) => (p.code ? [p.code] : [])),
     );
     io.stdout(
       `项目 ${projectId} 还没有登记代号；建议：cardigan project code --set ${suggestion} --project ${projectId}`,

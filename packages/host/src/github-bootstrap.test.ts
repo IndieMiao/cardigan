@@ -22,6 +22,7 @@ import {
   readBootstrapState,
   recheckBootstrapApp,
   renderCheckWorkflow,
+  revokeDeployKey,
   runTool,
   type ToolRunner,
 } from "./github-bootstrap.js";
@@ -113,9 +114,16 @@ class FakeGithub {
         default_branch: "main",
       });
     }
-    const match = /^repos\/([^/]+\/[^/]+)(\/keys)?$/u.exec(path);
+    const match = /^repos\/([^/]+\/[^/]+)(\/keys)?(?:\/(\d+))?$/u.exec(path);
     const repo = match ? this.repos.get(match[1] as string) : undefined;
     if (!match || !repo) return status(404, "Not Found");
+    if (match[2] && match[3]) {
+      const index = repo.keys.findIndex((k) => k.id === Number(match[3]));
+      if (method !== "DELETE" || index < 0) return status(404, "Not Found");
+      repo.keys.splice(index, 1);
+      await this.writeKeys();
+      return { code: 0, stdout: "", stderr: "" };
+    }
     if (match[2]) {
       if (method === "GET") return ok(repo.keys);
       const key = {
@@ -627,4 +635,41 @@ test("the generated workflow is the docs template with only the six commands rep
   expect(() => renderCheckWorkflow({ build: "a\nb" })).toThrow(
     "检查命令 build 必须是非空的一行",
   );
+});
+
+test("revoking takes the project's deploy key off the repository and leaves the repository", async () => {
+  await bootstrap().result;
+  github.repos.get("IndieMiao/demo")?.keys.push({
+    id: 7,
+    key: "ssh-ed25519 AAAAother",
+    read_only: true,
+  });
+  expect(
+    await revokeDeployKey({ project: "demo", dataDir: data, run: github.run }),
+  ).toEqual({ status: "revoked", repo: "IndieMiao/demo", id: 100 });
+  expect(github.calls.at(-1)).toBe("DELETE repos/IndieMiao/demo/keys/100");
+  expect(github.repos.get("IndieMiao/demo")?.keys.map((k) => k.id)).toEqual([
+    7,
+  ]);
+  expect(
+    await revokeDeployKey({ project: "demo", dataDir: data, run: github.run }),
+  ).toEqual({ status: "absent", repo: "IndieMiao/demo" });
+  expect(
+    await revokeDeployKey({ project: "other", dataDir: data, run: github.run }),
+  ).toEqual({ status: "absent" });
+});
+
+test("without a recorded key id the key is found by its public half", async () => {
+  await bootstrap().result;
+  const file = join(data, "github-bootstrap", "demo.json");
+  const state = JSON.parse(await readFile(file, "utf8"));
+  delete state.deploy_key_id;
+  await writeFile(file, JSON.stringify(state), { mode: 0o600 });
+  expect(
+    await revokeDeployKey({ project: "demo", dataDir: data, run: github.run }),
+  ).toEqual({ status: "revoked", repo: "IndieMiao/demo", id: 100 });
+  github.failNext = { stderr: "error connecting to api.github.com" };
+  await expect(
+    revokeDeployKey({ project: "demo", dataDir: data, run: github.run }),
+  ).rejects.toThrow(GithubBootstrapError);
 });

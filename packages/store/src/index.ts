@@ -73,6 +73,13 @@ export {
   projectCodeSource,
   REGISTERED_PROJECT_CODES,
 } from "./project-codes.js";
+export {
+  countProjectRows,
+  deleteProjectRows,
+  type ProjectRowCount,
+  type ProjectRowsDeletion,
+  projectScopedTables,
+} from "./project-retirement.js";
 export * from "./project-templates.js";
 export {
   findingKey,

@@ -81,6 +81,11 @@ export class CommandEvents {
     private readonly dispatch = false,
   ) {}
 
+  /** C-1046: a deleted project's log is never extended again; drop it. */
+  forget(project: ProjectId): void {
+    this.committed.delete(project);
+  }
+
   transaction(db: DatabaseSync) {
     const { resident, dispatch } = this;
     const first = (project: ProjectId, until: number) =>

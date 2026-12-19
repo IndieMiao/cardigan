@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { Document, parseDocument } from "yaml";
 import type { LiveProject } from "./live-config.js";
 import {
@@ -241,6 +241,17 @@ export async function addMergeGateProject(
   const after = await validate(text);
   const errors = after.errors.filter((error) => !before.errors.includes(error));
   if (errors.length) return invalid(...errors);
+  if (!(await replaceConfigFile(file, source, text)))
+    return invalid("merge-gate.yaml 在生成期间被改动，未写入，请重试");
+  return { status: "written", file, executor };
+}
+
+/** Atomic replace; false (nothing written) when the file changed since `source`. */
+async function replaceConfigFile(
+  file: string,
+  source: string | undefined,
+  text: string,
+): Promise<boolean> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const mode =
     source === undefined ? 0o600 : (await stat(file)).mode & 0o755 & ~0o022;
@@ -254,12 +265,121 @@ export async function addMergeGateProject(
     // Someone else wrote the file meanwhile: never overwrite their change.
     if ((await readTrustedConfigFile(file)) !== source) {
       await rm(temporary, { force: true });
-      return invalid("merge-gate.yaml 在生成期间被改动，未写入，请重试");
+      return false;
     }
     await rename(temporary, file);
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;
   }
-  return { status: "written", file, executor };
+  return true;
+}
+
+export type MergeGateRemovalResult =
+  | {
+      readonly status: "removed";
+      readonly file: string;
+      /** The project's own executor, removed with it; absent when shared or none. */
+      readonly executor?: string;
+      /**
+       * Push credentials only this section named, relative to the data
+       * directory, for the caller to delete. The App private key is never
+       * listed: other executors share it.
+       */
+      readonly credentials: readonly string[];
+    }
+  | { readonly status: "absent" }
+  | { readonly status: "invalid"; readonly errors: readonly string[] };
+
+/**
+ * C-1046: take a deleted project's section out of merge-gate.yaml, with its
+ * executor when no other project uses it. Same safeguards as adding one:
+ * the candidate may bring no new error, and a file changed meanwhile is not
+ * overwritten. A running server drops the project once it is no longer
+ * registered (live-config.ts).
+ */
+export async function removeMergeGateProject(input: {
+  readonly project: string;
+  readonly dataDir: string;
+  /** Registered projects, as the server validates the file against them. */
+  readonly projects: readonly LiveProject[];
+  readonly configDir?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): Promise<MergeGateRemovalResult> {
+  const invalid = (...errors: string[]): MergeGateRemovalResult => ({
+    status: "invalid",
+    errors,
+  });
+  const file = mergeGateConfigPath(input);
+  let source: string | undefined;
+  try {
+    source = await readTrustedConfigFile(file);
+  } catch {
+    return invalid("无法安全读取 merge-gate.yaml，未改动");
+  }
+  if (source === undefined) return { status: "absent" };
+  const document = parseDocument(source, { uniqueKeys: true, strict: true });
+  if (document.errors.length || document.warnings.length)
+    return invalid("merge-gate.yaml 语法无效，未改动");
+  const raw: unknown = document.toJS({ maxAliasCount: 0 });
+  if (!object(raw) || !object(raw.projects) || !(input.project in raw.projects))
+    return { status: "absent" };
+  const projects = raw.projects;
+  const executors = object(raw.executors) ? raw.executors : {};
+  const section = projects[input.project];
+  const others = Object.entries(projects).filter(
+    ([id]) => id !== input.project,
+  );
+  const name = object(section) ? section.executor : undefined;
+  const executor =
+    typeof name === "string" &&
+    name in executors &&
+    !others.some(([, value]) => object(value) && value.executor === name)
+      ? name
+      : undefined;
+  const push = object(section) && object(section.push) ? section.push : {};
+  const elsewhere = JSON.stringify([
+    others.map(([, value]) => value),
+    Object.entries(executors)
+      .filter(([key]) => key !== executor)
+      .map(([, value]) => value),
+  ]);
+  const credentials = [push.key_file, push.known_hosts_file]
+    .filter(
+      (path): path is string =>
+        typeof path === "string" &&
+        path.length > 0 &&
+        !isAbsolute(path) &&
+        !path.split(/[\\/]/u).includes("..") &&
+        !elsewhere.includes(JSON.stringify(path)),
+    )
+    .flatMap((path) =>
+      path === push.key_file ? [path, `${path}.pub`] : [path],
+    );
+  document.deleteIn(["projects", input.project]);
+  if (executor !== undefined) document.deleteIn(["executors", executor]);
+  const text = document.toString();
+  const validate = (candidate: string | null) =>
+    loadMergeGateConfig({
+      projectIds: input.projects.map((p) => p.id),
+      baseBranches: Object.fromEntries(
+        input.projects.map((p) => [p.id, p.base_branch]),
+      ),
+      dataDir: input.dataDir,
+      source: candidate,
+      ...(input.configDir === undefined ? {} : { configDir: input.configDir }),
+      ...(input.env === undefined ? {} : { env: input.env }),
+    });
+  const before = await validate(source);
+  const after = await validate(text);
+  const errors = after.errors.filter((error) => !before.errors.includes(error));
+  if (errors.length) return invalid(...errors);
+  if (!(await replaceConfigFile(file, source, text)))
+    return invalid("merge-gate.yaml 在改动期间被别人改过，未改动，请重试");
+  return {
+    status: "removed",
+    file,
+    ...(executor === undefined ? {} : { executor }),
+    credentials,
+  };
 }

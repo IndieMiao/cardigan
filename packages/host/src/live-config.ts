@@ -132,6 +132,18 @@ export async function liveMergeGateConfig(input: {
       if (next === stamp) return { status: "unchanged" };
       const candidate = await input.load(current);
       stamp = next;
+      // C-1046: a deleted project leaves the running configuration at once,
+      // and an executor no project in effect uses any more goes with it.
+      const registered = new Set(current.map((p) => p.id));
+      for (const id of [...frozenProjects.keys()])
+        if (!registered.has(id)) frozenProjects.delete(id);
+      for (const name of [...frozenExecutors.keys()])
+        if (
+          ![...frozenProjects.values()].some(
+            (p) => p.status === "enabled" && p.executor?.name === name,
+          )
+        )
+          frozenExecutors.delete(name);
       const errors = newErrors(candidate.errors, latest.errors);
       if (errors.length) {
         rejected = errors;

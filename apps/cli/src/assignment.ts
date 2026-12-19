@@ -1284,6 +1284,63 @@ export async function startAssignmentById(
   });
 }
 
+export interface StopByIdOptions {
+  readonly store: Store;
+  readonly io: CliIo;
+  readonly project_id: ProjectId;
+  readonly assignment_id: Assignment["id"];
+  readonly dataDir?: string;
+}
+export type StopById = (
+  options: StopByIdOptions,
+) => ReturnType<typeof stopAssignment>;
+
+/**
+ * C-1046: `cardigan assignment stop --hold` for one Assignment, with the
+ * runtime its terminal was recorded on (used by `project delete`).
+ */
+export async function stopAssignmentById(
+  options: StopByIdOptions,
+): ReturnType<typeof stopAssignment> {
+  const { store, io, project_id, assignment_id } = options;
+  rejectExternalTerminalAction(store, project_id, assignment_id, "stop");
+  const dataDir = resolveDataDir(io, options.dataDir);
+  const ref =
+    store.uow.read((tx) => tx.assignments.get(project_id, assignment_id))
+      ?.runtime_ref ?? null;
+  const { execution, session } = await terminalExecution(
+    io,
+    dataDir,
+    ref,
+    assignment_id,
+    undefined,
+    { store, project: project_id },
+  );
+  await secureDataDirectory(execution);
+  const created = await RuntimeTargets.create({
+    session,
+    execution,
+    env: io.env,
+    store,
+    project: project_id,
+  });
+  if (!created.ok)
+    throw new CliError(
+      formatCommandError("连接运行时", "Herdr", created.error),
+      EXIT.failure,
+    );
+  if (ref) created.value.executionForRef(ref, project_id);
+  return stopAssignment({
+    actor: resolveActor(io, project_id, store),
+    store,
+    project_id,
+    assignment_id,
+    runtime: created.value,
+    execution,
+    hold: true,
+  });
+}
+
 function rejectExternalTerminalAction(
   store: Store,
   project: ProjectId,
