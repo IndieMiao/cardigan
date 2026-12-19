@@ -15,7 +15,7 @@ export function settingsTab(label: string): HTMLElement {
     if (toggle?.getAttribute("aria-expanded") === "false")
       fireEvent.click(toggle);
   }
-  return within(nav).getByRole("button", { name, exact: true });
+  return within(nav).getByRole("button", { name });
 }
 
 export async function findSettingsTab(label: string): Promise<HTMLElement> {
@@ -31,13 +31,12 @@ export function openSettingsTab(label: string): void {
 export function openDetails(scope: HTMLElement): void {
   const toggle = within(scope).getByRole("button", {
     name: "详情",
-    exact: true,
   });
   if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
 }
 
 /** C-1034: wait for a drawer's “详情” toggle (its facts loaded), then unfold. */
 export async function unfoldDetails(scope: HTMLElement): Promise<void> {
-  await within(scope).findByRole("button", { name: "详情", exact: true });
+  await within(scope).findByRole("button", { name: "详情" });
   openDetails(scope);
 }
