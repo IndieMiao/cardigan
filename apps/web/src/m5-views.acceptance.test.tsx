@@ -240,31 +240,20 @@ test("U4a: incidents, blocking decisions, merge confirmations, other decisions a
   );
   // Interactive access is a copyable CLI command, not a direct runtime action.
   expect(screen.queryByRole("button", { name: /^(接管|替换)/ })).toBeNull();
-  const regions = [
-    "运行异常",
-    "阻塞拍板",
-    "合并确认",
-    "其他拍板",
-    "待你执行",
-  ].map((name) => screen.getByRole("region", { name }));
-  const before = (left: Node, right: Node) =>
-    Boolean(
-      left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING,
+  // C-1038: one 要你处理 list, anomalies and blocking items first.
+  const rows = within(screen.getByRole("region", { name: "要你处理" }))
+    .getAllByRole("article")
+    .map((row) => row.getAttribute("aria-label") ?? "");
+  const at = (name: string) => rows.indexOf(name);
+  expect(at("运行异常 A-3")).toBe(0);
+  expect(at("拍板 Q-1")).toBeGreaterThan(0);
+  expect(at("合并确认 Q-4")).toBeGreaterThan(0);
+  for (const name of ["拍板 Q-2", "拍板 Q-3"])
+    expect(at(name)).toBeGreaterThan(
+      Math.max(at("拍板 Q-1"), at("合并确认 Q-4")),
     );
-  for (let index = 1; index < regions.length; index += 1)
-    expect(before(regions[index - 1] as Node, regions[index] as Node)).toBe(
-      true,
-    );
-  const blocking = within(screen.getByRole("region", { name: "阻塞拍板" }));
-  expect(blocking.getByRole("article", { name: "拍板 Q-1" })).toBeTruthy();
-  expect(blocking.queryByRole("article", { name: "拍板 Q-3" })).toBeNull();
-  const merges = within(screen.getByRole("region", { name: "合并确认" }));
-  expect(merges.getByRole("article", { name: "合并确认 Q-4" })).toBeTruthy();
-  const other = within(screen.getByRole("region", { name: "其他拍板" }));
-  expect(other.getByRole("article", { name: "拍板 Q-2" })).toBeTruthy();
-  expect(other.getByRole("article", { name: "拍板 Q-3" })).toBeTruthy();
   expect(
-    screen.getByRole("region", { name: "待你执行" }).textContent,
+    screen.getByRole("region", { name: "要你处理" }).textContent,
   ).toContain("连接结果");
 });
 

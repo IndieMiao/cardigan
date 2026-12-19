@@ -14,11 +14,15 @@ import type {
   CardiganClient,
   ExecutionAssignment,
   NeedsPage,
+  NeedsTab,
   TemplateView,
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { card, fakeClient } from "../testing/fixtures.js";
-import { fixtureNeedsCounts } from "../testing/needs-fixture.js";
+import {
+  fixtureNeedsCounts,
+  fixtureNeedsSection,
+} from "../testing/needs-fixture.js";
 import { openSettingsTab } from "../testing/settings-nav.js";
 import { ActivityPage } from "./ActivityPage.js";
 import { CardDetailPage } from "./CardDetailPage.js";
@@ -237,7 +241,17 @@ test.each(cases)(
       .fn()
       .mockResolvedValueOnce(result)
       .mockImplementation(() => request.promise);
-    const client = fakeClient({ ...fixture, [method]: read });
+    // C-1038: 要你处理 reads three sections; the fixture's rows are in actions.
+    const client = fakeClient({
+      ...fixture,
+      [method]:
+        method === "needsYouSection"
+          ? (project: string, section: NeedsTab, invalidation?: string) =>
+              section === "actions"
+                ? read(project, section, invalidation)
+                : fixture.needsYouSection(project, section, invalidation)
+          : read,
+    });
     const props = { client, projectId: "p-1", revision: 0 };
     const view = render(component(props));
     if (tab) openSettingsTab(tab);
@@ -323,7 +337,10 @@ test("a real SSE invalidation in Workbench refreshes Needs You silently without 
     .mockImplementation(() => request.promise);
   const client = fakeClient({
     needsYouCounts: async () => fixtureNeedsCounts(needs),
-    needsYouSection: read,
+    needsYouSection: (project, section, invalidation) =>
+      section === "actions"
+        ? read(project, section, invalidation)
+        : Promise.resolve(fixtureNeedsSection(needs, section)),
     subscribe: (_id, events) => {
       callbacks = events;
       events.status("live");

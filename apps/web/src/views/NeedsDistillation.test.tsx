@@ -16,6 +16,7 @@ import {
 } from "../api.js";
 import { attachment, fakeClient } from "../testing/fixtures.js";
 import { type FakeMemory, fakeMemory } from "../testing/memory-fixture.js";
+import { openNeedsView } from "../testing/needs-views.js";
 import { NeedsYouPage } from "./NeedsYouPage.js";
 
 beforeEach(() => {
@@ -117,8 +118,8 @@ function page(
 }
 
 const open = async () => {
-  const panel = await screen.findByRole("tabpanel", { name: /^待拍板/ });
-  const group = await within(panel).findByRole("region", { name: "确认提炼" });
+  const panel = await screen.findByRole("tabpanel", { name: /^要你处理/ });
+  const group = await within(panel).findByRole("region", { name: "要你处理" });
   const row = within(group).getByRole("article", { name: "确认提炼 C-21 #1" });
   fireEvent.click(
     within(row).getByRole("button", { name: "处理 提炼 C-21 #1" }),
@@ -126,9 +127,9 @@ const open = async () => {
   return row;
 };
 
-test("the 待拍板 tab counts and lists the draft with what takes effect; 确认 writes the confirmation", async () => {
+test("the 要你处理 tab counts and lists the draft with what takes effect; 确认 writes the confirmation", async () => {
   const { decideDistillation } = page();
-  const tab = await screen.findByRole("tab", { name: /^待拍板/ });
+  const tab = await screen.findByRole("tab", { name: /^要你处理/ });
   expect(tab.textContent).toContain("1");
   expect(
     screen.getByRole("heading", { level: 1 }).parentElement?.textContent,
@@ -236,7 +237,7 @@ test("修改文字 saves the owner's version of the proposal, then confirms; a f
   expect(second?.[3]).toBe(first?.[3]);
 });
 
-test("other tabs do not list drafts; 放弃修改 drops the edit", async () => {
+test("the 稍后 filter and 知会 do not list drafts; 放弃修改 drops the edit", async () => {
   page();
   const row = await open();
   fireEvent.click(within(row).getByRole("button", { name: "修改文字" }));
@@ -251,8 +252,11 @@ test("other tabs do not list drafts; 放弃修改 drops the edit", async () => {
     within(row).queryByRole("region", { name: "MEM-1 ui/submit r1" }),
   ).toBeNull();
   expect(within(row).getByRole("button", { name: "确认" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("tab", { name: /^合并确认/ }));
-  const merges = await screen.findByRole("tabpanel", { name: /^合并确认/ });
-  await within(merges).findByText("没有需要你处理的事");
-  expect(within(merges).queryByRole("region", { name: "确认提炼" })).toBeNull();
+  for (const view of ["稍后", "知会"] as const) {
+    const panel = await openNeedsView(view);
+    await panel.findByText("没有需要你处理的事");
+    expect(
+      panel.queryByRole("article", { name: "确认提炼 C-21 #1" }),
+    ).toBeNull();
+  }
 });
