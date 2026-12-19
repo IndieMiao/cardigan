@@ -10,6 +10,8 @@ import type { MemberId } from "@cardigan/domain";
 import {
   type ProjectNewState,
   type ProjectNewStep,
+  planProjectNewStaff,
+  readProjectNewStaffFacts,
   recordProjectNewStep,
   writeBootstrapState,
   writeProjectNewState,
@@ -646,6 +648,195 @@ test("staffing on 重试: changeable until step 8 records it, then kept", async 
   );
   expect(launches[2]?.args).toEqual(["--id", "demo", "Demo"]);
   launches[2]?.end(0);
+});
+
+/**
+ * C-1050 (V-3911 #1): E-4 is the only PM of the new project, so by default
+ * E-4 is both PM Office and PM Ops. E-30 serves `other` only (dedicated) and
+ * is its PM Office: chosen as PM Ops, E-30 joins and would outrank E-4 for
+ * the PM Office the page still shows as E-4.
+ */
+function seedSplitPms(h: WebHarness) {
+  h.store.createProject({ id: "other" as never, name: "Other" });
+  const at = new Date().toISOString();
+  const both = ["p-web", "other"];
+  const people: [string, string, string, string[]][] = [
+    ["E-1", "编码甲", "coder", both],
+    ["E-4", "经理甲", "pm", both],
+    ["E-7", "运维甲", "host_ops", both],
+    ["E-30", "经理丙·专", "pm", ["other"]],
+  ];
+  h.store.uow.run((tx) => {
+    for (const [id, name, role_id, projects] of people)
+      tx.employees.put({
+        id,
+        name,
+        title: role_id,
+        bio: "",
+        avatar: null,
+        role_id,
+        projects,
+        launch_profile_ref: null,
+        status: "active",
+        created_at: at,
+        updated_at: at,
+      } as never);
+    tx.assignments.put(
+      "other" as never,
+      {
+        id: "A-30",
+        scope: "standing",
+        standing_mode: "office",
+        role_id: "pm",
+        role_version: 1,
+        status: "active",
+        runtime_state: "not_provisioned",
+        machine_id: "local",
+        runtime_ref: null,
+        mcp_token_id: "other-office",
+        employee_id: "E-30",
+        created_at: at,
+      } as never,
+    );
+  });
+}
+
+/** The seats `cardigan project new` decides from these flags (its step 8). */
+function seatsFromArgs(
+  h: WebHarness,
+  project: string,
+  args: readonly string[],
+) {
+  const flag = (name: string) => {
+    const at = args.indexOf(`--${name}`);
+    return at < 0 ? {} : { [name.replace("-", "_")]: args[at + 1] };
+  };
+  const employees = args.indexOf("--employees");
+  const planned = planProjectNewStaff(
+    {
+      ...readProjectNewStaffFacts(h.store, project),
+      roles: new Set(["coder", "pm", "host_ops"]),
+    },
+    {
+      ...(employees < 0
+        ? {}
+        : { employees: String(args[employees + 1]).split(",") }),
+      ...flag("pm-office"),
+      ...flag("pm-ops"),
+      ...flag("host-ops"),
+    },
+  );
+  expect(planned.ok).toBe(true);
+  return planned.ok ? planned.plan.seats : undefined;
+}
+
+test("staffing: a changed seat keeps the others as the page shows them", async () => {
+  const { h, launches, on } = await start();
+  seedSplitPms(h);
+  const admin = await owner(h);
+  const offered = await staffOf(
+    h,
+    admin,
+    "/api/project-new-staff?template=general",
+  );
+  expect(offered.employees.map((e) => [e.id, e.selected])).toEqual([
+    ["E-1", true],
+    ["E-4", true],
+    ["E-7", true],
+    ["E-30", false],
+  ]);
+  expect(offered.seats.map((s) => s.selected)).toEqual(["E-4", "E-4", "E-7"]);
+  on(async (launch) => {
+    const name = launch.args[0] as string;
+    await writeProjectNewState(
+      launch.dataDir,
+      opened(launch.dataDir, name.toLowerCase(), name),
+    );
+  });
+  const roster = ["E-1", "E-4", "E-7"];
+
+  // Nothing changed: no flags, the command decides as by default.
+  expect(
+    (
+      await post(
+        h,
+        "/api/project-new",
+        {
+          name: "Same",
+          staff: {
+            employees: roster,
+            pm_office: "E-4",
+            pm_ops: "E-4",
+            host_ops: "E-7",
+          },
+        },
+        admin,
+      )
+    ).status,
+  ).toBe(200);
+  expect(launches[0]?.args).toEqual(["Same", "--template", "general"]);
+  expect(seatsFromArgs(h, "same", launches[0]?.args ?? [])).toEqual({
+    pm_office: "E-4",
+    pm_ops: "E-4",
+    host_ops: "E-7",
+  });
+
+  // Only PM Ops changed: the PM Office it would move is passed as well.
+  expect(
+    (
+      await post(
+        h,
+        "/api/project-new",
+        {
+          name: "Demo",
+          staff: {
+            employees: roster,
+            pm_office: "E-4",
+            pm_ops: "E-30",
+            host_ops: "E-7",
+          },
+        },
+        admin,
+      )
+    ).status,
+  ).toBe(200);
+  expect(launches[1]?.args).toEqual([
+    "Demo",
+    "--template",
+    "general",
+    "--pm-office",
+    "E-4",
+    "--pm-ops",
+    "E-30",
+  ]);
+  expect(seatsFromArgs(h, "demo", launches[1]?.args ?? [])).toEqual({
+    pm_office: "E-4",
+    pm_ops: "E-30",
+    host_ops: "E-7",
+  });
+
+  // Each seat changed alone ends up as chosen.
+  const choices = [
+    { pm_office: "E-30", pm_ops: "E-4", host_ops: "E-7" },
+    { pm_office: "E-30", pm_ops: "E-30", host_ops: "E-7" },
+    { pm_office: "E-4", pm_ops: "E-4", host_ops: "E-7" },
+  ];
+  for (const [i, seats] of choices.entries()) {
+    const name = `Pick${i}`;
+    expect(
+      (
+        await post(
+          h,
+          "/api/project-new",
+          { name, staff: { employees: roster, ...seats } },
+          admin,
+        )
+      ).status,
+    ).toBe(200);
+    const args = launches.at(-1)?.args ?? [];
+    expect(args[0]).toBe(name);
+    expect(seatsFromArgs(h, name.toLowerCase(), args)).toEqual(seats);
+  }
 });
 
 test("the command is the CLI beside this server", () => {
