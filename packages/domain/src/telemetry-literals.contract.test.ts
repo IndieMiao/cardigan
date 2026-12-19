@@ -19,6 +19,10 @@ const ALLOWED: Record<string, { why: string; matches: string[] }> = {
     why: "event looked up with eventById",
     matches: ['event?.type !== "run_queued"'],
   },
+  "packages/domain/src/commands/merge-fix-in-progress.ts": {
+    why: "event looked up with eventById",
+    matches: ['trigger.type !== "run_queued"'],
+  },
   "packages/domain/src/commands/resume-attention.ts": {
     why: "loop over fullEventHistory",
     matches: ['e.type === "run_queued"', 'e.type === "run_dispatched"'],

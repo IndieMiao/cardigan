@@ -9,10 +9,12 @@ import { mergeRiskBlockers } from "./delegation.js";
 import { latestMergeCheck } from "./merge-check-view.js";
 import { mergeContext, newestById } from "./merge-context.js";
 import { missingMergeCheckReason } from "./merge-failure-view.js";
+import { fixInProgressBlockers } from "./merge-fix-in-progress.js";
 import { hasVerifiedMergeNoop } from "./merge-noop.js";
 import {
   type EffectivePreMergeCheck,
   effectivePreMergeChecks,
+  REVIEW_ISSUE_CHECK_LABEL,
 } from "./pre-merge-check-view.js";
 import {
   screenshotCheckBlocker,
@@ -211,39 +213,87 @@ export function systemMergeBlockers(
   );
   const card = state.cards.find((c) => c.id === q.card_id);
   if (!card || !systemMergeEnabled(state, card)) return blockers;
+  const products = state.work_items.filter(
+    (w) =>
+      w.card_id === card.id && w.kind === "produce" && w.status !== "cancelled",
+  );
+  const currentByItem = currentProducts(
+    state.deliveries,
+    new Set(products.map((w) => w.id)),
+  );
+  // Artifact products are never merged, so they need no path evidence.
   if (
-    autoMergeOn(
-      state.project_preferences?.find((p) => p.id === state.project_id),
-    )
-  ) {
-    const products = state.work_items.filter(
-      (w) =>
-        w.card_id === card.id &&
-        w.kind === "produce" &&
-        w.status !== "cancelled",
-    );
-    const currentByItem = currentProducts(
-      state.deliveries,
-      new Set(products.map((w) => w.id)),
-    );
-    // Artifact products are never merged, so they need no path evidence.
-    if (
-      products.some((w) => missingAutoRiskPathEvidence(currentByItem.get(w.id)))
-    )
-      return [...blockers, "缺少完整的当前交付文件差异证据"];
-  }
+    lite &&
+    products.some((w) => missingAutoRiskPathEvidence(currentByItem.get(w.id)))
+  )
+    return [...blockers, "缺少完整的当前交付文件差异证据"];
   const checks = effectivePreMergeChecks(
     card,
     state.work_items,
     state.deliveries,
     screenshotCheckEnforced(state),
   );
+  const completionId =
+    q.kind === "approve" && "delivery_id" in q.target
+      ? q.target.delivery_id
+      : undefined;
+  const completion = state.deliveries.find((v) => v.id === completionId);
+  // Flow Lite: optional verifiers do not gate the merge here either.
+  const optional = new Set(
+    lite
+      ? state.work_items
+          .filter((w) => w.card_id === card.id && !w.required)
+          .map((w) => w.id)
+      : [],
+  );
+  const major = majorPassBlocker(
+    state,
+    [...currentByItem.values(), ...(completion ? [completion] : [])],
+    checks,
+    optional,
+  );
   return [
     ...new Set([
       ...blockers,
+      ...fixInProgressBlockers(state, card.id, currentByItem),
+      ...(major ? [major] : []),
       ...checks
         .filter((c) => c.status !== "passed")
         .map(preMergeCheckBlockerReason),
     ]),
   ];
+}
+
+const MAJOR_SEVERITIES: ReadonlySet<string> = new Set(["major", "critical"]);
+
+/** Start of the C-1051 reason; the wait reminder rings PM Ops at once for it. */
+export const MAJOR_PASS_REASON = "结论为通过但带 major 问题";
+
+/**
+ * C-1051: a current passing review that still lists a major (or critical)
+ * problem of this change, e.g. a must-fix without basis kept as a follow-up.
+ * The automatic merge waits for PM's conclusion on exactly these deliveries.
+ */
+function majorPassBlocker(
+  state: CommandState,
+  deliveries: readonly Delivery[],
+  checks: readonly EffectivePreMergeCheck[],
+  optional: ReadonlySet<string>,
+): string | undefined {
+  const reviews = new Set<string>();
+  for (const v of deliveries)
+    for (const r of latestReviews(state, v).values())
+      if (
+        !optional.has(r.work_item_id) &&
+        reviewPassed(r) &&
+        r.issues.some(
+          (i) => !i.pre_existing && MAJOR_SEVERITIES.has(i.severity),
+        )
+      )
+        reviews.add(r.id);
+  // Once PM recorded a conclusion on these deliveries, the check itself
+  // holds (pending, failed) or releases (passed) the merge.
+  if (!reviews.size || checks.some((c) => c.label === REVIEW_ISSUE_CHECK_LABEL))
+    return undefined;
+  return `审核 ${[...reviews].sort().join("、")} ${MAJOR_PASS_REASON}，须 PM Office 或人在合并前核对项「${REVIEW_ISSUE_CHECK_LABEL}」记为已通过后才自动合并`;
 }

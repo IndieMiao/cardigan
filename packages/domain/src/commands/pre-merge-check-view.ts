@@ -8,6 +8,14 @@ import type {
 import { SCREENSHOT_CHECK_LABEL } from "./screenshot-check.js";
 
 export const INDEPENDENT_REVIEW_CHECK_LABEL = "独立复核";
+/**
+ * C-1051: PM's conclusion on a passing review that still lists a major
+ * problem. Every status binds to the exact current deliveries (ID and SHA)
+ * and the check disappears once any of them changes: `passed` lets the
+ * automatic merge go on, `pending` or `failed` holds it until the next
+ * delivery, which is reviewed afresh.
+ */
+export const REVIEW_ISSUE_CHECK_LABEL = "审核问题确认";
 
 const numericId = (id: string): number => Number(/(\d+)$/u.exec(id)?.[1] ?? 0);
 
@@ -67,7 +75,8 @@ export const samePreMergeCheckVersions = (
       v.work_item_id === b[i]?.work_item_id &&
       v.subject === b[i]?.subject &&
       (label === undefined ||
-        !reservedPreMergeCheckLabels(screenshotEnforced).includes(label) ||
+        (label !== REVIEW_ISSUE_CHECK_LABEL &&
+          !reservedPreMergeCheckLabels(screenshotEnforced).includes(label)) ||
         v.delivery_id === b[i]?.delivery_id),
   );
 
@@ -158,6 +167,7 @@ export interface EffectivePreMergeCheck extends PreMergeCheck {
  * C-160: a passed/failed conclusion only holds for the version it was reached
  * on. Independent reviews also bind to the delivery ID, like isReviewStale;
  * reuse explicitly rebinds the projection while preserving its source Review.
+ * C-1051: a review issue conclusion on other deliveries no longer applies.
  */
 export function effectivePreMergeChecks(
   card: Pick<Card, "id" | "pre_merge_checks">,
@@ -167,7 +177,11 @@ export function effectivePreMergeChecks(
   screenshotEnforced = false,
 ): readonly EffectivePreMergeCheck[] {
   const current = currentPreMergeVersions(card, workItems, deliveries);
-  return (card.pre_merge_checks ?? []).map((c) => {
+  return (card.pre_merge_checks ?? []).flatMap((c) => {
+    if (c.label === REVIEW_ISSUE_CHECK_LABEL)
+      return samePreMergeCheckVersions(c.checked_versions, current, c.label)
+        ? [{ ...c, stale: false }]
+        : [];
     const same =
       c.label === INDEPENDENT_REVIEW_CHECK_LABEL
         ? sameIndependentReviewVersions(

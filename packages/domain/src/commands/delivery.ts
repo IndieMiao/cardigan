@@ -62,7 +62,9 @@ import { lateEvidence } from "./late-evidence.js";
 import { completionPassed } from "./merge.js";
 import {
   failedMergeRedelivery,
+  fixRedelivery,
   reopenFailedMerge,
+  reopenFixedMerge,
 } from "./merge-failure-redelivery.js";
 import { buildPlainSummary } from "./plain-summary.js";
 import {
@@ -137,9 +139,15 @@ function inspect(d: CommandDraft, p: SubmitDeliveryParams) {
     item,
     p.kind === "card_completion",
   );
+  // C-1051: or a fix asked for after this delivery (a Run woken since, or
+  // PM's open 审核问题确认).
+  const fix = redelivery
+    ? undefined
+    : fixRedelivery(d, card, item, p.kind === "card_completion");
   ensure(
     !["done", "cancelled", "awaiting_merge"].includes(card.status) ||
-      !!redelivery,
+      !!redelivery ||
+      !!fix,
     "illegal_transition",
     "Card is closed or awaiting merge",
   );
@@ -330,6 +338,7 @@ function inspect(d: CommandDraft, p: SubmitDeliveryParams) {
     item,
     card,
     redelivery,
+    fix,
     verifiers,
     run: system
       ? d.get(
@@ -561,8 +570,16 @@ export function deliverySubmission(
 ): (d: CommandDraft) => Delivery {
   return (d) => {
     let p = params;
-    let { item, card, verifiers, run, completion, unreviewed, redelivery } =
-      inspect(d, p);
+    let {
+      item,
+      card,
+      verifiers,
+      run,
+      completion,
+      unreviewed,
+      redelivery,
+      fix,
+    } = inspect(d, p);
     const system =
       d.actor.kind === "system" && d.tool === "system_complete_card";
     const conflictEvent = conflictRepairEvent(d, item, run, completion);
@@ -590,6 +607,7 @@ export function deliverySubmission(
     }
     // C-854: leave the merge gate only once the submission is verified.
     if (redelivery) card = reopenFailedMerge(d, card, item, redelivery);
+    else if (fix) card = reopenFixedMerge(d, card, item, fix);
     const added = upgradeFastPatch(d, {
       ...p,
       evidence: verified.evidence,

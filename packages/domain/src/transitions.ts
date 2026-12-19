@@ -252,6 +252,8 @@ export const transitionTables: {
       merge_conflicted: "in_progress",
       // C-854: a producer redelivers after a failed merge execution.
       merge_failure_redelivered: "in_progress",
+      // C-1051: a producer delivers the fix asked for while awaiting merge.
+      fix_redelivered: "in_progress",
       request_changes: "in_progress",
       cancel: "cancelled",
     },
