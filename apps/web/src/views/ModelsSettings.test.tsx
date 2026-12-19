@@ -21,6 +21,11 @@ import {
 import { fakeClient } from "../testing/fixtures.js";
 import { launchSettingsFixture } from "../testing/launch-settings-fixture.js";
 import { launchSettingsServerSample } from "../testing/launch-settings-server-sample.js";
+import {
+  findSettingsTab,
+  openDetails,
+  settingsTab,
+} from "../testing/settings-nav.js";
 import { RolesSettings } from "./RolesSettings.js";
 import { SettingsPage } from "./SettingsPage.js";
 
@@ -45,36 +50,26 @@ async function openModels(overrides: Parameters<typeof fakeClient>[0] = {}) {
     ...overrides,
   });
   render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+  fireEvent.click(await findSettingsTab("模型"));
   return client;
 }
 
-test("settings navigation lists 模型 after the existing panels", async () => {
+test("C-1034 settings navigation shows four common panels; 员工与模型 shows both lists", async () => {
   render(<SettingsPage projectId="p-1" client={fakeClient()} />);
   const nav = screen.getByRole("navigation", { name: "设置分栏" });
-  expect(
+  const names = () =>
     within(nav)
       .getAllByRole("button")
-      .map((b) => b.textContent),
-  ).toEqual([
-    "偏好",
-    "外观",
-    "授权",
-    "成员",
-    "飞书绑定",
-    "角色",
-    "卡片模板",
-    "员工",
-    "机器",
-    "模型",
-  ]);
-  fireEvent.click(within(nav).getByRole("button", { name: "模型" }));
+      .map((b) => b.textContent);
+  expect(names()).toEqual(["授权", "机器", "员工与模型", "外观", "高级"]);
+  fireEvent.click(within(nav).getByRole("button", { name: "员工与模型" }));
   expect(
     within(nav)
-      .getByRole("button", { name: "模型" })
+      .getByRole("button", { name: "员工与模型" })
       .getAttribute("aria-current"),
   ).toBe("page");
   expect(await screen.findByRole("heading", { name: "模型" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "员工" })).toBeTruthy();
 });
 
 test("the list shows each profile's harness, model, parameters, secrets, references and last check", async () => {
@@ -93,6 +88,22 @@ test("the detail shows metadata, provider, CLI, secret key names and who uses th
   await openModels();
   fireEvent.click(await screen.findByRole("button", { name: "claude-opus" }));
   const dialog = await screen.findByRole("dialog", { name: "claude-opus" });
+  const buttons = () =>
+    within(dialog)
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+  // C-1034: the check status and 编辑 first; copy and delete behind 更多,
+  // the rest folded under 详情.
+  expect(buttons()).toEqual([
+    "更多启动配置操作",
+    "编辑",
+    "关闭抽屉",
+    "本地检查",
+    "在线探测",
+    "详情",
+  ]);
+  expect(within(dialog).queryByRole("table", { name: "使用者" })).toBeNull();
+  openDetails(dialog);
   const text = dialog.textContent ?? "";
   for (const fact of [
     "Anthropic",
@@ -118,14 +129,14 @@ test("the detail shows metadata, provider, CLI, secret key names and who uses th
       .getAllByRole("button")
       .map((b) => b.getAttribute("aria-label") ?? b.textContent),
   ).toEqual([
-    "复制",
-    "删除",
+    "更多启动配置操作",
     "编辑",
     "关闭抽屉",
-    "编辑 Provider",
-    "编辑模型别名",
     "本地检查",
     "在线探测",
+    "详情",
+    "编辑 Provider",
+    "编辑模型别名",
   ]);
   const users = within(dialog).getByRole("table", { name: "使用者" });
   expect(
@@ -249,8 +260,9 @@ test("a role reference opens that role's detail in settings", async () => {
       })}
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+  fireEvent.click(await findSettingsTab("模型"));
   fireEvent.click(await screen.findByRole("button", { name: "claude-opus" }));
+  openDetails(await screen.findByRole("dialog", { name: "claude-opus" }));
   const link = await screen.findByRole("link", { name: "文档写手" });
   // jsdom does not follow hash links: navigate as the browser would.
   window.location.hash = link.getAttribute("href") ?? "";
@@ -389,6 +401,7 @@ test("each role version keeps its own row and lands on that version", async () =
   window.location.hash = "#/p/p-1/settings?tab=models";
   versionedApp();
   fireEvent.click(await screen.findByRole("button", { name: "codex-sol" }));
+  openDetails(await screen.findByRole("dialog", { name: "codex-sol" }));
   const users = await screen.findByRole("table", { name: "使用者" });
   const links = within(users).getAllByRole("link", { name: "开发工程师" });
   expect(links.map((l) => l.getAttribute("href"))).toEqual([
@@ -415,12 +428,11 @@ test("each role version keeps its own row and lands on that version", async () =
 test("browser back from a followed role link returns to 模型 and closes the role", async () => {
   window.location.hash = "#/p/p-1/settings";
   versionedApp();
-  const nav = await screen.findByRole("navigation", { name: "设置分栏" });
-  fireEvent.click(within(nav).getByRole("button", { name: "模型" }));
-  await waitFor(() =>
-    expect(window.location.hash).toBe("#/p/p-1/settings?tab=models"),
-  );
+  await screen.findByRole("navigation", { name: "设置分栏" });
+  // C-1034: 模型 shares the 员工与模型 panel; its own link still lands there.
+  window.location.hash = "#/p/p-1/settings?tab=models";
   fireEvent.click(await screen.findByRole("button", { name: "codex-sol" }));
+  openDetails(await screen.findByRole("dialog", { name: "codex-sol" }));
   const link = (
     await screen.findAllByRole("link", { name: "开发工程师" })
   )[1] as HTMLElement;
@@ -433,9 +445,7 @@ test("browser back from a followed role link returns to 模型 and closes the ro
     expect(window.location.hash).toBe("#/p/p-1/settings?tab=models"),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(
-    screen.getByRole("button", { name: "模型" }).getAttribute("aria-current"),
-  ).toBe("page");
+  expect(settingsTab("模型").getAttribute("aria-current")).toBe("page");
   expect(await screen.findByRole("table", { name: "启动配置" })).toBeTruthy();
 });
 
@@ -462,7 +472,8 @@ test("a role drawer opened from the list is not closed by the link logic", async
   );
   fireEvent.click(await screen.findByRole("button", { name: "开发工程师" }));
   const dialog = await screen.findByRole("dialog", { name: "开发工程师" });
-  // No version was linked: nothing in the history is marked.
+  // No version was linked: the history is folded under 详情, nothing marked.
+  openDetails(await within(dialog).findByRole("region", { name: "详情" }));
   const history = await within(dialog).findByRole("table", {
     name: "版本历史",
   });

@@ -18,6 +18,8 @@ import {
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { selectMenu } from "../testing/menu.js";
+import { findSettingsTab } from "../testing/settings-nav.js";
 import { withTemplate } from "./RoleDocument.js";
 import { SettingsPage } from "./SettingsPage.js";
 
@@ -168,7 +170,7 @@ function client(overrides: Parameters<typeof fakeClient>[0] = {}) {
 
 async function openRoles(c = client()) {
   render(<SettingsPage projectId="p-1" client={c} />);
-  fireEvent.click(await screen.findByRole("button", { name: "角色" }));
+  fireEvent.click(await findSettingsTab("角色"));
   await waitFor(() => expect(document.activeElement?.id).toBe("roles"));
   return c;
 }
@@ -369,7 +371,8 @@ test("a role exports as a Markdown download", async () => {
     });
   await openRoles(client({ exportRole }));
   fireEvent.click(await screen.findByRole("button", { name: "校对员" }));
-  fireEvent.click(await screen.findByRole("button", { name: "导出 Markdown" }));
+  await screen.findByRole("button", { name: "更多角色操作" });
+  await selectMenu(/^更多角色操作$/, "导出 Markdown");
   await waitFor(() => expect(click).toHaveBeenCalledOnce());
   expect(exportRole).toHaveBeenCalledWith("p-1", "proofreader");
   expect(await created[0]?.text()).toBe(markdown);
@@ -783,12 +786,14 @@ test("every unapplied draft asks before it is dropped: template choices, a new r
   );
   fireEvent.click(screen.getByRole("button", { name: "关闭抽屉" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  // Reopened from the list, the role shows its usual actions again.
+  // Reopened from the list, the next steps are gone; C-1034: the role's own
+  // actions stay behind 更多.
   fireEvent.click(await screen.findByRole("button", { name: "校对员" }));
   expect(
-    await screen.findByRole("button", { name: "导出 Markdown" }),
+    await screen.findByRole("button", { name: "更多角色操作" }),
   ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "停用" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "加进模板" })).toBeNull();
+  expect(screen.getByRole("button", { name: "编辑" })).toBeTruthy();
 });
 
 test("launch profile choices are the launch settings' valid names; the role list only adds their summary", async () => {

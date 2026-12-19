@@ -22,7 +22,7 @@
 
 ## 提出新需求
 
-在 **卡片** 页右上角点“新建需求”，写下标题和粗略描述，可以附上图片、PDF 等文件，点“创建”后进入需求卡流程：Office 会澄清问题、给出拆解方案，你确认后再开子卡。人默认只能开需求卡；所有者在 **设置 → 偏好 → 需谨慎** 的“人可开的卡片模板”里放开其它模板后，对话框里才会出现模板选择。命令行 `cardigan card create` 遵守同样的限制。
+在 **卡片** 页右上角点“新建需求”，写下标题和粗略描述，可以附上图片、PDF 等文件，点“创建”后进入需求卡流程：Office 会澄清问题、给出拆解方案，你确认后再开子卡。人默认只能开需求卡；所有者用命令行 `cardigan preference set human-card-templates <模板编号> on` 放开其它模板后，对话框里才会出现模板选择。命令行 `cardigan card create` 遵守同样的限制。
 
 ## 查看执行和历史
 
@@ -33,6 +33,17 @@
 - **发版说明**：按版本查看、填写和复制发版说明，见“发版说明”一篇。
 
 窄屏下，点顶栏的“打开导航”展开侧栏。帮助入口位于“登出”上方；选择目录中的文章即可切换内容，浏览器后退可返回前一篇。
+
+## 设置页
+
+打开 **设置** 默认是“授权”。左侧先列常用的四项：授权、机器、员工与模型、外观；偏好、角色、卡片模板、成员、飞书绑定收在“高级”下，点“高级”展开，打开其中一项时自动展开。机器、启动配置、Provider 和角色的详情只先显示状态和主要操作，其余只读信息点“详情”展开。
+
+以下配置没有界面，保留原值，由 PM 或主机运维用命令行修改：
+
+- 催办阈值：`cardigan preference set system-reminder-policy <JSON|off>`；
+- 合并确认停留告警、默认暂缓时长、最长暂缓时长：`merge-confirm-stall-after`、`merge-confirm-snooze-default`、`merge-confirm-snooze-max`；
+- 暂停自动合并：`cardigan preference set auto-merge-paused <on|off>`；
+- 人可开的卡片模板：`cardigan preference set human-card-templates <模板编号> <on|off>`。
 
 ## 主题
 

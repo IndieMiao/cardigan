@@ -21,6 +21,7 @@ import { CapacityProvider } from "../components/Capacity.js";
 import type { StreamCallbacks } from "../stream.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { fixtureMachines } from "../testing/machines-fixture.js";
+import { openSettingsTab, settingsTab } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 afterEach(() => {
@@ -83,11 +84,24 @@ function Page({ c, revision = 0 }: { c: CardiganClient; revision?: number }) {
 }
 async function openMachines(c: CardiganClient) {
   const view = render(<Page c={c} />);
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   return view;
 }
 const table = () => screen.getByRole("table", { name: "机器列表" });
+/**
+ * C-1034: the open machine drawer with its 详情 unfolded once the facts are
+ * in; a drawer whose facts never load is returned as it is.
+ */
+async function machineDrawer() {
+  const dialog = await screen.findByRole("dialog");
+  const toggle = await within(dialog)
+    .findByRole("button", { name: "详情", exact: true }, { timeout: 500 })
+    .catch(() => undefined);
+  if (toggle?.getAttribute("aria-expanded") === "false")
+    fireEvent.click(toggle);
+  return dialog;
+}
 const capacityClient = (overrides: Partial<CardiganClient> = {}) =>
   client({ executionCapacity: async () => capacity, ...overrides });
 /** One machine with the given bindings, everything else from 本机. */
@@ -96,25 +110,14 @@ const withBindings = (
   id = "local",
 ): MachineView => ({ ...byId(id), bindings });
 
-test("settings navigation lists 机器 right after 员工; 并发与容量 is gone (C-576)", () => {
+test("settings navigation lists 机器 second; 并发与容量 is gone (C-576, C-1034)", () => {
   render(<SettingsPage projectId="p-1" client={client()} />);
   const nav = screen.getByRole("navigation", { name: "设置分栏" });
   expect(
     within(nav)
       .getAllByRole("button")
       .map((b) => b.textContent),
-  ).toEqual([
-    "偏好",
-    "外观",
-    "授权",
-    "成员",
-    "飞书绑定",
-    "角色",
-    "卡片模板",
-    "员工",
-    "机器",
-    "模型",
-  ]);
+  ).toEqual(["授权", "机器", "员工与模型", "外观", "高级"]);
 });
 
 test("the list shows name, platform, status, occupied/limit and the latest check with its time, read only", async () => {
@@ -167,7 +170,7 @@ test("the detail shows capabilities, limits, bindings with the current project, 
   const opener = screen.getByRole("button", { name: "本机" });
   opener.focus();
   fireEvent.click(opener);
-  const dialog = await screen.findByRole("dialog");
+  const dialog = await machineDrawer();
   await within(dialog).findByText("概况");
   expect(c.machine).toHaveBeenCalledWith("p-1", "local");
   const view = within(dialog);
@@ -255,7 +258,7 @@ test("a failed worker binding shows its steps; an unreadable configuration says 
   });
   await openMachines(c);
   fireEvent.click(screen.getByRole("button", { name: "构建机" }));
-  const dialog = await screen.findByRole("dialog");
+  const dialog = await machineDrawer();
   const view = within(dialog);
   const checks = within(
     await view.findByRole("table", { name: "最近检查" }),
@@ -290,7 +293,7 @@ test("a failed worker binding shows its steps; an unreadable configuration says 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
   fireEvent.click(screen.getByRole("button", { name: "Mac mini" }));
-  const other = within(await screen.findByRole("dialog"));
+  const other = within(await machineDrawer());
   expect(await other.findByText("配置不可读")).toBeTruthy();
   expect(other.getByText("没有能力记录")).toBeTruthy();
   expect(other.getByText("没有巡检记录")).toBeTruthy();
@@ -343,7 +346,7 @@ test("a machine whose records are readable and empty is 未检查; one unreadabl
   );
   fireEvent.click(screen.getByRole("button", { name: "构建机" }));
   const checks = within(
-    await within(await screen.findByRole("dialog")).findByRole("table", {
+    await within(await machineDrawer()).findByRole("table", {
       name: "最近检查",
     }),
   ).getAllByRole("row");
@@ -429,7 +432,7 @@ test("a refreshed detail drops finished Runs even when another project reuses th
     });
     const { rerender } = await openMachines(c);
     fireEvent.click(screen.getByRole("button", { name: "本机" }));
-    const dialog = within(await screen.findByRole("dialog"));
+    const dialog = within(await machineDrawer());
     const rows = async () =>
       within(await dialog.findByRole("table", { name: "在跑任务" }))
         .getAllByRole("row")
@@ -465,7 +468,7 @@ test("loading, an empty list and a failed read that can be retried", async () =>
     .mockRejectedValueOnce(new Error("读取失败"))
     .mockResolvedValue({ machines: fixtureMachines });
   render(<SettingsPage projectId="p-1" client={client({ machines })} />);
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   // An automatic read announces itself once it is slow (one second).
   expect(
     await screen.findByText("正在加载机器…", {}, { timeout: 3000 }),
@@ -474,8 +477,8 @@ test("loading, an empty list and a failed read that can be retried", async () =>
   await act(async () => first.resolve({ machines: [] }));
   expect(await screen.findByText("没有机器")).toBeTruthy();
   // Leaving and coming back reads again; this read fails.
-  fireEvent.click(screen.getByRole("button", { name: "员工" }));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("员工");
+  openSettingsTab("机器");
   expect(await screen.findByText(/读取失败/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "重试" }));
   expect(await screen.findByRole("table", { name: "机器列表" })).toBeTruthy();
@@ -489,7 +492,7 @@ test("a failed detail read keeps the drawer and retries", async () => {
     .mockResolvedValue({ machine: byId("local") });
   await openMachines(client({ machine }));
   fireEvent.click(screen.getByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   expect(await dialog.findByText(/详情读取失败/)).toBeTruthy();
   // The retry stays in the drawer body, not in a floating stack that the
   // page's own stack could cover (V-2396).
@@ -527,12 +530,10 @@ test("C-511/C-576: the machine row's 详情 opens the detail, where the limit is
     </CapacityProvider>,
   );
   expect(screen.queryByRole("button", { name: "并发与容量" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   expect(window.location.hash).toContain("tab=machines");
-  expect(
-    screen.getByRole("button", { name: "机器" }).getAttribute("aria-current"),
-  ).toBe("page");
+  expect(settingsTab("机器").getAttribute("aria-current")).toBe("page");
   // The panel itself has no limit field; merge check targets stay listed.
   expect(screen.queryByRole("spinbutton")).toBeNull();
   expect(screen.getByRole("heading", { name: "合并检查" })).toBeTruthy();
@@ -540,14 +541,14 @@ test("C-511/C-576: the machine row's 详情 opens the detail, where the limit is
   expect(detail.textContent).toBe("详情");
   expect(detail.getAttribute("aria-haspopup")).toBe("dialog");
   fireEvent.click(detail);
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   await waitFor(() => expect(limitField(dialog).value).toBe("6"));
   expect(dialog.getByText("最多可设 16 个")).toBeTruthy();
   // A machine this project has no binding for shows its limit read only.
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "Mac mini" }));
-  const other = within(await screen.findByRole("dialog"));
+  const other = within(await machineDrawer());
   await other.findByText("概况");
   expect(other.queryByRole("spinbutton")).toBeNull();
   expect(
@@ -564,7 +565,7 @@ test("C-576: a limit at the host maximum says why it cannot go higher", async ()
   });
   await openMachines(c);
   fireEvent.click(screen.getByRole("button", { name: "本机 详情" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   await waitFor(() => expect(limitField(dialog).value).toBe("16"));
   expect(
     dialog.getByText("主机配置的最大值为 16，如需更高请联系主机运维"),
@@ -585,7 +586,7 @@ test("C-576: 占用 counts this host's merge check slots, as the scheduler does"
   const rows = within(table()).getAllByRole("row");
   await waitFor(() => expect(rows[1]?.textContent).toContain("7 / 6"));
   fireEvent.click(screen.getByRole("button", { name: "本机 详情" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   await dialog.findByText("概况");
   expect(
     dialog.getByText("占用 / 上限", { selector: "dt" }).nextElementSibling
@@ -601,7 +602,7 @@ test("C-576: an invalid host configuration shows its warning, not a maximum of 0
   });
   await openMachines(c);
   fireEvent.click(screen.getByRole("button", { name: "本机 详情" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   await dialog.findByText("主机并发配置无效，请联系主机管理员");
   expect(dialog.queryByText(/主机配置的最大值为 0/u)).toBeNull();
 });
@@ -639,9 +640,7 @@ test("a machine linked by ?tab=machines opens its panel", async () => {
   try {
     render(<SettingsPage projectId="p-1" client={client()} />);
     expect(await screen.findByRole("table", { name: "机器列表" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "机器" }).getAttribute("aria-current"),
-    ).toBe("page");
+    expect(settingsTab("机器").getAttribute("aria-current")).toBe("page");
   } finally {
     window.location.hash = "";
   }
@@ -678,7 +677,7 @@ test("a cross-project capacity notice rereads the open machine; other settings p
     fireEvent.click(
       await screen.findByRole("button", { name: "本机" }, { timeout: 6000 }),
     );
-    const dialog = within(await screen.findByRole("dialog"));
+    const dialog = within(await machineDrawer());
     expect(await dialog.findByText("没有在跑任务")).toBeTruthy();
     const reads = {
       list: machines.mock.calls.length,
@@ -743,9 +742,9 @@ test("a failed capacity refresh is not shown as current: only the machine's own 
       <SettingsPage projectId="p-1" client={c} revision={0} />
     </CapacityProvider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   fireEvent.click(await screen.findByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   const facts = (label: string) =>
     dialog.getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
   await waitFor(() => expect(facts("占用 / 上限")).toBe("2 / 6"));
@@ -842,7 +841,7 @@ test("Q-1013: a drawer opened while a retry is in flight agrees with the list an
   let limit = 6;
   const { state, page, listCell } = capacityCase(() => limit);
   const view = render(page(0));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   await waitFor(() => expect(listCell()).toContain("2 / 6"));
   state.fail = true;
@@ -860,7 +859,7 @@ test("Q-1013: a drawer opened while a retry is in flight agrees with the list an
   // Before the response: list and a freshly opened drawer both stay stale.
   await waitFor(() => expect(listCell()).toContain("— / 3"));
   fireEvent.click(screen.getByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   const facts = drawerFacts(dialog);
   await waitFor(() => expect(facts("占用 / 上限")).toBe("— / 3"));
   expect(facts("排队")).toBe("—");
@@ -878,12 +877,12 @@ test("Q-1013: the limit beside the count is the machine read's, even when the ca
   const { state, page, listCell } = capacityCase(() => 3);
   state.capacityLimit = 6;
   render(page(0));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   await waitFor(() => expect(listCell()).toContain("2 / 3"));
   expect(listCell()).not.toContain("/ 6");
   fireEvent.click(screen.getByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   const facts = drawerFacts(dialog);
   await waitFor(() => expect(facts("占用 / 上限")).toBe("2 / 3"));
   expect(limitField(dialog).value).toBe("3");
@@ -892,10 +891,10 @@ test("Q-1013: the limit beside the count is the machine read's, even when the ca
 test("Q-1013 guard: an ordinary background refresh keeps the last good reading until it returns", async () => {
   const { state, page, listCell } = capacityCase(() => 6);
   const view = render(page(0));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   fireEvent.click(screen.getByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   const facts = drawerFacts(dialog);
   await waitFor(() => expect(facts("占用 / 上限")).toBe("2 / 6"));
   const held = Promise.withResolvers<void>();
@@ -917,7 +916,7 @@ test("Q-1017: failed → slow retry → 偏好 → back to 机器 and its detail
   let limit = 6;
   const { state, page, listCell } = capacityCase(() => limit);
   const view = render(page(0));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   await waitFor(() => expect(listCell()).toContain("2 / 6"));
   state.fail = true;
@@ -932,13 +931,13 @@ test("Q-1017: failed → slow retry → 偏好 → back to 机器 and its detail
   state.gate = held.promise;
   fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
   // Leave the machine panel while the retry is still in flight, then return.
-  fireEvent.click(screen.getByRole("button", { name: "偏好" }));
+  openSettingsTab("偏好");
   expect(screen.queryByRole("table", { name: "机器列表" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   await waitFor(() => expect(listCell()).toContain("— / 3"));
   fireEvent.click(screen.getByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   const facts = drawerFacts(dialog);
   await waitFor(() => expect(facts("占用 / 上限")).toBe("— / 3"));
   expect(facts("排队")).toBe("—");
@@ -960,7 +959,7 @@ test("Q-1017: a retry that succeeds while the user is on another panel shows the
   let limit = 6;
   const { state, page, listCell } = capacityCase(() => limit);
   const view = render(page(0));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   await waitFor(() => expect(listCell()).toContain("2 / 6"));
   state.fail = true;
@@ -973,12 +972,12 @@ test("Q-1017: a retry that succeeds while the user is on another panel shows the
   const held = Promise.withResolvers<void>();
   state.gate = held.promise;
   fireEvent.click(within(alert).getByRole("button", { name: "重试" }));
-  fireEvent.click(screen.getByRole("button", { name: "偏好" }));
+  openSettingsTab("偏好");
   state.running = 0;
   state.queued = 0;
   state.gate = undefined;
   await act(async () => held.resolve());
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   await waitFor(() => expect(listCell()).toContain("0 / 3"));
   expect(listCell()).not.toContain("—");
@@ -1024,9 +1023,9 @@ test.each([401, 403, 404])(
   async (status) => {
     const { machine, state, page } = visibilityCase(status);
     const view = render(page(0));
-    fireEvent.click(screen.getByRole("button", { name: "机器" }));
+    openSettingsTab("机器");
     fireEvent.click(await screen.findByRole("button", { name: machine.label }));
-    await within(await screen.findByRole("dialog")).findByRole("table", {
+    await within(await machineDrawer()).findByRole("table", {
       name: "在跑任务",
     });
     state.allowed = false;
@@ -1055,7 +1054,7 @@ test.each([401, 403, 404])(
 test("V-2475: a retry in flight after a refusal keeps the facts down until a read succeeds", async () => {
   const { machine, state, page } = visibilityCase(403);
   const view = render(page(0));
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("table", { name: "机器列表" });
   state.allowed = false;
   view.rerender(page(1));
@@ -1088,7 +1087,7 @@ test("V-2475 guard: any other failed refresh keeps the last good read beside the
     }),
   });
   const view = render(<SettingsPage projectId="p-1" client={c} revision={0} />);
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   await screen.findByRole("button", { name: machine.label });
   fail = true;
   view.rerender(<SettingsPage projectId="p-1" client={c} revision={1} />);
@@ -1119,11 +1118,11 @@ test.each([false, true])(
     const view = render(
       <SettingsPage projectId="p-1" client={c} revision={0} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "机器" }));
+    openSettingsTab("机器");
     const opener = await screen.findByRole("button", { name: "样机" });
     opener.focus();
     fireEvent.click(opener);
-    await within(await screen.findByRole("dialog")).findByText("资源上限");
+    await within(await machineDrawer()).findByText("概况");
     refreshing = true;
     view.rerender(<SettingsPage projectId="p-1" client={c} revision={1} />);
     if (removed) {
@@ -1131,14 +1130,14 @@ test.each([false, true])(
       // detail read said.
       expect(await screen.findByText("没有机器")).toBeTruthy();
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-      expect(document.body.textContent).not.toContain("资源上限");
+      expect(document.body.textContent).not.toContain("概况");
       expect(document.body.textContent).not.toContain("样机");
       // Its opener is gone with it: focus goes to the machine panel.
       await waitFor(() => expect(document.activeElement?.id).toBe("machines"));
     } else {
       const dialog = within(screen.getByRole("dialog"));
       expect(await dialog.findByText(/详情暂未更新/)).toBeTruthy();
-      expect(dialog.getByText("资源上限")).toBeTruthy();
+      expect(dialog.getByText("概况")).toBeTruthy();
       expect(dialog.getByRole("heading", { level: 2 }).textContent).toBe(
         "样机",
       );
@@ -1157,9 +1156,9 @@ test("V-2475: a detail answered 404 while the list still has the machine takes i
     },
   });
   const view = render(<SettingsPage projectId="p-1" client={c} revision={0} />);
-  fireEvent.click(screen.getByRole("button", { name: "机器" }));
+  openSettingsTab("机器");
   fireEvent.click(await screen.findByRole("button", { name: machine.label }));
-  await within(await screen.findByRole("dialog")).findByRole("table", {
+  await within(await machineDrawer()).findByRole("table", {
     name: "在跑任务",
   });
   gone = true;
@@ -1169,7 +1168,7 @@ test("V-2475: a detail answered 404 while the list still has the machine takes i
   expect(dialog.getByRole("heading", { level: 2 }).textContent).toBe("机器");
   expect(drawerTable("项目绑定")).toBeNull();
   expect(drawerTable("在跑任务")).toBeNull();
-  expect(dialog.queryByText("资源上限")).toBeNull();
+  expect(dialog.queryByText("概况")).toBeNull();
 });
 
 test("C-666: the detail lists each project's worktrees, builds, runs and free space with the measuring time; an older helper is marked, not hidden", async () => {
@@ -1212,7 +1211,7 @@ test("C-666: the detail lists each project's worktrees, builds, runs and free sp
   });
   await openMachines(c);
   fireEvent.click(screen.getByRole("button", { name: "构建机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   const usage = within(await dialog.findByRole("table", { name: "目录占用" }));
   expect(usage.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
     "项目",
@@ -1243,7 +1242,7 @@ test("C-666: a machine without usage readings says so in one line", async () => 
   const c = client();
   await openMachines(c);
   fireEvent.click(screen.getByRole("button", { name: "本机" }));
-  const dialog = within(await screen.findByRole("dialog"));
+  const dialog = within(await machineDrawer());
   expect(await dialog.findByText("没有占用记录")).toBeTruthy();
   expect(dialog.queryByRole("table", { name: "目录占用" })).toBeNull();
 });

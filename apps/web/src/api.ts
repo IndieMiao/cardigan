@@ -5596,14 +5596,14 @@ async function toApiError(
 
 /**
  * Server messages written for CLI users may name preference keys
- * (`cardigan preference set ...`); the Web points at the settings label instead.
+ * (`cardigan preference set ...`); the Web names the setting instead.
  */
 function webErrorMessage(message: string): string {
   return (
     message
       .replace(
         /^(暂缓到期时间距现在不能超过 \d+ 分钟)（merge-confirm-snooze-max）/u,
-        "$1（可在项目设置的“合并确认最长暂缓时长”中调整）",
+        "$1（可请 PM 调整项目的合并确认最长暂缓时长）",
       )
       .replace(/^Attachment exceeds (\d+(?:\.\d)? MiB)$/u, "附件超过 $1")
       // C-683: video limit and the server's format check.

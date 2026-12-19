@@ -19,6 +19,13 @@ import {
 import { diffLines, roleRelaxations } from "../role-diff.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { selectMenu } from "../testing/menu.js";
+import {
+  findSettingsTab,
+  openDetails,
+  settingsTab,
+  unfoldDetails,
+} from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 afterEach(cleanup);
@@ -139,9 +146,11 @@ function client(overrides: Parameters<typeof fakeClient>[0] = {}) {
   });
 }
 
+/** C-1034: export and enable/disable sit behind “更多”. */
+const roleMenu = (option: string) => selectMenu(/^更多角色操作$/, option);
 async function openRoles(c = client()) {
   render(<SettingsPage projectId="p-1" client={c} />);
-  fireEvent.click(await screen.findByRole("button", { name: "角色" }));
+  fireEvent.click(await findSettingsTab("角色"));
   // The tab focuses its panel on the next frame; let that land first so it
   // cannot take focus from a control the test focuses afterwards.
   await waitFor(() => expect(document.activeElement?.id).toBe("roles"));
@@ -171,9 +180,7 @@ test("roles tab lists name, kind, version and status", async () => {
       .getByText("已停用")
       .classList.contains("status-shape-cancelled"),
   ).toBe(true);
-  expect(
-    screen.getByRole("button", { name: "角色" }).getAttribute("aria-current"),
-  ).toBe("page");
+  expect(settingsTab("角色").getAttribute("aria-current")).toBe("page");
 });
 
 test("detail shows every field, the version-pin notice, the diff and history", async () => {
@@ -191,7 +198,19 @@ test("detail shows every field, the version-pin notice, the diff and history", a
       )
     ).length,
   ).toBeGreaterThan(0);
-  const fields = drawer.querySelector("dl") as HTMLElement;
+  // C-1034: status and version first; the other fields under 详情.
+  expect((drawer.querySelector("dl") as HTMLElement).textContent).toBe(
+    "状态启用版本v2",
+  );
+  expect(
+    within(drawer)
+      .getByRole("button", { name: "详情" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  openDetails(drawer);
+  const fields = within(drawer)
+    .getByRole("region", { name: "角色内容" })
+    .querySelector("dl") as HTMLElement;
   expect(fields.textContent).toContain("whoami、get_card");
   expect(fields.textContent).toContain("只读");
   expect(fields.textContent).toContain("gpu");
@@ -217,9 +236,10 @@ test("deactivate, activate and rollback call the server with stable keys per inp
   const rollbackRole = vi.fn().mockResolvedValue({ ...v1, version: 3 });
   await openRoles(client({ setRoleActive, rollbackRole }));
   fireEvent.click(await screen.findByRole("button", { name: "写手" }));
-  fireEvent.click(await screen.findByRole("button", { name: "停用" }));
+  await screen.findByRole("button", { name: "更多角色操作" });
+  await roleMenu("停用");
   expect(await screen.findByRole("alert")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "停用" }));
+  await roleMenu("停用");
   await waitFor(() => expect(setRoleActive).toHaveBeenCalledTimes(2));
   expect(setRoleActive.mock.calls[0]?.slice(0, 3)).toEqual([
     "p-1",
@@ -230,6 +250,7 @@ test("deactivate, activate and rollback call the server with stable keys per inp
     setRoleActive.mock.calls[0]?.[3],
   );
   expect(await screen.findByText("角色已停用，不能再被新指派")).toBeTruthy();
+  openDetails(screen.getByRole("dialog"));
   fireEvent.click(await screen.findByRole("button", { name: "回退到 v1" }));
   await waitFor(() =>
     expect(rollbackRole).toHaveBeenCalledWith(
@@ -341,6 +362,7 @@ test("legacy roles prefill converted instructions and warn about the new format"
     }),
   );
   fireEvent.click(await screen.findByRole("button", { name: "写手" }));
+  await unfoldDetails(await screen.findByRole("dialog"));
   expect(
     await screen.findByRole("button", { name: "旧格式角色说明" }),
   ).toBeTruthy();
@@ -549,7 +571,8 @@ test("a role status change in flight keeps the detail drawer open", async () => 
   const reply = Promise.withResolvers<RoleDefinitionView>();
   await openRoles(client({ setRoleActive: vi.fn(() => reply.promise) }));
   fireEvent.click(await screen.findByRole("button", { name: "写手" }));
-  fireEvent.click(await screen.findByRole("button", { name: "停用" }));
+  await screen.findByRole("button", { name: "更多角色操作" });
+  await roleMenu("停用");
   fireEvent.click(screen.getByRole("button", { name: "关闭抽屉" }));
   expect(screen.getByRole("dialog")).toBeTruthy();
   // No edit draft can start that the status change would then discard.

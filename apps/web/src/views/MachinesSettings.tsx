@@ -34,6 +34,7 @@ import {
 } from "../components/layout/DataTableLayout.js";
 import {
   SettingsConfirmDialog,
+  SettingsDetails,
   SettingsDrawerFeedback,
   SettingsFact,
   SettingsFacts,
@@ -685,16 +686,21 @@ function MachineDrawer({
                 />
               )
             }
-          />
-        )}
-        {machine && (
-          <MachineReservations
-            client={client}
-            projectId={projectId}
-            machine={machine}
-            canEdit={canEdit}
-            onChanged={changed}
-          />
+          >
+            <MachineReservations
+              client={client}
+              projectId={projectId}
+              machine={machine}
+              canEdit={canEdit}
+              onChanged={changed}
+            />
+            {machine.id === "local" && client.offsiteStatus && (
+              <OffsiteStatusSection client={client} />
+            )}
+            {machine.id === "local" && client.processHealth && (
+              <ProcessHealthSection client={client} />
+            )}
+          </MachineFacts>
         )}
         {machine && installing && (
           <CapabilityInstallDialog
@@ -728,12 +734,6 @@ function MachineDrawer({
             onClose={() => setEditing(undefined)}
           />
         )}
-        {machine?.id === "local" && client.offsiteStatus && (
-          <OffsiteStatusSection client={client} />
-        )}
-        {machine?.id === "local" && client.processHealth && (
-          <ProcessHealthSection client={client} />
-        )}
       </CardDetailLayout>
     </Drawer>
   );
@@ -747,6 +747,7 @@ function MachineFacts({
   notes,
   onEditNote,
   noteLocked = false,
+  children,
 }: {
   machine: MachineView;
   capacity: MachineCapacity;
@@ -760,6 +761,8 @@ function MachineFacts({
   onEditNote?: ((key: string) => void) | undefined;
   /** C-727: the notes were not read again after the last write yet. */
   noteLocked?: boolean;
+  /** More read-only sections, folded under “详情” with the rest. */
+  children?: ReactNode;
 }) {
   const capacity = shared.of(machine.id);
   const bindings = [...machine.bindings].sort(
@@ -813,274 +816,288 @@ function MachineFacts({
   );
   return (
     <>
+      {/* C-1034: status and the Agent limit first; the rest under 详情. */}
       <SettingsSection title="概况">
         <SettingsFacts>
-          <SettingsFact label="编号">
-            <code>{machine.id}</code>
-          </SettingsFact>
-          <SettingsFact label="系统与架构">{platform(machine)}</SettingsFact>
           <SettingsFact label="状态">
             <MachineStatus status={machine.status} />
           </SettingsFact>
           <SettingsFact label="最近检查">
             <LatestCheck machine={machine} />
           </SettingsFact>
-          <SettingsFact label="全部在跑">
-            {machineActiveRuns(machine)}
-          </SettingsFact>
           <SettingsFact label={OCCUPIED_LABEL}>
             {limited(machine, capacity)}
           </SettingsFact>
-          <SettingsFact label="排队">{capacity?.queued ?? "—"}</SettingsFact>
         </SettingsFacts>
-      </SettingsSection>
-      <SettingsSection title="资源上限">
         {limit}
-        {machine.resources.length > 0 && (
-          <SettingsFacts>
-            {machine.resources.map((resource) => (
-              <SettingsFact key={resource.key} label={resource.key}>
-                {resource.limit}
-              </SettingsFact>
-            ))}
-          </SettingsFacts>
-        )}
       </SettingsSection>
-      <SettingsSection title="能力">
-        {capabilities.length === 0 ? (
-          <p>没有能力记录</p>
-        ) : (
-          <SettingsTable aria-label="能力">
-            <TableHeader>
-              <TableRow>
-                <TableHead>能力</TableHead>
-                <TableHead>项目</TableHead>
-                <TableHead>版本</TableHead>
-                <TableHead>验证时间</TableHead>
-                <TableHead>状态</TableHead>
-                {actionColumn && <TableHead>操作</TableHead>}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {capabilities.map(({ binding, capability: c }) => {
-                const tag = CAPABILITY_TAGS[c.state];
-                const note = binding.is_current ? notes?.get(c.key) : undefined;
-                const install = installable(binding, c.key, c.state);
-                return (
-                  <Fragment key={`${binding.project_id}:${c.key}`}>
-                    <TableRow>
+      <SettingsDetails>
+        <SettingsSection title="机器">
+          <SettingsFacts>
+            <SettingsFact label="编号">
+              <code>{machine.id}</code>
+            </SettingsFact>
+            <SettingsFact label="系统与架构">{platform(machine)}</SettingsFact>
+            <SettingsFact label="全部在跑">
+              {machineActiveRuns(machine)}
+            </SettingsFact>
+            <SettingsFact label="排队">{capacity?.queued ?? "—"}</SettingsFact>
+          </SettingsFacts>
+        </SettingsSection>
+        {machine.resources.length > 0 && (
+          <SettingsSection title="资源上限">
+            <SettingsFacts>
+              {machine.resources.map((resource) => (
+                <SettingsFact key={resource.key} label={resource.key}>
+                  {resource.limit}
+                </SettingsFact>
+              ))}
+            </SettingsFacts>
+          </SettingsSection>
+        )}
+        <SettingsSection title="能力">
+          {capabilities.length === 0 ? (
+            <p>没有能力记录</p>
+          ) : (
+            <SettingsTable aria-label="能力">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>能力</TableHead>
+                  <TableHead>项目</TableHead>
+                  <TableHead>版本</TableHead>
+                  <TableHead>验证时间</TableHead>
+                  <TableHead>状态</TableHead>
+                  {actionColumn && <TableHead>操作</TableHead>}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {capabilities.map(({ binding, capability: c }) => {
+                  const tag = CAPABILITY_TAGS[c.state];
+                  const note = binding.is_current
+                    ? notes?.get(c.key)
+                    : undefined;
+                  const install = installable(binding, c.key, c.state);
+                  return (
+                    <Fragment key={`${binding.project_id}:${c.key}`}>
+                      <TableRow>
+                        <DataTableCell nowrap data-record="lead">
+                          <code>{c.key}</code>
+                        </DataTableCell>
+                        <DataTableCell data-label="项目">
+                          {binding.project_name}
+                        </DataTableCell>
+                        <DataTableCell nowrap data-label="版本">
+                          {c.version ?? "—"}
+                        </DataTableCell>
+                        <DataTableCell nowrap data-label="验证时间">
+                          {c.verified_at ? <Time value={c.verified_at} /> : "—"}
+                        </DataTableCell>
+                        <DataTableCell nowrap data-record="aside">
+                          <StatusTag
+                            status={tag.status}
+                            label={tag.label}
+                            subdued={c.state !== "verified"}
+                          />
+                        </DataTableCell>
+                        {actionColumn && (
+                          <DataTableCell nowrap>
+                            {(install || editable(binding)) && (
+                              <SettingsRowActions>
+                                {install && (
+                                  <Button
+                                    aria-haspopup="dialog"
+                                    aria-label={`安装 ${c.key}`}
+                                    onClick={() => onInstall?.(c.key)}
+                                  >
+                                    安装
+                                  </Button>
+                                )}
+                                {editable(binding) && (
+                                  <Button
+                                    aria-haspopup="dialog"
+                                    aria-label={`编辑 ${c.key} 使用说明`}
+                                    aria-disabled={noteLocked || undefined}
+                                    onClick={() => {
+                                      if (!noteLocked) onEditNote?.(c.key);
+                                    }}
+                                  >
+                                    编辑说明
+                                  </Button>
+                                )}
+                              </SettingsRowActions>
+                            )}
+                          </DataTableCell>
+                        )}
+                      </TableRow>
+                      {note && (
+                        <DataTableRowDetail
+                          columns={columns}
+                          aria-label={`${c.key} 使用说明`}
+                        >
+                          <CapabilityNotes note={note} />
+                        </DataTableRowDetail>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </TableBody>
+            </SettingsTable>
+          )}
+        </SettingsSection>
+        <SettingsSection title="就绪巡检">
+          {readiness.length === 0 ? (
+            <p>没有巡检记录</p>
+          ) : (
+            <SettingsTable aria-label="就绪巡检">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>检查项</TableHead>
+                  <TableHead>项目</TableHead>
+                  <TableHead>结果</TableHead>
+                  <TableHead>状态</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {readiness.map(({ binding, item }) => {
+                  const tag = readinessTag(item.status);
+                  return (
+                    <TableRow key={`${binding.project_id}:${item.key}`}>
                       <DataTableCell nowrap data-record="lead">
-                        <code>{c.key}</code>
+                        {readinessKeyLabel(item.key)}
                       </DataTableCell>
                       <DataTableCell data-label="项目">
                         {binding.project_name}
                       </DataTableCell>
-                      <DataTableCell nowrap data-label="版本">
-                        {c.version ?? "—"}
-                      </DataTableCell>
-                      <DataTableCell nowrap data-label="验证时间">
-                        {c.verified_at ? <Time value={c.verified_at} /> : "—"}
+                      <DataTableCell data-label="结果">
+                        {item.detail}
                       </DataTableCell>
                       <DataTableCell nowrap data-record="aside">
                         <StatusTag
                           status={tag.status}
                           label={tag.label}
-                          subdued={c.state !== "verified"}
+                          subdued={
+                            item.status === "ok" || item.status === "unknown"
+                          }
                         />
                       </DataTableCell>
-                      {actionColumn && (
-                        <DataTableCell nowrap>
-                          {(install || editable(binding)) && (
-                            <SettingsRowActions>
-                              {install && (
-                                <Button
-                                  aria-haspopup="dialog"
-                                  aria-label={`安装 ${c.key}`}
-                                  onClick={() => onInstall?.(c.key)}
-                                >
-                                  安装
-                                </Button>
-                              )}
-                              {editable(binding) && (
-                                <Button
-                                  aria-haspopup="dialog"
-                                  aria-label={`编辑 ${c.key} 使用说明`}
-                                  aria-disabled={noteLocked || undefined}
-                                  onClick={() => {
-                                    if (!noteLocked) onEditNote?.(c.key);
-                                  }}
-                                >
-                                  编辑说明
-                                </Button>
-                              )}
-                            </SettingsRowActions>
-                          )}
-                        </DataTableCell>
-                      )}
                     </TableRow>
-                    {note && (
-                      <DataTableRowDetail
-                        columns={columns}
-                        aria-label={`${c.key} 使用说明`}
-                      >
-                        <CapabilityNotes note={note} />
-                      </DataTableRowDetail>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </TableBody>
-          </SettingsTable>
-        )}
-      </SettingsSection>
-      <SettingsSection title="就绪巡检">
-        {readiness.length === 0 ? (
-          <p>没有巡检记录</p>
-        ) : (
-          <SettingsTable aria-label="就绪巡检">
+                  );
+                })}
+              </TableBody>
+            </SettingsTable>
+          )}
+        </SettingsSection>
+        <SettingsSection title="项目绑定">
+          <SettingsTable aria-label="项目绑定">
             <TableHeader>
               <TableRow>
-                <TableHead>检查项</TableHead>
                 <TableHead>项目</TableHead>
-                <TableHead>结果</TableHead>
+                <TableHead>账号</TableHead>
+                <TableHead>目录</TableHead>
+                <TableHead>会话</TableHead>
+                <TableHead>PATH</TableHead>
                 <TableHead>状态</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {readiness.map(({ binding, item }) => {
-                const tag = readinessTag(item.status);
-                return (
-                  <TableRow key={`${binding.project_id}:${item.key}`}>
+              {bindings.map((b) => (
+                <BindingRow key={b.project_id} binding={b} />
+              ))}
+            </TableBody>
+          </SettingsTable>
+        </SettingsSection>
+        <DiskUsageSection bindings={bindings} />
+        <SettingsSection title="在跑任务">
+          {runs.length === 0 ? (
+            <p>没有在跑任务</p>
+          ) : (
+            <SettingsTable aria-label="在跑任务">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Run</TableHead>
+                  <TableHead>项目</TableHead>
+                  <TableHead>卡片</TableHead>
+                  <TableHead>员工</TableHead>
+                  <TableHead>角色</TableHead>
+                  <TableHead>状态</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {runs.map(({ binding, card, run, assignment }) => (
+                  // Run ids are numbered per project.
+                  <TableRow key={`${binding.project_id}:${run.id}`}>
                     <DataTableCell nowrap data-record="lead">
-                      {readinessKeyLabel(item.key)}
+                      <IdTag id={run.id} />
                     </DataTableCell>
                     <DataTableCell data-label="项目">
                       {binding.project_name}
                     </DataTableCell>
-                    <DataTableCell data-label="结果">
-                      {item.detail}
+                    <DataTableCell nowrap data-label="卡片">
+                      {card ? (
+                        <CardLink projectId={binding.project_id} id={card} />
+                      ) : (
+                        "—"
+                      )}
+                    </DataTableCell>
+                    <DataTableCell nowrap data-label="员工">
+                      {assignment.employee_name ?? "—"}
+                    </DataTableCell>
+                    <DataTableCell nowrap data-label="角色">
+                      <code>{assignment.role_id}</code>
                     </DataTableCell>
                     <DataTableCell nowrap data-record="aside">
-                      <StatusTag
-                        status={tag.status}
-                        label={tag.label}
-                        subdued={
-                          item.status === "ok" || item.status === "unknown"
-                        }
-                      />
+                      <StatusTag status={run.status} />
                     </DataTableCell>
                   </TableRow>
-                );
-              })}
-            </TableBody>
-          </SettingsTable>
-        )}
-      </SettingsSection>
-      <SettingsSection title="项目绑定">
-        <SettingsTable aria-label="项目绑定">
-          <TableHeader>
-            <TableRow>
-              <TableHead>项目</TableHead>
-              <TableHead>账号</TableHead>
-              <TableHead>目录</TableHead>
-              <TableHead>会话</TableHead>
-              <TableHead>PATH</TableHead>
-              <TableHead>状态</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {bindings.map((b) => (
-              <BindingRow key={b.project_id} binding={b} />
-            ))}
-          </TableBody>
-        </SettingsTable>
-      </SettingsSection>
-      <DiskUsageSection bindings={bindings} />
-      <SettingsSection title="在跑任务">
-        {runs.length === 0 ? (
-          <p>没有在跑任务</p>
-        ) : (
-          <SettingsTable aria-label="在跑任务">
-            <TableHeader>
-              <TableRow>
-                <TableHead>Run</TableHead>
-                <TableHead>项目</TableHead>
-                <TableHead>卡片</TableHead>
-                <TableHead>员工</TableHead>
-                <TableHead>角色</TableHead>
-                <TableHead>状态</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {runs.map(({ binding, card, run, assignment }) => (
-                // Run ids are numbered per project.
-                <TableRow key={`${binding.project_id}:${run.id}`}>
-                  <DataTableCell nowrap data-record="lead">
-                    <IdTag id={run.id} />
-                  </DataTableCell>
-                  <DataTableCell data-label="项目">
-                    {binding.project_name}
-                  </DataTableCell>
-                  <DataTableCell nowrap data-label="卡片">
-                    {card ? (
-                      <CardLink projectId={binding.project_id} id={card} />
-                    ) : (
-                      "—"
-                    )}
-                  </DataTableCell>
-                  <DataTableCell nowrap data-label="员工">
-                    {assignment.employee_name ?? "—"}
-                  </DataTableCell>
-                  <DataTableCell nowrap data-label="角色">
-                    <code>{assignment.role_id}</code>
-                  </DataTableCell>
-                  <DataTableCell nowrap data-record="aside">
-                    <StatusTag status={run.status} />
-                  </DataTableCell>
+                ))}
+              </TableBody>
+            </SettingsTable>
+          )}
+        </SettingsSection>
+        <SettingsSection title="最近检查">
+          {checks.length === 0 ? (
+            <p>没有检查记录</p>
+          ) : (
+            <SettingsTable aria-label="最近检查">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>类型</TableHead>
+                  <TableHead>项目</TableHead>
+                  <TableHead>时间</TableHead>
+                  <TableHead>失败步骤</TableHead>
+                  <TableHead>结果</TableHead>
                 </TableRow>
-              ))}
-            </TableBody>
-          </SettingsTable>
-        )}
-      </SettingsSection>
-      <SettingsSection title="最近检查">
-        {checks.length === 0 ? (
-          <p>没有检查记录</p>
-        ) : (
-          <SettingsTable aria-label="最近检查">
-            <TableHeader>
-              <TableRow>
-                <TableHead>类型</TableHead>
-                <TableHead>项目</TableHead>
-                <TableHead>时间</TableHead>
-                <TableHead>失败步骤</TableHead>
-                <TableHead>结果</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {checks.map(({ binding, check }) => (
-                <TableRow key={`${binding.project_id}:${check.key}`}>
-                  <DataTableCell nowrap data-record="lead">
-                    {check.kind}
-                  </DataTableCell>
-                  <DataTableCell data-label="项目">
-                    {binding.project_name}
-                  </DataTableCell>
-                  <DataTableCell nowrap data-label="时间">
-                    {check.checked_at ? <Time value={check.checked_at} /> : "—"}
-                  </DataTableCell>
-                  <DataTableCell data-label="失败步骤">
-                    {check.steps.length ? check.steps.join("、") : "—"}
-                  </DataTableCell>
-                  <DataTableCell nowrap data-record="aside">
-                    <CheckTag check={check} />
-                  </DataTableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </SettingsTable>
-        )}
-      </SettingsSection>
+              </TableHeader>
+              <TableBody>
+                {checks.map(({ binding, check }) => (
+                  <TableRow key={`${binding.project_id}:${check.key}`}>
+                    <DataTableCell nowrap data-record="lead">
+                      {check.kind}
+                    </DataTableCell>
+                    <DataTableCell data-label="项目">
+                      {binding.project_name}
+                    </DataTableCell>
+                    <DataTableCell nowrap data-label="时间">
+                      {check.checked_at ? (
+                        <Time value={check.checked_at} />
+                      ) : (
+                        "—"
+                      )}
+                    </DataTableCell>
+                    <DataTableCell data-label="失败步骤">
+                      {check.steps.length ? check.steps.join("、") : "—"}
+                    </DataTableCell>
+                    <DataTableCell nowrap data-record="aside">
+                      <CheckTag check={check} />
+                    </DataTableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </SettingsTable>
+          )}
+        </SettingsSection>
+        {children}
+      </SettingsDetails>
     </>
   );
 }

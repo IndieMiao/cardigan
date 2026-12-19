@@ -19,6 +19,8 @@ import {
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { launchSettingsFixture } from "../testing/launch-settings-fixture.js";
+import { selectMenu } from "../testing/menu.js";
+import { findSettingsTab, openDetails } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 /**
@@ -97,13 +99,19 @@ function harness(overrides: Partial<CardiganClient> = {}) {
 
 async function openModels(client: CardiganClient) {
   render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+  fireEvent.click(await findSettingsTab("模型"));
   await screen.findByRole("table", { name: "启动配置" });
 }
 async function openProfile(name: string) {
   fireEvent.click(screen.getByRole("button", { name }));
-  return screen.findByRole("dialog", { name });
+  const dialog = await screen.findByRole("dialog", { name });
+  // C-1034: configuration facts and their edit buttons sit under 详情.
+  openDetails(dialog);
+  return dialog;
 }
+/** C-1034: a profile's copy and delete sit behind “更多”. */
+const profileMenu = (option: string) =>
+  selectMenu(/^更多启动配置操作$/, option);
 const field = (scope: HTMLElement, name: string) =>
   within(scope).getByRole("textbox", { name });
 
@@ -357,7 +365,7 @@ test("a referenced profile cannot be deleted and shows who uses it", async () =>
   const api = harness();
   await openModels(api.client);
   const dialog = await openProfile("claude-opus");
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+  await profileMenu("删除");
   const alert = within(dialog).getByRole("alert");
   expect(alert.textContent).toContain("不能删除");
   expect(
@@ -381,7 +389,7 @@ test("deleting an unused profile previews, confirms and closes; a late reference
   const api = harness();
   await openModels(api.client);
   let dialog = await openProfile("pi-deepseek");
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+  await profileMenu("删除");
   fireEvent.click(within(dialog).getByRole("button", { name: "预览删除" }));
   await within(dialog).findByRole("form", { name: "确认删除启动配置" });
   expect(dialog.textContent).toContain("启动配置 pi-deepseek删除");
@@ -404,7 +412,7 @@ test("deleting an unused profile previews, confirms and closes; a late reference
   });
   await openModels(late.client);
   dialog = await openProfile("pi-deepseek");
-  fireEvent.click(within(dialog).getByRole("button", { name: "删除" }));
+  await profileMenu("删除");
   fireEvent.click(within(dialog).getByRole("button", { name: "预览删除" }));
   const alert = await within(dialog).findByRole("alert");
   expect(alert.textContent).toContain("员工 沙僧（E-9）");
@@ -415,7 +423,7 @@ test("copying sends the source and the new name", async () => {
   const api = harness();
   await openModels(api.client);
   const dialog = await openProfile("codex-sol");
-  fireEvent.click(within(dialog).getByRole("button", { name: "复制" }));
+  await profileMenu("复制");
   fireEvent.change(field(dialog, "新配置名称"), {
     target: { value: "codex-sol-2" },
   });
@@ -747,7 +755,7 @@ test("a reference found at confirmation makes the delete unavailable", async () 
   const api = harness({ confirmLaunchChange });
   await openModels(api.client);
   const d = await openProfile("pi-deepseek");
-  fireEvent.click(within(d).getByRole("button", { name: "删除" }));
+  await profileMenu("删除");
   fireEvent.click(within(d).getByRole("button", { name: "预览删除" }));
   fireEvent.click(await within(d).findByRole("button", { name: "确认删除" }));
   expect((await within(d).findByRole("alert")).textContent).toContain("样例");

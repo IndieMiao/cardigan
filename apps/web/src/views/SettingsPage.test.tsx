@@ -8,10 +8,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App.js";
 import { HttpCardiganClient } from "../api.js";
 import { fakeClient } from "../testing/fixtures.js";
+import {
+  findSettingsTab,
+  openSettingsTab,
+  settingsTab,
+} from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { resetSettingWrites } from "./useSettingWrite.js";
 
@@ -41,9 +46,7 @@ test("the independent review link opens authorization directly", async () => {
   expect(
     await screen.findByRole("switch", { name: /合并由 PM 代确认/ }),
   ).toBeTruthy();
-  expect(
-    screen.getByRole("button", { name: "授权" }).getAttribute("aria-current"),
-  ).toBe("page");
+  expect(settingsTab("授权").getAttribute("aria-current")).toBe("page");
   expect(await help("授权")).toMatch(/原先保存的值不再控制新流程/);
 });
 
@@ -243,13 +246,17 @@ test.each([true, false])(
   },
 );
 
+// C-1034: 授权 is the landing panel now; these tests start on 偏好.
+beforeEach(() => {
+  window.location.hash = "#/p/p-1/settings?tab=preferences";
+});
 afterEach(() => {
   cleanup();
   resetSettingWrites();
   window.location.hash = "";
 });
 test("settings navigation opens preferences, default off with editable minutes and the missing-gate warning", async () => {
-  window.location.hash = "#/p/p-1/settings";
+  window.location.hash = "#/p/p-1/settings?tab=preferences";
   render(<App client={fakeClient()} />);
   expect(await screen.findByRole("heading", { name: "设置" })).toBeTruthy();
   expect(
@@ -404,9 +411,7 @@ test.each([
         })}
       />,
     );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "授权", exact: true }),
-    );
+    fireEvent.click(await findSettingsTab("授权"));
     for (const [before, after, enabled] of [
       ["由人拍板", "由 PM 代拍", true],
       ["由 PM 代拍", "由人拍板", false],
@@ -451,7 +456,7 @@ test("authorization exposes defaults, retries safely, and allows human authoriza
   render(
     <SettingsPage projectId="p-1" client={fakeClient({ setDelegation })} />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "授权", exact: true }));
+  openSettingsTab("授权");
   const process = await screen.findByRole("switch", {
     name: "流程 由 PM 代拍",
   });
@@ -515,12 +520,12 @@ test("authorization exposes defaults, retries safely, and allows human authoriza
 
 test("preferences, authorization, roles and templates coexist as separate settings tabs", async () => {
   render(<SettingsPage client={fakeClient()} projectId="p-1" />);
-  const preferences = screen.getByRole("button", { name: "偏好", exact: true });
+  const preferences = settingsTab("偏好");
   const authorization = screen.getByRole("button", {
     name: "授权",
     exact: true,
   });
-  const roles = screen.getByRole("button", { name: "角色", exact: true });
+  const roles = settingsTab("角色");
   const templates = screen.getByRole("button", {
     name: "卡片模板",
     exact: true,
@@ -570,7 +575,7 @@ test("PM merge confirmation defaults on and can be turned off", async () => {
       client={fakeClient({ setPmMergeConfirmation })}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "授权", exact: true }));
+  openSettingsTab("授权");
   const toggle = await screen.findByRole("switch", {
     name: "合并由 PM 代确认 由 PM 代确认",
   });
@@ -580,36 +585,6 @@ test("PM merge confirmation defaults on and can be turned off", async () => {
   expect(setPmMergeConfirmation.mock.calls[0]?.slice(0, 2)).toEqual([
     "p-1",
     false,
-  ]);
-});
-
-test("PM merge confirmation stall alert shows the default 60 minutes and saves a new value", async () => {
-  const setMergeConfirmStallAfter = vi.fn().mockResolvedValue(undefined);
-  render(
-    <SettingsPage
-      projectId="p-1"
-      client={fakeClient({ setMergeConfirmStallAfter })}
-    />,
-  );
-  const input = (await screen.findByLabelText(
-    "PM 合并确认停留告警（分钟）",
-  )) as HTMLInputElement;
-  expect(input.value).toBe("60");
-  expect(await help("PM 合并确认停留告警")).toMatch(
-    /PM 持有的合并确认在合并检查出结论后，超过这么久还没处理，就提醒 PM Ops/,
-  );
-  fireEvent.change(input, { target: { value: "0" } });
-  expect(input.getAttribute("aria-invalid")).toBe("true");
-  fireEvent.blur(input);
-  expect(setMergeConfirmStallAfter).not.toHaveBeenCalled();
-  fireEvent.change(input, { target: { value: "90" } });
-  fireEvent.blur(input);
-  await waitFor(() =>
-    expect(setMergeConfirmStallAfter).toHaveBeenCalledTimes(1),
-  );
-  expect(setMergeConfirmStallAfter.mock.calls[0]?.slice(0, 2)).toEqual([
-    "p-1",
-    90,
   ]);
 });
 
@@ -707,7 +682,7 @@ test("hidden preferences suppress validation feedback and retain the draft when 
     expect(
       document.querySelector(".request-feedback-region")?.textContent,
     ).not.toContain("请输入 1 到 1440");
-    fireEvent.click(screen.getByRole("button", { name: "偏好", exact: true }));
+    openSettingsTab("偏好");
     expect(screen.getByLabelText("等待分钟数")).toBe(minutes);
     expect(minutes.value).toBe("0");
     expect(on(enabled)).toBe(true);
@@ -746,9 +721,7 @@ test.each([
     else fireEvent.click(screen.getByRole("switch", { name: control }));
     expect(save).toHaveBeenCalledOnce();
     expect(screen.getByText(/保存.*中…/)).toBeTruthy();
-    fireEvent.click(
-      screen.getByRole("button", { name: "卡片模板", exact: true }),
-    );
+    openSettingsTab("卡片模板");
     expect(screen.queryByText(/保存.*中…/)).toBeNull();
     await act(async () => request.reject(new Error("设置保存失败")));
     expect(screen.queryByRole("alert")).toBeNull();
@@ -764,67 +737,11 @@ test.each([
       }),
     );
     expect(screen.queryByRole("alert")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "偏好", exact: true }));
+    openSettingsTab("偏好");
     expect(screen.getByLabelText("等待分钟数")).toBe(minutes);
     expect(minutes.value).toBe("23");
   },
 );
-
-test("PM merge confirmation snooze duration shows the default 240 minutes and saves a new value", async () => {
-  const setMergeConfirmSnoozeDefault = vi.fn().mockResolvedValue(undefined);
-  render(
-    <SettingsPage
-      projectId="p-1"
-      client={fakeClient({ setMergeConfirmSnoozeDefault })}
-    />,
-  );
-  const input = (await screen.findByLabelText(
-    "合并确认默认暂缓时长（分钟）",
-  )) as HTMLInputElement;
-  expect(input.value).toBe("240");
-  expect(await help("合并确认默认暂缓时长")).toMatch(
-    /PM 或人暂缓一条合并确认时，没有填到期时间就用这个时长/,
-  );
-  fireEvent.change(input, { target: { value: "0" } });
-  expect(input.getAttribute("aria-invalid")).toBe("true");
-  fireEvent.change(input, { target: { value: "90" } });
-  fireEvent.keyDown(input, { key: "Enter" });
-  await waitFor(() =>
-    expect(setMergeConfirmSnoozeDefault).toHaveBeenCalledTimes(1),
-  );
-  expect(setMergeConfirmSnoozeDefault.mock.calls[0]?.slice(0, 2)).toEqual([
-    "p-1",
-    90,
-  ]);
-});
-
-test("C-193: snooze cap shows 72 hours, validates bounds and saves the setting", async () => {
-  const save = vi.fn().mockResolvedValue(undefined);
-  render(
-    <SettingsPage
-      projectId="p-1"
-      client={fakeClient({ setMergeConfirmSnoozeMax: save })}
-    />,
-  );
-  const input = (await screen.findByLabelText(
-    "合并确认最长暂缓时长（分钟）",
-  )) as HTMLInputElement;
-  expect(input.value).toBe("4320");
-  expect(screen.getByText(/默认 72 小时/)).toBeTruthy();
-  for (const value of ["59", "10081", "60.5"]) {
-    fireEvent.change(input, { target: { value } });
-    expect(input.getAttribute("aria-invalid")).toBe("true");
-    fireEvent.blur(input);
-  }
-  expect(save).not.toHaveBeenCalled();
-  fireEvent.change(input, { target: { value: "60" } });
-  expect(input.getAttribute("aria-invalid")).toBeNull();
-  fireEvent.change(input, { target: { value: "10080" } });
-  fireEvent.blur(input);
-  await waitFor(() =>
-    expect(save).toHaveBeenCalledWith("p-1", 10080, expect.any(String)),
-  );
-});
 
 test("C-237 system toggles are independent, off initially, and numeric settings have no defaults", async () => {
   const setSystemRules = vi.fn().mockResolvedValue(undefined);
@@ -843,93 +760,9 @@ test("C-237 system toggles are independent, off initially, and numeric settings 
       expect.any(String),
     ),
   );
-  expect(screen.getByText("未设置")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "编辑催办阈值" }));
-  const dialog = await screen.findByRole("dialog", { name: "催办阈值" });
-  fireEvent.click(
-    within(dialog).getByRole("switch", { name: "设置催办阈值和允许范围" }),
-  );
-  const fields = within(dialog).getAllByRole("spinbutton");
-  expect(fields).toHaveLength(8);
-  for (const field of fields)
-    expect((field as HTMLInputElement).value).toBe("");
-});
-
-test("C-455 reminder thresholds save together from the dialog without resending the switches", async () => {
-  const setSystemRules = vi.fn().mockResolvedValue(undefined);
-  render(
-    <SettingsPage
-      projectId="p-1"
-      client={fakeClient({
-        preferences: async () => ({
-          auto_merge_after_minutes: null,
-          merge_gate_enabled: true,
-          system_auto_assign_verifiers: true,
-          system_reminders: true,
-        }),
-        setSystemRules,
-      })}
-    />,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "编辑催办阈值" }));
-  const dialog = await screen.findByRole("dialog", { name: "催办阈值" });
-  fireEvent.click(
-    within(dialog).getByRole("switch", { name: "设置催办阈值和允许范围" }),
-  );
-  fireEvent.click(within(dialog).getByRole("switch", { name: "重复提醒" }));
-  fireEvent.change(within(dialog).getByLabelText("允许的最少分钟数"), {
-    target: { value: "5" },
-  });
-  fireEvent.change(within(dialog).getByLabelText(/重复提醒间隔/), {
-    target: { value: "30" },
-  });
-  expect(setSystemRules).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole("button", { name: "保存催办阈值" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(setSystemRules).toHaveBeenCalledExactlyOnceWith(
-    "p-1",
-    {
-      system_reminder_policy: expect.objectContaining({
-        min_minutes: 5,
-        max_minutes: null,
-        repeat_interval_minutes: 30,
-        repeat: true,
-      }),
-    },
-    expect.any(String),
-  );
-});
-
-test("C-455 a failed reminder-threshold save stays in the dialog with its draft", async () => {
-  const setSystemRules = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("阈值保存失败"))
-    .mockResolvedValue(undefined);
-  render(
-    <SettingsPage projectId="p-1" client={fakeClient({ setSystemRules })} />,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "编辑催办阈值" }));
-  const dialog = await screen.findByRole("dialog", { name: "催办阈值" });
-  fireEvent.click(
-    within(dialog).getByRole("switch", { name: "设置催办阈值和允许范围" }),
-  );
-  const field = within(dialog).getByLabelText(
-    "允许的最少分钟数",
-  ) as HTMLInputElement;
-  fireEvent.change(field, { target: { value: "7" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "保存催办阈值" }));
-  expect((await within(dialog).findByRole("alert")).textContent).toContain(
-    "阈值保存失败",
-  );
-  expect(screen.getByRole("dialog")).toBe(dialog);
-  expect(field.value).toBe("7");
-  fireEvent.click(within(dialog).getByRole("button", { name: "保存催办阈值" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(setSystemRules).toHaveBeenCalledTimes(2);
-  // The retry of the same failed operation reuses its idempotency key.
-  expect(setSystemRules.mock.calls[1]?.[2]).toBe(
-    setSystemRules.mock.calls[0]?.[2],
-  );
+  // C-1034: the reminder thresholds have no page control (CLI only).
+  expect(screen.queryByRole("button", { name: "编辑催办阈值" })).toBeNull();
+  expect(screen.queryByText("催办阈值")).toBeNull();
 });
 
 test.each([false, true])(
@@ -957,7 +790,7 @@ test.each([false, true])(
         })}
       />,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "授权" }));
+    fireEvent.click(await findSettingsTab("授权"));
     await screen.findByRole("switch", { name: /合并由 PM 代确认/ });
     const text = await help("授权");
     expect(text).toMatch(/原先保存的值不再控制新流程/);
@@ -1001,41 +834,6 @@ test("human-decided merge HTTP setting includes a real boolean and idempotency k
   });
 });
 
-test("A3b pause switch waits for server confirmation, preserves state on denial and retries", async () => {
-  const toggle = vi
-    .fn()
-    .mockRejectedValueOnce(new Error("denied"))
-    .mockResolvedValue(undefined);
-  let paused = false;
-  const client = fakeClient({
-    preferences: async () => ({
-      auto_merge_after_minutes: null,
-      merge_gate_enabled: true,
-      auto_merge_paused: paused,
-    }),
-    setAutoMergePaused: async (...args) => {
-      await toggle(...args);
-      paused = args[1];
-    },
-  });
-  render(<SettingsPage projectId="p-1" client={client} />);
-  const checkbox = await screen.findByRole("switch", {
-    name: "暂停自动合并",
-  });
-  expect(on(checkbox)).toBe(false);
-  fireEvent.click(checkbox);
-  await screen.findByRole("alert");
-  expect(on(checkbox)).toBe(false);
-  const key = toggle.mock.calls[0]?.[2];
-  fireEvent.click(checkbox);
-  await waitFor(() => expect(on(checkbox)).toBe(true));
-  expect(toggle.mock.calls[1]).toEqual(["p-1", true, key]);
-  fireEvent.click(checkbox);
-  await waitFor(() => expect(on(checkbox)).toBe(false));
-  expect(toggle.mock.calls[2]?.[1]).toBe(false);
-  expect(await help("暂停自动合并")).toMatch(/默认不暂停，只有你能修改/);
-});
-
 test("A3b HTTP client writes only the pause preference", async () => {
   const fetcher = vi.fn(async () => new Response("{}", { status: 200 }));
   const http = new HttpCardiganClient(fetcher);
@@ -1043,87 +841,6 @@ test("A3b HTTP client writes only the pause preference", async () => {
   expect(fetcher.mock.calls[0]?.[1]).toMatchObject({
     body: '{"auto_merge_paused":true}',
   });
-});
-
-test("A3b committed response loss, refresh and reverse switches never replay an old operation", async () => {
-  let paused = false;
-  let loseResponse = true;
-  const responses = new Set<string>();
-  const calls: { value: boolean; key: string; replay: boolean }[] = [];
-  const client = fakeClient({
-    preferences: async () => ({
-      auto_merge_after_minutes: null,
-      merge_gate_enabled: true,
-      auto_merge_paused: paused,
-    }),
-    setAutoMergePaused: async (_project, value, key) => {
-      const replay = responses.has(key);
-      calls.push({ value, key, replay });
-      if (replay) return;
-      paused = value;
-      responses.add(key);
-      if (loseResponse) {
-        loseResponse = false;
-        throw new Error("Response lost after commit");
-      }
-    },
-  });
-  const view = render(<SettingsPage projectId="p-1" client={client} />);
-  const checkbox = await screen.findByRole("switch", {
-    name: "暂停自动合并",
-  });
-  fireEvent.click(checkbox);
-  // The write committed; the read after it (C-455, Q-928) shows that, so the
-  // lost response is not reported as a failure.
-  await waitFor(() => expect(on(checkbox)).toBe(true));
-  expect(paused).toBe(true);
-  expect(screen.queryByRole("alert")).toBeNull();
-  view.rerender(<SettingsPage projectId="p-1" client={client} revision={1} />);
-  await waitFor(() => expect(on(checkbox)).toBe(true));
-  fireEvent.click(checkbox);
-  await waitFor(() => expect(on(checkbox)).toBe(false));
-  fireEvent.click(checkbox);
-  await waitFor(() => expect(calls).toHaveLength(3));
-  await waitFor(() => expect(on(checkbox)).toBe(true));
-  expect(paused).toBe(true);
-  expect(calls.map((c) => c.replay)).toEqual([false, false, false]);
-  expect(new Set(calls.map((c) => c.key)).size).toBe(3);
-});
-
-test("A3b observing a committed operation retires its key even if another session reverses it", async () => {
-  let paused = false;
-  const keys: string[] = [];
-  const responses = new Set<string>();
-  const client = fakeClient({
-    preferences: async () => ({
-      auto_merge_after_minutes: null,
-      merge_gate_enabled: true,
-      auto_merge_paused: paused,
-    }),
-    setAutoMergePaused: async (_project, value, key) => {
-      keys.push(key);
-      if (responses.has(key)) return;
-      paused = value;
-      responses.add(key);
-      if (keys.length === 1) throw new Error("Committed response lost");
-    },
-  });
-  const view = render(<SettingsPage projectId="p-1" client={client} />);
-  const checkbox = await screen.findByRole("switch", {
-    name: "暂停自动合并",
-  });
-  fireEvent.click(checkbox);
-  await screen.findByRole("alert");
-  view.rerender(<SettingsPage projectId="p-1" client={client} revision={1} />);
-  await waitFor(() => expect(on(checkbox)).toBe(true));
-  paused = false;
-  view.rerender(<SettingsPage projectId="p-1" client={client} revision={2} />);
-  await waitFor(() => expect(on(checkbox)).toBe(false));
-  fireEvent.click(checkbox);
-  await waitFor(() => expect(keys).toHaveLength(2));
-  await waitFor(() => expect(on(checkbox)).toBe(true));
-  expect(paused).toBe(true);
-  expect(keys[1]).not.toBe(keys[0]);
 });
 
 test("cross-card read switch waits for server confirmation, preserves state on denial and retries", async () => {
@@ -1180,12 +897,6 @@ const focusSettings = [
     preference: "cross_card_read",
     initial: true,
   },
-  {
-    name: "暂停自动合并",
-    method: "setAutoMergePaused",
-    preference: "auto_merge_paused",
-    initial: false,
-  },
 ] as const;
 
 test.each(focusSettings)(
@@ -1235,7 +946,7 @@ test.each(focusSettings)(
     expect(document.activeElement).toBe(checkbox);
     expect(checkbox.getAttribute("aria-disabled")).toBe("false");
     fireEvent.click(checkbox);
-    const other = screen.getByRole("button", { name: "授权" });
+    const other = settingsTab("授权");
     other.focus();
     await act(async () => requests[2]?.resolve());
     await waitFor(() => expect(on(checkbox)).toBe(initial));
@@ -1283,3 +994,133 @@ test.each(focusSettings)(
     }
   },
 );
+
+test("C-1034 the first screen is 授权 with four common panels; 高级 folds the rest and opens with them", async () => {
+  window.location.hash = "#/p/p-1/settings";
+  render(<App client={fakeClient()} />);
+  const nav = await screen.findByRole("navigation", { name: "设置分栏" });
+  const names = () =>
+    within(nav)
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+  expect(names()).toEqual(["授权", "机器", "员工与模型", "外观", "高级"]);
+  expect(settingsTab("授权").getAttribute("aria-current")).toBe("page");
+  expect(
+    await screen.findByRole("switch", { name: /合并由 PM 代确认/ }),
+  ).toBeTruthy();
+  const advanced = within(nav).getByRole("button", { name: "高级" });
+  expect(advanced.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(advanced);
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
+  expect(names()).toEqual([
+    "授权",
+    "机器",
+    "员工与模型",
+    "外观",
+    "高级",
+    "偏好",
+    "角色",
+    "卡片模板",
+    "成员",
+    "飞书绑定",
+  ]);
+  fireEvent.click(advanced);
+  expect(names()).toHaveLength(5);
+  // A link into a folded panel opens 高级 with it.
+  window.location.hash = "#/p/p-1/settings?tab=templates";
+  await waitFor(() =>
+    expect(settingsTab("卡片模板").getAttribute("aria-current")).toBe("page"),
+  );
+  expect(advanced.getAttribute("aria-expanded")).toBe("true");
+  // The landing panel keeps a clean address.
+  fireEvent.click(settingsTab("授权"));
+  await waitFor(() => expect(window.location.hash).toBe("#/p/p-1/settings"));
+});
+
+test("C-1034 a member's settings keep only the Feishu binding and appearance, without 高级", async () => {
+  window.location.hash = "#/p/p-1/settings";
+  render(<SettingsPage client={fakeClient()} projectId="p-1" admin={false} />);
+  const nav = screen.getByRole("navigation", { name: "设置分栏" });
+  expect(
+    within(nav)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["飞书绑定", "外观"]);
+});
+
+test("C-1034 settings without a page control are not shown and never written", async () => {
+  const writers = {
+    setMergeConfirmStallAfter: vi.fn(),
+    setMergeConfirmSnoozeDefault: vi.fn(),
+    setMergeConfirmSnoozeMax: vi.fn(),
+    setAutoMergePaused: vi.fn(),
+    setHumanCardTemplates: vi.fn(),
+    setIndependentReviewLimitDelegation: vi.fn(),
+  };
+  const setSystemRules = vi.fn().mockResolvedValue(undefined);
+  const setAutoMerge = vi.fn().mockResolvedValue(undefined);
+  const setCrossCardRead = vi.fn().mockResolvedValue(undefined);
+  render(
+    <SettingsPage
+      projectId="p-1"
+      client={fakeClient({
+        ...writers,
+        setSystemRules,
+        setAutoMerge,
+        setCrossCardRead,
+        preferences: async () => ({
+          auto_merge_after_minutes: null,
+          merge_gate_enabled: true,
+          flow_version: 5,
+          auto_merge: "on",
+          auto_merge_paused: true,
+          cross_card_read: true,
+          system_reminders: true,
+          system_reminder_policy: {
+            min_minutes: 5,
+            max_minutes: 600,
+            min_count: 1,
+            max_count: 5,
+            unassigned_ready_after_minutes: 30,
+            pre_merge_check_pending_after_minutes: null,
+            repeat: false,
+            repeat_interval_minutes: null,
+            max_reminders: 3,
+          },
+          merge_confirm_stall_after_minutes: 90,
+          merge_confirm_snooze_default_minutes: 120,
+          merge_confirm_snooze_max_minutes: 600,
+          human_card_templates: ["story", "dev"],
+          review_max_rounds_ceiling: 20,
+        }),
+      })}
+    />,
+  );
+  const autoMerge = await screen.findByRole("switch", { name: "自动合并" });
+  for (const gone of [
+    "PM 合并确认停留告警",
+    "合并确认默认暂缓时长",
+    "合并确认最长暂缓时长",
+    "暂停自动合并",
+    "人可开的卡片模板",
+    "催办阈值",
+    "合并确认",
+  ])
+    expect(screen.queryByText(gone, { exact: true })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "暂停自动合并" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /编辑/ })).toBeNull();
+  // Changing what is still shown writes only that setting.
+  fireEvent.click(autoMerge);
+  fireEvent.click(screen.getByRole("switch", { name: "跨卡只读" }));
+  fireEvent.click(screen.getByRole("switch", { name: "催办提醒" }));
+  await waitFor(() => expect(setSystemRules).toHaveBeenCalledOnce());
+  expect(setSystemRules).toHaveBeenCalledWith(
+    "p-1",
+    { system_reminders: false },
+    expect.any(String),
+  );
+  await waitFor(() => expect(setAutoMerge).toHaveBeenCalledOnce());
+  expect(setCrossCardRead).toHaveBeenCalledOnce();
+  for (const writer of Object.values(writers))
+    expect(writer).not.toHaveBeenCalled();
+});

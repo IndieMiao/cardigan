@@ -17,6 +17,8 @@ import {
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { launchSettingsFixture } from "../testing/launch-settings-fixture.js";
+import { selectMenu } from "../testing/menu.js";
+import { findSettingsTab } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 /**
@@ -98,7 +100,7 @@ function harness(overrides: Partial<CardiganClient> = {}) {
 
 async function editProfile(client: CardiganClient, name: string) {
   render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+  fireEvent.click(await findSettingsTab("模型"));
   await screen.findByRole("table", { name: "启动配置" });
   fireEvent.click(screen.getByRole("button", { name }));
   const dialog = await screen.findByRole("dialog", { name });
@@ -404,11 +406,11 @@ test("a profile keeping an unsupported permission mode cannot be copied (V-2818:
   };
   const api = harness({ launchSettings: vi.fn(async () => settings) });
   render(<SettingsPage projectId="p-1" client={api.client} />);
-  fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+  fireEvent.click(await findSettingsTab("模型"));
   await screen.findByRole("table", { name: "启动配置" });
   fireEvent.click(screen.getByRole("button", { name: "claude-opus" }));
   const dialog = await screen.findByRole("dialog", { name: "claude-opus" });
-  fireEvent.click(within(dialog).getByRole("button", { name: "复制" }));
+  await selectMenu(/^更多启动配置操作$/, "复制");
   expect(within(dialog).getByRole("alert").textContent).toContain(
     "原配置的权限模式 legacy 不在可选列表中，不能复制",
   );

@@ -11,6 +11,7 @@ import { EmptyState, PageTitle, StatusTag } from "../components/Foundation.js";
 import {
   SettingsGroup,
   SettingsLayout,
+  SettingsNavGroup,
   SettingsNavItem,
   SettingsNumberField,
   SettingsPanel,
@@ -29,7 +30,6 @@ import { useResource } from "../useResource.js";
 import { AppearanceSettings } from "./AppearanceSettings.js";
 import { EmployeesSettings } from "./EmployeesSettings.js";
 import { FeishuSettings } from "./FeishuSettings.js";
-import { HumanCardTemplatesSetting } from "./HumanCardTemplatesSetting.js";
 import { MachinesSettings } from "./MachinesSettings.js";
 import { MembersSettings } from "./MembersSettings.js";
 import { ModelsSettings } from "./ModelsSettings.js";
@@ -57,6 +57,14 @@ type SettingsTab =
   | "models";
 /** C-990: below the administrator, only their own Feishu binding and looks. */
 const memberTabs: readonly SettingsTab[] = ["feishu", "appearance"];
+/** C-1034: panels behind the folded “高级” navigation entry. */
+const advancedTabs: readonly SettingsTab[] = [
+  "preferences",
+  "roles",
+  "templates",
+  "members",
+  "feishu",
+];
 const settingsTabs: readonly SettingsTab[] = [
   "feishu",
   "preferences",
@@ -111,7 +119,8 @@ export function SettingsPage({
   const navigate = useRef(setFilters);
   navigate.current = setFilters;
   // Switching projects keeps the open panel, as it did before the tab lived in the URL.
-  const home: SettingsTab = admin ? "preferences" : "feishu";
+  // C-1034: the administrator lands on 授权, the first of the four common panels.
+  const home: SettingsTab = admin ? "authorization" : "feishu";
   const shown = useRef<{ projectId: string; tab: SettingsTab }>({
     projectId,
     tab: home,
@@ -126,15 +135,23 @@ export function SettingsPage({
     !admin && linked !== undefined && !memberTabs.includes(linked);
   useEffect(() => {
     if (refused) return;
-    if (tab !== "preferences" && filters.tab !== tab)
+    if (tab !== home && filters.tab !== tab)
       navigate.current({ tab }, { replace: true });
     shown.current = { projectId, tab };
-  }, [projectId, tab, filters.tab, refused]);
+  }, [projectId, tab, home, filters.tab, refused]);
   const setTab = useCallback(
-    (next: SettingsTab) =>
-      navigate.current(next === "preferences" ? {} : { tab: next }),
-    [],
+    (next: SettingsTab) => navigate.current(next === home ? {} : { tab: next }),
+    [home],
   );
+  // C-1034: “高级” is folded until opened, or while one of its panels shows.
+  const [advancedOpen, setAdvancedOpen] = useState(() =>
+    advancedTabs.includes(tab),
+  );
+  useEffect(() => {
+    if (advancedTabs.includes(tab)) setAdvancedOpen(true);
+  }, [tab]);
+  // C-1034: employees and models share one panel; a models link scrolls to it.
+  const people = tab === "employees" || tab === "models";
   // A role reference on the models page opens that role's version (C-518).
   const linkedRole = tab === "roles" ? filters.role : undefined;
   const linkedVersion =
@@ -190,60 +207,10 @@ export function SettingsPage({
         admin ? (
           <>
             <SettingsNavItem
-              current={tab === "preferences"}
-              onClick={() => setTab("preferences")}
-            >
-              偏好
-            </SettingsNavItem>
-            <SettingsNavItem
-              current={tab === "appearance"}
-              onClick={() => setTab("appearance")}
-            >
-              外观
-            </SettingsNavItem>
-            <SettingsNavItem
               current={tab === "authorization"}
               onClick={() => setTab("authorization")}
             >
               授权
-            </SettingsNavItem>
-            <SettingsNavItem
-              current={tab === "members"}
-              onClick={() => setTab("members")}
-            >
-              成员
-            </SettingsNavItem>
-            <SettingsNavItem
-              current={tab === "feishu"}
-              onClick={() => setTab("feishu")}
-            >
-              飞书绑定
-            </SettingsNavItem>
-            <SettingsNavItem
-              current={tab === "roles"}
-              onClick={() => {
-                setTab("roles");
-                requestAnimationFrame(() =>
-                  document.getElementById("roles")?.focus(),
-                );
-              }}
-            >
-              角色
-            </SettingsNavItem>
-            <SettingsNavItem
-              current={tab === "templates"}
-              onClick={() => setTab("templates")}
-            >
-              卡片模板
-            </SettingsNavItem>
-            <SettingsNavItem
-              current={tab === "employees"}
-              onClick={() => {
-                setEmployeeRole("");
-                setTab("employees");
-              }}
-            >
-              {employeeCopy.tab}
             </SettingsNavItem>
             <SettingsNavItem
               current={tab === "machines"}
@@ -252,11 +219,61 @@ export function SettingsPage({
               机器
             </SettingsNavItem>
             <SettingsNavItem
-              current={tab === "models"}
-              onClick={() => setTab("models")}
+              current={people}
+              onClick={() => {
+                setEmployeeRole("");
+                setTab("employees");
+              }}
             >
-              模型
+              {employeeCopy.tab}与模型
             </SettingsNavItem>
+            <SettingsNavItem
+              current={tab === "appearance"}
+              onClick={() => setTab("appearance")}
+            >
+              外观
+            </SettingsNavItem>
+            <SettingsNavGroup
+              label="高级"
+              open={advancedOpen}
+              onOpenChange={setAdvancedOpen}
+            >
+              <SettingsNavItem
+                current={tab === "preferences"}
+                onClick={() => setTab("preferences")}
+              >
+                偏好
+              </SettingsNavItem>
+              <SettingsNavItem
+                current={tab === "roles"}
+                onClick={() => {
+                  setTab("roles");
+                  requestAnimationFrame(() =>
+                    document.getElementById("roles")?.focus(),
+                  );
+                }}
+              >
+                角色
+              </SettingsNavItem>
+              <SettingsNavItem
+                current={tab === "templates"}
+                onClick={() => setTab("templates")}
+              >
+                卡片模板
+              </SettingsNavItem>
+              <SettingsNavItem
+                current={tab === "members"}
+                onClick={() => setTab("members")}
+              >
+                成员
+              </SettingsNavItem>
+              <SettingsNavItem
+                current={tab === "feishu"}
+                onClick={() => setTab("feishu")}
+              >
+                飞书绑定
+              </SettingsNavItem>
+            </SettingsNavGroup>
           </>
         ) : (
           <>
@@ -301,13 +318,21 @@ export function SettingsPage({
           }}
         />
       )}
-      {tab === "employees" && (
+      {people && (
         <EmployeesSettings
-          key={projectId}
+          key={`employees:${projectId}`}
           client={client}
           projectId={projectId}
           initialRole={employeeRole}
           revision={revision}
+        />
+      )}
+      {people && (
+        <ModelsSettings
+          key={`models:${projectId}`}
+          client={client}
+          projectId={projectId}
+          reveal={tab === "models"}
         />
       )}
       {tab === "machines" && (
@@ -319,9 +344,6 @@ export function SettingsPage({
             revision={machineRevision}
           />
         </SettingPlaceContext.Provider>
-      )}
-      {tab === "models" && (
-        <ModelsSettings key={projectId} client={client} projectId={projectId} />
       )}
       {tab === "templates" && (
         <TemplateSettings
@@ -353,24 +375,6 @@ export function SettingsPage({
                 initial={data}
                 {...common}
               />
-            )}
-            {data && (
-              <SettingsGroup title="合并确认">
-                {(["stall", "snooze", "snooze-max"] as const).map((kind) => (
-                  <MergeMinutesSetting
-                    key={`${kind}:${projectId}`}
-                    kind={kind}
-                    initial={
-                      kind === "stall"
-                        ? (data.merge_confirm_stall_after_minutes ?? 60)
-                        : kind === "snooze"
-                          ? (data.merge_confirm_snooze_default_minutes ?? 240)
-                          : (data.merge_confirm_snooze_max_minutes ?? 4320)
-                    }
-                    {...common}
-                  />
-                ))}
-              </SettingsGroup>
             )}
             {roundsCeiling !== undefined && (
               <SettingsGroup title="审核轮数">
@@ -405,12 +409,6 @@ export function SettingsPage({
                   enabled={data.cross_card_read !== false}
                   {...common}
                 />
-                <HumanCardTemplatesSetting
-                  key={`human-card-templates:${projectId}`}
-                  allowed={data.human_card_templates}
-                  active={tab === "preferences"}
-                  {...common}
-                />
                 <AutoMergeSetting
                   key={`auto-merge:${projectId}`}
                   enabled={
@@ -419,12 +417,6 @@ export function SettingsPage({
                       (data.flow_version ?? 1) >= 4)
                   }
                   inherited={data.auto_merge === undefined}
-                  {...common}
-                />
-                <AutoMergeSetting
-                  pause
-                  key={`auto-pause:${projectId}`}
-                  enabled={data.auto_merge_paused === true}
                   {...common}
                 />
                 <TimeoutMergeSetting
@@ -454,7 +446,7 @@ export function SettingsPage({
                 “已拍角色正文由 PM 代确认”和“独立复核加轮授权”旧开关，
                 原先保存的值不再控制新流程；审核用尽自动加轮，连续第 3 次驳回交
                 PM。收回默认交人事项的授权，请关闭相应类别开关；
-                停止系统自动合并，请在偏好中关闭“自动合并”或开启“暂停自动合并”。
+                停止系统自动合并，请在“高级 → 偏好”中关闭“自动合并”。
               </>
             }
           >
@@ -759,90 +751,6 @@ function ReviewRoundsSetting({
   );
 }
 
-/** C-177: wording set by PM Ops per Q-279 (C-177#7). */
-function MergeMinutesSetting({
-  kind,
-  initial,
-  client,
-  projectId,
-  saved,
-  source,
-}: SettingProps & {
-  kind: "stall" | "snooze" | "snooze-max";
-  initial: number;
-}) {
-  const id = useId();
-  const snooze = kind === "snooze";
-  const snoozeMax = kind === "snooze-max";
-  const label = snoozeMax
-    ? "合并确认最长暂缓时长"
-    : snooze
-      ? "合并确认默认暂缓时长"
-      : "PM 合并确认停留告警";
-  const min = snoozeMax ? 60 : 1;
-  const max = snoozeMax ? 10080 : 1440;
-  const setting = useNumberSetting({
-    name: label,
-    initial,
-    min,
-    max,
-    write: (value, key) =>
-      snoozeMax
-        ? client.setMergeConfirmSnoozeMax(projectId, value, key)
-        : snooze
-          ? client.setMergeConfirmSnoozeDefault(projectId, value, key)
-          : client.setMergeConfirmStallAfter(projectId, value, key),
-    saved,
-    source,
-  });
-  return (
-    <SettingsRow
-      label={label}
-      htmlFor={id}
-      description={
-        snoozeMax
-          ? "同一合并确认累计暂缓不超过此时长，默认 72 小时。"
-          : snooze
-            ? "暂缓未填到期时间时使用，到期后自动放回待处理。"
-            : "合并检查出结论后 PM 超时未处理，就提醒 PM Ops 并知会你。"
-      }
-      help={
-        snoozeMax
-          ? "默认 4320 分钟（72 小时），可设为 60 到 10080 分钟。同一合并确认从首次暂缓开始累计计时，续期或到期后再次暂缓不能超过上限；达到上限后请交人或处理确认。"
-          : snooze
-            ? "PM 或人暂缓一条合并确认时，没有填到期时间就用这个时长，到期后自动放回待处理。默认 240 分钟，可设为 1 到 1440 分钟。"
-            : "PM 持有的合并确认在合并检查出结论后，超过这么久还没处理，就提醒 PM Ops，并在 Needs You 知会人。默认 60 分钟，可设为 1 到 1440 分钟。"
-      }
-    >
-      <SettingsNumberField
-        id={id}
-        dirty={setting.dirty}
-        invalid={!setting.valid}
-        aria-label={`${label}（分钟）`}
-        unit="分钟"
-        min={min}
-        max={max}
-        value={setting.draft}
-        readOnly={setting.busy}
-        onChange={(e) => setting.setDraft(e.target.value)}
-        onCommit={setting.commit}
-      />
-      <RequestFeedback
-        error={
-          !setting.valid ? `请输入 ${min} 到 ${max} 的整数分钟。` : undefined
-        }
-      />
-      <RequestFeedback
-        interactive
-        pending={setting.saving}
-        pendingMessage="保存中…"
-        error={setting.error}
-        message={setting.message}
-      />
-    </SettingsRow>
-  );
-}
-
 function PmMergeSetting({
   enabled,
   client,
@@ -866,7 +774,7 @@ function PmMergeSetting({
       labelId={`${id}-label`}
       description="PM 只在合并检查、全部验证通过且没有待修问题时确认合并。"
       descriptionId={`${id}-help`}
-      help="默认开启。五类默认交人事项按你的逐类授权处理。此开关只控制 PM 代确认；系统自动合并由偏好中的“自动合并”和“暂停自动合并”单独控制。"
+      help="默认开启。五类默认交人事项按你的逐类授权处理。此开关只控制 PM 代确认；系统自动合并由“高级 → 偏好”中的“自动合并”单独控制。"
       status={
         <span id={`${id}-status`}>
           <StatusTag
@@ -946,7 +854,6 @@ function DelegationSetting({
 }
 
 function AutoMergeSetting({
-  pause = false,
   enabled,
   inherited = false,
   client,
@@ -954,12 +861,11 @@ function AutoMergeSetting({
   saved,
   source,
 }: SettingProps & {
-  pause?: boolean;
   enabled: boolean;
   inherited?: boolean;
 }) {
   const id = useId();
-  const title = pause ? "暂停自动合并" : "自动合并";
+  const title = "自动合并";
   const setting = useSettingWrite({
     name: title,
     failure: toggleFailure(title),
@@ -967,42 +873,26 @@ function AutoMergeSetting({
     source,
     // An inherited default is not a stored value and cannot confirm a write.
     confirmable: !inherited,
-    write: (next, key) =>
-      pause
-        ? client.setAutoMergePaused(projectId, next, key)
-        : client.setAutoMerge(projectId, next, key),
+    write: (next, key) => client.setAutoMerge(projectId, next, key),
     saved,
-    success: (next) =>
-      pause
-        ? next
-          ? "已暂停自动合并"
-          : "已恢复自动合并"
-        : next
-          ? "已开启自动合并"
-          : "已关闭自动合并",
+    success: (next) => (next ? "已开启自动合并" : "已关闭自动合并"),
   });
-  const status = pause
-    ? "暂停系统自动合并，包括旧卡；人亲自确认的合并照常处理。"
-    : inherited
-      ? enabled
-        ? "未设置，按流程级别由系统合并"
-        : "未设置，按各卡流程级别处理"
-      : enabled
-        ? "已开启，满足检查和审核条件的卡由系统合并"
-        : "已关闭";
+  const status = inherited
+    ? enabled
+      ? "未设置，按流程级别由系统合并"
+      : "未设置，按各卡流程级别处理"
+    : enabled
+      ? "已开启，满足检查和审核条件的卡由系统合并"
+      : "已关闭";
   return (
     <SettingsRow
       label={title}
       labelId={`${id}-label`}
       description={status}
       descriptionId={`${id}-help`}
-      help={
-        pause
-          ? "默认不暂停，只有你能修改。暂停系统自动合并，包括旧卡；人亲自确认的合并、检查和检查失败退回继续按原流程处理。恢复后系统会继续处理符合条件的合并。"
-          : "只有你能修改。未设置时，第 4 级及以上的卡按流程级别由系统合并，仍须有有效的流程及发布路径授权。开启后，满足检查和审核条件的卡由系统自动合并，包括在途旧卡；五类默认交人事项仍须有你的有效授权。关闭后停止系统代确认，按现有 PM 合并授权处理。"
-      }
+      help="只有你能修改。未设置时，第 4 级及以上的卡按流程级别由系统合并，仍须有有效的流程及发布路径授权。开启后，满足检查和审核条件的卡由系统自动合并，包括在途旧卡；五类默认交人事项仍须有你的有效授权。关闭后停止系统代确认，按现有 PM 合并授权处理。"
     >
-      {!pause && inherited && (
+      {inherited && (
         <Button
           aria-disabled={setting.busy}
           onClick={() => setting.save(false)}
@@ -1020,7 +910,7 @@ function AutoMergeSetting({
       <RequestFeedback
         interactive
         pending={setting.saving}
-        pendingMessage={pause ? "正在保存暂停偏好…" : "正在保存自动合并偏好…"}
+        pendingMessage="正在保存自动合并偏好…"
         error={setting.error}
         message={setting.message}
       />

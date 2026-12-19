@@ -336,7 +336,7 @@ test("C-196: a rejected hold shows the cap without the preference key and preser
   // The failure stays in the dialog with the reason kept.
   const alert = (await controls.findByRole("alert")).textContent ?? "";
   expect(alert).toContain(
-    "暂缓到期时间距现在不能超过 90 分钟（可在项目设置的“合并确认最长暂缓时长”中调整）",
+    "暂缓到期时间距现在不能超过 90 分钟（可请 PM 调整项目的合并确认最长暂缓时长）",
   );
   expect(alert).not.toContain("merge-confirm-snooze-max");
   expect(
