@@ -1857,7 +1857,9 @@ export interface HumanAction {
       /** C-807: the host's storage CORS recheck passed. */
       | "storage_rechecked"
       /** C-817: the machine check settled a device to-do. */
-      | "device_rechecked";
+      | "device_rechecked"
+      /** C-1041: the host's GitHub App coverage recheck passed. */
+      | "github_app_rechecked";
   };
   readonly triage_rationale?: string;
   readonly ready_when?: ReadyCondition;
