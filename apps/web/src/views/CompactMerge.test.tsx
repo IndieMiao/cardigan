@@ -118,7 +118,7 @@ test.each([undefined, null])(
   },
 );
 
-test("C-205: nonempty gaps show all original text, while critical facts survive manual folding", () => {
+test("C-205/C-1037: nonempty gaps show all original text; must-fix items and preconditions fold under 合并详情", () => {
   const q = decision();
   show({
     ...q,
@@ -161,11 +161,15 @@ test("C-205: nonempty gaps show all original text, while critical facts survive 
   expect(gaps.textContent).toContain("另一项尚未覆盖的行为");
   fireEvent.click(screen.getByText("已知遗留 2 项"));
   expect(gaps.open).toBe(false);
-  for (const text of ["需要补齐截图", "必须修复：修复失效按钮 · 功能错误"])
-    expect(screen.getByText(text).closest("details")).toBeNull();
-  expect(
-    screen.getByText(/· 前置条件：先升级角色/).closest("details"),
-  ).toBeNull();
+  expect(screen.getByText("需要补齐截图").closest("details")).toBeNull();
+  const folded = (text: string | RegExp) =>
+    screen
+      .getAllByText(text)
+      .map((e) => e.closest("details")?.querySelector("summary")?.textContent);
+  expect(folded("必须修复：修复失效按钮 · 功能错误")).toEqual(["合并详情"]);
+  expect(folded(/· 前置条件：先升级角色/)).toEqual(["合并详情"]);
+  const details = screen.getByText("合并详情").closest("details");
+  expect(details?.open).toBe(false);
 });
 
 test("C-205: PM ownership comes from the read model even when its snooze reason says to hand off", () => {

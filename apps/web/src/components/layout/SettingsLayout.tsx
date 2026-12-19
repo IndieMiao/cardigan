@@ -67,6 +67,41 @@ export function SettingsNavItem({
   );
 }
 
+/**
+ * C-1034: a folded set of navigation items (高级). The toggle is a navigation
+ * row with a disclosure arrow; folded items leave the list and the tab order.
+ */
+export function SettingsNavGroup({
+  label,
+  open,
+  onOpenChange,
+  children,
+}: {
+  label: ReactNode;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        className={cn(styles.navItem, styles.navToggle)}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => onOpenChange(!open)}
+      >
+        <ChevronRightIcon aria-hidden="true" />
+        {label}
+      </button>
+      <div id={id} className={styles.navGroup} hidden={!open}>
+        {children}
+      </div>
+    </>
+  );
+}
+
 /** One settings panel with a bounded line length; groups stack inside it. */
 export function SettingsPanel({
   title,
@@ -354,6 +389,48 @@ export function SettingsSection({
     <section aria-labelledby={id} className={styles.section}>
       <h3 id={id}>{title}</h3>
       {children}
+    </section>
+  );
+}
+
+/**
+ * C-1034: the read-only rest of a settings drawer, folded under “详情” by
+ * default. Folded content stays mounted but hidden (out of the tab order).
+ */
+export function SettingsDetails({
+  defaultOpen = false,
+  children,
+}: {
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const [open, setOpen] = useState(defaultOpen);
+  // A link into the folded part (e.g. a role version) opens it.
+  useEffect(() => {
+    if (defaultOpen) setOpen(true);
+  }, [defaultOpen]);
+  return (
+    <section
+      aria-labelledby={`${id}-title`}
+      className={cn(styles.section, styles.details)}
+    >
+      <h3>
+        <button
+          id={`${id}-title`}
+          type="button"
+          className={styles.groupToggle}
+          aria-expanded={open}
+          aria-controls={`${id}-body`}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <ChevronRightIcon aria-hidden="true" />
+          详情
+        </button>
+      </h3>
+      <div id={`${id}-body`} className={styles.detailsBody} hidden={!open}>
+        {children}
+      </div>
     </section>
   );
 }

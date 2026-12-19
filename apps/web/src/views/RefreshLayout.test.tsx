@@ -19,6 +19,7 @@ import type {
 import { changeControl } from "../testing/controls.js";
 import { card, fakeClient } from "../testing/fixtures.js";
 import { fixtureNeedsCounts } from "../testing/needs-fixture.js";
+import { openSettingsTab } from "../testing/settings-nav.js";
 import { ActivityPage } from "./ActivityPage.js";
 import { CardDetailPage } from "./CardDetailPage.js";
 import { CardListPage } from "./CardListPage.js";
@@ -239,8 +240,7 @@ test.each(cases)(
     const client = fakeClient({ ...fixture, [method]: read });
     const props = { client, projectId: "p-1", revision: 0 };
     const view = render(component(props));
-    if (tab)
-      fireEvent.click(screen.getByRole("button", { name: tab, exact: true }));
+    if (tab) openSettingsTab(tab);
     await act(async () => {});
     const content = view.container.querySelector(target) as Element;
     expect(content).not.toBeNull();
@@ -366,6 +366,7 @@ test("saving preferences reports progress, failure and success without moving th
     setPreferences: save,
   });
   const view = render(<SettingsPage client={client} projectId="p-1" />);
+  openSettingsTab("偏好");
   await act(async () => {});
   const before = flowLayout(view.container);
   const group = view.container.querySelector("[data-settings-group]");

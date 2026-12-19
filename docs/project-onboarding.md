@@ -20,9 +20,9 @@ cardigan project doctor --project <p>
 | 4 | 角色 | 第 2 步带了 `--template` 或 `--from` 就已完成；否则 `cardigan project-template apply <项目模板> --project <p>` 或 `cardigan project copy-setup --from <src> --project <p>`。角色引用的启动配置必须在 `launch.yaml` 里 | 否 |
 | 5 | 员工 | 员工是全局的：给现有员工加上本项目 `cardigan employee update <E-n> --projects <原项目>,<p>`（整表替换），或 `employee add`。常驻 PM 和主机运维各至少一名 | 否 |
 | 6 | 项目偏好 | 同第 4 步一起设置。按项目模板时带上模板里的流程版本、高危路径和安全路径，**授权类不进模板**；用 `--from` 复制时**授权和门禁类都不复制**（见下）。不带的保持新项目默认，由人按需 `cardigan preference set … --project <p>` | 否 |
-| 7 | `merge-gate.yaml` 项目段和执行器 | `cardigan config merge-gate add <p> --repo <owner/repo> [--push-key-file <相对路径> --known-hosts-file <相对路径>]`：按 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 写项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目）。GitHub App 身份沿用文件里唯一的一套；有多套时加 `--app-from <执行器>` 或显式给 `--app-id`、`--installation-id`、`--private-key-file`、`--bot-login`。写之前用 server 的加载器校验，有新错误就不写并列出原因。项目要先在第 2 步建好 | 否 |
-| 8 | GitHub App、部署密钥 | 所有者在 GitHub 上把 App 装到仓库、加可写的部署密钥 | 否 |
-| 9 | 每条基线加检查工作流 | 复制 [`templates/cardigan-check.yml`](templates/cardigan-check.yml) 到每条基线的 `.github/workflows/cardigan-check.yml`，只换六步的命令；第 7 步的 `step_contract` 要与它一致 | 否（合同在第 7 步） |
+| 7 | `merge-gate.yaml` 项目段和执行器 | `cardigan config merge-gate add <p> --repo <owner/repo> [--push-key-file <相对路径> --known-hosts-file <相对路径>]`：按 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 写项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目）。GitHub App 身份沿用文件里唯一的一套；有多套时加 `--app-from <执行器>` 或显式给 `--app-id`、`--installation-id`、`--private-key-file`、`--bot-login`。推送路线用第 8 步生成的 `merge-gate/<p>.deploy-key` 和 `merge-gate/<p>.known_hosts`，所以要带推送路线时先做第 8 步。写之前用 server 的加载器校验，有新错误就不写并列出原因。项目要先在第 2 步建好 | 否 |
+| 8 | GitHub 仓库、部署密钥、App | `cardigan project github-bootstrap --app-executor <执行器> [--repo <地址>] --project <p>`：没给地址就在 gh 登录的账号下建同名私有仓库；加可写部署密钥（`merge-gate/<p>.deploy-key`）；App 没覆盖仓库时在 Needs You 放安装链接，所有者装好后系统自动结项。同时完成第 9 步的主基线 | 否 |
+| 9 | 每条基线加检查工作流 | 第 8 步已给 `--base-branch` 那条基线提交（已有不覆盖）；其它基线复制 [`templates/cardigan-check.yml`](templates/cardigan-check.yml) 到 `.github/workflows/cardigan-check.yml`，只换六步的命令；第 7 步的 `step_contract` 要与它一致 | 否（合同在第 7 步） |
 | 10 | 常驻 PM Office、PM Ops、主机运维 | `cardigan pm create --office`、`pm create --ops`、`host-ops create`、`pm start`、`host-ops start`（都带 `--project <p>`） | 否 |
 | 11 | 给常驻 PM 发开工指令 | 先建一张需求卡，在卡上评论点名 PM | 否 |
 | 12–15 | 每台远程机器：配对向导、建账号、装 helper、开启远程派发、上线 | 按 [Linux](linux-worker.md)、[macOS](macos-worker.md) 手册；设备上建账号和装 helper 要 sudo。向导最后一步开启远程派发，再 `cardigan machine update <机器> --project <p> --status online` | 否 |
@@ -71,6 +71,6 @@ cardigan project create <p> --code <代号> --template <t>
 ## 仍需手工的部分
 
 - 主机：第 1 步克隆；第 6 步设置授权和门禁类偏好；第 7 步跑 `config merge-gate add`；第 17 步登记证据（每台远程机器一条）。
-- 所有者：第 8 步 GitHub 设置。
-- 目标仓库：第 9 步提交工作流。工作流增删、改名或调整步骤时，同时改第 7 步执行器的 `step_contract`。
+- 所有者：第 8 步 App 没覆盖仓库时点一次 Needs You 里的安装链接。
+- 目标仓库：主基线以外的基线提交工作流（第 9 步）。工作流增删、改名或调整步骤时，同时改第 7 步执行器的 `step_contract`。
 - 设备：第 12–15、18 步里要 sudo 的部分。

@@ -13,6 +13,7 @@ import { App } from "../App.js";
 import type { ExecutionCapacity } from "../api.js";
 import { findHelpDocument, helpDocuments } from "../help-content.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { openSettingsTab } from "../testing/settings-nav.js";
 import {
   CAPACITY_HELP_SLUG,
   CapacityProvider,
@@ -89,12 +90,12 @@ test.each([
   expect(button.closest(".page-title")?.querySelector("h1")).toBeTruthy();
   expect(document.querySelectorAll(".capacity-status")).toHaveLength(1);
   if (route === "settings") {
-    fireEvent.click(screen.getByRole("button", { name: "员工" }));
+    openSettingsTab("员工");
     expect(screen.getByRole("button", { name: /Agent 4\/10/u })).toBeTruthy();
     // C-511: the machine page, where each machine's detail edits its
     // limit; merge check targets stay listed, read only. C-576 removed the
     // duplicate 并发与容量 entry.
-    fireEvent.click(screen.getByRole("button", { name: "机器" }));
+    openSettingsTab("机器");
     await screen.findByRole("heading", { name: "机器" });
     expect(window.location.hash).toContain("tab=machines");
     expect(screen.getByRole("heading", { name: "合并检查" })).toBeTruthy();

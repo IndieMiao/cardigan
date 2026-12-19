@@ -152,9 +152,7 @@ export function SettingsSaveNotice() {
     window.location.hash = routeHash({
       kind: "settings",
       projectId: failed.project,
-      ...(failed.panel === "preferences"
-        ? {}
-        : { filters: { tab: failed.panel } }),
+      filters: { tab: failed.panel },
     });
   };
   return createElement(

@@ -21,6 +21,7 @@ import {
 import { CapacityProvider } from "../components/Capacity.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { fixtureMachines } from "../testing/machines-fixture.js";
+import { openDetails } from "../testing/settings-nav.js";
 import { MachinesSettings } from "./MachinesSettings.js";
 import { resetMachineActions } from "./machine-actions.js";
 import { resetSettingWrites } from "./useSettingWrite.js";
@@ -101,6 +102,8 @@ async function openDetail(c: CardiganClient, canEdit = true) {
   fireEvent.click(within(table).getByRole("button", { name: "本机" }));
   const drawer = await screen.findByRole("dialog");
   await within(drawer).findByText("概况");
+  // C-1034: everything past the status sits under 详情.
+  openDetails(drawer);
   return within(drawer);
 }
 const capabilityTable = (drawer: ReturnType<typeof within>) =>

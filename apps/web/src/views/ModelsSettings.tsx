@@ -14,6 +14,7 @@ import { EmptyState, StatusTag, Time } from "../components/Foundation.js";
 import { CardDetailLayout } from "../components/layout/CardDetailLayout.js";
 import { DataTableCell } from "../components/layout/DataTableLayout.js";
 import {
+  SettingsDetails,
   SettingsDialogActions,
   SettingsFact,
   SettingsFacts,
@@ -25,8 +26,10 @@ import {
   useDiscardGuard,
   useDrawerReturnFocus,
 } from "../components/layout/SettingsLayout.js";
+import { Menu } from "../components/Menu.js";
 import { RequestFeedback } from "../components/RequestFeedback.js";
 import { Button } from "../components/ui/button.js";
+import { ChevronDownIcon } from "../components/ui/icons.js";
 import {
   TableBody,
   TableHead,
@@ -66,9 +69,12 @@ const CHECK_POLL_MS = 2000;
 export function ModelsSettings({
   client,
   projectId,
+  reveal = false,
 }: {
   client: CardiganClient;
   projectId: string;
+  /** C-1034: shown below the employees; a link to models scrolls here. */
+  reveal?: boolean;
 }) {
   const settings = useLaunchSettingsReader(client);
   const { read } = settings;
@@ -139,6 +145,14 @@ export function ModelsSettings({
     () => newProvider.current,
   );
   const provider = data && openProvider && locateProvider(data, openProvider);
+  const revealed = useRef(false);
+  useEffect(() => {
+    if (!reveal) revealed.current = false;
+    else if (data && !revealed.current) {
+      revealed.current = true;
+      document.getElementById("models")?.scrollIntoView?.({ block: "start" });
+    }
+  }, [reveal, data]);
   return (
     <>
       <SettingsPanel
@@ -649,56 +663,6 @@ function ProviderDetail({
         )}
         {mode === "view" && (
           <>
-            <SettingsSection title="配置">
-              <SettingsFacts>
-                <SettingsFact label="ID">
-                  <code>{provider.id}</code>
-                </SettingsFact>
-                <SettingsFact label="名称">{provider.name}</SettingsFact>
-                <SettingsFact label="Harness">
-                  {provider.harness ?? "—"}
-                </SettingsFact>
-                <SettingsFact label="协议">{provider.api ?? "—"}</SettingsFact>
-                <SettingsFact label="端点">
-                  {provider.base_url ? <code>{provider.base_url}</code> : "—"}
-                </SettingsFact>
-              </SettingsFacts>
-            </SettingsSection>
-            <SettingsSection title="环境变量">
-              {env.length === 0 ? (
-                <EmptyState>没有环境变量</EmptyState>
-              ) : (
-                <SettingsFacts>
-                  {env.map((v) => (
-                    <SettingsFact key={v.name} label={<code>{v.name}</code>}>
-                      {v.value === null ? (
-                        "已隐藏"
-                      ) : v.value === "" ? (
-                        "—"
-                      ) : (
-                        <code>{v.value}</code>
-                      )}
-                    </SettingsFact>
-                  ))}
-                </SettingsFacts>
-              )}
-            </SettingsSection>
-            <SettingsSection title="密钥">
-              {secrets.length === 0 ? (
-                <EmptyState>不需要密钥</EmptyState>
-              ) : (
-                <SettingsFacts>
-                  {secrets.map((secret) => (
-                    <SettingsFact
-                      key={secret.env}
-                      label={<code>{secret.env}</code>}
-                    >
-                      <code>{secret.key}</code> <SecretStatus secret={secret} />
-                    </SettingsFact>
-                  ))}
-                </SettingsFacts>
-              )}
-            </SettingsSection>
             <Checks
               settings={settings}
               title="在线探测"
@@ -710,16 +674,73 @@ function ProviderDetail({
               reread={reread}
               follow={follow}
             />
-            <SettingsSection title="使用者">
-              {profiles.length + models.length === 0 ? (
-                <EmptyState>没有启动配置或模型别名使用</EmptyState>
-              ) : (
+            <SettingsDetails>
+              <SettingsSection title="配置">
                 <SettingsFacts>
-                  <SettingsFact label="启动配置">{list(profiles)}</SettingsFact>
-                  <SettingsFact label="模型别名">{list(models)}</SettingsFact>
+                  <SettingsFact label="ID">
+                    <code>{provider.id}</code>
+                  </SettingsFact>
+                  <SettingsFact label="名称">{provider.name}</SettingsFact>
+                  <SettingsFact label="Harness">
+                    {provider.harness ?? "—"}
+                  </SettingsFact>
+                  <SettingsFact label="协议">
+                    {provider.api ?? "—"}
+                  </SettingsFact>
+                  <SettingsFact label="端点">
+                    {provider.base_url ? <code>{provider.base_url}</code> : "—"}
+                  </SettingsFact>
                 </SettingsFacts>
-              )}
-            </SettingsSection>
+              </SettingsSection>
+              <SettingsSection title="环境变量">
+                {env.length === 0 ? (
+                  <EmptyState>没有环境变量</EmptyState>
+                ) : (
+                  <SettingsFacts>
+                    {env.map((v) => (
+                      <SettingsFact key={v.name} label={<code>{v.name}</code>}>
+                        {v.value === null ? (
+                          "已隐藏"
+                        ) : v.value === "" ? (
+                          "—"
+                        ) : (
+                          <code>{v.value}</code>
+                        )}
+                      </SettingsFact>
+                    ))}
+                  </SettingsFacts>
+                )}
+              </SettingsSection>
+              <SettingsSection title="密钥">
+                {secrets.length === 0 ? (
+                  <EmptyState>不需要密钥</EmptyState>
+                ) : (
+                  <SettingsFacts>
+                    {secrets.map((secret) => (
+                      <SettingsFact
+                        key={secret.env}
+                        label={<code>{secret.env}</code>}
+                      >
+                        <code>{secret.key}</code>{" "}
+                        <SecretStatus secret={secret} />
+                      </SettingsFact>
+                    ))}
+                  </SettingsFacts>
+                )}
+              </SettingsSection>
+              <SettingsSection title="使用者">
+                {profiles.length + models.length === 0 ? (
+                  <EmptyState>没有启动配置或模型别名使用</EmptyState>
+                ) : (
+                  <SettingsFacts>
+                    <SettingsFact label="启动配置">
+                      {list(profiles)}
+                    </SettingsFact>
+                    <SettingsFact label="模型别名">{list(models)}</SettingsFact>
+                  </SettingsFacts>
+                )}
+              </SettingsSection>
+            </SettingsDetails>
           </>
         )}
         {drawer.dialog}
@@ -837,8 +858,29 @@ function ProfileDetail({
       actions={
         mode.kind === "view" ? (
           <>
-            <Button onClick={() => setMode({ kind: "copy" })}>复制</Button>
-            <Button onClick={() => setMode({ kind: "delete" })}>删除</Button>
+            {/* C-1034: 编辑 stays in view; copy and delete behind “更多”. */}
+            <Menu
+              label="更多启动配置操作"
+              trigger={
+                <Button aria-label="更多启动配置操作">
+                  更多
+                  <ChevronDownIcon aria-hidden="true" />
+                </Button>
+              }
+              items={[
+                {
+                  id: "copy",
+                  label: "复制",
+                  onSelect: () => setMode({ kind: "copy" }),
+                },
+                { id: "delete-separator", kind: "separator" },
+                {
+                  id: "delete",
+                  label: "删除",
+                  onSelect: () => setMode({ kind: "delete" }),
+                },
+              ]}
+            />
             <Button variant="primary" onClick={() => setMode({ kind: "edit" })}>
               编辑
             </Button>
@@ -867,93 +909,6 @@ function ProfileDetail({
         )}
         {mode.kind === "view" && (
           <>
-            <SettingsSection title="配置">
-              <SettingsFacts>
-                <SettingsFact label="Harness">{profile.harness}</SettingsFact>
-                <SettingsFact label="Provider">
-                  {provider ? (
-                    <>
-                      {provider.name} <code>{provider.id}</code>
-                    </>
-                  ) : (
-                    (profile.provider ?? "—")
-                  )}
-                </SettingsFact>
-                <SettingsFact label="端点">
-                  {provider?.base_url ? <code>{provider.base_url}</code> : "—"}
-                </SettingsFact>
-                <SettingsFact label="模型别名">
-                  {profile.model_alias ?? "—"}
-                </SettingsFact>
-                <SettingsFact label="模型标识">
-                  {profile.model_id ? <code>{profile.model_id}</code> : "—"}
-                </SettingsFact>
-                <SettingsFact label="参数">
-                  {parameterSummary(profile.parameters)}
-                </SettingsFact>
-                <SettingsFact label="CLI 版本">
-                  {profile.cli.version ?? "—"}
-                </SettingsFact>
-                <SettingsFact label="CLI 路径">
-                  {profile.cli.path ? <code>{profile.cli.path}</code> : "—"}
-                </SettingsFact>
-              </SettingsFacts>
-              {(provider || profile.model_alias) && (
-                <SettingsDialogActions>
-                  {provider && (
-                    <Button
-                      onClick={() =>
-                        setMode({ kind: "provider", id: provider.id })
-                      }
-                    >
-                      编辑 Provider
-                    </Button>
-                  )}
-                  {profile.model_alias && (
-                    <Button
-                      onClick={() =>
-                        setMode({
-                          kind: "alias",
-                          alias: profile.model_alias ?? "",
-                        })
-                      }
-                    >
-                      编辑模型别名
-                    </Button>
-                  )}
-                </SettingsDialogActions>
-              )}
-            </SettingsSection>
-            <SettingsSection title="模型元数据">
-              <SettingsFacts>
-                <SettingsFact label="上下文窗口">
-                  {tokens(meta?.context_window)}
-                </SettingsFact>
-                <SettingsFact label="最大输出">
-                  {tokens(meta?.max_output_tokens)}
-                </SettingsFact>
-                <SettingsFact label="价格">{price(meta?.cost)}</SettingsFact>
-                <SettingsFact label="推理强度">
-                  {list(meta?.reasoning_efforts)}
-                </SettingsFact>
-              </SettingsFacts>
-            </SettingsSection>
-            <SettingsSection title="密钥">
-              {profile.secrets.length === 0 ? (
-                <EmptyState>不需要密钥</EmptyState>
-              ) : (
-                <SettingsFacts>
-                  {profile.secrets.map((s) => (
-                    <SettingsFact key={s.key} label={<code>{s.key}</code>}>
-                      <StatusTag
-                        status={s.set ? "passed" : "blocked"}
-                        label={s.set ? "已设置" : "未设置"}
-                      />
-                    </SettingsFact>
-                  ))}
-                </SettingsFacts>
-              )}
-            </SettingsSection>
             <Checks
               settings={settings}
               lastCheck={profile.last_check}
@@ -963,13 +918,106 @@ function ProfileDetail({
               reread={reread}
               follow={follow}
             />
-            <SettingsSection title="使用者">
-              {profile.references.length === 0 ? (
-                <EmptyState>没有角色或员工使用</EmptyState>
-              ) : (
-                <References refs={profile.references} projectId={projectId} />
-              )}
-            </SettingsSection>
+            <SettingsDetails>
+              <SettingsSection title="配置">
+                <SettingsFacts>
+                  <SettingsFact label="Harness">{profile.harness}</SettingsFact>
+                  <SettingsFact label="Provider">
+                    {provider ? (
+                      <>
+                        {provider.name} <code>{provider.id}</code>
+                      </>
+                    ) : (
+                      (profile.provider ?? "—")
+                    )}
+                  </SettingsFact>
+                  <SettingsFact label="端点">
+                    {provider?.base_url ? (
+                      <code>{provider.base_url}</code>
+                    ) : (
+                      "—"
+                    )}
+                  </SettingsFact>
+                  <SettingsFact label="模型别名">
+                    {profile.model_alias ?? "—"}
+                  </SettingsFact>
+                  <SettingsFact label="模型标识">
+                    {profile.model_id ? <code>{profile.model_id}</code> : "—"}
+                  </SettingsFact>
+                  <SettingsFact label="参数">
+                    {parameterSummary(profile.parameters)}
+                  </SettingsFact>
+                  <SettingsFact label="CLI 版本">
+                    {profile.cli.version ?? "—"}
+                  </SettingsFact>
+                  <SettingsFact label="CLI 路径">
+                    {profile.cli.path ? <code>{profile.cli.path}</code> : "—"}
+                  </SettingsFact>
+                </SettingsFacts>
+                {(provider || profile.model_alias) && (
+                  <SettingsDialogActions>
+                    {provider && (
+                      <Button
+                        onClick={() =>
+                          setMode({ kind: "provider", id: provider.id })
+                        }
+                      >
+                        编辑 Provider
+                      </Button>
+                    )}
+                    {profile.model_alias && (
+                      <Button
+                        onClick={() =>
+                          setMode({
+                            kind: "alias",
+                            alias: profile.model_alias ?? "",
+                          })
+                        }
+                      >
+                        编辑模型别名
+                      </Button>
+                    )}
+                  </SettingsDialogActions>
+                )}
+              </SettingsSection>
+              <SettingsSection title="模型元数据">
+                <SettingsFacts>
+                  <SettingsFact label="上下文窗口">
+                    {tokens(meta?.context_window)}
+                  </SettingsFact>
+                  <SettingsFact label="最大输出">
+                    {tokens(meta?.max_output_tokens)}
+                  </SettingsFact>
+                  <SettingsFact label="价格">{price(meta?.cost)}</SettingsFact>
+                  <SettingsFact label="推理强度">
+                    {list(meta?.reasoning_efforts)}
+                  </SettingsFact>
+                </SettingsFacts>
+              </SettingsSection>
+              <SettingsSection title="密钥">
+                {profile.secrets.length === 0 ? (
+                  <EmptyState>不需要密钥</EmptyState>
+                ) : (
+                  <SettingsFacts>
+                    {profile.secrets.map((s) => (
+                      <SettingsFact key={s.key} label={<code>{s.key}</code>}>
+                        <StatusTag
+                          status={s.set ? "passed" : "blocked"}
+                          label={s.set ? "已设置" : "未设置"}
+                        />
+                      </SettingsFact>
+                    ))}
+                  </SettingsFacts>
+                )}
+              </SettingsSection>
+              <SettingsSection title="使用者">
+                {profile.references.length === 0 ? (
+                  <EmptyState>没有角色或员工使用</EmptyState>
+                ) : (
+                  <References refs={profile.references} projectId={projectId} />
+                )}
+              </SettingsSection>
+            </SettingsDetails>
           </>
         )}
         {drawer.dialog}

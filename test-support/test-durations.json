@@ -389,7 +389,6 @@
     "apps/web/src/views/ExecutionSort.test.tsx": 3162,
     "apps/web/src/views/FeishuSettings.test.tsx": 2503,
     "apps/web/src/views/HelpPage.test.tsx": 1206,
-    "apps/web/src/views/HumanCardTemplatesSetting.test.tsx": 934,
     "apps/web/src/views/LaunchProfileSelect.test.tsx": 476,
     "apps/web/src/views/MachineDevices.test.tsx": 1102,
     "apps/web/src/views/MachineReservations.test.tsx": 1139,

@@ -753,3 +753,112 @@ test("machine preference is neutral by default and retains operator order", asyn
   }
   expect(await run([...set, '["worker","worker"]'])).not.toBe(0);
 });
+
+// C-1034: the Web settings page dropped these controls; the CLI keeps them.
+const reminderPolicy = {
+  min_minutes: 5,
+  max_minutes: 600,
+  min_count: 1,
+  max_count: 5,
+  unassigned_ready_after_minutes: 30,
+  pre_merge_check_pending_after_minutes: null,
+  repeat: true,
+  repeat_interval_minutes: 60,
+  max_reminders: 3,
+};
+
+test("C-1034 system-reminder-policy is set from the CLI, validated, audited and cleared with off", async () => {
+  const name = "system-reminder-policy";
+  expect(await run(["preference", "get", name])).toBe(0);
+  expect(output).toContain(`${name}: null`);
+  for (const invalid of [
+    "yes",
+    "null",
+    "[]",
+    JSON.stringify({ ...reminderPolicy, min_minutes: 0 }),
+    JSON.stringify({ ...reminderPolicy, repeat_interval_minutes: null }),
+    JSON.stringify({ ...reminderPolicy, extra: 1 }),
+  ])
+    expect(await run(["preference", "set", name, invalid])).not.toBe(0);
+  expect(
+    await run(["preference", "set", name, JSON.stringify(reminderPolicy)]),
+  ).toBe(0);
+  expect(await run(["preference", "get", name])).toBe(0);
+  expect(output).toContain(`${name}: ${JSON.stringify(reminderPolicy)}`);
+  expect(
+    await main(["preference", "set", name, "off"], {
+      ...io,
+      env: { ...io.env, CARDIGAN_TOKEN: "fixture-agent-token" },
+    }),
+  ).not.toBe(0);
+  const stored = () =>
+    store.uow.read((tx) =>
+      tx.project_preferences.get("preferences", "preferences"),
+    )?.system_reminder_policy;
+  expect(stored()).toEqual(reminderPolicy);
+  expect(await run(["preference", "set", name, "off"])).toBe(0);
+  expect(stored()).toBeNull();
+  const audits = store.uow
+    .read((tx) => tx.events.listAfter("preferences", undefined, 0))
+    .filter(
+      (e) =>
+        e.type === "project_preferences_updated" &&
+        e.payload.preference === "system_reminder_policy",
+    );
+  expect(audits).toHaveLength(2);
+});
+
+test("C-1034 settings without a Web control keep their stored values while other preferences change", async () => {
+  for (const args of [
+    ["merge-confirm-stall-after", "90"],
+    ["merge-confirm-snooze-default", "120"],
+    ["merge-confirm-snooze-max", "600"],
+    ["auto-merge-paused", "on"],
+    ["human-card-templates", "dev", "on"],
+    ["system-reminder-policy", JSON.stringify(reminderPolicy)],
+  ])
+    expect(await run(["preference", "set", ...args])).toBe(0);
+  const stored = () => {
+    const p = store.uow.read((tx) =>
+      tx.project_preferences.get("preferences", "preferences"),
+    );
+    return {
+      stall: p?.merge_confirm_stall_after_minutes,
+      snooze: p?.merge_confirm_snooze_default_minutes,
+      snoozeMax: p?.merge_confirm_snooze_max_minutes,
+      paused: p?.auto_merge_paused,
+      templates: p?.human_card_templates,
+      policy: p?.system_reminder_policy,
+    };
+  };
+  const before = stored();
+  expect(before).toEqual({
+    stall: 90,
+    snooze: 120,
+    snoozeMax: 600,
+    paused: true,
+    templates: expect.arrayContaining(["story", "dev"]),
+    policy: reminderPolicy,
+  });
+  // Settings the page still shows write only their own field.
+  for (const args of [
+    ["cross-card-read", "off"],
+    ["auto-merge", "on"],
+    ["pm-merge-confirmation", "off"],
+    ["decision-delegation", "publish", "on"],
+    ["review-max-rounds", "4"],
+  ])
+    expect(await run(["preference", "set", ...args])).toBe(0);
+  expect(stored()).toEqual(before);
+  for (const [name, shown] of [
+    ["merge-confirm-stall-after", "90"],
+    ["merge-confirm-snooze-default", "120"],
+    ["merge-confirm-snooze-max", "600"],
+    ["auto-merge-paused", "on"],
+  ]) {
+    expect(await run(["preference", "get", name as string])).toBe(0);
+    expect(output.join("\n")).toContain(`${name}: ${shown}`);
+  }
+  expect(await run(["preference", "set", "auto-merge-paused", "off"])).toBe(0);
+  expect(stored().paused).toBe(false);
+});

@@ -161,20 +161,6 @@
     "count": 1
   },
   {
-    "path": "views/IndependentReviewLimitSetting.tsx",
-    "kind": "native-input",
-    "hash": "6570f9cf9a7e6e33",
-    "text": "<input type=\"checkbox\" checked={enabled} disabled={busy} onChange={(e) => setEnabled(e.target.checked)} />",
-    "count": 1
-  },
-  {
-    "path": "views/IndependentReviewLimitSetting.tsx",
-    "kind": "native-button",
-    "hash": "d203f36c4af4b7e6",
-    "text": "<button type=\"submit\" disabled={busy || !valid || !dirty}>",
-    "count": 1
-  },
-  {
     "path": "views/LoginPage.tsx",
     "kind": "native-input",
     "hash": "457ad8a0b25c75d3",
@@ -198,71 +184,8 @@
   {
     "path": "views/NeedsYouPage.tsx",
     "kind": "native-button",
-    "hash": "667fe198b0debf60",
-    "text": "<button type=\"submit\" form={`merge-${q.id}`} className={suggestion && !suggestion.stale ? \"quiet\" : undefined} disabled={action.busy || mergeBlocked} >",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "96dedfaf16f5ea81",
-    "text": "<button type=\"button\" className=\"quiet\" disabled={action.busy} onClick={() => void action.run( [ projectId, cardId, \"recheck\", check.completion_id, check.attemp",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "eedb791f8111fbe7",
-    "text": "<button type=\"button\" className=\"quiet\" disabled={action.busy} onClick={() => setHolding(true)} >",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "4b37cdef79bbe43c",
-    "text": "<button type=\"button\" className=\"quiet\" disabled={action.busy} onClick={() => setReturning(true)} >",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-input",
-    "hash": "ced8fa4a7d48e3fe",
-    "text": "<input type=\"datetime-local\" value={holdUntil} onChange={(e) => setHoldUntil(e.target.value)} />",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "54e26ad6b195283a",
-    "text": "<button type=\"submit\" disabled={action.busy || !holdReason.trim()}>",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "7201f73bafa82c53",
-    "text": "<button type=\"button\" className=\"quiet\" disabled={action.busy} onClick={() => setHolding(false)} >",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "7fc3be4962929f33",
-    "text": "<button ref={overrideCancel} type=\"button\">",
-    "count": 1
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
     "hash": "de2f5a07f116a3d7",
     "text": "<button type=\"submit\" disabled={action.busy || !reason.trim()}>",
-    "count": 2
-  },
-  {
-    "path": "views/NeedsYouPage.tsx",
-    "kind": "native-button",
-    "hash": "68540b5d8a84c3ea",
-    "text": "<button type=\"button\" className=\"quiet\" disabled={action.busy} onClick={() => setReturning(false)} >",
     "count": 1
   },
   {

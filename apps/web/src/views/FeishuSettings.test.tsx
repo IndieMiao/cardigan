@@ -9,6 +9,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type FeishuBindingView } from "../api.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { openSettingsTab } from "../testing/settings-nav.js";
 import { FeishuSettings } from "./FeishuSettings.js";
 import { SettingsPage } from "./SettingsPage.js";
 import { resetSettingWrites, SettingsSaveNotice } from "./useSettingWrite.js";
@@ -143,8 +144,7 @@ test.each(["panel", "page"])(
     fireEvent.click(submit);
     fireEvent.click(submit);
     expect(api.mock.calls.filter(([a]) => a === "unbind")).toHaveLength(1);
-    if (leave === "panel")
-      fireEvent.click(screen.getByRole("button", { name: "偏好" }));
+    if (leave === "panel") openSettingsTab("偏好");
     else {
       rerender(view(false));
       window.location.hash = "#/p/p-1/cards";

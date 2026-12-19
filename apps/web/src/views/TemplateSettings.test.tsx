@@ -18,6 +18,7 @@ import {
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { openSettingsTab } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 const general: TemplateVersion = {
@@ -105,7 +106,7 @@ beforeEach(() => {
 });
 async function open(client = api()) {
   render(<SettingsPage client={client} projectId="p-1" />);
-  fireEvent.click(screen.getByRole("button", { name: "卡片模板" }));
+  openSettingsTab("卡片模板");
   await screen.findByRole("table");
 }
 
@@ -340,7 +341,7 @@ test("late validation responses cannot enable a newer invalid draft; live refres
   });
   const client = { ...api(), validateTemplate };
   const view = render(<SettingsPage client={client} projectId="p-1" />);
-  fireEvent.click(screen.getByRole("button", { name: "卡片模板" }));
+  openSettingsTab("卡片模板");
   fireEvent.click(await screen.findByRole("button", { name: "新建模板" }));
   changeControl(screen.getByLabelText("模板编号"), {
     target: { value: "older" },

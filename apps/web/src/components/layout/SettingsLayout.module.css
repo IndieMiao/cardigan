@@ -75,6 +75,34 @@
     outline: var(--ui-focus-width) solid var(--ui-focus);
     outline-offset: calc(-1 * var(--ui-focus-width));
   }
+  /* C-1034: the folded “高级” items; the toggle reads as a navigation row. */
+  .navToggle {
+    gap: var(--ui-space-1);
+    margin-block-start: var(--ui-space-2);
+  }
+  .navToggle :global(.lucide) {
+    flex: none;
+    width: var(--ui-icon);
+    height: var(--ui-icon);
+    color: var(--text-muted);
+  }
+  .navToggle[aria-expanded="true"] :global(.lucide) {
+    transform: rotate(90deg);
+  }
+  .navGroup {
+    display: contents;
+  }
+  .navGroup[hidden] {
+    display: none;
+  }
+  /* Item text lines up with the label after the arrow. */
+  .navGroup > .navItem {
+    padding-inline-start: calc(
+      var(--ui-space-2) +
+      var(--ui-icon) +
+      var(--ui-space-1)
+    );
+  }
   .main {
     min-width: 0;
   }
@@ -137,6 +165,17 @@
     font-size: var(--ui-text-base);
     line-height: var(--ui-leading);
     font-weight: 600;
+  }
+  /* C-1034: the folded rest of a drawer under “详情”. */
+  .details > h3 {
+    display: flex;
+  }
+  .detailsBody {
+    min-width: 0;
+    margin-block-start: var(--ui-space-2);
+  }
+  .detailsBody[hidden] {
+    display: none;
   }
   .section > p {
     margin: 0;
@@ -665,6 +704,12 @@
     }
     .navItem {
       flex: none;
+    }
+    .navToggle {
+      margin-block-start: 0;
+    }
+    .navGroup > .navItem {
+      padding-inline-start: var(--ui-space-2);
     }
     .row {
       padding: var(--ui-space-3);
