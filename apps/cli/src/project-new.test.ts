@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  acquireProjectNewLock,
   BLANK_CHECK_COMMANDS,
   bootstrapPaths,
   CHECK_WORKFLOW_PATH,
@@ -19,8 +20,10 @@ import {
   type GithubBootstrapState,
   PROJECT_NEW_STEPS,
   readProjectNewState,
+  recordProjectNewStep,
   renderCheckWorkflow,
   writeBootstrapState,
+  writeProjectNewState,
 } from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
 import { DEFAULT_ROLE_KINDS } from "@cardigan/roles";
@@ -428,11 +431,20 @@ describe("project new", () => {
     const before = snapshot("demo");
     expect(before.cards).toHaveLength(0);
 
-    // Fixed: the same command picks up at the failed step.
+    // Fixed: the same command picks up at the failed step, and the record
+    // no longer carries its old failure while it runs (C-1049).
     const fixed = fakeStart();
+    let during: unknown = "unread";
     expect(
-      await run(["demo"], { bootstrap: github.bootstrap, start: fixed.start }),
+      await run(["demo"], {
+        bootstrap: github.bootstrap,
+        start: async (input) => {
+          during = (await readProjectNewState(dataDir, "demo"))?.steps.start;
+          return fixed.start(input);
+        },
+      }),
     ).toBe(0);
+    expect(during).toBeUndefined();
     const text = out.join("\n");
     expect(text).toContain(
       "✓ GitHub 仓库、部署密钥和检查工作流：私有仓库 https://github.com/IndieMiao/demo（基线 main），检查工作流已提交，六步命令都是 true（已完成）",
@@ -462,6 +474,55 @@ describe("project new", () => {
     expect(
       snapshot("demo").timeline.filter((e) => e.type === "comment"),
     ).toHaveLength(1);
+  });
+
+  test("C-1049: while one run holds the project, another stops at once and runs no step", async () => {
+    const github = fakeGithub();
+    const broken = fakeStart(new Set(["A-1"]));
+    expect(
+      await run(["demo"], { bootstrap: github.bootstrap, start: broken.start }),
+    ).toBe(1);
+    const before = readFileSync(
+      join(dataDir, "project-new", "demo.json"),
+      "utf8",
+    );
+
+    // Another run (a terminal, or the page's 重试) is still going.
+    const other = await acquireProjectNewLock(dataDir, "demo");
+    expect(other.ok).toBe(true);
+    const fixed = fakeStart();
+    for (const args of [["demo"], ["--id", "demo", "demo"]]) {
+      out = [];
+      err = [];
+      expect(await main(["project", "new", ...args], io)).toBe(1);
+      expect(err.join("\n")).toContain(
+        `项目 demo 正在由另一个 cardigan project new（进程 ${process.pid}`,
+      );
+      expect(err.join("\n")).toContain("这次没有执行任何步骤");
+    }
+    await expect(
+      runProjectNew(["demo"], io, {
+        bootstrap: github.bootstrap,
+        start: fixed.start,
+      }),
+    ).rejects.toThrow("这次没有执行任何步骤");
+    expect(fixed.started).toEqual([]);
+    expect(github.calls).toHaveLength(1);
+    expect(
+      readFileSync(join(dataDir, "project-new", "demo.json"), "utf8"),
+    ).toBe(before);
+    // A new project's number is held the same way before its record exists.
+    const shop = await acquireProjectNewLock(dataDir, "shop");
+    expect(await main(["project", "new", "shop"], io)).toBe(1);
+    expect(await readProjectNewState(dataDir, "shop")).toBeUndefined();
+    if (shop.ok) await shop.release();
+
+    // Once it ends, the rerun continues and leaves no lock behind.
+    if (other.ok) await other.release();
+    expect(
+      await run(["demo"], { bootstrap: github.bootstrap, start: fixed.start }),
+    ).toBe(0);
+    expect(existsSync(join(dataDir, "project-new", "demo.lock"))).toBe(false);
   });
 
   test("a merge gate that cannot be written stops before anything after it; fixed, the rerun finishes", async () => {
@@ -541,8 +602,21 @@ describe("project new", () => {
       (await readProjectNewState(dataDir, "demo"))?.steps.app?.status,
     ).toBe("waiting");
 
+    // C-1049: had the step failed instead, the rerun clears that failure and
+    // still rechecks the installation first (no waiting needed).
+    const stopped = (await readProjectNewState(dataDir, "demo")) as NonNullable<
+      Awaited<ReturnType<typeof readProjectNewState>>
+    >;
+    recordProjectNewStep(
+      stopped,
+      "app",
+      "failed",
+      "查询安装失败",
+      new Date().toISOString(),
+    );
+    await writeProjectNewState(dataDir, stopped);
     installed = true;
-    expect(await run(["demo"], deps)).toBe(0);
+    expect(await run(["demo", "--no-wait"], deps)).toBe(0);
     expect(snapshot("demo").actions.filter((a) => a.status === "open")).toEqual(
       [],
     );
