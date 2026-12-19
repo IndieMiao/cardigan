@@ -2473,3 +2473,50 @@ test("C-1036: an action's unsent result survives leaving the card", async () => 
   ).toBe("手动清理了一半");
   expect(actionNames(back)).toEqual(["确认已完成", "取消", "写评论"]);
 });
+
+test("C-1036 (V-3884): a suggested return keeps one words box; no supplement to lose", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const returning = decision({
+    options: [
+      { key: "a", description: "侧栏底部", impact: "与现有习惯一致" },
+      { key: "request_changes", description: "退回修改", impact: "返工" },
+    ],
+    suggestion: {
+      ...advice,
+      option: "request_changes",
+      return_reason: "补暗色截图",
+    },
+  });
+  // A supplement left open on an earlier visit does not come back here.
+  sessionStorage.setItem(
+    "cardigan.next-step-draft.p 1.Q-3",
+    JSON.stringify({ mode: "note", text: "另外请补 390 截图" }),
+  );
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [returning] }),
+    {
+      client: fakeClient({ recordDecision }),
+    },
+  );
+  expect(within(region).getAllByRole("textbox")).toHaveLength(1);
+  expect(within(region).queryByLabelText("Q-3 补充说明")).toBeNull();
+  const reason = within(region).getByLabelText("Q-3 建议的退回原因");
+  expect(await menuItems(region)).toEqual([
+    "侧栏底部与现有习惯一致",
+    "其他（自己填写）…",
+  ]);
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  fireEvent.change(reason, {
+    target: { value: "补暗色截图，另外请补 390 截图" },
+  });
+  fireEvent.click(primary(region));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "request_changes",
+      "补暗色截图，另外请补 390 截图",
+      expect.any(String),
+    ),
+  );
+});

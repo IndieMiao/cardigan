@@ -149,22 +149,24 @@ export function useCardDecision({
     target: { kind: "decision", id: q?.id ?? "" },
     disabled: pending,
   });
-  const mode = draft.mode;
   // A menu item that opens the text box hands it the focus.
   useEffect(() => {
-    if (mode !== "pick" && focusField.current) field.current?.focus();
-  }, [mode]);
+    if (draft.mode !== "pick" && focusField.current) field.current?.focus();
+  }, [draft.mode]);
   if (!decidableInCard(q)) return undefined;
   const choices = humanDecisionOptions(q.options).filter(
     (o) => o.key !== DECISION_OTHER_OPTION,
   );
   const recommended = recommendedOption(q);
-  const other = mode === "other";
   const returning =
     !!fresh &&
     recommended === fresh.option &&
     fresh.option === "request_changes" &&
     fresh.return_reason !== undefined;
+  // A suggested return already has its words box (the reason); a second,
+  // optional one would be lost on the main button, so there is none.
+  const mode = returning && draft.mode === "note" ? "pick" : draft.mode;
+  const other = mode === "other";
   const typed = draft.text;
   // Files go along whenever a text box shows them.
   const withFiles = mode !== "pick" || returning;
@@ -244,17 +246,21 @@ export function useCardDecision({
     ...(choices.length > (recommended ? 1 : 0)
       ? [{ id: "separator", kind: "separator" } as const]
       : []),
-    mode === "note"
-      ? {
-          id: "no-note",
-          label: CARD_DECISION_COPY.noNote,
-          onSelect: () => update({ mode: "pick" }),
-        }
-      : {
-          id: "note",
-          label: CARD_DECISION_COPY.note,
-          onSelect: () => open("note"),
-        },
+    ...(returning
+      ? []
+      : [
+          mode === "note"
+            ? {
+                id: "no-note",
+                label: CARD_DECISION_COPY.noNote,
+                onSelect: () => update({ mode: "pick" }),
+              }
+            : {
+                id: "note",
+                label: CARD_DECISION_COPY.note,
+                onSelect: () => open("note"),
+              },
+        ]),
     {
       id: "other",
       label: CARD_DECISION_COPY.other,
