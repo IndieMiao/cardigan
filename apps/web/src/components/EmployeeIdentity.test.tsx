@@ -614,13 +614,10 @@ test("Needs You decisions, human actions and incidents display their employee", 
       projectId="p-1"
     />,
   );
+  // C-1038: the decision, the action and the incident share 要你处理.
   expect(
     await screen.findAllByRole("button", { name: "林舟的员工卡片" }),
-  ).toHaveLength(1);
-  fireEvent.click(screen.getByRole("tab", { name: /^待你执行/ }));
-  expect(
-    await screen.findAllByRole("button", { name: "林舟的员工卡片" }),
-  ).toHaveLength(2);
+  ).toHaveLength(3);
 });
 
 test("execution assignment identity opens the profile without expanding its row", async () => {

@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import type { NeedsDecision, NeedsPage, PlainSummaryView } from "../api.js";
 import { PLAIN_SUMMARY_COPY } from "../plain-summary-copy.js";
@@ -152,7 +146,6 @@ test("C-810: an older decision without a plain summary folds its context into �
     within(article).getByText(PLAIN_SUMMARY_COPY.details).closest("details")
       ?.open,
   ).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: /^合并确认/ }));
   const confirmation = await screen.findByRole("article", {
     name: "合并确认 Q-3",
   });

@@ -119,7 +119,7 @@ function needs(data: NeedsPage, role: ProjectRole = "owner") {
   );
 }
 async function row(name: string) {
-  const panel = await screen.findByRole("tabpanel", { name: /^待拍板/ });
+  const panel = await screen.findByRole("tabpanel", { name: /^要你处理/ });
   return within(panel).findByRole("article", { name });
 }
 const handle = (article: HTMLElement, id: string) =>

@@ -6,9 +6,11 @@ import {
   reviewImpactLabel,
 } from "@cardigan/domain";
 import {
+  Fragment,
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -2036,6 +2038,15 @@ function Incident({
   );
 }
 type NeedsResource = ReturnType<typeof useResource<NeedsPage>>;
+/** C-1038: tiers of the 要你处理 list, most urgent first. */
+const Urgency = { anomaly: 0, blocking: 1, open: 2, followup: 3 } as const;
+type Urgency = (typeof Urgency)[keyof typeof Urgency];
+interface UrgencyEntry {
+  readonly key: string;
+  readonly tier: Urgency;
+  readonly waited: number;
+  readonly node: ReactNode;
+}
 export function NeedsYouPage(
   props: Props & { counts?: NeedsCountsResource; invalidation?: string },
 ) {
@@ -2184,15 +2195,139 @@ function NeedsContent({
         ...(data.system_rule_attention ?? []),
       ])
     : 0;
-  const blocking = (data?.decisions ?? []).filter(
-    (q) => q.blocking && !q.followup_notice && !isMergeConfirmation(q),
-  );
-  const followups = (data?.decisions ?? []).filter((q) => q.followup_notice);
-  const merges = (data?.decisions ?? []).filter(
-    (q) => !q.followup_notice && isMergeConfirmation(q),
-  );
-  const other = (data?.decisions ?? []).filter(
-    (q) => !q.blocking && !q.followup_notice && !isMergeConfirmation(q),
+  // C-1038: the three working sections in one list, most urgent first:
+  // anomalies, then what blocks work (blocking decisions, the owner's merge
+  // confirmations and actions holding work), then the rest, then follow-ups
+  // and completion notices; within a tier the longest wait first.
+  // Distillations carry no wait; age them once per read so rows keep their
+  // places while the minute timer re-renders.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one sample per read.
+  const readAt = useMemo(() => Date.now(), [data]);
+  const entries: UrgencyEntry[] = [];
+  const add = (
+    key: string,
+    tier: Urgency,
+    waited: number | null | undefined,
+    node: ReactNode,
+  ) => entries.push({ key, tier, waited: waited ?? 0, node });
+  for (const incident of data?.incidents ?? [])
+    add(
+      `incident/${incident.id}`,
+      Urgency.anomaly,
+      incident.waited_ms,
+      <Gate key={incident.id} item={incident}>
+        <Incident
+          incident={incident}
+          handling={data?.incident_handling}
+          projectId={projectId}
+          elapsed={elapsed}
+        />
+      </Gate>,
+    );
+  for (const finding of data?.system_rule_attention ?? [])
+    add(
+      `rule/${finding.event_id}`,
+      Urgency.anomaly,
+      finding.waited_ms,
+      <NeedsRow
+        label={`指派与催办 ${finding.card_id}`}
+        urgent
+        ids={<RowCard projectId={projectId} id={finding.card_id} />}
+        title={finding.detail}
+        summary="当前没有后台项目经理接手，请安排处理。"
+        time={waitLabel(finding.waited_ms, elapsed)}
+      />,
+    );
+  for (const finding of data?.attention ?? [])
+    add(
+      `attention/${finding.event_id ?? finding.decision_id}/${finding.work_item_id}`,
+      Urgency.anomaly,
+      finding.waited_ms,
+      <NeedsRow
+        label={`审核恢复异常 ${finding.work_item_id}`}
+        urgent
+        ids={
+          <>
+            <RowCard projectId={projectId} id={finding.card_id} />
+            <IdTag id={finding.work_item_id} label="审核工作项" />
+          </>
+        }
+        title={finding.detail}
+        time={waitLabel(finding.waited_ms, elapsed)}
+      />,
+    );
+  for (const q of data?.decisions ?? [])
+    add(
+      `decision/${q.id}`,
+      q.followup_notice
+        ? Urgency.followup
+        : q.blocking || isMergeConfirmation(q)
+          ? Urgency.blocking
+          : Urgency.open,
+      q.waited_ms,
+      <Gate key={q.id} item={q}>
+        {!q.followup_notice && isMergeConfirmation(q) ? (
+          <MergeConfirmation q={q} {...props} />
+        ) : (
+          <Decision q={q} {...props} />
+        )}
+      </Gate>,
+    );
+  for (const item of proposals)
+    add(
+      `proposal/${item.card_id}@${item.version}`,
+      Urgency.open,
+      item.waited_ms,
+      <Gate key={`${item.card_id}@${item.version}`} item={item}>
+        <StoryProposalRow item={item} {...props} />
+      </Gate>,
+    );
+  for (const item of distillations)
+    add(
+      `distillation/${item.card_id}#${item.number}`,
+      Urgency.open,
+      Math.max(0, readAt - Date.parse(item.updated_at)) || 0,
+      <Gate key={`${item.card_id}#${item.number}`} item={item}>
+        <DistillationRow
+          item={item}
+          client={client}
+          projectId={projectId}
+          memory={memory}
+          cardRef={
+            <RowCard
+              projectId={projectId}
+              id={item.card_id}
+              label={item.card_title}
+            />
+          }
+          done={reload}
+        />
+      </Gate>,
+    );
+  for (const item of mine)
+    add(
+      `action/${item.id}`,
+      item.completion_notice !== undefined
+        ? Urgency.followup
+        : item.blocks_merge || item.blocked_work_items?.length
+          ? Urgency.blocking
+          : Urgency.open,
+      item.waited_ms,
+      <Gate key={item.id} item={item}>
+        <HumanAction item={item} {...props} />
+      </Gate>,
+    );
+  for (const item of toClose)
+    add(
+      `close/${item.card_id}`,
+      Urgency.open,
+      item.waited_ms,
+      <Gate key={item.card_id} item={item}>
+        <CardToCloseRow item={item} projectId={projectId} elapsed={elapsed} />
+      </Gate>,
+    );
+  const urgent = entries.sort(
+    (left, right) => left.tier - right.tier || right.waited - left.waited,
   );
   return (
     <section
@@ -2278,119 +2413,10 @@ function NeedsContent({
             !data.system_rule_attention?.length && (
               <EmptyState>没有需要你处理的事</EmptyState>
             )}
-          {!!data.incidents.length && (
-            <NeedsList
-              label="运行异常"
-              title={`运行异常（${data.incidents.length}）`}
-            >
-              {data.incidents.map((incident) => (
-                <Gate key={incident.id} item={incident}>
-                  <Incident
-                    key={incident.id}
-                    incident={incident}
-                    handling={data.incident_handling}
-                    projectId={projectId}
-                    elapsed={elapsed}
-                  />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!data.system_rule_attention?.length && (
-            <NeedsList
-              label="指派与催办待处理"
-              title={`指派与催办待处理（${data.system_rule_attention.length}）`}
-            >
-              {data.system_rule_attention.map((finding) => (
-                <NeedsRow
-                  key={finding.event_id}
-                  label={`指派与催办 ${finding.card_id}`}
-                  urgent
-                  ids={<RowCard projectId={projectId} id={finding.card_id} />}
-                  title={finding.detail}
-                  summary="当前没有后台项目经理接手，请安排处理。"
-                  time={waitLabel(finding.waited_ms, elapsed)}
-                />
-              ))}
-            </NeedsList>
-          )}
-          {!!data.attention?.length && (
-            <NeedsList
-              label="审核恢复异常"
-              title={`审核恢复异常（${data.attention.length}）`}
-            >
-              {data.attention.map((finding) => (
-                <NeedsRow
-                  key={`${finding.event_id ?? finding.decision_id}/${finding.work_item_id}`}
-                  label={`审核恢复异常 ${finding.work_item_id}`}
-                  urgent
-                  ids={
-                    <>
-                      <RowCard projectId={projectId} id={finding.card_id} />
-                      <IdTag id={finding.work_item_id} label="审核工作项" />
-                    </>
-                  }
-                  title={finding.detail}
-                  time={waitLabel(finding.waited_ms, elapsed)}
-                />
-              ))}
-            </NeedsList>
-          )}
-          {!!blocking.length && (
-            <NeedsList
-              label="阻塞拍板"
-              title={`阻塞拍板（${blocking.length}）`}
-            >
-              {blocking.map((q) => (
-                <Gate key={q.id} item={q}>
-                  <Decision q={q} {...props} />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!proposals.length && (
-            <NeedsList
-              label="确认拆解"
-              title={`确认拆解（${proposals.length}）`}
-            >
-              {proposals.map((item) => (
-                <Gate key={`${item.card_id}@${item.version}`} item={item}>
-                  <StoryProposalRow item={item} {...props} />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!distillations.length && (
-            <NeedsList
-              label="确认提炼"
-              title={`确认提炼（${distillations.length}）`}
-            >
-              {distillations.map((item) => (
-                <Gate key={`${item.card_id}#${item.number}`} item={item}>
-                  <DistillationRow
-                    item={item}
-                    client={client}
-                    projectId={projectId}
-                    memory={memory}
-                    cardRef={
-                      <RowCard
-                        projectId={projectId}
-                        id={item.card_id}
-                        label={item.card_title}
-                      />
-                    }
-                    done={reload}
-                  />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!merges.length && (
-            <NeedsList label="合并确认" title={`合并确认（${merges.length}）`}>
-              {merges.map((q) => (
-                <Gate key={q.id} item={q}>
-                  <MergeConfirmation q={q} {...props} />
-                </Gate>
+          {!!urgent.length && (
+            <NeedsList label="要你处理" title={`要你处理（${urgent.length}）`}>
+              {urgent.map((entry) => (
+                <Fragment key={entry.key}>{entry.node}</Fragment>
               ))}
             </NeedsList>
           )}
@@ -2414,52 +2440,6 @@ function NeedsContent({
               {data.pm_held_merges.map((q) => (
                 <Gate key={q.id} item={q}>
                   <MergeConfirmation q={q} {...props} confirmPmTakeover />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!other.length && (
-            <NeedsList label="其他拍板" title={`其他拍板（${other.length}）`}>
-              {other.map((q) => (
-                <Gate key={q.id} item={q}>
-                  <Decision q={q} {...props} />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!followups.length && (
-            <NeedsList
-              label="拍板落实"
-              title={`拍板落实（${followups.length}）`}
-            >
-              {followups.map((q) => (
-                <Gate key={q.id} item={q}>
-                  <Decision q={q} {...props} />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!mine.length && (
-            <NeedsList label="待你执行" title={`待你执行（${mine.length}）`}>
-              {mine.map((item) => (
-                <Gate key={item.id} item={item}>
-                  <HumanAction item={item} {...props} />
-                </Gate>
-              ))}
-            </NeedsList>
-          )}
-          {!!toClose.length && (
-            <NeedsList
-              label="待你标记完成"
-              title={`待你标记完成（${toClose.length}）`}
-            >
-              {toClose.map((item) => (
-                <Gate key={item.card_id} item={item}>
-                  <CardToCloseRow
-                    item={item}
-                    projectId={projectId}
-                    elapsed={elapsed}
-                  />
                 </Gate>
               ))}
             </NeedsList>

@@ -135,7 +135,7 @@ test("pending merge checks show a count without adding a human task, then refres
   expect(list.getByText("（运行中）")).toBeTruthy();
   expect(list.getByText("Q-6")).toBeTruthy();
   expect(list.getAllByRole("link")).toHaveLength(1);
-  expect(screen.queryByRole("region", { name: "合并确认" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "要你处理" })).toBeNull();
   expect(screen.getByText(/没有需要你处理的事/)).toBeTruthy();
   data = {
     ...page([merge()]),
@@ -143,7 +143,7 @@ test("pending merge checks show a count without adding a human task, then refres
     waiting_merge_check_items: [],
   };
   view.rerender(<NeedsYouPage client={client} projectId="p-1" revision={1} />);
-  expect(await screen.findByRole("region", { name: "合并确认" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "要你处理" })).toBeTruthy();
   expect(screen.queryByText(/排队或运行中/)).toBeNull();
 });
 
@@ -182,7 +182,7 @@ test("C-171: a failed human merge check is listed with return, hold and recheck"
       })}
     />,
   );
-  const group = within(await screen.findByRole("region", { name: "合并确认" }));
+  const group = within(await screen.findByRole("region", { name: "要你处理" }));
   const article = within(group.getByRole("article", { name: "合并确认 Q-3" }));
   expect(
     within(article.getByRole("region", { name: "Q-3 状态" })).getByText(
@@ -340,10 +340,10 @@ test.each(
   },
 );
 
-test("groups runtime incidents, blocking decisions, merge confirmations, other decisions and actions in order", async () => {
+test("C-1038: 要你处理 lists all three sections in one list, most urgent first", async () => {
   const data = page([
     q({ id: "Q-4", trigger: null, blocking: false, why: "普通拍板" }),
-    merge({ id: "Q-3", blocking: true }),
+    merge({ id: "Q-3", blocking: true, waited_ms: 60_000 }),
     q({ id: "Q-1", trigger: null, blocking: true, why: "阻塞拍板" }),
     q({
       id: "Q-2",
@@ -351,14 +351,35 @@ test("groups runtime incidents, blocking decisions, merge confirmations, other d
       blocking: false,
       category: "permission",
       why: "权限确认",
+      waited_ms: 600_000,
     }),
+    q({
+      id: "Q-6",
+      trigger: null,
+      blocking: false,
+      why: "已拍板，待落实",
+      waited_ms: 900_000,
+      followup_notice: true,
+    } as Partial<NeedsDecision>),
   ]);
+  const action = data.human_actions[0];
+  if (!action) throw new Error("Missing fixture");
+  data.human_actions = [
+    action,
+    {
+      ...action,
+      id: "H-2",
+      why: "解锁设备",
+      waited_ms: 1_000,
+      blocked_work_items: ["W-1"],
+    },
+  ];
   data.incidents = [
     {
       id: "A-3",
       role_id: "coder",
       runtime_state: "lost",
-      waited_ms: 60000,
+      waited_ms: 1_000,
       card_id: "C-1",
       disconnected_at: "2026-01-01T00:00:00.000Z",
       lost_at: "2026-01-01T00:05:00.000Z",
@@ -372,33 +393,33 @@ test("groups runtime incidents, blocking decisions, merge confirmations, other d
     />,
   );
   await screen.findByRole("article", { name: "拍板 Q-1" });
-  const regions = [
+  const list = screen.getByRole("region", { name: "要你处理" });
+  expect(list.querySelector("header > h2")?.textContent).toBe("要你处理（8）");
+  // Anomalies; then what blocks work, longest wait first (Q-1 2 min, Q-3
+  // 1 min, H-2 1 s); then the rest by wait (Q-2 10 min, H-1 5 min, Q-4
+  // 2 min); follow-ups last.
+  expect(
+    within(list)
+      .getAllByRole("article")
+      .map((row) => row.getAttribute("aria-label")),
+  ).toEqual([
+    "运行异常 A-3",
+    "拍板 Q-1",
+    "合并确认 Q-3",
+    "执行 H-2",
+    "拍板 Q-2",
+    "执行 H-1",
+    "拍板 Q-4",
+    "拍板落实 Q-6",
+  ]);
+  for (const name of [
     "运行异常",
     "阻塞拍板",
     "合并确认",
     "其他拍板",
     "待你执行",
-  ].map((name) => screen.getByRole("region", { name }));
-  const before = (left: Node, right: Node) =>
-    Boolean(
-      left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING,
-    );
-  for (let index = 1; index < regions.length; index += 1)
-    expect(before(regions[index - 1] as Node, regions[index] as Node)).toBe(
-      true,
-    );
-
-  const blocking = within(screen.getByRole("region", { name: "阻塞拍板" }));
-  expect(blocking.getByRole("article", { name: "拍板 Q-1" })).toBeTruthy();
-  expect(blocking.queryByRole("article", { name: "拍板 Q-2" })).toBeNull();
-  const merges = within(screen.getByRole("region", { name: "合并确认" }));
-  expect(merges.getByRole("article", { name: "合并确认 Q-3" })).toBeTruthy();
-  const other = within(screen.getByRole("region", { name: "其他拍板" }));
-  expect(other.getByRole("article", { name: "拍板 Q-2" })).toBeTruthy();
-  expect(other.getByRole("article", { name: "拍板 Q-4" })).toBeTruthy();
-  expect(
-    screen.getByRole("region", { name: "待你执行" }).textContent,
-  ).toContain("连接结果");
+  ])
+    expect(screen.queryByRole("region", { name })).toBeNull();
 });
 
 test("decision cards collapse the background, do not preselect an option and expose the impact", async () => {
@@ -1582,9 +1603,9 @@ test("empty groups are not rendered", async () => {
     />,
   );
   await screen.findByRole("article", { name: "执行 H-1" });
-  for (const name of ["运行异常", "阻塞拍板", "合并确认", "其他拍板"])
+  for (const name of ["交给张良", "待主机操作", "PM 代确认中的合并", "稍后"])
     expect(screen.queryByRole("region", { name })).toBeNull();
-  expect(screen.getByRole("region", { name: "待你执行" })).toBeTruthy();
+  expect(screen.getByRole("region", { name: "要你处理" })).toBeTruthy();
 });
 
 test("Needs You is reachable through the hash navigation and preserves project switching", async () => {
@@ -2394,10 +2415,10 @@ test.each(["host", "human"] as const)(
       .closest("details");
     expect(prior?.open).toBe(false);
     expect(within(article).getByText("查看改写前的内容")).toBeTruthy();
-    // Host actions sit in their own group, outside "待你执行"; rows start folded.
+    // Host actions sit in their own group, outside "要你处理"; rows start folded.
     const group = article.closest("section");
     expect(group?.getAttribute("aria-label")).toBe(
-      triage === "host" ? "待主机操作" : "待你执行",
+      triage === "host" ? "待主机操作" : "要你处理",
     );
     expect(
       within(article)
@@ -2405,7 +2426,7 @@ test.each(["host", "human"] as const)(
         .getAttribute("aria-expanded"),
     ).toBe("false");
     if (triage === "host") {
-      expect(screen.queryByRole("region", { name: "待你执行" })).toBeNull();
+      expect(screen.queryByRole("region", { name: "要你处理" })).toBeNull();
       expect(screen.queryByText(/件事等你处理/)).toBeNull();
     }
   },
@@ -3941,9 +3962,9 @@ test("a story proposal waits for one-click confirmation; a stale version says to
       revision={0}
     />,
   );
-  const group = await screen.findByRole("region", { name: "确认拆解" });
+  const group = await screen.findByRole("region", { name: "要你处理" });
   expect(
-    within(group).getByRole("heading", { name: "确认拆解（1）" }),
+    within(group).getByRole("heading", { name: "要你处理（1）" }),
   ).toBeTruthy();
   const row = within(group).getByRole("article", { name: "确认拆解 C-7" });
   expect(within(row).getByText("确认拆解：第 2 版，2 张子卡")).toBeTruthy();
@@ -3977,7 +3998,7 @@ test("a story proposal waits for one-click confirmation; a stale version says to
   data = { ...proposalPage(3), story_proposals: [] };
   fireEvent.click(screen.getByRole("button", { name: "确认开卡 C-7 第 3 版" }));
   await waitFor(() =>
-    expect(screen.queryByRole("region", { name: "确认拆解" })).toBeNull(),
+    expect(screen.queryByRole("region", { name: "要你处理" })).toBeNull(),
   );
   expect(await screen.findByText("没有需要你处理的事")).toBeTruthy();
 });
@@ -4013,7 +4034,7 @@ test("张良's actions sit in their own group without a complete form and can be
   expect(article.closest("section")?.getAttribute("aria-label")).toBe(
     "交给张良",
   );
-  expect(screen.queryByRole("region", { name: "待你执行" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "要你处理" })).toBeNull();
   expect(screen.queryByText(/件事等你处理/)).toBeNull();
   expect(within(article).getByText("待张良执行")).toBeTruthy();
   expect(screen.queryByText("没有需要你处理的事")).toBeNull();
@@ -4070,9 +4091,9 @@ test("C-750: finished cards wait in 待你标记完成 with PM's note and a link
       })}
     />,
   );
-  const group = await screen.findByRole("region", { name: "待你标记完成" });
+  const group = await screen.findByRole("region", { name: "要你处理" });
   expect(
-    within(group).getByRole("heading", { name: "待你标记完成（2）" }),
+    within(group).getByRole("heading", { name: "要你处理（2）" }),
   ).toBeTruthy();
   const asked = within(group).getByRole("article", {
     name: "待你标记完成 C-23",

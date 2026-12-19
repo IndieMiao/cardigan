@@ -48,6 +48,11 @@ export function NeedsList({
   );
 }
 
+/** C-1038: the toolbar above a tab's lists, spaced from the tab bar like a group. */
+export function NeedsToolbar({ children }: { children: ReactNode }) {
+  return <div className={styles.toolbar}>{children}</div>;
+}
+
 /** Trailing row of a list, e.g. "显示更多" or an empty fact. */
 export function NeedsListFooter({ children }: { children: ReactNode }) {
   return <div className={styles.footer}>{children}</div>;

@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CardiganClient, NeedsDecision, NeedsPage } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { openNeedsView } from "../testing/needs-views.js";
 import { NeedsYouPage } from "./NeedsYouPage.js";
 
 // Radix checkboxes in a form measure themselves.
@@ -119,29 +120,22 @@ const tabs = [
   ["知会", "知会 Q-7"],
 ] as const;
 
-async function openTab(label: string) {
-  const tab = await screen.findByRole("tab", { name: new RegExp(`^${label}`) });
-  await waitFor(() => expect(tab.hasAttribute("disabled")).toBe(false));
-  fireEvent.click(tab);
-  return within(
-    await screen.findByRole("tabpanel", { name: new RegExp(`^${label}`) }),
-  );
-}
+const openTab = (label: (typeof tabs)[number][0]) => openNeedsView(label);
 
-test("a single click when counts first enable the merge tab survives default selection", async () => {
+test("C-1038: a single click when counts first enable the tabs survives default selection", async () => {
   let clicked = false;
   render(
     <Profiler
       id="needs-tabs"
       onRender={() => {
         if (clicked) return;
-        const merge = screen.getByRole<HTMLButtonElement>("tab", {
-          name: /^合并确认/,
+        const notices = screen.getByRole<HTMLButtonElement>("tab", {
+          name: /^知会/,
         });
-        if (merge.disabled) return;
+        if (notices.disabled) return;
         // Click in the first enabled commit, before passive effects run.
         clicked = true;
-        merge.click();
+        notices.click();
       }}
     >
       <NeedsYouPage
@@ -150,25 +144,34 @@ test("a single click when counts first enable the merge tab survives default sel
       />
     </Profiler>,
   );
-  const panel = await screen.findByRole("tabpanel", { name: /^合并确认/ });
-  await within(panel).findByRole("article", { name: "合并确认 Q-3" });
+  const panel = await screen.findByRole("tabpanel", { name: /^知会/ });
+  await within(panel).findByRole("article", { name: "知会 Q-7" });
   expect(screen.getByRole("tab", { selected: true }).textContent).toMatch(
-    /^合并确认/,
+    /^知会/,
   );
 });
 
-test("with the same counts and no click the first nonempty tab is selected", async () => {
+test("C-1038: with the same counts and no click 要你处理 is selected and lists all three sections", async () => {
   render(
     <NeedsYouPage
       projectId="p-1"
       client={fakeClient({ needsYou: async () => data })}
     />,
   );
-  const panel = await screen.findByRole("tabpanel", { name: /^待拍板/ });
+  const panel = await screen.findByRole("tabpanel", { name: /^要你处理/ });
   await within(panel).findByRole("article", { name: "拍板 Q-1" });
+  expect(
+    within(panel).getByRole("article", { name: "合并确认 Q-3" }),
+  ).toBeTruthy();
+  expect(within(panel).getByRole("article", { name: "执行 H-1" })).toBeTruthy();
+  expect(within(panel).queryByRole("article", { name: "稍后 H-2" })).toBeNull();
   expect(screen.getByRole("tab", { selected: true }).textContent).toMatch(
-    /^待拍板/,
+    /^要你处理/,
   );
+  expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+    "要你处理3，3 项待处理或未读",
+    "知会1，1 项待处理或未读",
+  ]);
 });
 
 test.each(tabs)(

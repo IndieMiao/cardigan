@@ -7,6 +7,10 @@
   .readOnly :disabled {
     pointer-events: none;
   }
+  /* C-1038: the 范围 toolbar under the tab bar, as far from it as a group. */
+  .toolbar {
+    margin-top: var(--ui-space-3);
+  }
   /* Group panel: same frame as the card table (stroke border, panel radius). */
   .group {
     margin: var(--ui-space-3) 0 var(--ui-space-6);
