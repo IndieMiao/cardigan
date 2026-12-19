@@ -86,6 +86,7 @@ const TOP_LEVEL_USAGE = [
   "  maintenance begin|run|status|continue|end|abandon  人专用停服维护：暂停派活和自动部署，等在跑工作结束后停服，结束时核对并恢复",
   "  mode get|set normal|slow|rest [--until <时间>] [--patrol-interval <分钟>]  全局运行模式：正常、调慢巡检或休息（不派新 Run），到点自动回到正常（仅人类）",
   "  hc upgrade --version <版本>  人专用 hc 升级：核 SHA-256、分版本目录预置，经维护入口切换、冒烟，失败自动回退",
+  "  project new      一条龙新建项目：项目名（可选 --repo 仓库地址）→ 仓库、配置、合并闸门、常驻 PM、开工需求卡；中断后重跑同一条命令接着做（仅人类）",
   "  project create   创建项目（--code 必填，--template <项目模板> 按模板设置，或 --from <现有项目> 复制角色和偏好）；project code 查看或登记项目代号",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
   "  project doctor   逐项检查新项目接入清单，列出缺失项（只读）",

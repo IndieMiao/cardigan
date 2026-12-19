@@ -144,6 +144,39 @@ function resolveApp(
     : `merge-gate.yaml 里有 ${apps.size} 套 GitHub App 身份，无法自动选择；请指定要沿用的执行器或 App 编号、安装编号、私钥文件和机器人身份`;
 }
 
+/** A GitHub executor's App identity, by executor name. */
+export interface NamedGithubApp extends GithubAppIdentity {
+  readonly executor: string;
+}
+
+/**
+ * C-1042: the GitHub App identities merge-gate.yaml already uses, so a new
+ * project can share one without anyone copying its numbers. A file that
+ * cannot be read safely or parsed yields none.
+ */
+export async function githubAppIdentities(
+  input: {
+    readonly configDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  } = {},
+): Promise<readonly NamedGithubApp[]> {
+  let source: string | undefined;
+  try {
+    source = await readTrustedConfigFile(mergeGateConfigPath(input));
+  } catch {
+    return [];
+  }
+  if (source === undefined) return [];
+  const document = parseDocument(source, { uniqueKeys: true, strict: true });
+  if (document.errors.length) return [];
+  const raw: unknown = document.toJS({ maxAliasCount: 0 });
+  const executors = object(raw) && object(raw.executors) ? raw.executors : {};
+  return Object.entries(executors).flatMap(([executor, entry]) => {
+    const app = appOf(entry);
+    return app ? [{ executor, ...app }] : [];
+  });
+}
+
 export async function addMergeGateProject(
   input: MergeGateProjectInput,
 ): Promise<MergeGateProjectResult> {

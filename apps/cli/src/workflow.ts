@@ -2094,7 +2094,7 @@ function standingPmAssignments(
 }
 
 /** An Assignment with an unfinished Run is already being served. */
-function hasUnfinishedRun(
+export function hasUnfinishedRun(
   store: Store,
   project_id: ProjectId,
   id: Assignment["id"],
@@ -2582,145 +2582,175 @@ function pmCreate(args: readonly string[], io: CliIo): number {
       io,
       optional(parsed.flags, "project"),
     );
-    const issued = store.uow.run((tx) => {
-      const roles = tx.roles
-        .list(project_id)
-        .filter((role) => role.role_id === "pm")
-        .sort((left, right) => right.role_version - left.role_version);
-      const latest = roles[0];
-      if (latest === undefined) {
-        throw new CliError(
-          "还没有 pm 角色，先运行 cardigan role add",
-          EXIT.usage,
-        );
-      }
-      const mode = office ? ("office" as const) : ("ops" as const);
-      // The Office may record decisions; Ops runs without that tool (§10.4).
-      const tools = standingTools(latest.allowed_tools, mode);
-      if (!office && tools.length === latest.allowed_tools.length) {
-        throw new CliError(
-          "PM 角色里没有 record_decision，无法区分 Ops；先运行 cardigan role add 补上",
-          EXIT.usage,
-        );
-      }
-
-      // §7.1 / §10.4 / M4.5: Office and Ops are two standing assignments of the
-      // same pm role, told apart by `standing_mode`. Rows written before the
-      // field existed get theirs from their newest token, once.
-      backfillStandingModesInTransaction(tx, project_id);
-      const assignments = tx.assignments.list(project_id);
-      if (
-        assignments.some(
-          (a) =>
-            a.external &&
-            a.scope === "standing" &&
-            a.standing_mode === mode &&
-            a.status !== "released",
-        )
-      )
-        throw new CliError(EXTERNAL_ASSIGNMENT_START_ERROR, EXIT.usage);
-      const standing = assignments.filter(
-        (candidate) =>
-          candidate.scope === "standing" &&
-          candidate.role_id === "pm" &&
-          candidate.status === "active",
-      );
-      const existing = standing.find(
-        (candidate) => candidate.standing_mode === mode,
-      );
-      if (existing === undefined && !isRoleActive(roles, "pm")) {
-        throw new CliError("停用的角色不能被新指派", EXIT.usage);
-      }
-      if (
-        existing === undefined &&
-        standing.some(
-          (candidate) =>
-            candidate.standing_mode === undefined &&
-            candidate.status === "active",
-        )
-      ) {
-        // A legacy row with no token to infer from cannot be matched; the user
-        // must resolve it explicitly rather than silently reuse it.
-        throw new CliError(
-          "有常驻 PM Assignment 没有模式且无法推断；先运行 cardigan token issue <A-n> 让它确定模式",
-          EXIT.usage,
-        );
-      }
-
-      const reference = optional(parsed.flags, "employee");
-      let employeeId = existing?.employee_id;
-      if (!existing || reference !== undefined) {
-        const selected = selectStandingEmployee(
-          {
-            project_id,
-            assignments,
-            employees: tx.employees.list(),
-            employee_activity: tx.employees.assignmentActivity?.() ?? [],
-          },
-          "pm",
-          reference,
-        );
-        if (!selected.ok)
-          throw new CliError(selected.error.message, EXIT.usage);
-        if (existing && selected.value?.id !== employeeId)
-          throw new CliError("Assignment 的员工创建后不能修改", EXIT.usage);
-        employeeId = selected.value?.id;
-      }
-      const stamped =
-        existing === undefined
-          ? applyStandingMode(
-              {
-                id: tx.ids.next(project_id, "assignment"),
-                scope: "standing",
-                ...(employeeId ? { employee_id: employeeId } : {}),
-                role_id: "pm",
-                role_version: latest.role_version,
-                status: "active",
-                runtime_state: "not_provisioned",
-                machine_id: "local",
-                runtime_ref: null,
-                // A standing PM assignment has no domain command; it is project
-                // bootstrap data, like the project row itself.
-                mcp_token_id: office ? "pm-office" : "pm-ops",
-                created_at: new Date().toISOString(),
-              },
-              mode,
-            )
-          : applyStandingMode(existing, mode);
-      if (!stamped.ok)
-        throw new CliError(
-          formatCommandError(
-            "创建常驻 PM",
-            office ? "Office" : "Ops",
-            stamped.error,
-          ),
-          EXIT.usage,
-        );
-      const assignment: Assignment = stamped.value;
-      if (existing === undefined) {
-        tx.assignments.put(project_id, assignment);
-      }
-      return {
-        assignment,
-        reused: existing !== undefined,
-        token: issueTokenForAssignment(tx, project_id, assignment.id, {
-          role_version: assignment.role_version,
-          allowed_tools: tools,
-        }),
-      };
-    });
-
+    const reference = optional(parsed.flags, "employee");
+    const issued = createStandingPm(
+      store,
+      project_id,
+      office ? "office" : "ops",
+      {
+        ...(reference === undefined ? {} : { employee: reference }),
+        issueToken: true,
+      },
+    );
+    const token = issued.token as NonNullable<typeof issued.token>;
     io.stdout(
       [
         `${issued.reused ? "复用" : "已创建"}常驻 PM ${office ? "Office" : "Ops"}：${issued.assignment.id}（pm v${issued.assignment.role_version}）`,
-        `allowed_tools：${issued.token.record.allowed_tools.join(", ")}`,
+        `allowed_tools：${token.record.allowed_tools.join(", ")}`,
       ].join("\n"),
     );
-    printToken(io, issued.token);
+    printToken(io, token);
     return EXIT.ok;
   } finally {
     store.close();
   }
+}
+
+/**
+ * Create (or reuse) the project's standing PM Office or Ops in one
+ * transaction. `pm create` also issues and prints a Token; `project new`
+ * (C-1042) does not, because starting the session issues its own.
+ */
+export function createStandingPm(
+  store: Store,
+  project_id: ProjectId,
+  mode: "office" | "ops",
+  options: { readonly employee?: string; readonly issueToken: boolean },
+): {
+  readonly assignment: Assignment;
+  readonly reused: boolean;
+  readonly token?: ReturnType<typeof issueTokenForAssignment>;
+} {
+  const office = mode === "office";
+  return store.uow.run((tx) => {
+    const roles = tx.roles
+      .list(project_id)
+      .filter((role) => role.role_id === "pm")
+      .sort((left, right) => right.role_version - left.role_version);
+    const latest = roles[0];
+    if (latest === undefined) {
+      throw new CliError(
+        "还没有 pm 角色，先运行 cardigan role add",
+        EXIT.usage,
+      );
+    }
+    // The Office may record decisions; Ops runs without that tool (§10.4).
+    const tools = standingTools(latest.allowed_tools, mode);
+    if (!office && tools.length === latest.allowed_tools.length) {
+      throw new CliError(
+        "PM 角色里没有 record_decision，无法区分 Ops；先运行 cardigan role add 补上",
+        EXIT.usage,
+      );
+    }
+
+    // §7.1 / §10.4 / M4.5: Office and Ops are two standing assignments of the
+    // same pm role, told apart by `standing_mode`. Rows written before the
+    // field existed get theirs from their newest token, once.
+    backfillStandingModesInTransaction(tx, project_id);
+    const assignments = tx.assignments.list(project_id);
+    if (
+      assignments.some(
+        (a) =>
+          a.external &&
+          a.scope === "standing" &&
+          a.standing_mode === mode &&
+          a.status !== "released",
+      )
+    )
+      throw new CliError(EXTERNAL_ASSIGNMENT_START_ERROR, EXIT.usage);
+    const standing = assignments.filter(
+      (candidate) =>
+        candidate.scope === "standing" &&
+        candidate.role_id === "pm" &&
+        candidate.status === "active",
+    );
+    const existing = standing.find(
+      (candidate) => candidate.standing_mode === mode,
+    );
+    if (existing === undefined && !isRoleActive(roles, "pm")) {
+      throw new CliError("停用的角色不能被新指派", EXIT.usage);
+    }
+    if (
+      existing === undefined &&
+      standing.some(
+        (candidate) =>
+          candidate.standing_mode === undefined &&
+          candidate.status === "active",
+      )
+    ) {
+      // A legacy row with no token to infer from cannot be matched; the user
+      // must resolve it explicitly rather than silently reuse it.
+      throw new CliError(
+        "有常驻 PM Assignment 没有模式且无法推断；先运行 cardigan token issue <A-n> 让它确定模式",
+        EXIT.usage,
+      );
+    }
+
+    const reference = options.employee;
+    let employeeId = existing?.employee_id;
+    if (!existing || reference !== undefined) {
+      const selected = selectStandingEmployee(
+        {
+          project_id,
+          assignments,
+          employees: tx.employees.list(),
+          employee_activity: tx.employees.assignmentActivity?.() ?? [],
+        },
+        "pm",
+        reference,
+      );
+      if (!selected.ok) throw new CliError(selected.error.message, EXIT.usage);
+      if (existing && selected.value?.id !== employeeId)
+        throw new CliError("Assignment 的员工创建后不能修改", EXIT.usage);
+      employeeId = selected.value?.id;
+    }
+    const stamped =
+      existing === undefined
+        ? applyStandingMode(
+            {
+              id: tx.ids.next(project_id, "assignment"),
+              scope: "standing",
+              ...(employeeId ? { employee_id: employeeId } : {}),
+              role_id: "pm",
+              role_version: latest.role_version,
+              status: "active",
+              runtime_state: "not_provisioned",
+              machine_id: "local",
+              runtime_ref: null,
+              // A standing PM assignment has no domain command; it is project
+              // bootstrap data, like the project row itself.
+              mcp_token_id: office ? "pm-office" : "pm-ops",
+              created_at: new Date().toISOString(),
+            },
+            mode,
+          )
+        : applyStandingMode(existing, mode);
+    if (!stamped.ok)
+      throw new CliError(
+        formatCommandError(
+          "创建常驻 PM",
+          office ? "Office" : "Ops",
+          stamped.error,
+        ),
+        EXIT.usage,
+      );
+    const assignment: Assignment = stamped.value;
+    if (existing === undefined) {
+      tx.assignments.put(project_id, assignment);
+    }
+    return {
+      assignment,
+      reused: existing !== undefined,
+      ...(options.issueToken
+        ? {
+            token: issueTokenForAssignment(tx, project_id, assignment.id, {
+              role_version: assignment.role_version,
+              allowed_tools: tools,
+            }),
+          }
+        : {}),
+    };
+  });
 }
 
 async function humanActionDone(

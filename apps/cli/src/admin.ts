@@ -10,6 +10,7 @@ import {
 } from "./project-copy.js";
 import { runProjectDoctor } from "./project-doctor.js";
 import { runProjectGithubBootstrap } from "./project-github.js";
+import { runProjectNew } from "./project-new.js";
 import {
   applyTemplateToProject,
   formatTemplateApplication,
@@ -19,6 +20,7 @@ import { runRoleCommand } from "./role.js";
 const ADMIN_USAGE = [
   "用法：",
   "  cardigan init [--data-dir <目录>]",
+  "  cardigan project new <项目名> [--repo <仓库地址>] [--code <代号>] [--template <项目模板> | --from <现有项目>]",
   "  cardigan project create <project_id> --code <代号> [--name <名字>] [--template <项目模板> | --from <现有项目>] [--data-dir <目录>]",
   "  cardigan project copy-setup --from <现有项目> [--project <p>]",
   "  cardigan project doctor [--project <p>]",
@@ -58,7 +60,7 @@ export function parseAdminArgs(args: readonly string[]): ParsedAdminArgs {
     const allowed = ["create", "set-repo", "code"] as const;
     if (next === undefined || !(allowed as readonly string[]).includes(next)) {
       throw new CliError(
-        "用法：cardigan project create|set-repo|code|copy-setup|doctor|github-bootstrap",
+        "用法：cardigan project new|create|set-repo|code|copy-setup|doctor|github-bootstrap",
         EXIT.usage,
         [ADMIN_USAGE],
       );
@@ -201,6 +203,8 @@ export async function runAdminCommand(
     return runProjectCopySetup(args.slice(2), io);
   if (args[0] === "project" && args[1] === "github-bootstrap")
     return runProjectGithubBootstrap(args.slice(2), io);
+  if (args[0] === "project" && args[1] === "new")
+    return runProjectNew(args.slice(2), io);
   const { command, subcommand, options } = parseAdminArgs(args);
   const dataDir = announceDataDir(io, options.dataDir);
 
