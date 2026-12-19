@@ -33,6 +33,7 @@ import { FeishuSettings } from "./FeishuSettings.js";
 import { MachinesSettings } from "./MachinesSettings.js";
 import { MembersSettings } from "./MembersSettings.js";
 import { ModelsSettings } from "./ModelsSettings.js";
+import { ProjectTemplateSettings } from "./ProjectTemplateSettings.js";
 import { RolesSettings } from "./RolesSettings.js";
 import { SystemRulesSettings } from "./SystemRulesSettings.js";
 import { TemplateSettings } from "./TemplateSettings.js";
@@ -52,6 +53,7 @@ type SettingsTab =
   | "members"
   | "roles"
   | "templates"
+  | "project-templates"
   | "employees"
   | "machines"
   | "models";
@@ -62,6 +64,7 @@ const advancedTabs: readonly SettingsTab[] = [
   "preferences",
   "roles",
   "templates",
+  "project-templates",
   "members",
   "feishu",
 ];
@@ -73,6 +76,7 @@ const settingsTabs: readonly SettingsTab[] = [
   "members",
   "roles",
   "templates",
+  "project-templates",
   "employees",
   "machines",
   "models",
@@ -262,6 +266,12 @@ export function SettingsPage({
                 卡片模板
               </SettingsNavItem>
               <SettingsNavItem
+                current={tab === "project-templates"}
+                onClick={() => setTab("project-templates")}
+              >
+                项目模板
+              </SettingsNavItem>
+              <SettingsNavItem
                 current={tab === "members"}
                 onClick={() => setTab("members")}
               >
@@ -347,6 +357,14 @@ export function SettingsPage({
       )}
       {tab === "templates" && (
         <TemplateSettings
+          key={projectId}
+          client={client}
+          projectId={projectId}
+          revision={revision}
+        />
+      )}
+      {tab === "project-templates" && (
+        <ProjectTemplateSettings
           key={projectId}
           client={client}
           projectId={projectId}

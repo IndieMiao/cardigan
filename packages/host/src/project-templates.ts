@@ -48,6 +48,7 @@ import {
   storedProjectTemplateVersions,
 } from "@cardigan/store";
 import { parse as parseYaml } from "yaml";
+import type { ProjectMergeGate } from "./merge-gate-config.js";
 
 /**
  * C-1039: project templates — list, show, create (blank, copy of a template,
@@ -244,6 +245,14 @@ function versionIn(
 
 export function listProjectTemplates(store: Store): ProjectTemplateSummary[] {
   return store.uow.read(() => listIn(store.database));
+}
+
+/**
+ * C-1044: the templates a new project may start from. A switched-off
+ * template is left out here and refused by `applyProjectTemplate`.
+ */
+export function projectTemplateChoices(store: Store): ProjectTemplateSummary[] {
+  return listProjectTemplates(store).filter((t) => t.status === "active");
 }
 
 export function projectTemplateDetail(
@@ -511,6 +520,44 @@ export function projectTemplateFromProject(
     card_templates: { custom, human: [...humanCardTemplates(source)] },
     check_commands: { ...GENERIC_CHECK_COMMANDS, ...checkCommands },
     machines: ["local"],
+  };
+}
+
+/**
+ * C-1044: the source for saving a project as a template, with the six check
+ * commands read from its baseline workflow (the GitHub executor's, else the
+ * default path). Shared by the CLI and Workbench; `notes` says which steps
+ * keep the generic command.
+ */
+export async function projectTemplateSourceFromProject(
+  store: Store,
+  project_id: string,
+  gate: ProjectMergeGate | undefined,
+): Promise<{
+  readonly source: ProjectTemplateSource;
+  readonly notes: readonly string[];
+}> {
+  const record = store.getProject(project_id);
+  if (!record) throw new ProjectTemplateError(`项目 ${project_id} 不存在`);
+  const executor = gate?.status === "enabled" ? gate.executor : undefined;
+  const workflow =
+    executor?.type === "github"
+      ? executor.workflow
+      : ".github/workflows/cardigan-check.yml";
+  const read = record.repo_path
+    ? await readCheckCommands({
+        repository: record.repo_path,
+        branch: record.base_branch ?? "main",
+        workflow,
+      })
+    : { commands: {}, missing: PROJECT_TEMPLATE_CHECK_STEPS };
+  return {
+    source: { kind: "project", project_id, check_commands: read.commands },
+    notes: read.missing.length
+      ? [
+          `基线的 ${workflow} 里没读到这几步，沿用通用命令：${read.missing.join("、")}`,
+        ]
+      : [],
   };
 }
 

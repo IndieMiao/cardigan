@@ -132,6 +132,10 @@ import {
   type WebViewer,
   webViewer,
 } from "./project-access.js";
+import {
+  serveProjectTemplateChoices,
+  serveProjectTemplates,
+} from "./project-templates.js";
 import { qualifiedReferenceResolver } from "./qualified-refs.js";
 import {
   contextUsageRevision,
@@ -1052,6 +1056,28 @@ async function handleApi(context: RequestContext): Promise<void> {
       allowMembers: context.allowMembers,
       authorize: () => requireOwnerSession(context),
     });
+  }
+
+  // C-1044: project templates are global; the administrator's, here and in
+  // each write (not in `MEMBER_GLOBAL_ROUTES`).
+  if (
+    path === "/api/project-templates" ||
+    path.startsWith("/api/project-templates/")
+  ) {
+    requireOwnerSession(context);
+    return serveProjectTemplates({
+      req,
+      res,
+      store: context.store,
+      clock: context.clock,
+      rest: path.slice("/api/project-templates".length),
+      mergeGate: (project) => context.mergeGate?.forProject(project),
+      authorize: () => requireOwnerSession(context),
+    });
+  }
+  if (path === "/api/project-template-choices") {
+    requireOwnerSession(context);
+    return serveProjectTemplateChoices({ req, res, store: context.store });
   }
 
   if (path === "/api/me") {
