@@ -2,6 +2,7 @@ import { relative, resolve } from "node:path";
 import type { ProjectId } from "@cardigan/domain";
 import {
   bootstrapGithubRepo,
+  CHECK_WORKFLOW_PATH,
   type GithubAppCredentials,
   GithubBootstrapError,
   type GithubBootstrapInput,
@@ -136,6 +137,10 @@ export async function runProjectGithubBootstrap(
         `  known_hosts_file: ${result.knownHostsFile}`,
       ].join("\n"),
     );
+    if (result.checks === "blank")
+      io.stdout(
+        `检查工作流的六步命令都是 true：代码搭起来后按实际技术栈改 ${CHECK_WORKFLOW_PATH}，并同步执行器的 step_contract。`,
+      );
     if (result.app.status === "skipped") {
       io.stdout(
         "没有指定 GitHub App（--app-executor 或 --app-id），跳过 App 覆盖检查。",

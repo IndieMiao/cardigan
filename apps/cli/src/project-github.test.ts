@@ -74,7 +74,7 @@ test("passes the inputs through, prints the push route and puts the install link
       bootstrap: async (input) => {
         seen.push(input);
         input.progress?.("repo", "私有仓库 IndieMiao/demo 已就绪");
-        return result(missing);
+        return { ...result(missing), checks: "blank" };
       },
     },
   );
@@ -87,6 +87,7 @@ test("passes the inputs through, prints the push route and puts the install link
   const text = out.join("\n");
   expect(text).toContain("✓ repo：私有仓库 IndieMiao/demo 已就绪");
   expect(text).toContain("key_file: merge-gate/demo.deploy-key");
+  expect(text).toContain("六步命令都是 true");
   expect(text).toContain(missing.installUrl);
   const [action] = actions();
   expect(action).toMatchObject({ status: "open", category: "account" });

@@ -371,6 +371,11 @@ export interface GithubBootstrapState {
   base_branch?: string;
   deploy_key_id?: number;
   workflow?: "committed" | "present";
+  /**
+   * Commands of the workflow this bootstrap committed: the caller's, or all
+   * `true` because the repository had nothing they could build yet.
+   */
+  checks?: "given" | "blank";
   initial_commit?: string;
   app?: {
     readonly app_id: number;
@@ -617,6 +622,8 @@ export interface GithubBootstrapResult {
   readonly keyFile: string;
   readonly knownHostsFile: string;
   readonly workflow: "committed" | "present";
+  /** Absent when an existing workflow was kept. */
+  readonly checks?: "given" | "blank";
   readonly app: AppCoverage | { readonly status: "skipped" };
   readonly state: GithubBootstrapState;
 }
@@ -636,7 +643,9 @@ export async function bootstrapGithubRepo(
   const baseBranch = input.baseBranch ?? "main";
   if (!BRANCH.test(baseBranch) || baseBranch.includes(".."))
     throw new GithubBootstrapError("repo", "基线分支名无效");
-  const workflow = renderCheckWorkflow(input.checks);
+  // Validated up front; used only where the repository can run them.
+  const given = renderCheckWorkflow(input.checks);
+  const blank = renderCheckWorkflow();
   const state: GithubBootstrapState = (await readBootstrapState(
     dataDir,
     input.project,
@@ -895,11 +904,13 @@ export async function bootstrapGithubRepo(
       await git(["init", "-q", "-b", baseBranch, "."]);
       await mkdir(join(work, ".github", "workflows"), { recursive: true });
       await writeFile(join(work, "README.md"), `# ${repo.name}\n`);
-      await writeFile(join(work, CHECK_WORKFLOW_PATH), workflow);
+      // Nothing to install or build yet: the first merge check must pass.
+      await writeFile(join(work, CHECK_WORKFLOW_PATH), blank);
       await git(["add", "README.md", CHECK_WORKFLOW_PATH]);
       await git([...identity, "commit", "-q", "-m", "chore: initial commit"]);
       await git(["push", "-q", remote, `HEAD:${branchRef}`]);
       state.workflow = "committed";
+      state.checks = "blank";
       state.initial_commit = (await git(["rev-parse", "HEAD"])).trim();
       if (field(info.data, "default_branch") !== baseBranch) {
         const patched = await ghApi(run, "workflow", "PATCH", `repos/${full}`, {
@@ -946,7 +957,12 @@ export async function bootstrapGithubRepo(
         );
       } else {
         await mkdir(join(clone, ".github", "workflows"), { recursive: true });
-        await writeFile(join(clone, CHECK_WORKFLOW_PATH), workflow);
+        // Node commands only where a pnpm project is checked in.
+        const pnpm =
+          input.checks !== undefined &&
+          (await exists(join(clone, "package.json"))) &&
+          (await exists(join(clone, "pnpm-lock.yaml")));
+        await writeFile(join(clone, CHECK_WORKFLOW_PATH), pnpm ? given : blank);
         await git(["add", CHECK_WORKFLOW_PATH], clone);
         await git(
           [
@@ -960,6 +976,7 @@ export async function bootstrapGithubRepo(
         );
         await git(["push", "-q", "origin", `HEAD:${branchRef}`], clone);
         state.workflow = "committed";
+        state.checks = pnpm ? "given" : "blank";
         await done("workflow", `已把检查工作流提交到 ${baseBranch}`);
       }
     }
@@ -1004,6 +1021,7 @@ export async function bootstrapGithubRepo(
     keyFile: paths.keyFile,
     knownHostsFile: paths.knownHostsFile,
     workflow: state.workflow ?? "present",
+    ...(state.checks ? { checks: state.checks } : {}),
     app,
     state,
   };

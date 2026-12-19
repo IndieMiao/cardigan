@@ -363,7 +363,14 @@ test("GitHub refusing the name (422) is reported, nothing is changed", async () 
 
 test("with an address: adds only the missing workflow; an existing workflow is never overwritten", async () => {
   await github.addRepo("acme/app", (work) =>
-    execFileSync("sh", ["-c", "echo app > README.md"], { cwd: work }),
+    execFileSync(
+      "sh",
+      [
+        "-c",
+        "echo app > README.md && echo {} > package.json && touch pnpm-lock.yaml",
+      ],
+      { cwd: work },
+    ),
   );
   const out = await bootstrap({
     repoUrl: "https://github.com/acme/app.git",
@@ -373,6 +380,7 @@ test("with an address: adds only the missing workflow; an existing workflow is n
     created: false,
     repo: { owner: "acme", name: "app" },
     workflow: "committed",
+    checks: "given",
   });
   expect(github.calls).not.toContain("POST user/repos");
   expect(show("acme/app", "main:README.md")).toBe("app\n");
@@ -398,6 +406,52 @@ test("with an address: adds only the missing workflow; an existing workflow is n
   expect(kept.workflow).toBe("present");
   expect(show("acme/kept", `main:${CHECK_WORKFLOW_PATH}`)).toBe("custom\n");
   expect(show("acme/kept", "main").split("\n")[0]).toBe(head);
+});
+
+test("C-1041#12: a new repository gets blank checks, and its first merge check passes", async () => {
+  // The generic template's pnpm commands, as C-1042 would pass them.
+  const pnpm = {
+    install: "pnpm install --frozen-lockfile",
+    build: "pnpm build",
+    test: "pnpm test",
+    lint: "pnpm lint",
+  };
+  const out = await bootstrap({ checks: pnpm }).result;
+  expect(out).toMatchObject({ workflow: "committed", checks: "blank" });
+  const workflow = show("IndieMiao/demo", `main:${CHECK_WORKFLOW_PATH}`);
+  expect(workflow).toBe(renderCheckWorkflow());
+  // Run the six check steps on a checkout of the initial commit.
+  const checkout = join(root, "checkout");
+  execFileSync("git", ["clone", "-q", github.bare("IndieMiao/demo"), checkout]);
+  const commands = [
+    ...workflow.matchAll(
+      /- name: (install|build|test|lint|deps|e2e)\n {8}run: '([^']*)'/gu,
+    ),
+  ].map((m) => [m[1], m[2]]);
+  expect(commands.map(([name]) => name)).toEqual([
+    "install",
+    "build",
+    "test",
+    "lint",
+    "deps",
+    "e2e",
+  ]);
+  for (const [, command] of commands)
+    execFileSync("bash", ["-ec", command as string], { cwd: checkout });
+
+  // An existing repository without a pnpm project: blank as well.
+  await github.addRepo("acme/plain", (work) =>
+    execFileSync("sh", ["-c", "echo plain > README.md"], { cwd: work }),
+  );
+  const plain = await bootstrap({
+    project: "plain",
+    repoUrl: "git@github.com:acme/plain.git",
+    checks: pnpm,
+  }).result;
+  expect(plain.checks).toBe("blank");
+  expect(show("acme/plain", `main:${CHECK_WORKFLOW_PATH}`)).toBe(
+    renderCheckWorkflow(),
+  );
 });
 
 test("with an address of an empty repository: the initial commit is made there", async () => {
