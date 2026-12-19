@@ -8,6 +8,7 @@
  */
 import type { MemberId } from "@cardigan/domain";
 import {
+  acquireProjectNewLock,
   type ProjectNewState,
   type ProjectNewStep,
   planProjectNewStaff,
@@ -251,6 +252,9 @@ test("a failed step shows its reason; 重试 runs the command again at it", asyn
   const again = (retried.json as { project: ProjectNewView }).project;
   expect(again.running).toBe(true);
   expect(statuses(again)).toMatchObject({ setup: "done", github: "running" });
+  // C-1049: the step running again shows no reason from its last failure.
+  expect(again.steps[2]?.message).toBeNull();
+  expect((await get(h, admin, "demo")).steps[2]?.message).toBeNull();
   // While it runs, a second retry starts nothing.
   const twice = await post(h, "/api/project-new/demo/retry", {}, admin);
   expect(twice.status).toBe(409);
@@ -966,6 +970,46 @@ test("staffing on this host: E-4/E-6/E-7 by default; any change is kept", async 
   }
   // Unchanged: a plain `cardigan project new`.
   expect(launches[0]?.args).toEqual(["Host0", "--template", "general"]);
+});
+
+test("C-1049: a project new already running elsewhere is shown running and not started again", async () => {
+  const { h, launches, on } = await start();
+  const admin = await owner(h);
+  let state: ProjectNewState | undefined;
+  on(async (launch) => {
+    if (launches.length > 1) return;
+    state = opened(launch.dataDir, "demo", "Demo");
+    await writeProjectNewState(launch.dataDir, state);
+  });
+  await post(h, "/api/project-new", { name: "Demo" }, admin);
+  const current = state as ProjectNewState;
+  await record(h.dataDir, current, "project", "done", "项目 demo");
+  await record(h.dataDir, current, "setup", "failed", "launch.yaml 缺启动配置");
+  launches[0]?.end(1);
+  await until(async () => !(await get(h, admin, "demo")).running);
+
+  // A terminal run (here: this process) holds the command's lock.
+  const terminal = await acquireProjectNewLock(h.dataDir, "demo");
+  expect(terminal.ok).toBe(true);
+  const view = await get(h, admin, "demo");
+  expect(view.running).toBe(true);
+  expect(statuses(view).setup).toBe("running");
+  expect(view.steps[1]?.message).toBeNull();
+  const refused = await post(h, "/api/project-new/demo/retry", {}, admin);
+  expect(refused.status).toBe(409);
+  expect(refused.body).toContain("正在新建，没有重复启动");
+  expect(launches).toHaveLength(1);
+
+  if (terminal.ok) await terminal.release();
+  const stopped = await get(h, admin, "demo");
+  expect(stopped.running).toBe(false);
+  expect(statuses(stopped).setup).toBe("failed");
+  expect(stopped.steps[1]?.message).toBe("launch.yaml 缺启动配置");
+  expect((await post(h, "/api/project-new/demo/retry", {}, admin)).status).toBe(
+    200,
+  );
+  expect(launches).toHaveLength(2);
+  launches[1]?.end(0);
 });
 
 test("the command is the CLI beside this server", () => {

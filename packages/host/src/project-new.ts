@@ -2,11 +2,13 @@ import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   open,
   readdir,
   rename,
+  unlink,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -193,17 +195,20 @@ export async function listProjectNewStates(
   return states.sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
-export async function writeProjectNewState(
-  dataDir: string,
-  state: ProjectNewState,
-): Promise<void> {
-  const root = resolve(dataDir);
-  const file = resolve(root, projectNewStatePath(state.project));
+async function ensureDirectory(file: string): Promise<void> {
   const dir = dirname(file);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const entry = await lstat(dir);
   if (!entry.isDirectory()) throw new Error("进度目录不是目录");
   if ((entry.mode & 0o7777) !== 0o700) await chmod(dir, 0o700);
+}
+
+export async function writeProjectNewState(
+  dataDir: string,
+  state: ProjectNewState,
+): Promise<void> {
+  const file = resolve(dataDir, projectNewStatePath(state.project));
+  await ensureDirectory(file);
   const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, {
     mode: 0o600,
@@ -226,4 +231,148 @@ export function recordProjectNewStep(
     message: redactBootstrapText(message),
   };
   state.updated_at = now;
+}
+
+/**
+ * C-1049: one `cardigan project new` per project at a time. The lock file
+ * sits next to the progress record and names the process holding it; a
+ * second run (a terminal, or the page's 重试 after the server lost track of
+ * its child) finds it held and stops before reading or changing anything.
+ * A lock whose process is gone (killed, crashed) is taken over.
+ */
+export interface ProjectNewLockHolder {
+  readonly pid: number;
+  readonly since: string;
+}
+
+export type ProjectNewLock =
+  | { readonly ok: true; readonly release: () => Promise<void> }
+  | {
+      readonly ok: false;
+      readonly holder: ProjectNewLockHolder;
+      /** The lock file, for a person who knows the holder is gone. */
+      readonly file: string;
+    };
+
+export interface ProjectNewLockOptions {
+  readonly pid?: number;
+  readonly now?: () => Date;
+  /** Whether a process is still there; default `kill(pid, 0)`. */
+  readonly alive?: (pid: number) => boolean;
+}
+
+export function projectNewLockPath(project: string): string {
+  if (!PROJECT.test(project)) throw new Error("项目编号无效");
+  return join(DIRECTORY, `${project}.lock`);
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM: there, but someone else's.
+    return !(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ESRCH"
+    );
+  }
+}
+
+interface LockRecord extends ProjectNewLockHolder {
+  readonly token: string;
+}
+
+function lockRecord(text: string | undefined): LockRecord | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const value = JSON.parse(text) as Partial<LockRecord>;
+    return Number.isSafeInteger(value.pid) &&
+      (value.pid as number) > 0 &&
+      typeof value.since === "string" &&
+      typeof value.token === "string"
+      ? (value as LockRecord)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const errorCode = (error: unknown) =>
+  error instanceof Error && "code" in error ? error.code : undefined;
+
+/** The live holder of a project's lock, if any. */
+export async function readProjectNewLock(
+  dataDir: string,
+  project: string,
+  alive: (pid: number) => boolean = processAlive,
+): Promise<ProjectNewLockHolder | undefined> {
+  const held = lockRecord(
+    await readFileNoFollow(resolve(dataDir, projectNewLockPath(project))).catch(
+      () => undefined,
+    ),
+  );
+  return held && alive(held.pid)
+    ? { pid: held.pid, since: held.since }
+    : undefined;
+}
+
+export async function acquireProjectNewLock(
+  dataDir: string,
+  project: string,
+  options: ProjectNewLockOptions = {},
+): Promise<ProjectNewLock> {
+  const file = resolve(dataDir, projectNewLockPath(project));
+  const alive = options.alive ?? processAlive;
+  await ensureDirectory(file);
+  const mine: LockRecord = {
+    pid: options.pid ?? process.pid,
+    since: (options.now?.() ?? new Date()).toISOString(),
+    token: randomBytes(12).toString("hex"),
+  };
+  const release = async () => {
+    const current = lockRecord(
+      await readFileNoFollow(file).catch(() => undefined),
+    );
+    if (current?.token !== mine.token) return;
+    await unlink(file).catch(() => undefined);
+  };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    // Written whole first, then linked in: a reader never sees half a lock.
+    const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+    await writeFile(temp, `${JSON.stringify(mine)}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    });
+    try {
+      await link(temp, file);
+      return { ok: true, release };
+    } catch (error) {
+      if (errorCode(error) !== "EEXIST") throw error;
+    } finally {
+      await unlink(temp).catch(() => undefined);
+    }
+    const text = await readFileNoFollow(file);
+    if (text === undefined) continue;
+    const held = lockRecord(text);
+    if (held && alive(held.pid))
+      return {
+        ok: false,
+        holder: { pid: held.pid, since: held.since },
+        file,
+      };
+    // Stale: move it aside, and only drop it if it is still the stale one.
+    const aside = `${file}.${randomBytes(6).toString("hex")}.stale`;
+    try {
+      await rename(file, aside);
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") continue;
+      throw error;
+    }
+    const moved = await readFileNoFollow(aside);
+    if (moved !== text) await link(aside, file).catch(() => undefined);
+    await unlink(aside).catch(() => undefined);
+  }
+  throw new Error(`拿不到项目 ${project} 的新建锁 ${file}`);
 }

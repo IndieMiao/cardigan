@@ -14,6 +14,7 @@ import {
   projectTemplateChoices,
   projectTemplateVersion,
   readBootstrapState,
+  readProjectNewLock,
   readProjectNewStaffFacts,
   readProjectNewState,
   redactBootstrapText,
@@ -424,8 +425,16 @@ export class ProjectNewRuns {
     return state;
   }
 
+  /** Running: started here, or holding the command's lock (C-1049). */
+  private async isRunning(project: string): Promise<boolean> {
+    return (
+      this.running.has(project) ||
+      (await readProjectNewLock(this.dataDir, project)) !== undefined
+    );
+  }
+
   private async view(state: ProjectNewState): Promise<ProjectNewView> {
-    const running = this.running.has(state.project);
+    const running = await this.isRunning(state.project);
     const next = nextProjectNewStep(state);
     let install_url: string | null = null;
     if (next === "app" && state.finished_at === undefined) {
@@ -475,7 +484,8 @@ export class ProjectNewRuns {
           key,
           label,
           status,
-          message: recorded?.message ?? null,
+          // A step running again has no result yet; its last one is stale.
+          message: status === "running" ? null : (recorded?.message ?? null),
           at: recorded?.at ?? null,
         };
       }),
@@ -592,7 +602,7 @@ export class ProjectNewRuns {
         "illegal_transition",
         `项目 ${project} 已建好，不需要重试`,
       );
-    if (this.running.has(project))
+    if (await this.isRunning(project))
       throw new HttpRejection(
         409,
         "illegal_transition",
