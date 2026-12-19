@@ -313,6 +313,11 @@ function staffArgs(
   }
   // Seat by seat, as the command decides them: PM Ops' default depends on
   // the PM Office, and every default on who joins.
+  const pinned = new Set<StandingSeat>();
+  const pin = (seat: StandingSeat, chosen: string) => {
+    pinned.add(seat);
+    effective[seat] = chosen;
+  };
   for (const spec of STANDING_SEATS) {
     const chosen = given[spec.key] ?? undefined;
     if (chosen === undefined) continue;
@@ -321,11 +326,31 @@ function staffArgs(
       spec.key
     ];
     if (chosen === fallback && recorded[spec.key] === undefined) continue;
-    args.push(`--${spec.flag}`, chosen);
-    effective[spec.key] = chosen;
+    pin(spec.key, chosen);
   }
-  const checked = planProjectNewStaff(facts, effective);
-  if (!checked.ok) invalid(checked.problems.join("；"));
+  // C-1050: a seat passed later can still move an earlier default (a chosen
+  // PM Ops joins and may outrank the PM Office), so check the command's
+  // final decision and pass every seat it would decide otherwise, until it
+  // decides each one as chosen.
+  for (;;) {
+    const checked = planProjectNewStaff(facts, effective);
+    if (!checked.ok) invalid(checked.problems.join("；"));
+    const moved = STANDING_SEATS.filter((spec) => {
+      const chosen = given[spec.key] ?? undefined;
+      return (
+        chosen !== undefined &&
+        !pinned.has(spec.key) &&
+        checked.plan.seats[spec.key] !== chosen
+      );
+    });
+    if (!moved.length) break;
+    for (const spec of moved) pin(spec.key, given[spec.key] as string);
+  }
+  for (const spec of STANDING_SEATS) {
+    const chosen = effective[spec.key];
+    if (pinned.has(spec.key) && chosen !== undefined)
+      args.push(`--${spec.flag}`, chosen);
+  }
   return args;
 }
 
