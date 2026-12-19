@@ -6,7 +6,6 @@ import {
   render,
   screen,
   waitFor,
-  within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type {
@@ -262,18 +261,20 @@ test("C-1007: the overview's pending decision stays whole and answerable, also b
   render(<CardDetailPage client={client} projectId="p-1" cardId="C-1" />);
   const region = await screen.findByRole("region", { name: /下一步/ });
   expect(region.textContent).toContain("放哪里？");
-  expect(
-    within(region)
-      .getAllByRole("radio")
-      .map((r) => (r as HTMLInputElement).value),
-  ).toEqual(["a", "b", "_other"]);
+  const answer = () =>
+    region.querySelector("[data-next-actions] [data-ui='button']")?.textContent;
+  const first = answer();
+  expect(first).toBeTruthy();
   expect(cardPanel).not.toHaveBeenCalled();
   await selectCardTab(/^时间线/);
   await waitFor(() => expect(cardPanel).toHaveBeenCalled());
   // The timeline's own decisions merge in; the pending one stays.
   const still = screen.getByRole("region", { name: /下一步/ });
   expect(still.textContent).toContain("放哪里？");
-  expect(within(still).getAllByRole("radio")).toHaveLength(3);
+  expect(
+    still.querySelector("[data-next-actions] [data-ui='button']")?.textContent,
+  ).toBe(first);
+  expect(answer()).toBe(first);
 });
 
 test("C-1007: the comment box reads the card's attachments for `#` once someone writes", async () => {

@@ -437,19 +437,19 @@ test("C-698: card details answer a suggested business decision in “下一步�
     />,
   );
   const next = within(await screen.findByRole("region", { name: "下一步" }));
-  expect(
-    next.getByText(SUGGESTION_COPY.line("退回修改", "缺暗色截图")),
-  ).toBeTruthy();
-  expect(
-    (next.getByRole("radio", { name: /退回修改/u }) as HTMLInputElement)
-      .checked,
-  ).toBe(true);
+  // C-1036: the suggested option is the button; its line is the tooltip.
+  const button = next.getByRole("button", { name: "退回修改" });
+  expect(button.classList.contains("ui-button-emphasis")).toBe(true);
+  fireEvent.focus(button);
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    SUGGESTION_COPY.line("退回修改", "缺暗色截图"),
+  );
   const reason = next.getByLabelText(
     "Q-5 建议的退回原因",
   ) as HTMLTextAreaElement;
   expect(reason.value).toBe("补暗色截图");
   fireEvent.change(reason, { target: { value: "补暗色和窄屏截图" } });
-  fireEvent.click(next.getByRole("button", { name: "确认选择" }));
+  fireEvent.click(button);
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -841,9 +841,13 @@ test("C-303/C-698: affected-card details refresh a decision's suggestion progres
   };
   render(<LiveDetail client={client} />);
   const next = () => within(screen.getByRole("region", { name: "下一步" }));
-  const left = () => next().getByRole("radio", { name: /左侧栏/u });
+  // C-1036: a fresh suggestion is the panel's one emphasis button.
+  const left = () =>
+    next()
+      .queryAllByRole("button", { name: /左侧栏/u })
+      .find((b) => b.classList.contains("ui-button-emphasis"));
   await screen.findByRole("form", { name: "拍板 Q-4" });
-  expect((left() as HTMLInputElement).checked).toBe(true);
+  expect(left()).toBeTruthy();
   const initialReads = read.mock.calls.length;
   advice = {
     ...advice,
@@ -852,8 +856,8 @@ test("C-303/C-698: affected-card details refresh a decision's suggestion progres
   await push("C-1", "comment_posted");
   await screen.findByText("建议生成后有 1 条新进展");
   expect(read.mock.calls.length).toBeGreaterThan(initialReads);
-  // Newer progress: the suggestion is no longer chosen for you.
-  expect((left() as HTMLInputElement).checked).toBe(false);
+  // Newer progress: the suggestion is no longer one click away.
+  expect(left()).toBeUndefined();
   advice = {
     ...advice,
     progress: { count: 2, token: "affected-comment", entries: [] },
@@ -866,10 +870,13 @@ test("C-303/C-698: affected-card details refresh a decision's suggestion progres
     rationale: "已重新核对所有证据",
   });
   await push("C-1", "decision_suggestion_updated");
-  await screen.findByText(/已重新核对所有证据/u);
+  await waitFor(() => expect(left()).toBeTruthy());
   expect(screen.queryByText(/建议生成后有/u)).toBeNull();
-  expect((left() as HTMLInputElement).checked).toBe(true);
-  fireEvent.click(next().getByRole("button", { name: "确认选择" }));
+  fireEvent.focus(left() as HTMLElement);
+  expect((await screen.findByRole("tooltip")).textContent).toMatch(
+    /已重新核对所有证据/u,
+  );
+  fireEvent.click(left() as HTMLElement);
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",

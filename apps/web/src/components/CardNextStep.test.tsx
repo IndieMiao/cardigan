@@ -19,13 +19,22 @@ import {
   type UploadAttachmentInput,
 } from "../api.js";
 import { chooseFiles, dropFiles, pasteFiles } from "../testing/files.js";
-import { card, cardDetail, fakeClient, NOW } from "../testing/fixtures.js";
+import {
+  attachment,
+  card,
+  cardDetail,
+  fakeClient,
+  NOW,
+} from "../testing/fixtures.js";
 import { CardDetailPage } from "../views/CardDetailPage.js";
 import { MergePanel } from "../views/MergePanel.js";
 import { CardNextStep, cardNextSteps } from "./CardNextStep.js";
 import { shortTime } from "./MergeBatch.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+});
 
 const blocked = {
   ...card,
@@ -472,12 +481,40 @@ const advice = {
   stale: false,
 };
 const quiet = { ...card, waiting_on: [] };
-const radios = (region: HTMLElement) =>
-  within(region).getAllByRole("radio") as HTMLInputElement[];
-const confirm = (region: HTMLElement) =>
-  within(region).getByRole("button", { name: "确认选择" }) as HTMLButtonElement;
+/** C-1036: the panel's one emphasis button. */
+const primary = (region: HTMLElement) => {
+  const button = region.querySelector<HTMLButtonElement>(
+    "[data-next-actions] .ui-button-emphasis",
+  );
+  if (!button) throw new Error("no emphasis button");
+  return button;
+};
+/** The panel's action buttons by accessible name, in order. */
+const actionNames = (region: HTMLElement) =>
+  [...region.querySelectorAll("[data-next-actions] [data-ui='button']")].map(
+    (b) => b.getAttribute("aria-label") ?? b.textContent,
+  );
+const openMenu = (region: HTMLElement, trigger = "其它选项") =>
+  fireEvent.keyDown(within(region).getByRole("button", { name: trigger }), {
+    key: "ArrowDown",
+  });
+/** The ⋯ menu's items (name, then the muted detail), left open. */
+async function menuItems(region: HTMLElement, trigger = "其它选项") {
+  openMenu(region, trigger);
+  await screen.findByRole("menu");
+  return screen.getAllByRole("menuitem").map((item) => item.textContent);
+}
+/** Picks one item of the panel's menu (⋯ or 选择方案). */
+async function pickMenu(region: HTMLElement, item: string | RegExp) {
+  const trigger = within(region).queryByRole("button", { name: "其它选项" })
+    ? "其它选项"
+    : "选择方案";
+  openMenu(region, trigger);
+  fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+}
 
-test("C-698: a decision is answered in the panel, a fresh suggestion preselected; more items are counted", async () => {
+test("C-1036: a fresh suggestion is the one emphasis button and answers in one click; more items are counted", async () => {
   const suggested = decision({ suggestion: advice });
   const recordDecision = vi.fn().mockResolvedValue(undefined);
   const onSaved = vi.fn();
@@ -504,23 +541,46 @@ test("C-698: a decision is answered in the panel, a fresh suggestion preselected
       .getByRole("link", { name: "还有 1 件" })
       .getAttribute("href"),
   ).toBe("#/p/p%201/needs-you");
-  // Every option plus the system “其他”, the suggestion preselected and tagged.
-  expect(radios(region).map((radio) => radio.value)).toEqual([
-    "a",
-    "b",
-    "_other",
-  ]);
-  expect(radios(region).map((radio) => radio.checked)).toEqual([
-    true,
-    false,
-    false,
-  ]);
-  expect(within(region).getByText("建议")).toBeTruthy();
-  expect(within(region).getByText("其他（自己填写）")).toBeTruthy();
+  // No option rows and no text box until you ask for one.
+  expect(within(region).queryAllByRole("radio")).toHaveLength(0);
+  expect(within(region).queryByRole("textbox")).toBeNull();
   expect(emphasis).toHaveLength(1);
-  expect(emphasis[0]?.textContent).toBe("确认选择");
-  fireEvent.click(radios(region)[1] as HTMLInputElement);
-  fireEvent.click(confirm(region));
+  expect(emphasis[0]?.textContent).toBe("侧栏底部");
+  expect(actionNames(region)).toEqual(["侧栏底部", "其它选项"]);
+  // The rationale is on the button's tooltip, not a line of its own.
+  expect(region.textContent).not.toContain("习惯");
+  fireEvent.focus(emphasis[0] as HTMLElement);
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    "建议：侧栏底部（习惯）",
+  );
+  // The other option, a supplement and your own answer are in the menu.
+  expect(await menuItems(region)).toEqual([
+    "侧栏顶部更显眼",
+    "加补充说明…",
+    "其他（自己填写）…",
+  ]);
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  fireEvent.click(emphasis[0] as HTMLElement);
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "a",
+      "",
+      expect.any(String),
+    ),
+  );
+  expect(recordDecision).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+});
+
+test("C-1036: another option answers from the ⋯ menu in one pick", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [decision()] }),
+    { client: fakeClient({ recordDecision }) },
+  );
+  await pickMenu(region, /^侧栏顶部/u);
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p 1",
@@ -530,10 +590,9 @@ test("C-698: a decision is answered in the panel, a fresh suggestion preselected
       expect.any(String),
     ),
   );
-  await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
 });
 
-test("C-900: any option takes words and files; a refusal keeps them", async () => {
+test("C-900: “加补充说明” opens the words and files; any option takes them; a refusal keeps them", async () => {
   const recordDecision = vi
     .fn()
     .mockRejectedValueOnce(new Error("拍板已结束"))
@@ -556,23 +615,27 @@ test("C-900: any option takes words and files; a refusal keeps them", async () =
       onSaved,
     },
   );
-  fireEvent.click(radios(region)[1] as HTMLInputElement);
+  expect(
+    within(region).queryByRole("button", { name: "上传附件 Q-3" }),
+  ).toBeNull();
+  await pickMenu(region, "加补充说明…");
   const words = within(region).getByLabelText(
     "Q-3 补充说明",
   ) as HTMLTextAreaElement;
   expect(words.required).toBe(false);
+  expect(document.activeElement).toBe(words);
   fireEvent.change(words, { target: { value: "顶部更显眼" } });
   chooseFiles(
     region,
     "Q-3",
     new File(["png"], "mock.png", { type: "image/png" }),
   );
-  expect(confirm(region).disabled).toBe(true);
-  await waitFor(() => expect(confirm(region).disabled).toBe(false));
+  expect(primary(region).disabled).toBe(true);
+  await waitFor(() => expect(primary(region).disabled).toBe(false));
   expect(uploads.map((u) => u.attach_to)).toEqual([
     { kind: "decision", id: "Q-3" },
   ]);
-  fireEvent.click(confirm(region));
+  await pickMenu(region, /^侧栏顶部/u);
   expect(await within(region).findByText("拍板已结束")).toBeTruthy();
   expect(recordDecision).toHaveBeenLastCalledWith(
     "p 1",
@@ -590,11 +653,43 @@ test("C-900: any option takes words and files; a refusal keeps them", async () =
   expect(
     within(region).getByRole("list", { name: "Q-3 的附件" }).textContent,
   ).toContain("mock.png");
-  fireEvent.click(confirm(region));
+  await pickMenu(region, /^侧栏顶部/u);
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   expect(uploads).toHaveLength(1);
   expect(recordDecision.mock.calls[1]?.[4]).toBe(
     recordDecision.mock.calls[0]?.[4],
+  );
+});
+
+test("C-1036: “不加补充说明” closes the words; the button then sends neither words nor files", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [decision({ card_id: "C-1" })] }),
+    {
+      client: fakeClient({
+        recordDecision,
+        uploadAttachment: async () => ({ id: "F-3" }),
+      }),
+    },
+  );
+  await pickMenu(region, "加补充说明…");
+  fireEvent.change(within(region).getByLabelText("Q-3 补充说明"), {
+    target: { value: "顶部更显眼" },
+  });
+  chooseFiles(region, "Q-3", new File(["png"], "a.png", { type: "image/png" }));
+  await waitFor(() => expect(primary(region).disabled).toBe(false));
+  await pickMenu(region, "不加补充说明");
+  expect(within(region).queryByLabelText("Q-3 补充说明")).toBeNull();
+  expect(within(region).queryByRole("list", { name: "Q-3 的附件" })).toBe(null);
+  fireEvent.click(primary(region));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "a",
+      "",
+      expect.any(String),
+    ),
   );
 });
 
@@ -617,7 +712,7 @@ test("C-941: a screenshot pasted or a file dropped into the words joins the deci
       }),
     },
   );
-  fireEvent.click(radios(region)[1] as HTMLInputElement);
+  await pickMenu(region, "加补充说明…");
   const words = within(region).getByLabelText(
     "Q-3 补充说明",
   ) as HTMLTextAreaElement;
@@ -632,13 +727,13 @@ test("C-941: a screenshot pasted or a file dropped into the words joins the deci
     ["shot.png", { kind: "decision", id: "Q-3" }],
     ["run.log", { kind: "decision", id: "Q-3" }],
   ]);
-  await waitFor(() => expect(confirm(region).disabled).toBe(false));
-  fireEvent.click(confirm(region));
+  await waitFor(() => expect(primary(region).disabled).toBe(false));
+  fireEvent.click(primary(region));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p 1",
       "Q-3",
-      "b",
+      "a",
       "",
       expect.any(String),
       false,
@@ -650,38 +745,75 @@ test("C-941: a screenshot pasted or a file dropped into the words joins the deci
   );
 });
 
-test("C-900: “其他” makes the same field the required decision", () => {
+test("C-1036: only “其他（自己填写）” opens your decision, required; 取消 closes it and keeps the words", async () => {
   const { region } = panel(
     cardDetail({ card: quiet, decisions: [decision()] }),
   );
-  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  expect(within(region).queryByRole("textbox")).toBeNull();
+  await pickMenu(region, "其他（自己填写）…");
+  const field = within(region).getByLabelText(
+    "Q-3 你的决定",
+  ) as HTMLTextAreaElement;
+  expect(field.required).toBe(true);
+  expect(document.activeElement).toBe(field);
+  expect(within(region).queryByLabelText("Q-3 补充说明")).toBeNull();
+  // Your answer is the one action now; the options wait behind 取消.
+  expect(actionNames(region)).toEqual(["提交", "取消"]);
+  expect(primary(region).textContent).toBe("提交");
+  fireEvent.change(field, { target: { value: "放到页脚" } });
+  fireEvent.click(within(region).getByRole("button", { name: "取消" }));
+  expect(within(region).queryByRole("textbox")).toBeNull();
+  expect(actionNames(region)).toEqual(["侧栏底部", "其它选项"]);
+  await pickMenu(region, "其他（自己填写）…");
   expect(
     (within(region).getByLabelText("Q-3 你的决定") as HTMLTextAreaElement)
-      .required,
-  ).toBe(true);
-  expect(within(region).queryByLabelText("Q-3 补充说明")).toBeNull();
+      .value,
+  ).toBe("放到页脚");
 });
 
-test("C-698: without a suggestion nothing is preselected; the raiser's recommendation is marked", () => {
+test("C-1036: without a suggestion the raiser's recommendation is the button; with none you choose from the menu", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
   const { region } = panel(
     cardDetail({
       card: {
         ...card,
         waiting_on: [{ kind: "decision", ref: "Q-3", label: "等你拍板" }],
       },
-      decisions: [decision()],
+      decisions: [decision({ recommended: "b" })],
     }),
+    { client: fakeClient({ recordDecision }) },
   );
-  expect(radios(region).some((radio) => radio.checked)).toBe(false);
-  expect(within(region).getByText("推荐")).toBeTruthy();
-  expect(within(region).queryByText("建议")).toBeNull();
-  expect(confirm(region).disabled).toBe(true);
-  fireEvent.click(radios(region)[0] as HTMLInputElement);
-  expect(confirm(region).disabled).toBe(false);
+  expect(primary(region).textContent).toBe("侧栏顶部");
+  fireEvent.focus(primary(region));
+  expect((await screen.findByRole("tooltip")).textContent).toContain(
+    "推荐：侧栏顶部（更显眼）",
+  );
+  fireEvent.click(primary(region));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "b",
+      "",
+      expect.any(String),
+    ),
+  );
+  cleanup();
+  const none = panel(
+    cardDetail({ card: quiet, decisions: [decision({ recommended: "" })] }),
+  );
+  expect(none.emphasis).toHaveLength(0);
+  expect(actionNames(none.region)).toEqual(["选择方案"]);
+  expect(await menuItems(none.region, "选择方案")).toEqual([
+    "侧栏底部与现有习惯一致",
+    "侧栏顶部更显眼",
+    "加补充说明…",
+    "其他（自己填写）…",
+  ]);
 });
 
-test("C-698: an expired suggestion, or one with newer progress, is shown but not preselected", () => {
-  const { region } = panel(
+test("C-698: an expired suggestion, or one with newer progress, is shown but is not the button", async () => {
+  const { region, emphasis } = panel(
     cardDetail({
       card: quiet,
       decisions: [decision({ suggestion: { ...advice, stale: true } })],
@@ -689,8 +821,11 @@ test("C-698: an expired suggestion, or one with newer progress, is shown but not
   );
   expect(region.textContent).toContain("建议：侧栏底部（习惯）");
   expect(within(region).getByText("已过期")).toBeTruthy();
-  expect(radios(region).some((radio) => radio.checked)).toBe(false);
-  expect(confirm(region).disabled).toBe(true);
+  expect(emphasis).toHaveLength(0);
+  expect(actionNames(region)).toEqual(["选择方案"]);
+  expect(await menuItems(region, "选择方案")).toContain(
+    "侧栏底部与现有习惯一致",
+  );
   cleanup();
   const progressed = panel(
     cardDetail({
@@ -704,9 +839,9 @@ test("C-698: an expired suggestion, or one with newer progress, is shown but not
         }),
       ],
     }),
-  ).region;
-  expect(progressed.textContent).toContain("建议生成后有 2 条新进展");
-  expect(radios(progressed).some((radio) => radio.checked)).toBe(false);
+  );
+  expect(progressed.region.textContent).toContain("建议生成后有 2 条新进展");
+  expect(progressed.emphasis).toHaveLength(0);
 });
 
 test("C-810: the plain summary sits under the question, the human-only reason in 详细信息", () => {
@@ -726,19 +861,56 @@ test("C-810: the plain summary sits under the question, the human-only reason in
     }),
   );
   const text = region.textContent ?? "";
-  // Question, what changed, impact, risk, options, then 详细信息.
+  // Question, what changed, impact, risk, then 详细信息 and the buttons.
   expect(text.indexOf("放哪里？")).toBeLessThan(text.indexOf("调整入口"));
   expect(text.indexOf("调整入口")).toBeLessThan(text.indexOf("找设置更快"));
   expect(text).toContain("风险无");
-  expect(text.indexOf("找设置更快")).toBeLessThan(text.indexOf("侧栏底部"));
   const reason = within(region).getByText("改角色规则");
-  expect(reason.closest("details")?.querySelector("summary")?.textContent).toBe(
-    "详细信息",
+  const details = reason.closest("details");
+  expect(details?.querySelector("summary")?.textContent).toBe("详细信息");
+  expect(details?.open).toBe(false);
+  expect(text.indexOf("找设置更快")).toBeLessThan(
+    text.indexOf("须由你亲自决定"),
   );
-  expect(text.indexOf("侧栏底部")).toBeLessThan(text.indexOf("须由你亲自决定"));
 });
 
-test("C-698: “其他” needs your words; a failure stays in the panel with the choice kept", async () => {
+test("C-1036: attachments and criteria fold into 详细信息, which counts them", () => {
+  const { region } = panel(
+    cardDetail({
+      card: quiet,
+      decisions: [
+        decision({
+          attachments: [
+            attachment({ id: "F-1", original_filename: "a.png" }),
+            attachment({ id: "F-2", original_filename: "b.png" }),
+          ],
+          attachments_omitted: 1,
+          acceptance_criteria_snapshot: ["亮暗截图", "测试通过"],
+        }),
+      ],
+    }),
+  );
+  const details = within(region)
+    .getByText("详细信息 · 附件 3 · 验收标准 2")
+    .closest("details");
+  expect(details?.open).toBe(false);
+  expect(
+    within(details as HTMLElement).getByRole("list", { name: "拍板附件" }),
+  ).toBeTruthy();
+  expect(
+    within(details as HTMLElement)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(expect.arrayContaining(["亮暗截图", "测试通过"]));
+  expect(details?.textContent).toContain("还有 1 个");
+  // Nothing of it outside the fold.
+  const outside = [...region.querySelectorAll("[role=list], ol")].filter(
+    (list) => !details?.contains(list),
+  );
+  expect(outside).toHaveLength(0);
+});
+
+test("C-698: “其他” needs your words; a failure stays in the panel with the words kept", async () => {
   const recordDecision = vi
     .fn()
     .mockRejectedValueOnce(new Error("网络断开"))
@@ -751,25 +923,27 @@ test("C-698: “其他” needs your words; a failure stays in the panel with th
       onSaved,
     },
   );
-  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  await pickMenu(region, "其他（自己填写）…");
   const words = within(region).getByLabelText(
     "Q-3 你的决定",
   ) as HTMLTextAreaElement;
   expect(words.required).toBe(true);
-  fireEvent.click(confirm(region));
+  fireEvent.click(primary(region));
+  expect(recordDecision).not.toHaveBeenCalled();
+  fireEvent.change(words, { target: { value: "  " } });
+  fireEvent.click(primary(region));
   expect(recordDecision).not.toHaveBeenCalled();
   fireEvent.change(words, { target: { value: "放到设置页里" } });
-  fireEvent.click(confirm(region));
+  fireEvent.click(primary(region));
   await waitFor(() =>
     expect(within(region).getByRole("alert").textContent).toContain("网络断开"),
   );
   expect(onSaved).not.toHaveBeenCalled();
-  expect((radios(region)[2] as HTMLInputElement).checked).toBe(true);
   expect(
     (within(region).getByLabelText("Q-3 你的决定") as HTMLTextAreaElement)
       .value,
   ).toBe("放到设置页里");
-  fireEvent.click(confirm(region));
+  fireEvent.click(primary(region));
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   expect(recordDecision).toHaveBeenNthCalledWith(
     1,
@@ -783,6 +957,27 @@ test("C-698: “其他” needs your words; a failure stays in the panel with th
   expect(recordDecision.mock.calls[1]?.[4]).toBe(
     recordDecision.mock.calls[0]?.[4],
   );
+});
+
+test("C-1036: unsent words survive leaving the card; an accepted answer clears them", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const detail = cardDetail({ card: quiet, decisions: [decision()] });
+  const first = panel(detail);
+  await pickMenu(first.region, "其他（自己填写）…");
+  fireEvent.change(within(first.region).getByLabelText("Q-3 你的决定"), {
+    target: { value: "放到页脚" },
+  });
+  cleanup();
+  const back = panel(detail, { client: fakeClient({ recordDecision }) });
+  const field = within(back.region).getByLabelText(
+    "Q-3 你的决定",
+  ) as HTMLTextAreaElement;
+  expect(field.value).toBe("放到页脚");
+  fireEvent.click(primary(back.region));
+  await waitFor(() => expect(recordDecision).toHaveBeenCalledTimes(1));
+  cleanup();
+  const again = panel(detail);
+  expect(within(again.region).queryByRole("textbox")).toBeNull();
 });
 
 test("C-698: decisions with their own controls (review limit, rework, cleanup) still open Needs You", () => {
@@ -899,7 +1094,7 @@ test("C-900: a device prompt still opens Needs You", () => {
   ).toBe("#/p/p%201/needs-you");
 });
 
-test("C-891: quick results complete your action from the card panel", async () => {
+test("C-891/C-1036: the first quick result is the action's one-click emphasis button", async () => {
   const quick = [
     { key: "done", label: "已执行 /clear", text: "已在会话执行 /clear" },
   ];
@@ -933,22 +1128,18 @@ test("C-891: quick results complete your action from the card panel", async () =
     }),
     { client: fakeClient({ completeActionOption }), onSaved },
   );
-  // Under the action's line; the action row and its emphasis are unchanged.
   expect(emphasis).toHaveLength(1);
   const option = within(region).getByRole("button", {
     name: "已执行 /clear H-4",
   });
   expect(option.textContent).toBe("已执行 /clear");
-  expect(option.closest("[data-next-actions]")).toBeNull();
-  expect(
-    within(region).getByText("清理会话").compareDocumentPosition(option) &
-      Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-  expect(
-    [...region.querySelectorAll("[data-next-actions] [data-ui='button']")].map(
-      (b) => b.textContent,
-    ),
-  ).toEqual(["确认已完成", "写评论"]);
+  expect(option).toBe(emphasis[0]);
+  expect(within(region).queryByRole("textbox")).toBeNull();
+  expect(actionNames(region)).toEqual([
+    "已执行 /clear H-4",
+    "其它选项",
+    "写评论",
+  ]);
 
   // C-900: nothing written or attached: the option alone, in one click.
   fireEvent.click(option);
@@ -967,6 +1158,66 @@ test("C-891: quick results complete your action from the card panel", async () =
   ]);
   await act(async () => release?.());
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+});
+
+test("C-1036: the action's other quick results and your own result are in the ⋯ menu", async () => {
+  const completeActionOption = vi.fn().mockResolvedValue(undefined);
+  const completeAction = vi.fn().mockResolvedValue(undefined);
+  const action = {
+    id: "H-4",
+    card_id: "C-1",
+    instructions: "清理会话",
+    why_human: "",
+    expected_return: "",
+    status: "open",
+    quick_results: [
+      { key: "cleared", label: "已执行 /clear", text: "已清空" },
+      { key: "ended", label: "会话已结束", text: "不需要清理" },
+    ],
+  };
+  const detail = cardDetail({
+    card: {
+      ...card,
+      waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+    },
+    human_actions: [action],
+  });
+  const { region } = panel(detail, {
+    client: fakeClient({ completeActionOption, completeAction }),
+  });
+  expect(await menuItems(region)).toEqual([
+    "会话已结束",
+    "加补充说明…",
+    "其他（自己填写）…",
+  ]);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "会话已结束" }));
+  await waitFor(() =>
+    expect(completeActionOption).toHaveBeenCalledWith(
+      "p 1",
+      "H-4",
+      "ended",
+      expect.any(String),
+    ),
+  );
+  cleanup();
+  const own = panel(detail, {
+    client: fakeClient({ completeActionOption, completeAction }),
+  }).region;
+  await pickMenu(own, "其他（自己填写）…");
+  expect(actionNames(own)).toEqual(["确认已完成", "取消", "写评论"]);
+  const result = within(own).getByLabelText("H-4 执行结果");
+  expect(document.activeElement).toBe(result);
+  expect(primary(own).disabled).toBe(true);
+  fireEvent.change(result, { target: { value: "手动清理了" } });
+  fireEvent.click(primary(own));
+  await waitFor(() =>
+    expect(completeAction).toHaveBeenCalledWith(
+      "p 1",
+      "H-4",
+      "手动清理了",
+      expect.any(String),
+    ),
+  );
 });
 
 test("C-900: an action without quick results is completed with its result and files", async () => {
@@ -1098,7 +1349,7 @@ test("C-941: the action's result box takes dropped files and pasted screenshots"
   ).toContain("after.png");
 });
 
-test("C-900: a quick result takes the written words and files along", async () => {
+test("C-900: a quick result takes the supplement and files along", async () => {
   const completeActionOption = vi.fn().mockResolvedValue(undefined);
   const { region } = panel(
     cardDetail({
@@ -1120,7 +1371,8 @@ test("C-900: a quick result takes the written words and files along", async () =
     }),
     { client: fakeClient({ completeActionOption }) },
   );
-  fireEvent.change(within(region).getByLabelText("H-4 执行结果"), {
+  await pickMenu(region, "加补充说明…");
+  fireEvent.change(within(region).getByLabelText("H-4 补充说明"), {
     target: { value: "  顺便重启了  " },
   });
   chooseFiles(
@@ -1777,7 +2029,7 @@ test("C-697: before a PM takeover the dock repeats 接手处理 and opens its di
   vi.unstubAllGlobals();
 });
 
-test("C-698/C-701: the dock repeats “确认选择”, disabled until an option is picked, and submits the panel", async () => {
+test("C-698/C-701: the dock repeats the recommended option, then 提交 for your own answer, and submits the panel", async () => {
   const move = stubPanelObserver();
   const recordDecision = vi.fn().mockResolvedValue(undefined);
   const slot = document.createElement("div");
@@ -1802,17 +2054,21 @@ test("C-698/C-701: the dock repeats “确认选择”, disabled until an option
   );
   move("above");
   const dock = within(slot).getByRole("region", { name: "主操作" });
-  const action = within(dock).getByRole("button", { name: "确认选择" });
-  expect(action.hasAttribute("disabled")).toBe(true);
   const region = screen.getByRole("region", { name: "下一步" });
-  fireEvent.click(radios(region)[1] as HTMLInputElement);
+  await pickMenu(region, "其他（自己填写）…");
+  expect(within(dock).getByRole("button", { name: "提交" })).toBeTruthy();
+  fireEvent.change(within(region).getByLabelText("Q-3 你的决定"), {
+    target: { value: "放到页脚" },
+  });
+  fireEvent.click(within(region).getByRole("button", { name: "取消" }));
+  const action = within(dock).getByRole("button", { name: "侧栏底部" });
   expect(action.hasAttribute("disabled")).toBe(false);
   fireEvent.click(action);
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p 1",
       "Q-3",
-      "b",
+      "a",
       "",
       expect.any(String),
     ),
@@ -1936,11 +2192,11 @@ test("C-917: answered in the panel, the card's next question takes it at once", 
     <CardNextStep {...props} detail={detail} onSaved={onSaved} />,
   );
   let region = screen.getByRole("region", { name: "下一步" });
-  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  await pickMenu(region, "其他（自己填写）…");
   fireEvent.change(within(region).getByLabelText("Q-834 你的决定"), {
     target: { value: "按我说的改" },
   });
-  fireEvent.click(confirm(region));
+  fireEvent.click(primary(region));
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   view.rerender(<CardNextStep {...props} detail={detail} onSaved={onSaved} />);
   region = screen.getByRole("region", { name: "下一步" });
@@ -1954,8 +2210,9 @@ test("C-917: answered in the panel, the card's next question takes it at once", 
   // Marked, but answerable as it stands; the old “已提交” stays with Q-834.
   expect(region.textContent).toContain("同卡有新答复，内容可能过时");
   expect(region.textContent).not.toContain("已提交");
-  fireEvent.click(radios(region)[0] as HTMLInputElement);
-  expect(confirm(region).disabled).toBe(false);
+  // Q-834's words went with it; Q-835 starts without a text box.
+  expect(within(region).queryByRole("textbox")).toBeNull();
+  expect(primary(region).disabled).toBe(false);
 });
 
 test("C-917: a question answered meanwhile is refused; the panel says to refresh", async () => {
@@ -1968,8 +2225,7 @@ test("C-917: a question answered meanwhile is refused; the panel says to refresh
     cardDetail({ card: quiet, decisions: [q834, q835] }),
     { client: fakeClient({ recordDecision }) },
   );
-  fireEvent.click(radios(region)[0] as HTMLInputElement);
-  fireEvent.click(confirm(region));
+  fireEvent.click(primary(region));
   await waitFor(() =>
     expect(within(region).getByRole("alert").textContent).toContain(
       "这条拍板已经处理过了，请刷新后查看。",
@@ -2023,8 +2279,7 @@ test("C-920: with only the outdated question left it leads, marked, and still an
   expect(
     within(region).queryByRole("list", { name: "本卡其它待拍板" }),
   ).toBeNull();
-  fireEvent.click(radios(region)[0] as HTMLInputElement);
-  expect(confirm(region).disabled).toBe(false);
+  expect(primary(region).disabled).toBe(false);
 });
 
 test("C-920: “还有 N 件” names each remaining item with its title and who asked", async () => {
@@ -2067,7 +2322,7 @@ const ctrlEnter = (
   mod: "ctrlKey" | "metaKey" = "ctrlKey",
 ) => fireEvent.keyDown(field, { key: "Enter", [mod]: true });
 
-test("C-936: Ctrl/Cmd+Enter in a decision's words submits “确认选择”, only while it can", async () => {
+test("C-936: Ctrl/Cmd+Enter in your own decision submits it, only with words", async () => {
   const recordDecision = vi.fn().mockResolvedValue(undefined);
   const { region } = panel(
     cardDetail({ card: quiet, decisions: [decision()] }),
@@ -2075,9 +2330,7 @@ test("C-936: Ctrl/Cmd+Enter in a decision's words submits “确认选择”, on
       client: fakeClient({ recordDecision }),
     },
   );
-  // Nothing picked: the button is off, so the shortcut does nothing.
-  ctrlEnter(within(region).getByLabelText("Q-3 补充说明"));
-  fireEvent.click(radios(region)[2] as HTMLInputElement);
+  await pickMenu(region, "其他（自己填写）…");
   const field = within(region).getByLabelText("Q-3 你的决定");
   // “其他” without words: the required field stops the submit, as a click.
   ctrlEnter(field);
@@ -2096,6 +2349,27 @@ test("C-936: Ctrl/Cmd+Enter in a decision's words submits “确认选择”, on
     ),
   );
   expect(recordDecision).toHaveBeenCalledTimes(1);
+});
+
+test("C-936: Ctrl+Enter in a supplement presses the recommended option with the words", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [decision()] }),
+    { client: fakeClient({ recordDecision }) },
+  );
+  await pickMenu(region, "加补充说明…");
+  const field = within(region).getByLabelText("Q-3 补充说明");
+  fireEvent.change(field, { target: { value: "顺手改个色" } });
+  ctrlEnter(field);
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "a",
+      "顺手改个色",
+      expect.any(String),
+    ),
+  );
 });
 
 test("C-936: Ctrl+Enter in a suggested return's reason submits the return", async () => {
@@ -2166,5 +2440,83 @@ test("C-936: Ctrl+Enter in a host action's result presses “确认已完成”,
     "H-4",
     "已轮换",
     expect.any(String),
+  );
+});
+
+test("C-1036: an action's unsent result survives leaving the card", async () => {
+  const detail = cardDetail({
+    card: {
+      ...card,
+      waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+    },
+    human_actions: [
+      {
+        id: "H-4",
+        card_id: "C-1",
+        instructions: "清理会话",
+        why_human: "",
+        expected_return: "",
+        status: "open",
+        quick_results: [{ key: "done", label: "已执行", text: "已执行" }],
+      },
+    ],
+  });
+  const first = panel(detail).region;
+  await pickMenu(first, "其他（自己填写）…");
+  fireEvent.change(within(first).getByLabelText("H-4 执行结果"), {
+    target: { value: "手动清理了一半" },
+  });
+  cleanup();
+  const back = panel(detail).region;
+  expect(
+    (within(back).getByLabelText("H-4 执行结果") as HTMLTextAreaElement).value,
+  ).toBe("手动清理了一半");
+  expect(actionNames(back)).toEqual(["确认已完成", "取消", "写评论"]);
+});
+
+test("C-1036 (V-3884): a suggested return keeps one words box; no supplement to lose", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const returning = decision({
+    options: [
+      { key: "a", description: "侧栏底部", impact: "与现有习惯一致" },
+      { key: "request_changes", description: "退回修改", impact: "返工" },
+    ],
+    suggestion: {
+      ...advice,
+      option: "request_changes",
+      return_reason: "补暗色截图",
+    },
+  });
+  // A supplement left open on an earlier visit does not come back here.
+  sessionStorage.setItem(
+    "cardigan.next-step-draft.p 1.Q-3",
+    JSON.stringify({ mode: "note", text: "另外请补 390 截图" }),
+  );
+  const { region } = panel(
+    cardDetail({ card: quiet, decisions: [returning] }),
+    {
+      client: fakeClient({ recordDecision }),
+    },
+  );
+  expect(within(region).getAllByRole("textbox")).toHaveLength(1);
+  expect(within(region).queryByLabelText("Q-3 补充说明")).toBeNull();
+  const reason = within(region).getByLabelText("Q-3 建议的退回原因");
+  expect(await menuItems(region)).toEqual([
+    "侧栏底部与现有习惯一致",
+    "其他（自己填写）…",
+  ]);
+  fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+  fireEvent.change(reason, {
+    target: { value: "补暗色截图，另外请补 390 截图" },
+  });
+  fireEvent.click(primary(region));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p 1",
+      "Q-3",
+      "request_changes",
+      "补暗色截图，另外请补 390 截图",
+      expect.any(String),
+    ),
   );
 });

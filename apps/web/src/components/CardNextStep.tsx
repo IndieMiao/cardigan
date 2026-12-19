@@ -614,7 +614,7 @@ export function CardNextStep({
       // C-698: answered right here; special decisions keep Needs You.
       if (decision) {
         lines = decision.body;
-        primary = { label: "确认选择", disabled: decision.disabled };
+        primary = decision.primary;
         actions = decision.action;
       } else {
         // Review limits, reworks and the like keep their controls in Needs
@@ -671,7 +671,7 @@ export function CardNextStep({
       // C-900: completed right here (quick results, result, files); a
       // device prompt keeps its controls in Needs You.
       if (humanAction) {
-        primary = { label: "确认已完成", disabled: humanAction.disabled };
+        primary = humanAction.primary;
         actions = (
           <>
             {humanAction.action}

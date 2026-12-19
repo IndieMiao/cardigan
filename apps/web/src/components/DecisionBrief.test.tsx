@@ -151,7 +151,7 @@ test("C-810: the Needs You decision shows what to confirm, images, criteria, sum
   );
 });
 
-test("C-810: the card's “下一步” answers the same decision in place, and its timeline entry reads alike", async () => {
+test("C-1036: the card's “下一步” answers the same decision in one click, its evidence folded as the timeline shows it", async () => {
   const recordDecision = vi.fn().mockResolvedValue(undefined);
   const detail = cardDetail({
     card: {
@@ -178,10 +178,29 @@ test("C-810: the card's “下一步” answers the same decision in place, and 
     />,
   );
   const next = await screen.findByRole("region", { name: "下一步" });
-  expect(within(next).getByText(review.question)).toBeTruthy();
-  expectFirstScreen(next);
-  fireEvent.click(within(next).getByRole("radio", { name: /^验收通过/u }));
-  fireEvent.click(within(next).getByRole("button", { name: "确认选择" }));
+  const question = within(next).getByText(review.question);
+  const summary = within(next).getByRole("region", { name: "Q-9 人话概述" });
+  expect(summary.textContent).toContain("羊圈占地从 16 格变成 25 格");
+  // Attachments, criteria, routing and the context: one closed 详细信息.
+  const details = within(next)
+    .getByText("详细信息 · 附件 6 · 验收标准 2")
+    .closest("details");
+  if (!details) throw new Error("missing 详细信息");
+  expect(details.open).toBe(false);
+  const thumbnail = within(details).getByRole("button", {
+    name: "预览 5x5-01-top.png",
+  });
+  const criteria = within(details).getByRole("region", { name: "验收标准" });
+  expect(details.textContent).toContain("须由你亲自决定：");
+  expect(details.textContent).toContain("LOCK-24");
+  expect(inOrder(question, summary, details, thumbnail, criteria)).toBe(true);
+  // The recommendation is the one emphasis button, by its Chinese name.
+  const emphasis = next.querySelectorAll(".ui-button-emphasis");
+  expect([...emphasis].map((b) => b.textContent)).toEqual(["验收通过"]);
+  expect(within(next).queryAllByRole("radio")).toHaveLength(0);
+  expect(within(next).queryByRole("textbox")).toBeNull();
+  expect(within(next).queryByText(/approve|reject/u)).toBeNull();
+  fireEvent.click(emphasis[0] as HTMLElement);
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -196,6 +215,19 @@ test("C-810: the card's “下一步” answers the same decision in place, and 
   if (!entry) throw new Error("missing timeline entry");
   expect(within(entry).getByText(review.question)).toBeTruthy();
   expectFirstScreen(entry);
+  // Unfolded, the panel's evidence is what the timeline shows.
+  const panelAttachments = within(details).getByRole("list", {
+    name: "拍板附件",
+  });
+  const entryAttachments = within(entry).getByRole("list", {
+    name: "拍板附件",
+  });
+  expect(panelAttachments.outerHTML).toBe(entryAttachments.outerHTML);
+  const withoutIds = (node: Element) =>
+    node.outerHTML.replace(/(id|aria-labelledby)="[^"]*"/gu, "$1");
+  expect(withoutIds(criteria)).toBe(
+    withoutIds(within(entry).getByRole("region", { name: "验收标准" })),
+  );
   // The timeline lists the options; they are answered in the panel above.
   expect(within(entry).queryAllByRole("radio")).toHaveLength(0);
   expect(

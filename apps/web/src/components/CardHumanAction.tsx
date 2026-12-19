@@ -1,20 +1,23 @@
 import type { HumanActionQuickResult } from "@cardigan/domain";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   type CardiganClient,
   describeWriteError,
   type HumanActionView,
 } from "../api.js";
-import { ActionQuickResults } from "./ActionQuickResults.js";
+import { useNextStepDraft } from "../next-step-drafts.js";
+import { CARD_DECISION_COPY } from "./CardDecision.js";
 import {
   DetailChoiceField,
   DetailChoiceForm,
   DetailNextStepFeedback,
-  DetailNextStepLine,
 } from "./layout/CardDetailLayout.js";
+import { Menu, type MenuItem } from "./Menu.js";
 import { RequestFeedback } from "./RequestFeedback.js";
 import { useResolutionFiles } from "./ResolutionFiles.js";
-import { Button } from "./ui/button.js";
+import { Tooltip } from "./Tooltip.js";
+import { Button, ButtonLabel } from "./ui/button.js";
+import { MoreButton } from "./ui/more-button.js";
 import { Textarea } from "./ui/textarea.js";
 
 /** C-900: an action the “下一步” panel can complete in place. */
@@ -26,13 +29,17 @@ export function completableInCard(
 }
 
 /**
- * C-900: complete your human action inside “下一步”, as in Needs You: the
- * quick results (C-891), a result field and files (C-899). A quick result
- * takes what was written and attached along (as its supplement); with
- * neither it completes in one click. “确认已完成” records the written
- * result. Nothing is written until a button is pressed; a failure stays in
- * the panel with the text and the uploaded files kept, and the server's
- * answer is reloaded after a success.
+ * C-1036 (C-891, C-900): complete your human action inside “下一步” with the
+ * decision panel's structure. With quick results the first is the emphasis
+ * button (one click, no confirmation); the others, “加补充说明” and
+ * “其他（自己填写）” are in the ⋯ menu. A quick result takes the supplement
+ * you opened and its files along; your own result is written in the box that
+ * “其他” opens and recorded by “确认已完成”. Without quick results there is
+ * nothing else to pick: the result box and “确认已完成” show at once. The
+ * words stay in this tab's session when you leave. Nothing is written until
+ * a button or menu item is pressed; a failure stays in the panel with the
+ * text and the uploaded files kept, and the server's answer is reloaded
+ * after a success.
  */
 export function useCardHumanAction({
   action,
@@ -51,16 +58,21 @@ export function useCardHumanAction({
   | {
       readonly body: ReactNode;
       readonly action: ReactNode;
-      /** The confirm button is disabled; the dock (C-701) mirrors it. */
-      readonly disabled: boolean;
+      /** The emphasis action the dock (C-701) repeats. */
+      readonly primary: { readonly label: string; readonly disabled: boolean };
     }
   | undefined {
-  const [words, setWords] = useState<{ id: string; text: string }>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const sending = useRef(false);
   const keys = useRef(new Map<string, string>());
+  const field = useRef<HTMLTextAreaElement>(null);
+  const focusField = useRef(false);
+  const { draft, update, clear } = useNextStepDraft(
+    projectId,
+    action?.id ?? "",
+  );
   const files = useResolutionFiles({
     client,
     projectId,
@@ -68,15 +80,25 @@ export function useCardHumanAction({
     target: { kind: "human_action", id: action?.id ?? "" },
     disabled: pending,
   });
+  useEffect(() => {
+    if (draft.mode !== "pick" && focusField.current) field.current?.focus();
+  }, [draft.mode]);
   if (!completableInCard(action)) return undefined;
   const { id } = action;
-  const text = words?.id === id ? words.text : "";
+  const options = action.quick_results?.length
+    ? action.quick_results
+    : undefined;
+  // Without quick results the only answer is your own result.
+  const mode = options ? draft.mode : "other";
+  const other = mode === "other";
+  const text = draft.text;
+  const withFiles = mode !== "pick";
   const blocked = pending || busy || files.uploading;
   const write = async (
     input: readonly unknown[],
     call: (key: string, attachments: readonly string[]) => Promise<void>,
   ) => {
-    if (sending.current || busy || files.uploading) return;
+    if (sending.current || blocked) return;
     sending.current = true;
     const request = JSON.stringify(input);
     const key = keys.current.get(request) ?? crypto.randomUUID();
@@ -86,10 +108,10 @@ export function useCardHumanAction({
     setMessage("");
     try {
       // Files were uploaded to this action when chosen.
-      await call(key, await files.ensure());
+      await call(key, withFiles ? await files.ensure() : []);
       keys.current.delete(request);
       files.reset();
-      setWords(undefined);
+      clear();
       setMessage("已提交");
       onSaved();
     } catch (cause) {
@@ -100,14 +122,15 @@ export function useCardHumanAction({
     }
   };
   const choose = (option: HumanActionQuickResult) => {
-    const supplement = text.trim();
+    const supplement = mode === "note" ? text.trim() : "";
+    const fileKey = withFiles ? files.key : [];
     void write(
       [
         projectId,
         id,
         "option",
         option.key,
-        ...(supplement || files.key.length ? [supplement, files.key] : []),
+        ...(supplement || fileKey.length ? [supplement, fileKey] : []),
       ],
       (key, attachments) =>
         supplement || attachments.length
@@ -136,41 +159,125 @@ export function useCardHumanAction({
     );
   };
   const formId = `card-action-${id}`;
-  const options = action.quick_results?.length
-    ? action.quick_results
-    : undefined;
+  const open = (next: "note" | "other") => {
+    focusField.current = true;
+    update({ mode: next });
+  };
+  const [first, ...rest] = options ?? [];
+  const menu: MenuItem[] = [
+    ...rest.map(
+      (option): MenuItem => ({
+        id: `option-${option.key}`,
+        label: option.label,
+        disabled: blocked,
+        onSelect: () => choose(option),
+      }),
+    ),
+    ...(rest.length ? [{ id: "separator", kind: "separator" } as const] : []),
+    mode === "note"
+      ? {
+          id: "no-note",
+          label: CARD_DECISION_COPY.noNote,
+          onSelect: () => update({ mode: "pick" }),
+        }
+      : {
+          id: "note",
+          label: CARD_DECISION_COPY.note,
+          onSelect: () => open("note"),
+        },
+    {
+      id: "other",
+      label: CARD_DECISION_COPY.other,
+      onSelect: () => open("other"),
+    },
+  ];
+  const confirm = (
+    <Button
+      type="submit"
+      form={formId}
+      size="regular"
+      variant="emphasis"
+      disabled={blocked || !text.trim()}
+    >
+      确认已完成
+    </Button>
+  );
+  const buttons =
+    other || !first ? (
+      <>
+        {confirm}
+        {options && (
+          <Button
+            size="regular"
+            disabled={pending}
+            onClick={() => update({ mode: "pick" })}
+          >
+            {CARD_DECISION_COPY.cancel}
+          </Button>
+        )}
+      </>
+    ) : (
+      <>
+        <Tooltip content={first.text}>
+          <Button
+            size="regular"
+            variant="emphasis"
+            aria-label={`${first.label} ${id}`}
+            disabled={blocked}
+            onClick={() => choose(first)}
+          >
+            <ButtonLabel>{first.label}</ButtonLabel>
+          </Button>
+        </Tooltip>
+        <Menu
+          label={CARD_DECISION_COPY.more}
+          onCloseAutoFocus={(event) => {
+            if (!focusField.current) return;
+            focusField.current = false;
+            event.preventDefault();
+            field.current?.focus();
+          }}
+          trigger={
+            <MoreButton
+              label={CARD_DECISION_COPY.more}
+              size="regular"
+              variant="default"
+              disabled={blocked}
+            />
+          }
+          items={menu}
+        />
+      </>
+    );
   const body = (
     <DetailChoiceForm
       id={formId}
       aria-label={`执行 ${id}`}
       onSubmit={(event) => {
         event.preventDefault();
-        complete();
+        if (other) complete();
+        else if (first && mode === "note") choose(first);
       }}
     >
-      {options && (
-        <DetailNextStepLine>
-          <ActionQuickResults
-            id={id}
-            options={options}
-            disabled={blocked}
-            onChoose={choose}
+      {mode !== "pick" && (
+        <DetailChoiceField
+          label={other ? "执行结果" : "补充说明（可选）"}
+          htmlFor={`${formId}-result`}
+        >
+          <Textarea
+            ref={field}
+            id={`${formId}-result`}
+            aria-label={other ? `${id} 执行结果` : `${id} 补充说明`}
+            value={text}
+            disabled={pending}
+            submitShortcut
+            placeholder={files.placeholder}
+            onChange={(event) => update({ text: event.target.value })}
+            onFiles={files.onFiles}
           />
-        </DetailNextStepLine>
+        </DetailChoiceField>
       )}
-      <DetailChoiceField label="执行结果" htmlFor={`${formId}-result`}>
-        <Textarea
-          id={`${formId}-result`}
-          aria-label={`${id} 执行结果`}
-          value={text}
-          disabled={pending}
-          submitShortcut
-          placeholder={files.placeholder}
-          onChange={(event) => setWords({ id, text: event.target.value })}
-          onFiles={files.onFiles}
-        />
-      </DetailChoiceField>
-      {files.node}
+      {withFiles && files.node}
       <DetailNextStepFeedback>
         <RequestFeedback
           interactive
@@ -182,20 +289,12 @@ export function useCardHumanAction({
       </DetailNextStepFeedback>
     </DetailChoiceForm>
   );
-  const disabled = blocked || !text.trim();
   return {
     body,
-    action: (
-      <Button
-        type="submit"
-        form={formId}
-        size="regular"
-        variant="emphasis"
-        disabled={disabled}
-      >
-        确认已完成
-      </Button>
-    ),
-    disabled,
+    action: buttons,
+    primary:
+      other || !first
+        ? { label: "确认已完成", disabled: blocked || !text.trim() }
+        : { label: first.label, disabled: blocked },
   };
 }
