@@ -2238,6 +2238,61 @@ export interface TemplateValidation {
   reason: string | null;
 }
 
+/** C-1044: project templates (global; the administrator's). */
+export type ProjectTemplateContent =
+  import("@cardigan/domain").ProjectTemplateContent;
+export type ProjectTemplateRole =
+  import("@cardigan/domain").ProjectTemplateRole;
+export interface ProjectTemplateSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly builtin: boolean;
+  readonly version: number;
+  readonly status: "active" | "inactive";
+  /** Projects created from any version of it. */
+  readonly projects: readonly string[];
+  readonly updated_at: string | null;
+}
+export type ProjectTemplateOrigin =
+  | { readonly kind: "builtin" | "blank" | "edit" }
+  | {
+      readonly kind: "template";
+      readonly template_id: string;
+      readonly version: number;
+    }
+  | { readonly kind: "project"; readonly project_id: string };
+export interface ProjectTemplateVersionView {
+  readonly template_id: string;
+  readonly version: number;
+  readonly content: ProjectTemplateContent;
+  readonly origin: ProjectTemplateOrigin;
+  readonly created_at: string | null;
+  readonly created_by: string;
+}
+export interface ProjectTemplateDetail extends ProjectTemplateSummary {
+  /** Oldest first; the last one is current. */
+  readonly versions: readonly ProjectTemplateVersionView[];
+}
+export interface ProjectTemplateList {
+  readonly templates: readonly ProjectTemplateSummary[];
+  /** Default-pack roles the editor may add, with their launch defaults. */
+  readonly default_roles: readonly ProjectTemplateRole[];
+  readonly harnesses: readonly string[];
+}
+export type ProjectTemplateSourceInput =
+  | { readonly kind: "blank" }
+  | {
+      readonly kind: "template";
+      readonly id: string;
+      readonly version?: number;
+    }
+  | { readonly kind: "project"; readonly project_id: string };
+export interface ProjectTemplateCreated {
+  readonly template: ProjectTemplateDetail;
+  /** Check steps that kept the generic command, when saved from a project. */
+  readonly notes: readonly string[];
+}
+
 export interface SystemReminderPolicy {
   readonly min_minutes: number;
   readonly max_minutes: number;
@@ -2950,6 +3005,28 @@ export interface CardiganClient {
   exportRole(projectId: string, roleId: string): Promise<{ markdown: string }>;
   /** C-515: the launch profile names roles and employees may use (global). */
   launchProfileNames(): Promise<readonly string[]>;
+  /** C-1044: project templates; the administrator only (403 otherwise). */
+  projectTemplates?(): Promise<ProjectTemplateList>;
+  projectTemplate?(id: string): Promise<ProjectTemplateDetail>;
+  /** What “新建项目” offers: the switched-on templates. */
+  projectTemplateChoices?(): Promise<{
+    templates: readonly ProjectTemplateSummary[];
+  }>;
+  createProjectTemplate?(input: {
+    readonly id: string;
+    readonly name?: string;
+    readonly source: ProjectTemplateSourceInput;
+  }): Promise<ProjectTemplateCreated>;
+  /** Saves the next version; refused when someone saved after `expected`. */
+  updateProjectTemplate?(
+    id: string,
+    content: ProjectTemplateContent,
+    expected: number,
+  ): Promise<ProjectTemplateDetail>;
+  setProjectTemplateActive?(
+    id: string,
+    active: boolean,
+  ): Promise<ProjectTemplateDetail>;
   templates(projectId: string): Promise<{ templates: TemplateView[] }>;
   template(projectId: string, id: string): Promise<TemplateDetail>;
   templateHistory(
@@ -4526,6 +4603,51 @@ export class HttpCardiganClient implements CardiganClient {
       "preferences",
       { human_card_templates: changes },
       idempotencyKey,
+    );
+  }
+  projectTemplates(): Promise<ProjectTemplateList> {
+    return this.request("/api/project-templates");
+  }
+  projectTemplate(id: string): Promise<ProjectTemplateDetail> {
+    return this.request(`/api/project-templates/${encodeURIComponent(id)}`);
+  }
+  projectTemplateChoices(): Promise<{
+    templates: readonly ProjectTemplateSummary[];
+  }> {
+    return this.request("/api/project-template-choices");
+  }
+  /** A second create of the same id is refused, so a lost reply is not resent. */
+  createProjectTemplate(input: {
+    readonly id: string;
+    readonly name?: string;
+    readonly source: ProjectTemplateSourceInput;
+  }): Promise<ProjectTemplateCreated> {
+    return this.request("/api/project-templates", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+  updateProjectTemplate(
+    id: string,
+    content: ProjectTemplateContent,
+    expected: number,
+  ): Promise<ProjectTemplateDetail> {
+    return this.request(
+      `/api/project-templates/${encodeURIComponent(id)}/update`,
+      {
+        method: "POST",
+        body: JSON.stringify({ content, expected_version: expected }),
+      },
+    );
+  }
+  /** These set a state, so sending one twice changes nothing more. */
+  setProjectTemplateActive(
+    id: string,
+    active: boolean,
+  ): Promise<ProjectTemplateDetail> {
+    return this.request(
+      `/api/project-templates/${encodeURIComponent(id)}/${active ? "activate" : "deactivate"}`,
+      { method: "POST", body: "{}", resend: true },
     );
   }
   templates(projectId: string): Promise<{ templates: TemplateView[] }> {

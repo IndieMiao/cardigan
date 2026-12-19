@@ -763,6 +763,8 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
       });
       if (!entry) throw new CliError("评论保存失败", EXIT.failure);
       state.outputs.kickoff_entry = entry.id;
+      // Saved at once too: a rerun never posts the instruction twice.
+      await writeProjectNewState(dataDir, state);
     }
     return {
       message: `${card_id}，已点名 PM Office ${state.outputs.pm_office}`,

@@ -267,6 +267,14 @@
   .row + .row {
     border-top: var(--ui-stroke) solid var(--border);
   }
+  /* A control-high checkbox keeps the line height of a switch row. */
+  .row[data-check-row] {
+    padding-block: calc(
+      var(--ui-space-3) -
+      (var(--ui-control) - var(--ui-leading)) /
+      2
+    );
+  }
   .text {
     flex: 1 1 var(--ui-search-min);
     min-width: 0;
@@ -278,6 +286,29 @@
   }
   .label label {
     cursor: default;
+  }
+  /* C-1035: checklist line — the checkbox before its name. */
+  .check {
+    display: flex;
+    flex: 1 1 var(--ui-search-min);
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .check .label {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .check label {
+    cursor: pointer;
+  }
+  .groupActions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--ui-space-2);
   }
   .description,
   .warning {
@@ -713,6 +744,13 @@
     }
     .row {
       padding: var(--ui-space-3);
+    }
+    .row[data-check-row] {
+      padding-block: calc(
+        var(--ui-space-3) -
+        (var(--ui-control) - var(--ui-leading)) /
+        2
+      );
     }
     .fact {
       grid-template-columns: minmax(0, 1fr);
