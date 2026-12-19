@@ -20,7 +20,7 @@ import { runRoleCommand } from "./role.js";
 const ADMIN_USAGE = [
   "用法：",
   "  cardigan init [--data-dir <目录>]",
-  "  cardigan project new <项目名> [--repo <仓库地址>] [--code <代号>] [--template <项目模板> | --from <现有项目>]",
+  "  cardigan project new <项目名> [--repo <仓库地址>] [--code <代号>] [--template <项目模板> | --from <现有项目>] [--employees E-1,E-2] [--pm-office|--pm-ops|--host-ops <E-n>]",
   "  cardigan project create <project_id> --code <代号> [--name <名字>] [--template <项目模板> | --from <现有项目>] [--data-dir <目录>]",
   "  cardigan project copy-setup --from <现有项目> [--project <p>]",
   "  cardigan project doctor [--project <p>]",
