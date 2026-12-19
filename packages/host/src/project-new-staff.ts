@@ -24,7 +24,10 @@ import { listRoleVersions, type Store } from "@cardigan/store";
  * seat's role who will serve the new project, the one holding the same seat
  * in the primary project, then the one holding it in the most other projects
  * (ties: lower employee number); with nobody holding it elsewhere, the only
- * candidate; otherwise no choice and the candidates are listed. PM Ops
+ * candidate, else (C-1048) the candidate holding no other standing seat in
+ * any other project, then the lower employee number. Seats held through an
+ * external assignment are not holdings and external employees are never
+ * candidates. PM Ops
  * avoids the PM Office's employee while another candidate exists. Explicit
  * seats are always used (and added).
  */
@@ -287,9 +290,24 @@ export function planProjectNewStaff(
       continue;
     }
     if (candidates.length > 1) {
-      problems.push(
-        `${spec.label}选不出来：候选 ${candidates.map(describeEmployee).join("、")} 都没在其它项目当${spec.label}；用 --${spec.flag} <E-n> 指定`,
-      );
+      // C-1048: nobody held this seat elsewhere. Prefer whoever holds no
+      // other standing seat in any other project, then the lower number.
+      const busy = (e: Employee) =>
+        facts.holdings.some(
+          (h) => h.employee_id === e.id && h.project_id !== project,
+        );
+      const free = candidates.filter((e) => !busy(e));
+      const pick = (free[0] ?? candidates[0]) as Employee;
+      seats[spec.key] = pick.id;
+      const all = `候选 ${candidates.map(describeEmployee).join("、")} 都没在其它项目当${spec.label}`;
+      reasons[spec.key] =
+        free.length === 0
+          ? `${all}，都有其它常驻身份，按员工编号选 ${describeEmployee(pick)}`
+          : free.length === candidates.length
+            ? `${all}，都没有其它常驻身份，按员工编号选 ${describeEmployee(pick)}`
+            : free.length === 1
+              ? `${all}，选没有其它常驻身份的 ${describeEmployee(pick)}`
+              : `${all}，没有其它常驻身份的 ${free.map(describeEmployee).join("、")} 中按员工编号选 ${describeEmployee(pick)}`;
       continue;
     }
     const anywhere = active.filter(

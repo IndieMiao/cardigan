@@ -114,13 +114,81 @@ describe("project new staffing (C-1045)", () => {
     expect(primary.reasons.pm_office).toBe("在主项目 cardigan 当PM Office");
   });
 
-  test("several PMs and nobody holds the seat anywhere: no guess, the candidates are listed", () => {
-    const result = planProjectNewStaff(host({ holdings: [] }));
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.problems.join("\n")).toContain(
-      "PM Office选不出来：候选 E-4 张良、E-6 萧何 都没在其它项目当PM Office；用 --pm-office <E-n> 指定",
+  test("several PMs and nobody holds the seat anywhere: the one without another seat, then by number (C-1048)", () => {
+    // Nobody holds anything: by number, Ops goes to the other PM.
+    const none = plan(host({ holdings: [] }));
+    expect(none.seats).toEqual({
+      pm_office: "E-4",
+      pm_ops: "E-6",
+      host_ops: "E-7",
+    });
+    expect(none.reasons.pm_office).toBe(
+      "候选 E-4 张良、E-6 萧何 都没在其它项目当PM Office，都没有其它常驻身份，按员工编号选 E-4 张良",
     );
+    expect(none.reasons.pm_ops).toBe("PM Office 之外唯一的 pm 员工");
+    // E-4 holds another seat elsewhere: E-6 wins despite the higher number.
+    const busy = plan(
+      host({
+        holdings: [
+          { employee_id: "E-4", project_id: "sensen", seat: "pm_ops" },
+        ],
+      }),
+    );
+    expect(busy.seats.pm_office).toBe("E-6");
+    expect(busy.reasons.pm_office).toBe(
+      "候选 E-4 张良、E-6 萧何 都没在其它项目当PM Office，选没有其它常驻身份的 E-6 萧何",
+    );
+    expect(busy.seats.pm_ops).toBe("E-4");
+    // Everyone holds another seat: by number.
+    const all = plan(
+      host({
+        holdings: [
+          { employee_id: "E-6", project_id: "cardigan", seat: "pm_ops" },
+          { employee_id: "E-4", project_id: "sensen", seat: "host_ops" },
+        ],
+      }),
+    );
+    expect(all.seats.pm_office).toBe("E-4");
+    expect(all.reasons.pm_office).toBe(
+      "候选 E-4 张良、E-6 萧何 都没在其它项目当PM Office，都有其它常驻身份，按员工编号选 E-4 张良",
+    );
+    // Several free ones: the lowest number among them.
+    const three = plan(
+      host({
+        employees: [
+          ...host().employees,
+          employee(5, "陈平", "pm", ["cardigan"]),
+        ],
+        holdings: [
+          { employee_id: "E-4", project_id: "cardigan", seat: "pm_ops" },
+        ],
+      }),
+    );
+    expect(three.seats.pm_office).toBe("E-5");
+    expect(three.reasons.pm_office).toBe(
+      "候选 E-4 张良、E-5 陈平、E-6 萧何 都没在其它项目当PM Office，没有其它常驻身份的 E-5 陈平、E-6 萧何 中按员工编号选 E-5 陈平",
+    );
+    // Seats in the new project itself are not "elsewhere".
+    const own = plan(
+      host({
+        holdings: [{ employee_id: "E-4", project_id: "fresh", seat: "pm_ops" }],
+      }),
+    );
+    expect(own.seats.pm_office).toBe("E-4");
+  });
+
+  test("external employees are never candidates, whatever they hold (C-1048)", () => {
+    const p = plan(
+      host({
+        external: new Set(["E-4"]),
+        holdings: [
+          { employee_id: "E-4", project_id: "cardigan", seat: "pm_office" },
+        ],
+      }),
+    );
+    expect(p.seats.pm_office).toBe("E-6");
+    expect(p.seats.pm_ops).toBe("E-6");
+    expect(p.reasons.pm_office).toBe("本项目唯一的 pm 员工");
   });
 
   test("explicit seats are used and join the project; wrong ones say why", () => {
@@ -281,10 +349,12 @@ describe("explicit general / dedicated mark (C-1047)", () => {
 });
 
 /**
- * The host as read on 12-19 (C-1047 source): 31 active employees, each
- * serving exactly one project — cardigan (created first) has E-1..E-14,
- * sensen-godot its “·森” staff E-15..E-31 — with the three seats held in
- * both projects. `project new` with no options must still plan.
+ * The host as read on 12-19 (C-1047 / C-1048 sources): 31 active employees,
+ * each serving exactly one project — cardigan (created first) has E-1..E-14,
+ * sensen-godot its “·森” staff E-15..E-31. Standing seats as in production:
+ * cardigan's Office is the external E-5 (so not a holding), E-6 its Ops, E-7
+ * its host ops; sensen-godot E-15, E-24, E-25. `project new` with no options
+ * must still plan.
  */
 function localHost(): ProjectNewStaffFacts {
   const cardigan: [string, string][] = [
@@ -292,8 +362,9 @@ function localHost(): ProjectNewStaffFacts {
     ["关羽", "coder"],
     ["张飞", "coder"],
     ["诸葛亮", "pm"],
-    ["张良", "host_ops"],
+    ["张良", "pm"],
     ["王熙凤", "pm"],
+    ["韩信", "host_ops"],
     ["魏征", "reviewer"],
     ["包拯", "reviewer"],
     ["狄仁杰", "independent_reviewer"],
@@ -301,20 +372,19 @@ function localHost(): ProjectNewStaffFacts {
     ["杜甫", "acceptance"],
     ["鲁班", "designer"],
     ["顾恺之", "design_director"],
-    ["薛宝钗", "frontend_engineer"],
   ];
   const sensen: [string, string][] = [
     ["萧何·森", "pm"],
-    ["后裔·森", "host_ops"],
     ["王希孟·森", "coder"],
     ["墨子·森", "coder"],
     ["公输·森", "coder"],
     ["吴道子·森", "designer"],
     ["张择端·森", "designer"],
     ["李冰·森", "reviewer"],
-    ["庄周·森", "pm"],
     ["扁鹊·森", "reviewer"],
     ["华佗·森", "independent_reviewer"],
+    ["庄周·森", "pm"],
+    ["后裔·森", "host_ops"],
     ["孙武·森", "test_reviewer"],
     ["荀子·森", "acceptance"],
     ["韩非·森", "design_director"],
@@ -347,25 +417,31 @@ function localHost(): ProjectNewStaffFacts {
         employee(i + 15, name, role, ["sensen-godot"]),
       ),
     ],
-    external: new Set(),
+    // readProjectNewStaffFacts: E-5's external Office makes E-5 external
+    // and is left out of the holdings.
+    external: new Set(["E-5"]),
     holdings: [
-      { employee_id: "E-4", project_id: "cardigan", seat: "pm_office" },
       { employee_id: "E-6", project_id: "cardigan", seat: "pm_ops" },
-      { employee_id: "E-5", project_id: "cardigan", seat: "host_ops" },
+      { employee_id: "E-7", project_id: "cardigan", seat: "host_ops" },
       { employee_id: "E-15", project_id: "sensen-godot", seat: "pm_office" },
-      { employee_id: "E-23", project_id: "sensen-godot", seat: "pm_ops" },
-      { employee_id: "E-16", project_id: "sensen-godot", seat: "host_ops" },
+      { employee_id: "E-24", project_id: "sensen-godot", seat: "pm_ops" },
+      { employee_id: "E-25", project_id: "sensen-godot", seat: "host_ops" },
     ],
   };
 }
 
-describe("this host's staff, all serving one project (C-1047)", () => {
+describe("this host's staff and standing seats (C-1047, C-1048)", () => {
   test("no options: cardigan's staff join, the “·森” staff stay out, all three seats are chosen", () => {
     const facts = localHost();
     expect(facts.employees).toHaveLength(31);
+    const names = new Map(facts.employees.map((e) => [e.id, e.name]));
+    expect([15, 24, 25].map((n) => facts.employees[n - 1]?.role_id)).toEqual([
+      "pm",
+      "pm",
+      "host_ops",
+    ]);
     const p = plan(facts);
     expect(p.add).toEqual(Array.from({ length: 14 }, (_, i) => `E-${i + 1}`));
-    const names = new Map(facts.employees.map((e) => [e.id, e.name]));
     expect(p.add.filter((id) => names.get(id)?.includes("·森"))).toEqual([]);
     expect(p.dedicated).toEqual(
       Array.from({ length: 17 }, (_, i) => `E-${i + 15}`),
@@ -373,25 +449,23 @@ describe("this host's staff, all serving one project (C-1047)", () => {
     expect(p.seats).toEqual({
       pm_office: "E-4",
       pm_ops: "E-6",
-      host_ops: "E-5",
+      host_ops: "E-7",
     });
     expect(p.reasons).toEqual({
-      pm_office: "在主项目 cardigan 当PM Office",
+      pm_office:
+        "候选 E-4 诸葛亮、E-6 王熙凤 都没在其它项目当PM Office，选没有其它常驻身份的 E-4 诸葛亮",
       pm_ops: "在主项目 cardigan 当PM Ops",
       host_ops: "在主项目 cardigan 当主机运维",
     });
   });
 
-  test("without the primary project's holdings the seats still resolve among the general staff", () => {
-    const facts = { ...localHost(), holdings: [] };
-    const result = planProjectNewStaff(facts);
-    // Two cardigan PMs and no history: no guess, but only general staff
-    // are offered; the “·森” PMs are not candidates.
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.problems.join("\n")).toContain(
-      "候选 E-4 诸葛亮、E-6 王熙凤 都没在其它项目当PM Office",
-    );
-    expect(result.problems.join("\n")).not.toContain("·森");
+  test("without any holdings the seats still resolve among the general staff, by number", () => {
+    const p = plan({ ...localHost(), holdings: [] });
+    expect(p.seats).toEqual({
+      pm_office: "E-4",
+      pm_ops: "E-6",
+      host_ops: "E-7",
+    });
+    expect(Object.values(p.reasons).join("\n")).not.toContain("·森");
   });
 });

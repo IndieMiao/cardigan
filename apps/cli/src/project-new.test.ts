@@ -698,58 +698,83 @@ describe("project new", () => {
     expect(serving).not.toContain(pm);
   });
 
-  test("no PM can be chosen: the command lists the candidates; the rerun may name one, and the choice then stays", async () => {
-    // Two PMs, neither seated anywhere.
+  test("C-1048: alpha's Office is external and nobody else held it — the PM without another seat gets it; the choice then stays on reruns", async () => {
+    // Like production: alpha's Office is an external employee, its Ops a
+    // named PM, and a third PM holds nothing.
     await cli(["project", "create", "sensen", "--code", "SEN"]);
     for (const e of snapshot("alpha").employees)
       await cli(["employee", "update", e.id, "--projects", "alpha,sensen"]);
-    await cli([
-      "employee",
-      "add",
-      "--name",
-      "萧何",
-      "--title",
-      "pm",
-      "--role",
-      "pm",
-      "--projects",
-      "alpha,sensen",
-    ]);
+    for (const name of ["萧何", "张良"])
+      await cli([
+        "employee",
+        "add",
+        "--name",
+        name,
+        "--title",
+        "pm",
+        "--role",
+        "pm",
+        "--projects",
+        "alpha,sensen",
+      ]);
     const pms = snapshot("alpha")
       .employees.filter((e) => e.role_id === "pm")
       .map((e) => e.id);
-    expect(pms).toHaveLength(2);
+    expect(pms).toHaveLength(3);
+    const [free, ops, outside] = pms as [string, string, string];
+    await cli(["project-template", "apply", "general", "--project", "alpha"]);
+    await cli([
+      "pm",
+      "create",
+      "--ops",
+      "--employee",
+      ops,
+      "--project",
+      "alpha",
+    ]);
+    await cli([
+      "pm",
+      "create",
+      "--office",
+      "--employee",
+      outside,
+      "--project",
+      "alpha",
+    ]);
+    await cli([
+      "pm",
+      "rotate",
+      "--office",
+      "--external",
+      "--employee",
+      outside,
+      "--project",
+      "alpha",
+    ]);
+    expect(seatHolders("alpha")).toMatchObject({ office: outside, ops });
+
+    // The first run fails late; the seats are settled already.
     const github = fakeGithub();
     expect(
       await run(["demo"], {
         bootstrap: github.bootstrap,
-        start: fakeStart().start,
+        start: fakeStart(new Set(["A-1"])).start,
       }),
     ).toBe(1);
-    expect(err.join("\n")).toContain(
-      `✗ 员工加上本项目：PM Office选不出来：候选 ${pms[0]} 员工-pm、${pms[1]} 萧何 都没在其它项目当PM Office；用 --pm-office <E-n> 指定`,
-    );
-    expect(
-      (await readProjectNewState(dataDir, "demo"))?.outputs.staff,
-    ).toBeUndefined();
-
-    // The rerun names the Office; Ops goes to the other PM. It fails later.
-    const broken = fakeStart(new Set(["A-1"]));
-    expect(
-      await run(
-        ["demo", "--pm-office", pms[1] as string, "--pm-ops", pms[0] as string],
-        {
-          bootstrap: github.bootstrap,
-          start: broken.start,
-        },
-      ),
-    ).toBe(1);
     const first = (await readProjectNewState(dataDir, "demo"))?.outputs.staff;
-    expect(first).toMatchObject({ pm_office: pms[1], pm_ops: pms[0] });
+    expect(first).toMatchObject({ pm_office: free, pm_ops: ops });
+    expect(first?.reasons?.pm_office).toBe(
+      `候选 ${free} 员工-pm、${ops} 萧何 都没在其它项目当PM Office，选没有其它常驻身份的 ${free} 员工-pm`,
+    );
+    expect(out.join("\n")).toContain("选没有其它常驻身份的");
+    // The external employee still joins as general staff, but holds no seat.
+    expect(first?.add).toContain(outside);
+    expect(Object.values(first?.reasons ?? {}).join()).not.toContain(outside);
+    expect([first?.pm_office, first?.pm_ops]).not.toContain(outside);
 
     // Now settled: a different choice is refused, the plain rerun keeps it.
     await expect(
-      runProjectNew(["demo", "--pm-office", pms[0] as string], io, {}),
+      runProjectNew(["demo", "--pm-office", ops], io, {}),
     ).rejects.toThrow("员工和常驻 PM 已经定了，上次的 --pm-office 是");
     expect(
       await run(["demo"], {
@@ -760,7 +785,7 @@ describe("project new", () => {
     expect((await readProjectNewState(dataDir, "demo"))?.outputs.staff).toEqual(
       first,
     );
-    expect(seatHolders("demo")).toMatchObject({ office: pms[1], ops: pms[0] });
+    expect(seatHolders("demo")).toMatchObject({ office: free, ops });
   });
 
   test("human-only: Token mode is refused", async () => {
