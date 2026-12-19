@@ -18,14 +18,19 @@ import type {
 import type { StreamCallbacks } from "../stream.js";
 import { SUGGESTION_COPY } from "../suggestion-copy.js";
 import { cardDetail, fakeClient } from "../testing/fixtures.js";
+import { menuItems, selectMenu } from "../testing/menu.js";
 import { useProjectStream } from "../useProjectStream.js";
 import { CardDetailPage } from "./CardDetailPage.js";
+import { clearMergeQuoteDrafts } from "./merge-quote-draft.js";
 import {
   MergeConfirmation,
   NeedsYouPanel as NeedsYouPage,
 } from "./NeedsYouPage.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearMergeQuoteDrafts();
+});
 
 const expired = () => {};
 function LiveDetail({ client }: { client: CardiganClient }) {
@@ -205,10 +210,9 @@ test("C-192: a merge suggestion shows its reason and submits it in one click", a
   expect(
     within(box).getByText(SUGGESTION_COPY.line("确认合并", "检查和审核都通过")),
   ).toBeTruthy();
+  // C-1037: the suggestion is the merge confirmation's main button.
   fireEvent.click(
-    within(box).getByRole("button", {
-      name: /^(按建议处理|按建议：确认合并|按建议：退回修改)$/u,
-    }),
+    within(card).getByRole("button", { name: "按建议：确认合并" }),
   );
   await waitFor(() =>
     expect(applySuggestion).toHaveBeenCalledWith(
@@ -240,22 +244,24 @@ test("C-192: a suggested return prefills an editable reason, also in the return 
   expect(
     within(box).getByText(SUGGESTION_COPY.line("退回修改", "窄屏错位")),
   ).toBeTruthy();
-  const reason = within(box).getByLabelText(
+  // C-1037: both returns ask for the reason in a dialog, prefilled alike.
+  await selectMenu(/^更多合并操作$/, "退回修改…");
+  let dialog = within(await screen.findByRole("dialog"));
+  expect(
+    (dialog.getByLabelText("Q-3 退回原因") as HTMLTextAreaElement).value,
+  ).toBe("修好按钮换行");
+  fireEvent.click(dialog.getByRole("button", { name: "取消" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(
+    within(card).getByRole("button", { name: "按建议：退回修改" }),
+  );
+  dialog = within(await screen.findByRole("dialog"));
+  const reason = dialog.getByLabelText(
     "Q-3 建议的退回原因",
   ) as HTMLTextAreaElement;
   expect(reason.value).toBe("修好按钮换行");
-  fireEvent.click(
-    within(card).getByRole("button", { name: "退回修改", exact: true }),
-  );
-  expect(
-    (within(card).getByLabelText("Q-3 退回原因") as HTMLTextAreaElement).value,
-  ).toBe("修好按钮换行");
   fireEvent.change(reason, { target: { value: "修好按钮换行，补暗色截图" } });
-  fireEvent.click(
-    within(box).getByRole("button", {
-      name: /^(按建议处理|按建议：确认合并|按建议：退回修改)$/u,
-    }),
-  );
+  fireEvent.click(dialog.getByRole("button", { name: "按建议：退回修改" }));
   await waitFor(() =>
     expect(applySuggestion).toHaveBeenCalledWith(
       "p-1",
@@ -278,15 +284,16 @@ test("C-192: an emptied return reason cannot be submitted", async () => {
       }),
     }),
   ]);
-  const box = await screen.findByRole("region", { name: "Q-3 建议" });
-  fireEvent.change(within(box).getByLabelText("Q-3 建议的退回原因"), {
+  fireEvent.click(
+    await screen.findByRole("button", { name: "按建议：退回修改" }),
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("Q-3 建议的退回原因"), {
     target: { value: " " },
   });
   expect(
-    within(box)
-      .getByRole("button", {
-        name: /^(按建议处理|按建议：确认合并|按建议：退回修改)$/u,
-      })
+    dialog
+      .getByRole("button", { name: "按建议：退回修改" })
       .hasAttribute("disabled"),
   ).toBe(true);
 });
@@ -299,9 +306,19 @@ test("C-192: a stale suggestion is marked and offers no one-click button", async
   for (const id of ["Q-3", "Q-4"]) {
     const box = await screen.findByRole("region", { name: `${id} 建议` });
     expect(within(box).getByText(SUGGESTION_COPY.stale)).toBeTruthy();
-    expect(within(box).getByText(SUGGESTION_COPY.staleHint)).toBeTruthy();
     expect(within(box).queryByRole("button")).toBe(null);
   }
+  // C-1037: on a merge confirmation the hint is the stale tag's tooltip and
+  // 确认合并 stays the main button.
+  const card = within(screen.getByRole("article", { name: "合并确认 Q-3" }));
+  expect(card.queryByText(SUGGESTION_COPY.staleHint)).toBe(null);
+  expect(card.queryByRole("button", { name: /^按建议/u })).toBe(null);
+  expect(card.getByRole("button", { name: "确认合并" })).toBeTruthy();
+  expect(
+    within(screen.getByRole("region", { name: "Q-4 建议" })).getByText(
+      SUGGESTION_COPY.staleHint,
+    ),
+  ).toBeTruthy();
 });
 
 test("C-192: a business decision names the suggested option and applies it", async () => {
@@ -342,19 +359,17 @@ test("C-264: a merge suggestion cannot bypass waiting checks", async () => {
       },
     }),
   ]);
-  const box = await screen.findByRole("region", { name: "Q-3 建议" });
-  const trigger = within(box).getByRole("button", { name: "按建议：确认合并" });
+  const trigger = await screen.findByRole("button", {
+    name: "按建议：确认合并",
+  });
   expect(trigger.hasAttribute("disabled")).toBe(true);
-  expect(
-    within(box)
-      .getByRole("button", { name: "暂不合并" })
-      .hasAttribute("disabled"),
-  ).toBe(false);
-  expect(
-    within(box)
-      .getByRole("button", { name: "退回修改" })
-      .hasAttribute("disabled"),
-  ).toBe(false);
+  expect(await menuItems(/^更多合并操作$/)).toEqual([
+    "确认合并（不可用）",
+    "暂不合并…",
+    "退回修改…",
+    "其他（自己填写）…",
+    "仍要合并…",
+  ]);
   fireEvent.click(trigger);
   expect(applySuggestion).not.toHaveBeenCalled();
   expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -506,18 +521,13 @@ test("C-192: a suggestion arriving while the page stays open prefills the reason
   });
   const { rerender } = render(<MergeConfirmation q={first} {...props} />);
   rerender(<MergeConfirmation q={arrived} {...props} />);
-  const box = within(screen.getByRole("region", { name: "Q-3 建议" }));
-  const reason = box.getByLabelText(
+  const main = screen.getByRole("button", { name: "按建议：退回修改" });
+  expect(main.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(main);
+  const reason = within(screen.getByRole("dialog")).getByLabelText(
     "Q-3 建议的退回原因",
   ) as HTMLTextAreaElement;
   expect(reason.value).toBe("修好窄屏布局");
-  expect(
-    box
-      .getByRole("button", {
-        name: /^(按建议处理|按建议：确认合并|按建议：退回修改)$/u,
-      })
-      .hasAttribute("disabled"),
-  ).toBe(false);
   fireEvent.change(reason, { target: { value: "我自己的原因" } });
   rerender(
     <MergeConfirmation
@@ -534,7 +544,7 @@ test("C-192: a suggestion arriving while the page stays open prefills the reason
   );
   expect(
     (
-      within(screen.getByRole("region", { name: "Q-3 建议" })).getByLabelText(
+      within(screen.getByRole("dialog")).getByLabelText(
         "Q-3 建议的退回原因",
       ) as HTMLTextAreaElement
     ).value,
@@ -580,15 +590,15 @@ test("C-192: a confirmed merge whose check failed shows the return suggestion an
       elapsed={0}
     />,
   );
-  const box = within(screen.getByRole("region", { name: "Q-3 建议" }));
+  expect(screen.getByRole("region", { name: "Q-3 建议" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "确认合并" })).toBe(null);
+  expect(await menuItems(/^更多合并操作$/)).toEqual(["重新检查", "退回修改…"]);
+  fireEvent.click(screen.getByRole("button", { name: "按建议：退回修改" }));
+  const dialog = within(await screen.findByRole("dialog"));
   expect(
-    (box.getByLabelText("Q-3 建议的退回原因") as HTMLTextAreaElement).value,
+    (dialog.getByLabelText("Q-3 建议的退回原因") as HTMLTextAreaElement).value,
   ).toBe("修好失败的测试");
-  fireEvent.click(
-    box.getByRole("button", {
-      name: /^(按建议处理|按建议：确认合并|按建议：退回修改)$/u,
-    }),
-  );
+  fireEvent.click(dialog.getByRole("button", { name: "按建议：退回修改" }));
   await waitFor(() =>
     expect(applySuggestion).toHaveBeenCalledWith(
       "p-1",
@@ -625,9 +635,8 @@ test("C-205: direct confirmation beside a suggestion submits the same folded quo
     target: { value: "我的确认原话" },
   });
   fireEvent.click(within(card).getByText("补充说明", { selector: "summary" }));
-  fireEvent.click(
-    within(card).getByRole("button", { name: "确认合并", exact: true }),
-  );
+  // C-1037: beside a fresh suggestion, confirming directly is in ⋯.
+  await selectMenu(/^更多合并操作$/, "确认合并");
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -669,13 +678,17 @@ test.each(["a", "merge", "request_changes"])(
     const { applySuggestion, recordDecision } = renderNeeds([q]);
     const box = await screen.findByRole("region", { name: `${q.id} 建议` });
     fireEvent.click(
-      within(box).getByRole("button", {
+      (option === "a" ? within(box) : screen).getByRole("button", {
         name: /^(按建议处理|按建议：确认合并|按建议：退回修改)$/u,
       }),
     );
     expect(applySuggestion).not.toHaveBeenCalled();
+    // C-1037: a merge confirmation confirms the news in its dialog.
     fireEvent.click(
-      within(box).getByRole("button", { name: SUGGESTION_COPY.confirm }),
+      (option === "a"
+        ? within(box)
+        : within(await screen.findByRole("dialog"))
+      ).getByRole("button", { name: SUGGESTION_COPY.confirm }),
     );
     await waitFor(() =>
       expect(applySuggestion).toHaveBeenCalledWith(

@@ -3520,13 +3520,7 @@ body[data-lightbox="open"] .drawer-overlay {
 .needs-merge .merge-quote {
   margin: 8px 0;
 }
-.needs-merge button:not(.employee-trigger),
 .needs-merge :is(.merge-evidence, .merge-quote) summary {
-  min-width: 44px;
-  min-height: 44px;
-}
-.needs-merge :is(.merge-evidence, .merge-quote) summary {
-  padding: 10px 0;
   cursor: pointer;
 }
 .merge-evidence {

@@ -16,7 +16,7 @@ import type {
 } from "../api.js";
 import { PRE_MERGE_COPY as COPY } from "../pre-merge-copy.js";
 import { cardDetail, fakeClient } from "../testing/fixtures.js";
-import { selectMenu } from "../testing/menu.js";
+import { menuItems, selectMenu } from "../testing/menu.js";
 import { CardDetailPage } from "./CardDetailPage.js";
 import { NeedsYouPage } from "./NeedsYouPage.js";
 
@@ -91,24 +91,22 @@ test("C-264: Needs You disables merge and lists reasons while hold and return re
     />,
   );
   const status = await screen.findByRole("status", { name: "合并前置条件" });
-  expect(within(status).getByText("等待中：")).toBeTruthy();
-  expect(within(status).getByText("独立安全审核：待核")).toBeTruthy();
-  expect(within(status).getByText("截图核对：未通过")).toBeTruthy();
+  // C-1037: one sentence under the disabled main button.
+  expect(status.textContent).toBe(
+    "还不能合并：独立安全审核：待核；截图核对：未通过",
+  );
   const confirm = screen.getByRole("button", { name: "确认合并", exact: true });
   expect(confirm.hasAttribute("disabled")).toBe(true);
+  expect(confirm.getAttribute("aria-describedby")).toBe(status.id);
   fireEvent.click(confirm);
   expect(recordDecision).not.toHaveBeenCalled();
   expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(
-    screen
-      .getByRole("button", { name: "暂不合并", exact: true })
-      .hasAttribute("disabled"),
-  ).toBe(false);
-  expect(
-    screen
-      .getByRole("button", { name: "退回修改", exact: true })
-      .hasAttribute("disabled"),
-  ).toBe(false);
+  expect(await menuItems(/^更多合并操作$/)).toEqual([
+    "暂不合并…",
+    "退回修改…",
+    "其他（自己填写）…",
+    "仍要合并…",
+  ]);
 });
 
 test("C-768: only optional verifiers left — they are listed apart and merge stays enabled", async () => {
@@ -126,13 +124,11 @@ test("C-768: only optional verifiers left — they are listed apart and merge st
     />,
   );
   const status = await screen.findByRole("status", { name: "合并前置条件" });
-  expect(within(status).getByText("检查都已通过")).toBeTruthy();
-  expect(within(status).queryByText("等待中：")).toBeNull();
-  const optional = within(status).getByRole("list", {
-    name: "可选验证项（确认合并即视为豁免）",
-  });
-  expect(within(optional).getByText("Google 补录（W-420）")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "仍要合并" })).toBeNull();
+  expect(status.textContent).toBe("检查都已通过");
+  expect(
+    screen.getByText("可选验证项（确认合并即视为豁免）：Google 补录（W-420）"),
+  ).toBeTruthy();
+  expect(await menuItems(/^更多合并操作$/)).not.toContain("仍要合并…");
   const confirm = screen.getByRole("button", { name: "确认合并", exact: true });
   expect(confirm.hasAttribute("disabled")).toBe(false);
   fireEvent.click(confirm);
@@ -154,22 +150,18 @@ test("C-768: a required blocker beside an optional verifier keeps merge disabled
     />,
   );
   const status = await screen.findByRole("status", { name: "合并前置条件" });
+  expect(status.textContent).toBe(
+    "还不能合并：代码审核（W-2）：未通过当前交付审核",
+  );
   expect(
-    within(status).getByText("代码审核（W-2）：未通过当前交付审核"),
-  ).toBeTruthy();
-  expect(
-    within(
-      within(status).getByRole("list", {
-        name: "可选验证项（确认合并即视为豁免）",
-      }),
-    ).getByText("Google 补录（W-420）"),
+    screen.getByText("可选验证项（确认合并即视为豁免）：Google 补录（W-420）"),
   ).toBeTruthy();
   expect(
     screen
       .getByRole("button", { name: "确认合并", exact: true })
       .hasAttribute("disabled"),
   ).toBe(true);
-  expect(screen.getByRole("button", { name: "仍要合并" })).toBeTruthy();
+  expect(await menuItems(/^更多合并操作$/)).toContain("仍要合并…");
 });
 
 test("C-205: passed checks and standard steps fold away without adding a confirmation", async () => {
@@ -310,7 +302,7 @@ test.each(["needs", "card"])(
       },
     };
     rerender(view(3));
-    await screen.findByText("合并检查：运行中");
+    await screen.findAllByText(/合并检查：运行中/);
     expect(button().hasAttribute("disabled")).toBe(true);
     expect(statusLine().getByText("等待中")).toBeTruthy();
     expect(screen.queryByText("可提前确认")).toBeNull();
@@ -335,10 +327,11 @@ test("C-264: an older conclusion shows as pending and blocks merge", async () =>
     />,
   );
   const status = await screen.findByRole("status", { name: COPY.region });
-  expect(
-    within(status).getByText(COPY.waitingTitle(["独立安全审核"])),
-  ).toBeTruthy();
-  expect(within(status).getByText(new RegExp(COPY.staleNote))).toBeTruthy();
+  expect(status.textContent).toBe(COPY.waitingTitle(["独立安全审核"]));
+  // C-1037: the check list itself folds under 合并详情.
+  const list = screen.getByText("合并前核对（1 项）").closest("details");
+  if (!list) throw new Error("Missing pre-merge check list");
+  expect(within(list).getByText(new RegExp(COPY.staleNote))).toBeTruthy();
   expect(screen.queryByText(COPY.readyTitle)).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: "确认合并", exact: true }),
@@ -374,15 +367,12 @@ test.each(["needs", "card"])(
         <CardDetailPage client={client} projectId="p-1" cardId="C-1" />
       ),
     );
-    // C-697: in card details 仍要合并 is in the panel's ⋯ menu.
+    // C-697 / C-1037: 仍要合并 is in the ⋯ menu.
     const trigger = await screen.findByRole("button", {
-      name: page === "needs" ? "仍要合并" : "更多合并操作",
+      name: "更多合并操作",
       exact: true,
     });
-    const open = () =>
-      page === "needs"
-        ? fireEvent.click(trigger)
-        : selectMenu(/^更多合并操作$/, "仍要合并…");
+    const open = () => selectMenu(/^更多合并操作$/, "仍要合并…");
     await open();
     // Card details name the confirmation in the title as well.
     let dialog = await screen.findByRole("alertdialog", {
@@ -489,15 +479,9 @@ test.each(["needs", "card"])(
         <CardDetailPage client={client} projectId="p-1" cardId="C-1" />
       ),
     );
-    // C-697: in card details 仍要合并 is in the panel's ⋯ menu.
-    if (page === "needs")
-      fireEvent.click(
-        await screen.findByRole("button", { name: "仍要合并", exact: true }),
-      );
-    else {
-      await screen.findByRole("button", { name: "更多合并操作" });
-      await selectMenu(/^更多合并操作$/, "仍要合并…");
-    }
+    // C-697 / C-1037: 仍要合并 is in the ⋯ menu.
+    await screen.findByRole("button", { name: "更多合并操作" });
+    await selectMenu(/^更多合并操作$/, "仍要合并…");
     const dialog = await screen.findByRole("alertdialog", {
       name: /^仍要确认合并？/u,
     });
@@ -577,9 +561,7 @@ test.each(["needs", "card"])(
       const prerequisites = await screen.findByRole("status", {
         name: "合并前置条件",
       });
-      expect(
-        within(prerequisites).getByText(`合并检查：${label}`),
-      ).toBeTruthy();
+      expect(prerequisites.textContent).toContain(`合并检查：${label}`);
       expect(view.container.querySelector(".decision-check")?.textContent).toBe(
         `合并检查：${label}`,
       );
@@ -606,7 +588,7 @@ test("C-264: a response missing the domain result cannot claim all checks passed
     exact: true,
   });
   expect(confirm.hasAttribute("disabled")).toBe(true);
-  expect(screen.getByText("检查状态尚未读取，请刷新")).toBeTruthy();
+  expect(screen.getByText(/检查状态尚未读取，请刷新/)).toBeTruthy();
   expect(screen.queryByText("检查都已通过")).toBeNull();
 });
 
@@ -624,9 +606,8 @@ test("Q-440: an uncertain override failure stays visible in the dialog and retri
       projectId="p-1"
     />,
   );
-  fireEvent.click(
-    await screen.findByRole("button", { name: "仍要合并", exact: true }),
-  );
+  await screen.findByRole("button", { name: "更多合并操作" });
+  await selectMenu(/^更多合并操作$/, "仍要合并…");
   const dialog = await screen.findByRole("alertdialog");
   const reason = within(dialog).getByLabelText("强行合并理由（必填）");
   fireEvent.change(reason, { target: { value: "已人工核实" } });

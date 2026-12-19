@@ -55,7 +55,7 @@ test.each(["needs", "card"])(
     );
     expect(recordDecision).not.toHaveBeenCalled();
     expect(
-      screen.getAllByText("敏感卡片的合并须由人亲自确认。").length,
+      screen.getAllByText(/敏感卡片的合并须由人亲自确认。/).length,
     ).toBeGreaterThan(0);
   },
 );
