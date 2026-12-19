@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import type { CardiganClient, PreferencesView } from "../api.js";
-import { EmptyState, PageTitle, StatusTag } from "../components/Foundation.js";
+import { EmptyState, PageTitle } from "../components/Foundation.js";
 import {
   SettingsGroup,
   SettingsLayout,
@@ -23,11 +23,12 @@ import {
 } from "../components/RequestFeedback.js";
 import { Button } from "../components/ui/button.js";
 import { Switch } from "../components/ui/switch.js";
-import { categoryLabels, defaultDelegation } from "../decision-labels.js";
 import { employeeCopy } from "../employee-copy.js";
+import { guardLeave } from "../leave-guard.js";
 import { useRouteFilters } from "../route.js";
 import { useResource } from "../useResource.js";
 import { AppearanceSettings } from "./AppearanceSettings.js";
+import { AuthorizationSettings } from "./AuthorizationSettings.js";
 import { EmployeesSettings } from "./EmployeesSettings.js";
 import { FeishuSettings } from "./FeishuSettings.js";
 import { MachinesSettings } from "./MachinesSettings.js";
@@ -84,16 +85,6 @@ const routeTab = (tab: string | undefined): SettingsTab | undefined =>
 const routeVersion = (version: string | undefined): number | undefined =>
   version && /^[1-9][0-9]*$/u.test(version) ? Number(version) : undefined;
 
-/** Categories that go to the human unless the human delegates them. */
-const humanCategories = [
-  ...Object.keys(categoryLabels).filter((c) => !defaultDelegation[c]),
-  "sensitive",
-];
-const categoryLabel = (category: string) =>
-  category === "sensitive"
-    ? "人标记的敏感卡"
-    : (categoryLabels[category] ?? "");
-
 export function SettingsPage({
   client,
   projectId,
@@ -139,8 +130,15 @@ export function SettingsPage({
       navigate.current({ tab }, { replace: true });
     shown.current = { projectId, tab };
   }, [projectId, tab, home, filters.tab, refused]);
+  const openTab = useRef(tab);
+  openTab.current = tab;
+  // C-1035: switching panels is a way out of unsaved authorization ticks.
   const setTab = useCallback(
-    (next: SettingsTab) => navigate.current(next === home ? {} : { tab: next }),
+    (next: SettingsTab) => {
+      const go = () => navigate.current(next === home ? {} : { tab: next });
+      if (next === openTab.current) go();
+      else guardLeave(go);
+    },
     [home],
   );
   // C-1034: “高级” is folded until opened, or while one of its panels shows.
@@ -445,58 +443,21 @@ export function SettingsPage({
                 Flow Lite 已停用“人已拍板的改动由 PM 核对后确认合并”、
                 “已拍角色正文由 PM 代确认”和“独立复核加轮授权”旧开关，
                 原先保存的值不再控制新流程；审核用尽自动加轮，连续第 3 次驳回交
-                PM。收回默认交人事项的授权，请关闭相应类别开关；
+                PM。勾选的事交给 PM 或系统处理，改完点“保存”一次生效。流程、
+                功能细节、需求范围变化和权限默认由 PM
+                代拍；其余类别默认交你处理， 只有你能逐类勾选，授权覆盖 PM
+                拍板与合并确认；授权不增加执行能力。
+                收回默认交人事项的授权，请取消勾选相应类别并保存；
                 停止系统自动合并，请在“高级 → 偏好”中关闭“自动合并”。
               </>
             }
           >
             {data && (
-              <SettingsGroup
-                title="常驻授权"
-                description="这些类别默认由 PM 代拍；授权不增加执行能力。"
-              >
-                {Object.keys(categoryLabels)
-                  .filter((category) => defaultDelegation[category])
-                  .map((category) => (
-                    <DelegationSetting
-                      key={`${category}:${projectId}`}
-                      category={category}
-                      label={categoryLabel(category)}
-                      enabled={
-                        data.decision_delegation?.[category] ??
-                        defaultDelegation[category] ??
-                        false
-                      }
-                      {...common}
-                    />
-                  ))}
-              </SettingsGroup>
-            )}
-            {data && (
-              <SettingsGroup
-                title="需谨慎"
-                tone="caution"
-                description="默认交你处理，只有你能逐类开启；授权覆盖 PM 拍板与合并确认。"
-              >
-                <PmMergeSetting
-                  key={`pm-merge:${projectId}`}
-                  enabled={data.pm_merge_confirmation !== false}
-                  {...common}
-                />
-                {humanCategories.map((category) => (
-                  <DelegationSetting
-                    key={`${category}:${projectId}`}
-                    category={category}
-                    label={categoryLabel(category)}
-                    enabled={
-                      data.decision_delegation?.[category] ??
-                      defaultDelegation[category] ??
-                      false
-                    }
-                    {...common}
-                  />
-                ))}
-              </SettingsGroup>
+              <AuthorizationSettings
+                key={`authorization:${projectId}`}
+                data={data}
+                {...common}
+              />
             )}
           </SettingsPanel>
         </SettingPlaceContext.Provider>
@@ -744,108 +705,6 @@ function ReviewRoundsSetting({
         interactive
         pending={setting.saving}
         pendingMessage="保存中…"
-        error={setting.error}
-        message={setting.message}
-      />
-    </SettingsRow>
-  );
-}
-
-function PmMergeSetting({
-  enabled,
-  client,
-  projectId,
-  saved,
-  source,
-}: SettingProps & { enabled: boolean }) {
-  const id = useId();
-  const setting = useSettingWrite({
-    name: "合并由 PM 代确认",
-    failure: toggleFailure("合并由 PM 代确认"),
-    server: enabled,
-    source,
-    write: (next, key) => client.setPmMergeConfirmation(projectId, next, key),
-    saved,
-    success: (next) => (next ? "已开启 PM 代确认" : "已关闭 PM 代确认"),
-  });
-  return (
-    <SettingsRow
-      label="合并由 PM 代确认"
-      labelId={`${id}-label`}
-      description="PM 只在合并检查、全部验证通过且没有待修问题时确认合并。"
-      descriptionId={`${id}-help`}
-      help="默认开启。五类默认交人事项按你的逐类授权处理。此开关只控制 PM 代确认；系统自动合并由“高级 → 偏好”中的“自动合并”单独控制。"
-      status={
-        <span id={`${id}-status`}>
-          <StatusTag
-            status={setting.value ? "active" : "waiting_decision"}
-            label={setting.value ? "由 PM 代确认" : "PM 代确认已关闭"}
-          />
-        </span>
-      }
-    >
-      <Switch
-        checked={setting.value}
-        aria-disabled={setting.busy}
-        aria-labelledby={`${id}-label ${id}-status`}
-        aria-describedby={`${id}-help`}
-        onCheckedChange={setting.save}
-      />
-      <RequestFeedback
-        interactive
-        pending={setting.saving}
-        pendingMessage="保存合并授权中…"
-        error={setting.error}
-        message={setting.message}
-      />
-    </SettingsRow>
-  );
-}
-
-function DelegationSetting({
-  category,
-  label,
-  enabled,
-  client,
-  projectId,
-  saved,
-  source,
-}: SettingProps & { category: string; label: string; enabled: boolean }) {
-  const id = useId();
-  const setting = useSettingWrite({
-    name: label,
-    failure: (next) =>
-      next ? `未能开启“${label}”授权` : `未能撤销“${label}”授权`,
-    server: enabled,
-    source,
-    write: (next, key) => client.setDelegation(projectId, category, next, key),
-    saved,
-    success: (next) =>
-      next ? `${label}：已授权 PM 代拍` : `${label}：已改为由人拍板`,
-  });
-  return (
-    <SettingsRow
-      label={label}
-      labelId={`${id}-label`}
-      status={
-        <span id={`${id}-status`}>
-          <StatusTag
-            status={setting.value ? "active" : "waiting_decision"}
-            label={setting.value ? "由 PM 代拍" : "由人拍板"}
-          />
-        </span>
-      }
-    >
-      <Switch
-        checked={setting.value}
-        aria-disabled={setting.busy}
-        aria-labelledby={`${id}-label ${id}-status`}
-        onCheckedChange={setting.save}
-      />
-      <RequestFeedback
-        interactive
-        pending={setting.saving}
-        pendingMessage="保存授权中…"
         error={setting.error}
         message={setting.message}
       />
