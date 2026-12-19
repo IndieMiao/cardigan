@@ -95,7 +95,9 @@ export interface ScarceWaiter {
 /**
  * C-910: the queued Runs of every project waiting for a scarce resource,
  * longest waiting first. `limits` (the machines' resource slots) decides
- * `free`; without it no key counts as free.
+ * `free`; without it no key counts as free. C-1052: an archived project's
+ * queued Runs are never dispatched, so they wait for nothing and never cost
+ * another project its idle session.
  */
 export function scarceWaiters(
   store: Store,
@@ -105,7 +107,7 @@ export function scarceWaiters(
 ): ScarceWaiter[] {
   if (!scarce.length) return [];
   const found: Omit<ScarceWaiter, "free">[] = [];
-  for (const project of store.listProjects()) {
+  for (const project of store.activeProjects()) {
     const runs = tx.runs
       .list(project.id)
       .filter(

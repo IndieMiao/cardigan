@@ -151,8 +151,9 @@ export async function serveMembers(c: MembersContext): Promise<void> {
       );
     sendJson(res, 200, {
       members,
+      // C-1052: grants are offered only for projects in use.
       projects: store
-        .listProjects()
+        .activeProjects()
         .map((project) => ({ id: project.id, name: project.name })),
     });
     return;
