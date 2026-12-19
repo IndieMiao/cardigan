@@ -47,20 +47,14 @@ const records = projectNewApi([
 records.finish("gamma");
 records.advance("alpha", "项目 alpha，代号 ALP");
 records.advance("alpha", "按项目模板 general 第 1 版：10 个角色、6 项偏好");
-records.fail(
-  "alpha",
-  "github：gh 没有登录；在主机运行 gh auth login 后重试",
-);
+records.fail("alpha", "github：gh 没有登录；在主机运行 gh auth login 后重试");
 records.advance("beta", "项目 beta，代号 BET");
 records.advance("beta", "按项目模板 general 第 1 版：10 个角色、6 项偏好");
 records.advance(
   "beta",
   "私有仓库 https://github.com/acme/beta（基线 main），检查工作流已提交，六步命令都是 true",
 );
-records.wait(
-  "beta",
-  "https://github.com/apps/cardigan-bot/installations/new",
-);
+records.wait("beta", "https://github.com/apps/cardigan-bot/installations/new");
 const client = fakeClient({
   ...settingsPanels,
   ...projectTemplatesApi(() => NOW),
