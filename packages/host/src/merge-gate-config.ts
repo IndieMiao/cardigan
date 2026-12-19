@@ -357,16 +357,15 @@ async function projectConfig(
   };
 }
 
-/** Read once at startup (or per CLI invocation). Invalid configured projects never become disabled. */
-export async function loadMergeGateConfig(input: {
-  readonly projectIds: readonly string[];
-  readonly configDir?: string;
-  readonly dataDir?: string;
-  readonly baseBranches?: Readonly<Record<string, string>>;
-  readonly env?: Readonly<Record<string, string | undefined>>;
-}): Promise<MergeGateConfiguration> {
+/** C-1040: where the host keeps merge-gate.yaml. */
+export function mergeGateConfigPath(
+  input: {
+    readonly configDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  } = {},
+): string {
   const env = input.env ?? process.env;
-  const file = join(
+  return join(
     resolve(
       input.configDir ??
         env.CARDIGAN_CONFIG_DIR ??
@@ -374,6 +373,66 @@ export async function loadMergeGateConfig(input: {
     ),
     "merge-gate.yaml",
   );
+}
+
+/**
+ * Read a host-owned configuration file the way the loaders trust it: a regular
+ * file of this account (or root), not group/world writable, at most 1 MiB,
+ * below directories nobody else can rewrite. `undefined` means it is absent.
+ */
+export async function readTrustedConfigFile(
+  file: string,
+): Promise<string | undefined> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(
+      file,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (
+      !info.isFile() ||
+      ![0, process.getuid?.()].includes(info.uid) ||
+      info.mode & 0o022 ||
+      info.size > 1024 * 1024
+    )
+      throw new Error("Unsafe config file");
+    for (let parent = dirname(file); ; parent = dirname(parent)) {
+      const entry = await lstat(parent);
+      if (
+        !entry.isDirectory() ||
+        ![0, process.getuid?.()].includes(entry.uid) ||
+        (entry.mode & 0o022 && !(entry.mode & 0o1000))
+      )
+        throw new Error("Unsafe config directory");
+      if (parent === dirname(parent)) break;
+    }
+    return await handle.readFile("utf8");
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Read once at startup (or per CLI invocation). Invalid configured projects never become disabled. */
+export async function loadMergeGateConfig(input: {
+  readonly projectIds: readonly string[];
+  readonly configDir?: string;
+  readonly dataDir?: string;
+  readonly baseBranches?: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /**
+   * C-1040: validate this text instead of reading the file (`null` means no
+   * file). Used to check a generated candidate before it replaces the file.
+   */
+  readonly source?: string | null;
+}): Promise<MergeGateConfiguration> {
+  const env = input.env ?? process.env;
+  const file = mergeGateConfigPath(input);
   const projects = new Map<string, ProjectMergeGate>(),
     errors: string[] = [];
   let globalError: string | undefined;
@@ -391,41 +450,18 @@ export async function loadMergeGateConfig(input: {
         : undefined;
     },
   });
-  let source: string;
+  let source: string | undefined;
   try {
-    const handle = await open(
-      file,
-      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-    );
-    try {
-      const info = await handle.stat();
-      if (
-        !info.isFile() ||
-        ![0, process.getuid?.()].includes(info.uid) ||
-        info.mode & 0o022 ||
-        info.size > 1024 * 1024
-      )
-        throw new Error("Unsafe config file");
-      for (let parent = dirname(file); ; parent = dirname(parent)) {
-        const entry = await lstat(parent);
-        if (
-          !entry.isDirectory() ||
-          ![0, process.getuid?.()].includes(entry.uid) ||
-          (entry.mode & 0o022 && !(entry.mode & 0o1000))
-        )
-          throw new Error("Unsafe config directory");
-        if (parent === dirname(parent)) break;
-      }
-      source = await handle.readFile("utf8");
-    } finally {
-      await handle.close();
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return result();
+    source =
+      input.source === undefined
+        ? await readTrustedConfigFile(file)
+        : (input.source ?? undefined);
+  } catch {
     globalError = "无法安全读取 merge-gate.yaml，所有项目暂停合并";
     errors.push(globalError);
     return result();
   }
+  if (source === undefined) return result();
   let raw: unknown;
   try {
     const document = parseDocument(source, { uniqueKeys: true, strict: true });

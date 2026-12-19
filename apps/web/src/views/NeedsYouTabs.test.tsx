@@ -484,6 +484,18 @@ test("C-1038: the merged sections keep every list and banner once", () => {
   expect(merged.auto_merge_pause).toEqual({ paused: true, waiting_count: 2 });
   expect(merged.viewer_role).toBe("member");
   expect(merged.waiting_merge_checks_count).toBe(1);
+  // Every section repeats the page-wide memory confirmations; keep one copy.
+  const memory = [{ key: "ui/submit", revision: 1 }];
+  expect(
+    (
+      mergeNeedsPages(
+        [decisionPage, empty, actionPage].map((p) => ({
+          ...p,
+          memory_confirmations: memory,
+        })),
+      ) as NeedsPage & { memory_confirmations?: unknown }
+    ).memory_confirmations,
+  ).toEqual(memory);
 });
 
 test.each([

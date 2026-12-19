@@ -199,7 +199,11 @@ test("C-1022 SEN-C-876: the manual next step reaches PM Ops' queue and standing-
   expect(stalls(MANUAL_ITEM_STALL)).toHaveLength(1);
 });
 
-/** Run the replay script over the fixture's database. */
+/**
+ * Run the replay script over the fixture's database. It starts a separate
+ * Node process, so the tests that use it get a longer timeout: a loaded CI
+ * shard took over 5 s (C-1040 merge check).
+ */
 async function replay(
   from: string,
   expect?: string,
@@ -279,7 +283,7 @@ test("C-1022 replay script: rebuilt from the event log, SEN-C-876 is reported 30
     at: new Date(Date.parse(start) + 60 * MIN).toISOString(),
     cards: [f.card.id],
   });
-});
+}, 30_000);
 
 test("C-1023 replay script: SEN-C-876 is still reported after its tester item was made optional and cancelled, and closed cards are never listed", async () => {
   const start = f.clock.now();
@@ -415,4 +419,4 @@ test("C-1023 replay script: SEN-C-876 is still reported after its tester item wa
     "UPDATE events SET doc = json_remove(doc, '$.payload.required', '$.payload.previous_required') WHERE type = 'work_item_updated'",
   );
   check(await replay(from, `${f.card.id}@${by}`), true);
-});
+}, 30_000);

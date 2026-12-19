@@ -25,7 +25,7 @@ Tailwind 扫描所有 views/components/App。页面组合布局组件；页面�
 
 编号统一消费IdBadge（IdTag/帮助图例复用，Markdown编号使用相同data-ui及类型类）；浅底、类型色文字，全部交互状态无下划线及hover边框。所有语义颜色只在theme定义，强调和成功用中性灰，不保留绿色/青绿类型色。Button的avatar尺寸用于圆形溢出计数，继承头像尺寸token，不改变常规控件28px合同。布局CSS module若使用cascade layer，须先声明完整layer顺序，避免动态导入顺序反转legacy与components。
 
-设置页用 `layout/SettingsLayout`（导航、面板、分组、设置行、数值框、悬停说明）组合，导航里的折叠组（“高级”）用 `SettingsNavGroup`，抽屉里默认收起的只读部分用 `SettingsDetails`（“详情”），布尔设置用 `Switch`，多字段设置用 `DialogContent`；保存方式和危险区规则见 `docs/design/ui-guidelines.md` 的“设置页模式”。列表类设置用 `SettingsTable`，详情/编辑放 `Drawer` + `CardDetailLayout`，抽屉内用 `SettingsSection`、`SettingsFacts`、`SettingsText`、`SettingsDiff`、`SettingsWarning`、`SettingsAvatar`，见同文档“列表类设置与抽屉”。
+设置页用 `layout/SettingsLayout`（导航、面板、分组、设置行、数值框、悬停说明）组合，导航里的折叠组（“高级”）用 `SettingsNavGroup`，一起保存的勾选清单（授权）用 `SettingsCheckRow` 加 `SettingsGroup actions` 放“保存”，抽屉里默认收起的只读部分用 `SettingsDetails`（“详情”），布尔设置用 `Switch`，多字段设置用 `DialogContent`；保存方式和危险区规则见 `docs/design/ui-guidelines.md` 的“设置页模式”。列表类设置用 `SettingsTable`，详情/编辑放 `Drawer` + `CardDetailLayout`，抽屉内用 `SettingsSection`、`SettingsFacts`、`SettingsText`、`SettingsDiff`、`SettingsWarning`、`SettingsAvatar`，见同文档“列表类设置与抽屉”。
 
 抽屉里放不下全部列的确认表（如角色导入预览的模板工作项）给 `SettingsTable` 加 `recordsAlways`，在所有宽度用纵向记录；表内编号用 `DataTableId`，只在 `_`、`-`、`.` 后换行、不改文字。
 

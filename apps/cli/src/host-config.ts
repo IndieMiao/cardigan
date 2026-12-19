@@ -6,6 +6,7 @@ import {
   changeCapacityOverride,
 } from "@cardigan/domain";
 import {
+  addMergeGateProject,
   capacityOverrideBase,
   checkHostConfig,
   loadRunCapacityConfig,
@@ -30,6 +31,12 @@ const CONFIG_USAGE = [
   "用法：cardigan config check [--config-dir <目录>] [--data-dir <目录>] [--json]",
   "  用现有加载器一次校验 merge-gate.yaml、run-capacity.yaml、runtime-workers.yaml；",
   "  任一文件无效时退出码非 0。--config-dir 可指向待替换的新配置目录（仅人类）。",
+  "用法：cardigan config merge-gate add <项目> --repo <owner/repo>",
+  "        [--app-from <执行器> | --app-id <n> --installation-id <n> --private-key-file <相对路径> --bot-login <名字[bot]>]",
+  "        [--push-key-file <相对路径> --known-hosts-file <相对路径>] [--executor <名字>] [--workflow <路径>]",
+  "        [--config-dir <目录>] [--data-dir <目录>]",
+  "  按模板为已登记的项目写入合并闸门段和本项目专用的 GitHub 执行器（仅人类）。",
+  "  写入前用 server 的加载器校验，带来新错误时整份不写；运行中的 server 不用重启。",
 ].join("\n");
 const CAPACITY_USAGE = [
   "用法（仅人类，写入数据库，运行中的 server 立即生效，不用改 YAML、不用重启）：",
@@ -72,28 +79,137 @@ const configDirOf = (io: CliIo, override?: string) =>
   io.env.CARDIGAN_CONFIG_DIR ??
   join(homedir(), ".config", "cardigan");
 
-/** C-792: one command over the three loaders the server uses at startup. */
-export async function runConfigCommand(
-  args: readonly string[],
-  io: CliIo,
-): Promise<number> {
-  if (args[0] !== "check" || args.includes("--help") || args.includes("-h")) {
-    io.stdout(CONFIG_USAGE);
-    return args[0] === undefined || args[0] === "check" ? EXIT.ok : EXIT.usage;
-  }
-  resolveGlobalActor(io);
-  const parsed = flags(args.slice(1), ["config-dir", "data-dir", "json"]);
-  if (parsed.positionals.length) throw new CliError(CONFIG_USAGE, EXIT.usage);
-  const dataDir = resolveDataDir(io, parsed.last("data-dir"));
+function registeredProjects(dataDir: string) {
   const store = Store.open({ dataDir, migrate: false });
-  let projects: { id: string; base_branch: string }[];
   try {
-    projects = store
+    return store
       .listProjects()
       .map((p) => ({ id: p.id, base_branch: p.base_branch ?? "main" }));
   } finally {
     store.close();
   }
+}
+
+const MERGE_GATE_FLAGS = [
+  "repo",
+  "app-from",
+  "app-id",
+  "installation-id",
+  "private-key-file",
+  "bot-login",
+  "push-key-file",
+  "known-hosts-file",
+  "executor",
+  "workflow",
+  "config-dir",
+  "data-dir",
+];
+function positiveInteger(value: string | undefined, label: string): number {
+  if (value === undefined || !/^[1-9]\d*$/u.test(value))
+    throw new CliError(`${label}必须是正整数`, EXIT.usage);
+  return Number(value);
+}
+
+/** C-1040: write a registered project's merge gate section from the template. */
+async function addMergeGateSection(
+  args: readonly string[],
+  io: CliIo,
+): Promise<number> {
+  resolveGlobalActor(io);
+  const parsed = flags(args, MERGE_GATE_FLAGS);
+  const [project, ...extra] = parsed.positionals;
+  const repo = parsed.last("repo");
+  if (!project || extra.length || !repo)
+    throw new CliError(CONFIG_USAGE, EXIT.usage);
+  const explicit = [
+    "app-id",
+    "installation-id",
+    "private-key-file",
+    "bot-login",
+  ].filter((name) => parsed.has(name));
+  if (explicit.length && (explicit.length < 4 || parsed.has("app-from")))
+    throw new CliError(
+      "--app-id、--installation-id、--private-key-file、--bot-login 要一起给，且不能和 --app-from 同用",
+      EXIT.usage,
+    );
+  if (parsed.has("push-key-file") !== parsed.has("known-hosts-file"))
+    throw new CliError(
+      "--push-key-file 和 --known-hosts-file 要一起给",
+      EXIT.usage,
+    );
+  const dataDir = resolveDataDir(io, parsed.last("data-dir"));
+  const pushKey = parsed.last("push-key-file");
+  const knownHosts = parsed.last("known-hosts-file");
+  const appFrom = parsed.last("app-from");
+  const executor = parsed.last("executor");
+  const workflow = parsed.last("workflow");
+  const result = await addMergeGateProject({
+    project,
+    repo,
+    dataDir,
+    projects: registeredProjects(dataDir),
+    configDir: configDirOf(io, parsed.last("config-dir")),
+    env: io.env,
+    ...(explicit.length
+      ? {
+          app: {
+            appId: positiveInteger(parsed.last("app-id"), "--app-id "),
+            installationId: positiveInteger(
+              parsed.last("installation-id"),
+              "--installation-id ",
+            ),
+            privateKeyFile: parsed.last("private-key-file") as string,
+            botLogin: parsed.last("bot-login") as string,
+          },
+        }
+      : {}),
+    ...(appFrom === undefined ? {} : { appFrom }),
+    ...(pushKey !== undefined && knownHosts !== undefined
+      ? { push: { keyFile: pushKey, knownHostsFile: knownHosts } }
+      : {}),
+    ...(executor === undefined ? {} : { executor }),
+    ...(workflow === undefined ? {} : { workflow }),
+  });
+  if (result.status === "invalid") {
+    io.stderr(
+      [
+        "merge-gate.yaml 未改动：",
+        ...result.errors.map((e) => `  - ${e}`),
+      ].join("\n"),
+    );
+    return EXIT.failure;
+  }
+  io.stdout(
+    `已写入 ${result.file}：项目 ${project}，执行器 ${result.executor}。运行中的 server 会自动读取，不用重启。`,
+  );
+  return EXIT.ok;
+}
+
+/** C-792: one command over the three loaders the server uses at startup. */
+export async function runConfigCommand(
+  args: readonly string[],
+  io: CliIo,
+): Promise<number> {
+  if (
+    args[0] === "merge-gate" &&
+    args[1] === "add" &&
+    !args.includes("--help") &&
+    !args.includes("-h")
+  )
+    return addMergeGateSection(args.slice(2), io);
+  if (args[0] !== "check" || args.includes("--help") || args.includes("-h")) {
+    io.stdout(CONFIG_USAGE);
+    return args[0] === undefined ||
+      ((args[0] === "check" || args[0] === "merge-gate") &&
+        (args.includes("--help") || args.includes("-h")))
+      ? EXIT.ok
+      : EXIT.usage;
+  }
+  resolveGlobalActor(io);
+  const parsed = flags(args.slice(1), ["config-dir", "data-dir", "json"]);
+  if (parsed.positionals.length) throw new CliError(CONFIG_USAGE, EXIT.usage);
+  const dataDir = resolveDataDir(io, parsed.last("data-dir"));
+  const projects = registeredProjects(dataDir);
   const result = await checkHostConfig({
     configDir: configDirOf(io, parsed.last("config-dir")),
     dataDir,

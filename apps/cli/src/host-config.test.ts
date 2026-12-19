@@ -1,4 +1,11 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { saveMachine } from "@cardigan/domain";
@@ -185,4 +192,58 @@ test("C-792: capacity writes are human-only, live, and keep adb-bound resources 
   await expect(
     runCapacityCommand(["resource", "mac-mini", "godot", "2"], s.io()),
   ).rejects.toThrow("并发配置无效");
+});
+
+test("C-1040: config merge-gate add writes the template section for a registered project and refuses errors verbatim", async () => {
+  const s = setup();
+  const github = join(s.dataDir, "github");
+  mkdirSync(github, { mode: 0o700 });
+  writeFileSync(join(github, "app.pem"), "fictional", { mode: 0o600 });
+  const app = [
+    "--app-id",
+    "11",
+    "--installation-id",
+    "22",
+    "--private-key-file",
+    "github/app.pem",
+    "--bot-login",
+    "cardigan-app[bot]",
+  ];
+  const errors = vi.fn();
+  const io = { ...s.io(), stderr: errors };
+  // Unregistered project: the loader's own message, nothing written.
+  expect(
+    await runConfigCommand(
+      ["merge-gate", "add", "ghost", "--repo", "owner/ghost", ...app],
+      io,
+    ),
+  ).toBe(1);
+  expect(errors.mock.calls.at(-1)?.[0]).toBe(
+    "merge-gate.yaml 未改动：\n  - 项目 ghost 的合并闸门无效：项目未登记",
+  );
+  expect(() =>
+    readFileSync(join(s.configDir, "merge-gate.yaml"), "utf8"),
+  ).toThrow();
+  expect(
+    await runConfigCommand(
+      ["merge-gate", "add", "sensen", "--repo", "owner/sensen", ...app],
+      io,
+    ),
+  ).toBe(0);
+  expect(s.out.at(-1)).toContain("执行器 github-actions-sensen");
+  // A second project copies the only App identity in use.
+  expect(
+    await runConfigCommand(
+      ["merge-gate", "add", "cardigan", "--repo", "owner/cardigan"],
+      io,
+    ),
+  ).toBe(0);
+  expect(await runConfigCommand(["check"], s.io())).toBe(0);
+  expect(s.out.at(-1)).toContain("merge-gate.yaml：通过");
+  await expect(
+    runConfigCommand(
+      ["merge-gate", "add", "sensen", "--repo", "owner/x", "--app-id", "1"],
+      io,
+    ),
+  ).rejects.toThrow("要一起给");
 });

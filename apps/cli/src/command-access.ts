@@ -22,6 +22,7 @@ export const CLI_TOOLS = {
   "deploy pin": null,
   "deploy unpin": null,
   "config check": null,
+  "config merge-gate": null,
   "capacity show": null,
   "capacity resource": null,
   "capacity quota": null,

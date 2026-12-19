@@ -59,6 +59,8 @@ export interface ServerConfig {
   readonly port: number;
   /** EADDRINUSE retry cadence and shared startup wait budget, in milliseconds. */
   readonly launchReloadIntervalMs?: number;
+  /** C-1040: how often merge-gate.yaml and run-capacity.yaml are re-read. */
+  readonly hostConfigReloadIntervalMs?: number;
   readonly listenRetryIntervalMs?: number;
   readonly listenRetryTimeoutMs?: number;
   /** M4.4 phase loops; every value has a default and is overridable. */
@@ -133,6 +135,7 @@ export interface ServerEnv extends ExecutionEnv {
   readonly CARDIGAN_MCP_HOST?: string | undefined;
   readonly CARDIGAN_MCP_PORT?: string | undefined;
   readonly CARDIGAN_LAUNCH_RELOAD_INTERVAL_MS?: string | undefined;
+  readonly CARDIGAN_HOST_CONFIG_RELOAD_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_LISTEN_RETRY_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_LISTEN_RETRY_TIMEOUT_MS?: string | undefined;
   /**
@@ -274,6 +277,11 @@ export function resolveServerConfig(env: ServerEnv): ServerConfig {
       env.CARDIGAN_LAUNCH_RELOAD_INTERVAL_MS,
       "CARDIGAN_LAUNCH_RELOAD_INTERVAL_MS",
       1000,
+    ),
+    hostConfigReloadIntervalMs: interval(
+      env.CARDIGAN_HOST_CONFIG_RELOAD_INTERVAL_MS,
+      "CARDIGAN_HOST_CONFIG_RELOAD_INTERVAL_MS",
+      5000,
     ),
     listenRetryIntervalMs: interval(
       env.CARDIGAN_LISTEN_RETRY_INTERVAL_MS,

@@ -145,6 +145,7 @@ export function SettingsGroup({
   tone,
   collapsible = false,
   defaultOpen = false,
+  actions,
   children,
 }: {
   title: ReactNode;
@@ -152,6 +153,8 @@ export function SettingsGroup({
   tone?: "caution";
   collapsible?: boolean;
   defaultOpen?: boolean;
+  /** C-1035: one button row under the rows (e.g. a checklist's “保存”). */
+  actions?: ReactNode;
   children: ReactNode;
 }) {
   const id = useId();
@@ -192,7 +195,48 @@ export function SettingsGroup({
       <div id={`${id}-rows`} className={styles.rows} hidden={folded}>
         {children}
       </div>
+      {actions && !folded && (
+        <div className={styles.groupActions}>{actions}</div>
+      )}
     </section>
+  );
+}
+
+/**
+ * C-1035: one line of a checklist that saves together. The checkbox comes
+ * first and its name labels it (a click on the name toggles it); the current
+ * state sits on the right. The help button stays outside the label.
+ */
+export function SettingsCheckRow({
+  label,
+  labelId,
+  htmlFor,
+  help,
+  status,
+  children,
+}: {
+  label: string;
+  labelId: string;
+  /** The checkbox's id. */
+  htmlFor: string;
+  help?: ReactNode;
+  status?: ReactNode;
+  /** The checkbox. */
+  children: ReactNode;
+}) {
+  return (
+    <div className={styles.row} data-settings-row="" data-check-row="">
+      <div className={styles.check}>
+        {children}
+        <div className={styles.label}>
+          <label id={labelId} htmlFor={htmlFor}>
+            {label}
+          </label>
+          {help && <SettingsHelp label={`${label}说明`}>{help}</SettingsHelp>}
+        </div>
+      </div>
+      {status && <div className={styles.control}>{status}</div>}
+    </div>
   );
 }
 

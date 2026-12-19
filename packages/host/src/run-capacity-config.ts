@@ -50,6 +50,11 @@ export interface RunCapacityConfiguration {
   readonly inactiveCancelAfterMs: number | null;
   /** C-752: shorter grace for Runs holding scarce resources; null (off) unless configured. */
   readonly scarceInactiveCancel: ScarceInactiveCancelConfig | null;
+  /**
+   * C-1040: machines the file configures, each with the projects it gives a
+   * quota. Lets a running server add new entries without touching old ones.
+   */
+  readonly configured?: ReadonlyMap<string, readonly string[]>;
 }
 export interface ScarceInactiveCancelConfig {
   readonly afterMs: number;
@@ -63,15 +68,15 @@ export const DEFAULT_SCARCE_RESOURCES = [
   "godot",
 ] as const;
 
-/** Trusted YAML defaults read at startup; effectiveRunLimit applies live database overrides. */
-export async function loadRunCapacityConfig(
+/** C-1040: where the host keeps run-capacity.yaml. */
+export function runCapacityConfigPath(
   input: {
     readonly configDir?: string;
     readonly env?: Readonly<Record<string, string | undefined>>;
   } = {},
-): Promise<RunCapacityConfiguration> {
+): string {
   const env = input.env ?? process.env;
-  const file = join(
+  return join(
     resolve(
       input.configDir ??
         env.CARDIGAN_CONFIG_DIR ??
@@ -79,6 +84,16 @@ export async function loadRunCapacityConfig(
     ),
     "run-capacity.yaml",
   );
+}
+
+/** Trusted YAML defaults read at startup; effectiveRunLimit applies live database overrides. */
+export async function loadRunCapacityConfig(
+  input: {
+    readonly configDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  } = {},
+): Promise<RunCapacityConfiguration> {
+  const file = runCapacityConfigPath(input);
   const limits = new Map<string, number>();
   const maximums = new Map<string, number>();
   const resources = new Map<string, ReadonlyMap<string, number>>();
@@ -99,6 +114,14 @@ export async function loadRunCapacityConfig(
   let scarceResources: readonly string[] = DEFAULT_SCARCE_RESOURCES;
   const result = (): RunCapacityConfiguration => ({
     errors,
+    configured: errors.length
+      ? new Map()
+      : new Map(
+          [...limits.keys()].map((machine) => [
+            machine,
+            [...(projects.get(machine)?.keys() ?? [])],
+          ]),
+        ),
     scarceInactiveCancel:
       errors.length || scarceAfterMs === undefined
         ? null

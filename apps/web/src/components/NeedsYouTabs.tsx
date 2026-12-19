@@ -52,20 +52,31 @@ const tabPanels: Record<NeedsView, readonly PanelKey[]> = {
  */
 function tabCount(view: NeedsView, counts: NeedsCounts) {
   if (view === "notices") return counts.tabs.notices;
-  const sum = (field: "count" | "attention") =>
-    working.reduce((total, key) => total + counts.tabs[key][field], 0);
-  return { count: sum("attention"), attention: sum("attention") };
+  const attention = working.reduce(
+    (total, key) => total + counts.tabs[key].attention,
+    0,
+  );
+  return { count: attention, attention };
 }
 const listed = (counts: NeedsCounts) =>
   working.reduce((total, key) => total + counts.tabs[key].count, 0) +
   counts.tabs.later.count;
-/** One page from the working sections' reads; each section's lists are disjoint. */
+/**
+ * Page-wide fields every section read repeats in full (the server's
+ * memory_confirmations); kept once, like the scalar banners.
+ */
+const pageWide: ReadonlySet<string> = new Set(["memory_confirmations"]);
+/**
+ * One page from the working sections' reads. Each section's lists are
+ * disjoint and are joined; scalars (pause banner, incident contacts, viewer
+ * role) are the same in every section and the first one is kept.
+ */
 export function mergeNeedsPages(pages: readonly NeedsPage[]): NeedsPage {
   const merged: Record<string, unknown> = {};
   for (const page of pages)
     for (const [key, value] of Object.entries(page)) {
       const old = merged[key];
-      if (Array.isArray(value))
+      if (Array.isArray(value) && !pageWide.has(key))
         merged[key] = Array.isArray(old) ? [...old, ...value] : value;
       else if (key === "waiting_merge_checks_count")
         merged[key] = (typeof old === "number" ? old : 0) + Number(value);

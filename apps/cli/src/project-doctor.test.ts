@@ -528,7 +528,9 @@ describe("project doctor", () => {
       "- 19 run-capacity.yaml 项目上限和资源名额：未设（可选），共用机器名额",
     ])
       expect(text).toContain(line);
-    expect(text).toContain("（改后重启 server）");
+    // C-1040: the merge gate section is added without a restart.
+    expect(text).toContain("cardigan config merge-gate add beta --repo");
+    expect(text).not.toContain("（改后重启 server）");
   });
 
   test("simulated onboarding of a new project from an existing one", async () => {

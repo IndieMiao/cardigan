@@ -42,6 +42,7 @@ import {
   SharedFilesPage,
   SnapshotPage,
 } from "./lazy-pages.js";
+import { guardLeave } from "./leave-guard.js";
 import { pendingPairingCode } from "./pairing-link.js";
 import { routeHash, useRoute } from "./route.js";
 import {
@@ -316,7 +317,8 @@ function Workbench({
         <SelectControl
           value={selected?.id ?? ""}
           onValueChange={(event) => {
-            navigate({ kind: activeView, projectId: event });
+            // C-1035: an unsaved draft (e.g. authorization ticks) asks first.
+            guardLeave(() => navigate({ kind: activeView, projectId: event }));
           }}
         >
           {projects.projects.map((project) => (

@@ -44,7 +44,7 @@ test("the independent review link opens authorization directly", async () => {
   window.location.hash = "#/p/p-1/settings?tab=authorization";
   render(<App client={fakeClient()} />);
   expect(
-    await screen.findByRole("switch", { name: /合并由 PM 代确认/ }),
+    await screen.findByRole("checkbox", { name: /合并由 PM 代确认/ }),
   ).toBeTruthy();
   expect(settingsTab("授权").getAttribute("aria-current")).toBe("page");
   expect(await help("授权")).toMatch(/原先保存的值不再控制新流程/);
@@ -416,28 +416,34 @@ test.each([
       ["由人拍板", "由 PM 代拍", true],
       ["由 PM 代拍", "由人拍板", false],
     ] as const) {
-      const toggle = await screen.findByRole("switch", {
+      const toggle = await screen.findByRole("checkbox", {
         name: `${label} ${before}`,
       });
       toggle.focus();
       fireEvent.click(toggle);
+      // C-1035: the tick is unsaved until “保存”.
+      expect(
+        screen.getByRole("checkbox", { name: `${label} 改为${after}` }),
+      ).toBe(toggle);
+      const save = screen.getByRole("button", { name: "保存" });
+      save.focus();
+      fireEvent.click(save);
       expect(toggle.getAttribute("aria-disabled")).toBe("true");
       expect((toggle as HTMLButtonElement).disabled).toBe(false);
-      expect(document.activeElement).toBe(toggle);
+      expect(save.getAttribute("aria-disabled")).toBe("true");
+      expect(document.activeElement).toBe(save);
       expect(await screen.findByText("保存授权中…")).toBeTruthy();
       await act(async () => {
         finish?.();
       });
-      const saved = await screen.findByRole("switch", {
+      const saved = await screen.findByRole("checkbox", {
         name: `${label} ${after}`,
       });
       expect(on(saved)).toBe(enabled);
-      expect(saved.getAttribute("aria-disabled")).toBe("false");
-      expect(
-        await screen.findByText(
-          `${label}：${enabled ? "已授权 PM 代拍" : "已改为由人拍板"}`,
-        ),
-      ).toBeTruthy();
+      await waitFor(() =>
+        expect(saved.getAttribute("aria-disabled")).toBe("false"),
+      );
+      expect(await screen.findByText("授权已保存")).toBeTruthy();
       expect(setDelegation).toHaveBeenLastCalledWith(
         "p-1",
         category,
@@ -457,7 +463,7 @@ test("authorization exposes defaults, retries safely, and allows human authoriza
     <SettingsPage projectId="p-1" client={fakeClient({ setDelegation })} />,
   );
   openSettingsTab("授权");
-  const process = await screen.findByRole("switch", {
+  const process = await screen.findByRole("checkbox", {
     name: "流程 由 PM 代拍",
   });
   expect(on(process)).toBe(true);
@@ -472,7 +478,7 @@ test("authorization exposes defaults, retries safely, and allows human authoriza
       ?.querySelector("svg.status-shape-review"),
   ).toBeTruthy();
   expect(
-    on(screen.getByRole("switch", { name: "需求范围变化 由 PM 代拍" })),
+    on(screen.getByRole("checkbox", { name: "需求范围变化 由 PM 代拍" })),
   ).toBe(true);
   for (const category of [
     "花钱",
@@ -482,18 +488,18 @@ test("authorization exposes defaults, retries safely, and allows human authoriza
     "对外发布",
     "人标记的敏感卡",
   ]) {
-    const toggle = screen.getByRole("switch", {
+    const toggle = screen.getByRole("checkbox", {
       name: `${category} 由人拍板`,
     }) as HTMLButtonElement;
     expect(on(toggle)).toBe(false);
     expect(toggle.disabled).toBe(false);
-    // C-455: default-human categories sit in the caution group.
+    // C-1035: one checklist, in the caution group.
     expect(
       toggle.closest("[data-settings-group]")?.getAttribute("data-tone"),
     ).toBe("caution");
   }
   for (const category of ["权限"]) {
-    const toggle = screen.getByRole("switch", {
+    const toggle = screen.getByRole("checkbox", {
       name: `${category} 由 PM 代拍`,
     });
     expect((toggle as HTMLButtonElement).disabled).toBe(false);
@@ -505,8 +511,11 @@ test("authorization exposes defaults, retries safely, and allows human authoriza
     ).toBe("true");
   }
   fireEvent.click(process);
+  const save = screen.getByRole("button", { name: "保存" });
+  fireEvent.click(save);
   await screen.findByRole("alert");
-  fireEvent.click(process);
+  await waitFor(() => expect(save.getAttribute("aria-disabled")).toBeNull());
+  fireEvent.click(save);
   await waitFor(() => expect(setDelegation).toHaveBeenCalledTimes(2));
   expect(setDelegation.mock.calls[0]?.slice(0, 3)).toEqual([
     "p-1",
@@ -538,7 +547,9 @@ test("preferences, authorization, roles and templates coexist as separate settin
     screen.getByRole("heading", { name: "授权", exact: true }),
   ).toBeTruthy();
   expect(screen.queryByRole("switch", { name: "超时自动合并" })).toBeNull();
-  expect(screen.getByRole("switch", { name: "流程 由 PM 代拍" })).toBeTruthy();
+  expect(
+    screen.getByRole("checkbox", { name: "流程 由 PM 代拍" }),
+  ).toBeTruthy();
   fireEvent.click(roles);
   await screen.findByText("没有角色");
   expect(roles.getAttribute("aria-current")).toBe("page");
@@ -564,7 +575,9 @@ test("preferences, authorization, roles and templates coexist as separate settin
   await screen.findByText("没有角色");
   expect(screen.queryByRole("switch", { name: "超时自动合并" })).toBeNull();
   fireEvent.click(authorization);
-  expect(screen.getByRole("switch", { name: "流程 由 PM 代拍" })).toBeTruthy();
+  expect(
+    screen.getByRole("checkbox", { name: "流程 由 PM 代拍" }),
+  ).toBeTruthy();
 });
 
 test("PM merge confirmation defaults on and can be turned off", async () => {
@@ -576,11 +589,15 @@ test("PM merge confirmation defaults on and can be turned off", async () => {
     />,
   );
   openSettingsTab("授权");
-  const toggle = await screen.findByRole("switch", {
+  const toggle = await screen.findByRole("checkbox", {
     name: "合并由 PM 代确认 由 PM 代确认",
   });
   expect(on(toggle)).toBe(true);
   fireEvent.click(toggle);
+  expect(
+    screen.getByRole("checkbox", { name: "合并由 PM 代确认 改为由人确认" }),
+  ).toBe(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
   await waitFor(() => expect(setPmMergeConfirmation).toHaveBeenCalledTimes(1));
   expect(setPmMergeConfirmation.mock.calls[0]?.slice(0, 2)).toEqual([
     "p-1",
@@ -718,7 +735,10 @@ test.each([
     fireEvent.click(screen.getByRole("button", { name: tab, exact: true }));
     if (method === "setPreferences")
       fireEvent.keyDown(screen.getByLabelText(control), { key: "Enter" });
-    else fireEvent.click(screen.getByRole("switch", { name: control }));
+    else {
+      fireEvent.click(screen.getByRole("checkbox", { name: control }));
+      fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    }
     expect(save).toHaveBeenCalledOnce();
     expect(screen.getByText(/保存.*中…/)).toBeTruthy();
     openSettingsTab("卡片模板");
@@ -791,7 +811,7 @@ test.each([false, true])(
       />,
     );
     fireEvent.click(await findSettingsTab("授权"));
-    await screen.findByRole("switch", { name: /合并由 PM 代确认/ });
+    await screen.findByRole("checkbox", { name: /合并由 PM 代确认/ });
     const text = await help("授权");
     expect(text).toMatch(/原先保存的值不再控制新流程/);
     for (const name of [
@@ -803,13 +823,11 @@ test.each([false, true])(
       expect(screen.queryByRole("switch", { name })).toBeNull();
     }
     expect(text).toMatch(/收回默认交人事项的授权/);
+    expect(screen.queryAllByRole("switch")).toEqual([]);
     expect(screen.queryByText(/关闭后这类合并全部由你确认/)).toBeNull();
     expect(
-      screen.getByRole("switch", { name: /合并由 PM 代确认/ }).textContent,
-    ).toBe("");
-    expect(
-      screen.getByRole("switch", {
-        name: "合并由 PM 代确认 PM 代确认已关闭",
+      screen.getByRole("checkbox", {
+        name: "合并由 PM 代确认 由人确认",
       }),
     ).toBeTruthy();
     expect(saveRole).not.toHaveBeenCalled();
@@ -1006,7 +1024,7 @@ test("C-1034 the first screen is 授权 with four common panels; 高级 folds th
   expect(names()).toEqual(["授权", "机器", "员工与模型", "外观", "高级"]);
   expect(settingsTab("授权").getAttribute("aria-current")).toBe("page");
   expect(
-    await screen.findByRole("switch", { name: /合并由 PM 代确认/ }),
+    await screen.findByRole("checkbox", { name: /合并由 PM 代确认/ }),
   ).toBeTruthy();
   const advanced = within(nav).getByRole("button", { name: "高级" });
   expect(advanced.getAttribute("aria-expanded")).toBe("false");
