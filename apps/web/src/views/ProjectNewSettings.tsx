@@ -477,17 +477,19 @@ function ProgressDrawer({
         {!record && <EmptyState>没有这条新建记录</EmptyState>}
         {record && state && (
           <>
-            <SettingsFacts>
-              <SettingsFact label="状态">
-                <StatusTag status={state.status} label={state.label} />
-              </SettingsFact>
-              <SettingsFact label="进度">
-                {doneSteps(record)}/{record.steps.length}
-              </SettingsFact>
-            </SettingsFacts>
-            {record.error && !record.running && (
-              <SettingsWarning>{record.error}</SettingsWarning>
-            )}
+            <SettingsSection title="概况">
+              <SettingsFacts>
+                <SettingsFact label="状态">
+                  <StatusTag status={state.status} label={state.label} />
+                </SettingsFact>
+                <SettingsFact label="进度">
+                  {doneSteps(record)}/{record.steps.length}
+                </SettingsFact>
+              </SettingsFacts>
+              {record.error && !record.running && (
+                <SettingsWarning>{record.error}</SettingsWarning>
+              )}
+            </SettingsSection>
             <RequestFeedback
               interactive
               pending={busy}
