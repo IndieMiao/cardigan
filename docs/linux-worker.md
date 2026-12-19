@@ -603,7 +603,7 @@ runtime:
 | `jump_target_unreachable` | 中转机连不到 worker 的 SSH 端口 | 中转机到 worker 的网络、worker 的 sshd |
 | `jump_failed` | 其它跳板错误 | 在控制主机手工执行同样的 ssh 命令查看详细输出 |
 
-跳板这一段正常、而 worker 自己的主机公钥、账号或 sshd 出问题时，仍报 `worker_unreachable`。就绪巡检多一项“跳板”（显示经跳板到 worker 的建连毫秒数），“到控制主机的链路”一项同时给出下行、上行吞吐、SSH 会话往返和到 MCP 的往返；任一方向低于阈值（`machine-readiness.yaml` 的 `network.min_throughput_mb_s`）或往返超过 `network.max_rtt_ms` 时告警“链路慢”。指标里分别是 `throughput_bytes_per_s`、`upload_bytes_per_s`、`ssh_rtt_ms`、`jump_connect_ms` 和 `rtt_ms`。
+跳板这一段正常、而 worker 自己的主机公钥、账号或 sshd 出问题时，仍报 `worker_unreachable`。就绪巡检多一项“跳板”（显示经跳板到 worker 的建连毫秒数），“到控制主机的链路”一项同时给出下行、上行吞吐、SSH 会话往返和到 MCP 的往返；任一方向低于阈值（`machine-readiness.yaml` 的 `network.min_throughput_mb_s`）或往返超过 `network.max_rtt_ms` 时告警“链路慢”。指标里分别是 `throughput_bytes_per_s`、`upload_bytes_per_s`、`ssh_rtt_ms`、`jump_connect_ms` 和 `rtt_ms`。跨洋等波动大的线路可按机器单独设阈值（`machines.<机器编号>.network`），设法见 [macOS 文档的跨洋机器一段](macos-worker.md#6a-经跳板连接可选)。
 
 #### 可选：一次接入，之后由后台升级 helper
 

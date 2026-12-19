@@ -3,11 +3,19 @@ import { dirname, join } from "node:path";
 import { runtimeWorkersPath } from "./runtime-workers-config.js";
 import { readOnboardingYaml } from "./worker-onboarding-config.js";
 
-export interface ReadinessConfig {
-  readonly disk_min_free_bytes: number;
+/** The link thresholds a network check applies to one machine. */
+export interface NetworkThresholds {
   readonly min_throughput_bytes_per_s: number;
   readonly max_rtt_ms: number;
   readonly payload_bytes: number;
+}
+export interface ReadinessConfig extends NetworkThresholds {
+  readonly disk_min_free_bytes: number;
+  /**
+   * C-1053: per-machine network thresholds, keyed by the machine id of
+   * runtime-workers.yaml; fields a machine leaves out are the global ones.
+   */
+  readonly machines: Readonly<Record<string, NetworkThresholds>>;
   readonly projects: Readonly<
     Record<
       string,
@@ -24,6 +32,7 @@ export const DEFAULT_READINESS_CONFIG: ReadinessConfig = Object.freeze({
   min_throughput_bytes_per_s: 2_000_000,
   max_rtt_ms: 500,
   payload_bytes: 4 * 1024 * 1024,
+  machines: Object.freeze({}),
   projects: Object.freeze({}),
 });
 const invalid = (): never => {
@@ -54,6 +63,41 @@ function devices(value: unknown) {
     return invalid();
   return [...new Set(value as string[])];
 }
+const ID = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/u;
+const MIB = 1024 ** 2;
+function network(value: unknown, base: NetworkThresholds): NetworkThresholds {
+  const raw = object(value ?? {}, [
+    "min_throughput_mb_s",
+    "max_rtt_ms",
+    "payload_mib",
+  ]);
+  return {
+    min_throughput_bytes_per_s:
+      number(
+        raw.min_throughput_mb_s,
+        0,
+        10_000,
+        base.min_throughput_bytes_per_s / 1e6,
+      ) * 1e6,
+    max_rtt_ms: number(raw.max_rtt_ms, 1, 60_000, base.max_rtt_ms),
+    payload_bytes: Math.round(
+      number(raw.payload_mib, 0, 64, base.payload_bytes / MIB) * MIB,
+    ),
+  };
+}
+
+/** The thresholds for one machine: its own entry, otherwise the global ones. */
+export function networkThresholds(
+  config: ReadinessConfig,
+  machine: string,
+): NetworkThresholds {
+  const own = Object.hasOwn(config.machines, machine)
+    ? config.machines[machine]
+    : undefined;
+  const { min_throughput_bytes_per_s, max_rtt_ms, payload_bytes } =
+    own ?? config;
+  return { min_throughput_bytes_per_s, max_rtt_ms, payload_bytes };
+}
 
 export function parseReadinessConfig(value: unknown): ReadinessConfig {
   if (value === undefined) return DEFAULT_READINESS_CONFIG;
@@ -61,15 +105,17 @@ export function parseReadinessConfig(value: unknown): ReadinessConfig {
     "version",
     "disk_min_free_gib",
     "network",
+    "machines",
     "projects",
   ]);
   if (raw.version !== 1) return invalid();
   const d = DEFAULT_READINESS_CONFIG;
-  const network = object(raw.network ?? {}, [
-    "min_throughput_mb_s",
-    "max_rtt_ms",
-    "payload_mib",
-  ]);
+  const global = network(raw.network, d);
+  const machines = object(
+    raw.machines ?? {},
+    Object.keys((raw.machines as object | undefined) ?? {}),
+  );
+  if (Object.keys(machines).length > 64) return invalid();
   const projects = object(
     raw.projects ?? {},
     Object.keys((raw.projects as object | undefined) ?? {}),
@@ -79,21 +125,17 @@ export function parseReadinessConfig(value: unknown): ReadinessConfig {
     disk_min_free_bytes:
       number(raw.disk_min_free_gib, 0, 65536, d.disk_min_free_bytes / GIB) *
       GIB,
-    min_throughput_bytes_per_s:
-      number(
-        network.min_throughput_mb_s,
-        0,
-        10_000,
-        d.min_throughput_bytes_per_s / 1e6,
-      ) * 1e6,
-    max_rtt_ms: number(network.max_rtt_ms, 1, 60_000, d.max_rtt_ms),
-    payload_bytes: Math.round(
-      number(network.payload_mib, 0, 64, d.payload_bytes / 1024 ** 2) *
-        1024 ** 2,
+    ...global,
+    machines: Object.fromEntries(
+      Object.entries(machines).map(([id, entry]) => {
+        if (!ID.test(id)) return invalid();
+        const m = object(entry, ["network"]);
+        return [id, network(m.network, global)];
+      }),
     ),
     projects: Object.fromEntries(
       Object.entries(projects).map(([id, entry]) => {
-        if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/u.test(id)) return invalid();
+        if (!ID.test(id)) return invalid();
         const p = object(entry, ["android_avds", "ios_simulators"]);
         return [
           id,
@@ -107,24 +149,35 @@ export function parseReadinessConfig(value: unknown): ReadinessConfig {
   };
 }
 
+/** C-1053: the last file content that parsed, per file path. */
+const lastValid = new Map<string, ReadinessConfig>();
+
 /**
  * Host-owned 0600 file beside runtime-workers.yaml, never project YAML. A bad
- * file never stops a check: the defaults apply and the patrol reports it.
+ * file never stops a check and is never applied in part: the last valid
+ * content read from the same file keeps applying (the defaults when there was
+ * none) and the patrol reports it.
  */
 export function loadReadinessConfig(env: NodeJS.ProcessEnv = process.env): {
   readonly config: ReadinessConfig;
   readonly invalid: boolean;
+  /** Set when an invalid file fell back to its last valid content. */
+  readonly previous?: true;
 } {
   const file = join(dirname(runtimeWorkersPath(env)), "machine-readiness.yaml");
   try {
     // Absent (including an absent configuration directory) means defaults, not a problem.
-    if (!lstatSync(file, { throwIfNoEntry: false }))
+    if (!lstatSync(file, { throwIfNoEntry: false })) {
+      lastValid.delete(file);
       return { config: DEFAULT_READINESS_CONFIG, invalid: false };
-    return {
-      config: parseReadinessConfig(readOnboardingYaml(file)),
-      invalid: false,
-    };
+    }
+    const config = parseReadinessConfig(readOnboardingYaml(file));
+    lastValid.set(file, config);
+    return { config, invalid: false };
   } catch {
-    return { config: DEFAULT_READINESS_CONFIG, invalid: true };
+    const previous = lastValid.get(file);
+    return previous
+      ? { config: previous, invalid: true, previous: true }
+      : { config: DEFAULT_READINESS_CONFIG, invalid: true };
   }
 }

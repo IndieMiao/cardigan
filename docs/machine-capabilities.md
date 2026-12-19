@@ -66,7 +66,7 @@ capabilities:
 
 新出现的告警发给主机运维（不挡任何工作项），同一项持续告警不重复发；每次结果变化记一条时间线。
 阈值与声明在控制主机配置目录的 `machine-readiness.yaml` 中（与 `runtime-workers.yaml` 同目录、
-同样要求 `0600`）；不存在时使用默认值，配置错误时按默认值检查并报 `config` 告警：
+同样要求 `0600`）；不存在时使用默认值。配置写错时整份不生效：按上一次有效内容检查（从未读到有效内容时按默认值）并报 `config` 告警：
 
 ```yaml
 version: 1
@@ -75,6 +75,10 @@ network:
   min_throughput_mb_s: 2       # 默认 2 MB/s
   max_rtt_ms: 500              # 默认 500 ms
   payload_mib: 4               # 测速下发量，0 表示不测吞吐
+machines:                      # 按机器覆盖 network，没写的项用上面的全局值
+  mac-mini-2:
+    network:
+      min_throughput_mb_s: 1
 projects:
   sensen-godot:
     android_avds: [Pixel_7_API_34]

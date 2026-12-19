@@ -546,6 +546,26 @@ runtime:
 
 跳板这一段正常、而 worker 自己的主机公钥、账号或 sshd 出问题时，仍报 `worker_unreachable`。就绪巡检多一项“跳板”（显示经跳板到 worker 的建连毫秒数），“到控制主机的链路”一项同时给出下行、上行吞吐、SSH 会话往返和到 MCP 的往返；任一方向低于阈值（`machine-readiness.yaml` 的 `network.min_throughput_mb_s`）或往返超过 `network.max_rtt_ms` 时告警“链路慢”。指标里分别是 `throughput_bytes_per_s`、`upload_bytes_per_s`、`ssh_rtt_ms`、`jump_connect_ms` 和 `rtt_ms`。
 
+**跨洋机器的链路阈值。** 跨洋线路（例如经美西跳板的 Mac）吞吐会在较大范围内来回波动，持续时间常超过半小时，全局阈值（默认 2 MB/s、500 ms）会让它隔一阵就开一条“链路慢”待办，而实际任务并不受影响。这类机器在 `machine-readiness.yaml` 里单独写 `machines.<机器编号>.network`，只填要改的项，没写的项沿用全局 `network`：
+
+```yaml
+version: 1
+network:                       # 全局，其它机器照旧
+  min_throughput_mb_s: 2
+  max_rtt_ms: 500
+machines:
+  mac-mini-2:                  # runtime-workers.yaml 里的机器编号
+    network:
+      min_throughput_mb_s: 1   # 低于这台机器正常波动的下沿
+```
+
+建议：
+
+- 先看这台机器近几天就绪巡检记录的 `throughput_bytes_per_s` 和 `upload_bytes_per_s`，把 `min_throughput_mb_s` 设在**正常波动的最低值以下**（例如 1.2～4.9 MB/s 的线路设 1）。阈值只用来发现真的断流或严重变慢，不要设在波动中间。
+- `max_rtt_ms` 一般不用改：跨洋 SSH 往返 160～240 ms，仍低于默认 500 ms；只有往返常年超过 400 ms 时，再设为常见值的 1.5～2 倍。
+- `payload_mib` 保持默认 4。改小测得更快但更不准；设 0 会关掉吞吐测速，链路真的慢了也发现不了。
+- 改完重载不需要重启，下一次巡检生效。文件任何一处写错（键名、数值范围、机器编号格式），整份都不生效，继续按上一次有效的内容检查，并报“就绪巡检配置无效，整份未生效，已按上次有效配置检查”；控制主机启动后从未读到有效内容时按默认值检查。删掉文件即回到默认值。
+
 #### 可选：为已登记的 Mac 接入受限 helper 升级
 
 旧安装器只可用向导维护唯一且能核实的 `worker.json`。出现命名配置时先核验并更新安装器，不要手改命令指向旧绑定。人工升级复用已匹配的共享发行目录；不同版本只作原子交换，不支持则停止。若有中断留下的备份或暂存目录，保留现场，按 `docs/plans/C-551.md` 核对。

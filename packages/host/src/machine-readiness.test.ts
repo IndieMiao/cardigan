@@ -37,6 +37,8 @@ import {
 } from "./machine-readiness.js";
 import {
   DEFAULT_READINESS_CONFIG,
+  loadReadinessConfig,
+  networkThresholds,
   parseReadinessConfig,
   type ReadinessConfig,
 } from "./machine-readiness-config.js";
@@ -148,6 +150,7 @@ test("configuration: defaults, explicit values and fail-closed parsing", () => {
     min_throughput_bytes_per_s: 5_000_000,
     max_rtt_ms: 200,
     payload_bytes: 1024 * 1024,
+    machines: {},
     projects: {
       "sensen-godot": {
         android_avds: ["Pixel_7_API_34"],
@@ -167,6 +170,106 @@ test("configuration: defaults, explicit values and fail-closed parsing", () => {
     expect(() => parseReadinessConfig(bad)).toThrow(
       "Machine readiness configuration invalid",
     );
+});
+
+test("C-1053: a machine's network entry overrides the global thresholds field by field", () => {
+  const parsed = parseReadinessConfig({
+    version: 1,
+    network: { min_throughput_mb_s: 3, max_rtt_ms: 400 },
+    machines: {
+      "mac-mini-2": { network: { min_throughput_mb_s: 1, payload_mib: 2 } },
+      "worker-b": {},
+    },
+  });
+  // Fields the machine names are its own; the rest are the global values.
+  expect(networkThresholds(parsed, "mac-mini-2")).toEqual({
+    min_throughput_bytes_per_s: 1_000_000,
+    max_rtt_ms: 400,
+    payload_bytes: 2 * 1024 * 1024,
+  });
+  expect(networkThresholds(parsed, "worker-b")).toEqual({
+    min_throughput_bytes_per_s: 3_000_000,
+    max_rtt_ms: 400,
+    payload_bytes: 4 * 1024 * 1024,
+  });
+  // A machine without an entry, or an inherited name, uses the global values.
+  for (const other of ["worker-a", "constructor", "__proto__"])
+    expect(networkThresholds(parsed, other)).toEqual({
+      min_throughput_bytes_per_s: 3_000_000,
+      max_rtt_ms: 400,
+      payload_bytes: 4 * 1024 * 1024,
+    });
+  expect(networkThresholds(DEFAULT_READINESS_CONFIG, "mac-mini-2")).toEqual({
+    min_throughput_bytes_per_s: 2_000_000,
+    max_rtt_ms: 500,
+    payload_bytes: 4 * 1024 * 1024,
+  });
+  // One bad machine entry makes the whole file invalid, never a partial apply.
+  for (const machines of [
+    { "../x": { network: {} } },
+    { "mac-mini-2": null },
+    { "mac-mini-2": { disk_min_free_gib: 5 } },
+    { "mac-mini-2": { network: { min_throughput_mb_s: -1 } } },
+    { "mac-mini-2": { network: { max_rtt_ms: "slow" } } },
+    { "mac-mini-2": { network: { payload_mib: 65 } } },
+    { "mac-mini-2": { network: { other: 1 } } },
+    ["mac-mini-2"],
+    Object.fromEntries(
+      Array.from({ length: 65 }, (_, i) => [`m${i}`, { network: {} }]),
+    ),
+  ])
+    expect(() =>
+      parseReadinessConfig({
+        version: 1,
+        network: { min_throughput_mb_s: 1 },
+        machines,
+      }),
+    ).toThrow("Machine readiness configuration invalid");
+});
+
+test("C-1053: an invalid file keeps the last valid content as a whole", () => {
+  const root = temp();
+  const env = { CARDIGAN_CONFIG_DIR: root };
+  const file = join(root, "machine-readiness.yaml");
+  const write = (text: string) => writeFileSync(file, text, { mode: 0o600 });
+  // Never read: the defaults, no problem.
+  expect(loadReadinessConfig(env)).toEqual({
+    config: DEFAULT_READINESS_CONFIG,
+    invalid: false,
+  });
+  // Invalid before any valid content: the defaults, reported.
+  write("version: 1\nnetwork: { max_rtt_ms: fast }\n");
+  expect(loadReadinessConfig(env)).toEqual({
+    config: DEFAULT_READINESS_CONFIG,
+    invalid: true,
+  });
+  write(
+    "version: 1\nmachines:\n  mac-mini-2:\n    network: { min_throughput_mb_s: 1 }\n",
+  );
+  const valid = loadReadinessConfig(env);
+  expect(valid.invalid).toBe(false);
+  expect(networkThresholds(valid.config, "mac-mini-2")).toMatchObject({
+    min_throughput_bytes_per_s: 1_000_000,
+  });
+  // A later edit with one bad field applies nothing of itself: neither the
+  // new global value nor the new machine; the previous file stays in force.
+  write(
+    "version: 1\nnetwork: { min_throughput_mb_s: 5 }\nmachines:\n  mac-mini-2:\n    network: { min_throughput_mb_s: 0.5 }\n  worker-b:\n    network: { max_rtt_ms: -3 }\n",
+  );
+  const bad = loadReadinessConfig(env);
+  expect(bad).toEqual({ config: valid.config, invalid: true, previous: true });
+  expect(bad.config.min_throughput_bytes_per_s).toBe(2_000_000);
+  // Removing the file is a deliberate return to the defaults.
+  rmSync(file);
+  expect(loadReadinessConfig(env)).toEqual({
+    config: DEFAULT_READINESS_CONFIG,
+    invalid: false,
+  });
+  write("version: 2\n");
+  expect(loadReadinessConfig(env)).toEqual({
+    config: DEFAULT_READINESS_CONFIG,
+    invalid: true,
+  });
 });
 
 test("a healthy worker reports every item without repairs or alerts", async () => {
@@ -1052,6 +1155,143 @@ test("C-1025: through a relay both directions, the SSH round trip and the relay 
     "throughput",
   ]);
   expect(jumpProbe).toHaveBeenCalledTimes(1);
+});
+
+/**
+ * C-1053: mac-mini-2's patrols on 12-19 (via the dmit relay): down 1.2-4.9
+ * MB/s, up 1.3-4.4 MB/s, SSH round trip 160-240 ms, swinging slower than the
+ * C-1031 two-in-a-row debounce (H-350, H-352, H-353 that day).
+ */
+const MAC_MINI_2_1219 = [
+  [4.9, 4.4, 160],
+  [1.6, 1.9, 210],
+  [1.2, 1.3, 240],
+  [1.5, 1.4, 230],
+  [3.8, 3.1, 175],
+  [2.4, 2.2, 190],
+  [1.3, 1.6, 220],
+  [1.2, 1.3, 235],
+  [4.1, 3.9, 165],
+  [4.6, 4.4, 170],
+  [1.4, 1.5, 225],
+  [1.2, 1.4, 240],
+  [2.9, 2.6, 180],
+] as const;
+async function patrolMacMini2(
+  readiness: () => {
+    config: ReadinessConfig;
+    invalid: boolean;
+  },
+) {
+  const store = fixtureStore();
+  const target = "mac-mini-2";
+  const payload = 4 * 1024 * 1024;
+  const timed = (mb: number) => ({
+    bytes: payload,
+    seconds: payload / (mb * 1e6),
+    complete: true,
+  });
+  let last: MachineReadiness | undefined;
+  const network: string[] = [];
+  for (const [n, [down, up, rtt]] of MAC_MINI_2_1219.entries()) {
+    const outcome = carryStreaks(
+      last,
+      await observe(
+        store,
+        runner({
+          readiness: healthy,
+          throughput: timed(down),
+          upload: timed(up),
+          echo: { rtt_ms: rtt },
+        }),
+        {
+          machine: target,
+          execution: relayed,
+          jumpProbe: async () => ({ ok: true, connect_ms: 420 }),
+          config: readiness,
+        },
+      ),
+    );
+    const previous = last;
+    store.uow.run((tx) =>
+      recordReadiness(
+        tx,
+        project,
+        target,
+        previous,
+        outcome,
+        later,
+        `mac-mini-2-${n}`,
+      ),
+    );
+    last = outcome.readiness;
+    network.push(item(last, "network")?.status ?? "missing");
+  }
+  const notices = store.uow
+    .read((tx) => tx.human_actions.list(project))
+    .map((a) => a.status);
+  return { network, notices };
+}
+
+test("C-1053: mac-mini-2's 12-19 series opens no notice with its own 1.0 MB/s threshold", async () => {
+  // The global 2 MB/s reproduces the notices of that day.
+  const global = await patrolMacMini2(config());
+  expect(global.network).toContain("warning");
+  expect(global.notices).toContain("open");
+  // Its own entry: every check is ok and no notice is opened.
+  const own = parseReadinessConfig({
+    version: 1,
+    machines: { "mac-mini-2": { network: { min_throughput_mb_s: 1 } } },
+  });
+  const tuned = await patrolMacMini2(() => ({ config: own, invalid: false }));
+  expect(tuned.network.every((status) => status === "ok")).toBe(true);
+  expect(tuned.notices).toEqual([]);
+  // The entry only applies to its machine: the same file still checks others at 2 MB/s.
+  const store = fixtureStore();
+  const slow = {
+    bytes: 4 * 1024 * 1024,
+    seconds: (4 * 1024 * 1024) / 1.5e6,
+    complete: true,
+  };
+  const other = await observe(
+    store,
+    runner({ readiness: healthy, throughput: slow }),
+    { config: () => ({ config: own, invalid: false }) },
+  );
+  expect(item(other.readiness, "network")).toEqual({
+    key: "network",
+    status: "warning",
+    detail: "链路慢：下行 1.5 MB/s，往返 40 ms（阈值 2.0 MB/s、500 ms）",
+  });
+  const mine = await observe(
+    store,
+    runner({ readiness: healthy, throughput: slow }),
+    { machine: "mac-mini-2", config: () => ({ config: own, invalid: false }) },
+  );
+  expect(item(mine.readiness, "network")).toEqual({
+    key: "network",
+    status: "ok",
+    detail: "下行 1.5 MB/s，往返 40 ms",
+  });
+});
+
+test("C-1053: an invalid file that kept its previous content says so", async () => {
+  const { readiness } = await observe(
+    fixtureStore(),
+    runner({ readiness: healthy, throughput: fast }),
+    {
+      config: () => ({
+        config: DEFAULT_READINESS_CONFIG,
+        invalid: true,
+        previous: true,
+      }),
+    },
+  );
+  expect(item(readiness, "config")).toEqual({
+    key: "config",
+    status: "warning",
+    detail: "就绪巡检配置无效，整份未生效，已按上次有效配置检查",
+  });
 });
 
 test("C-1025: upload and echo scripts time the worker-to-controller direction and the session round trip", async () => {
