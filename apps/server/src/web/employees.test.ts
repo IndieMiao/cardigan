@@ -142,6 +142,7 @@ test("owner creates audited global employees; options include all characters and
       avatar: "/avatars/v1/guan-yu/head-64.webp",
       role_id: "coder",
       projects: ["p-test"],
+      staffing: null,
       // C-516: a pinned launch profile, or null to follow the role.
       launch_profile_ref: null,
       role_change_blocked: null,
@@ -551,6 +552,37 @@ test("owner can create and update project memberships without changing the launc
   expect(
     (await call(h.port, `${path}/options`, { cookie })).json,
   ).toMatchObject({ employees: [{ id: "E-1", projects: [] }] });
+});
+
+test("C-1047: owner marks an employee general or dedicated for new projects and clears it", async () => {
+  expect((await post(input)).status).toBe(200);
+  const update = (staffing: unknown) =>
+    call(h.port, `${path}/E-1/update`, {
+      method: "POST",
+      cookie,
+      body: JSON.stringify({ staffing }),
+      headers: {
+        origin: `http://${h.hostHeader}`,
+        "content-type": "application/json",
+        "idempotency-key": `staffing-${++sequence}`,
+      },
+    });
+  const options = async () =>
+    (await call(h.port, `${path}/options`, { cookie })).json;
+  expect(await options()).toMatchObject({
+    employees: [{ id: "E-1", staffing: null }],
+  });
+  expect((await update("dedicated")).json).toMatchObject({
+    staffing: "dedicated",
+  });
+  expect(employees()[0]?.staffing).toBe("dedicated");
+  expect(await options()).toMatchObject({
+    employees: [{ id: "E-1", staffing: "dedicated" }],
+  });
+  expect((await update("shared")).status).toBe(400);
+  expect(employees()[0]?.staffing).toBe("dedicated");
+  expect((await update(null)).json).toMatchObject({ staffing: null });
+  expect(employees()[0]).not.toHaveProperty("staffing");
 });
 
 test("owner transfers across projects only after all bindings and runs end; replay does not duplicate the audit", async () => {

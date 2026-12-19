@@ -638,10 +638,10 @@ describe("project new", () => {
     expect(seatHolders("demo")).toMatchObject({ office: xiao, ops: pm });
     const text = out.join("\n");
     expect(text).toContain(
-      `PM Office ${xiao} 萧何（已在 1 个项目当PM Office）`,
+      `PM Office ${xiao} 萧何（在主项目 alpha 当PM Office）`,
     );
     expect(text).toContain(
-      `其它项目专属、没加的：${sen} 萧何·森、${painter} 王希孟·森`,
+      `专属员工、没加的：${sen} 萧何·森、${painter} 王希孟·森`,
     );
     const employees = snapshot("demo").employees;
     for (const id of [sen, painter])

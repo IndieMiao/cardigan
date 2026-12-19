@@ -2596,6 +2596,8 @@ export interface EmployeePatch {
   readonly role_id?: string;
   /** A pinned profile, or null to follow the role. */
   readonly launch_profile_ref?: string | null;
+  /** C-1047: the new-project mark, or null to infer it. */
+  readonly staffing?: EmployeeStaffing | null;
 }
 /** `@` candidates for one card's comment box (active employees only). */
 export interface MentionCandidate {
@@ -2627,7 +2629,10 @@ export interface CreatedEmployee {
   readonly role_id: string;
   /** C-516 (employee options): a pinned launch profile; null follows the role. */
   readonly launch_profile_ref?: string | null;
+  /** C-1047: joins new projects by default (general) or not (dedicated); null is inferred. */
+  readonly staffing?: EmployeeStaffing | null;
 }
+export type EmployeeStaffing = "general" | "dedicated";
 
 /** C-492 role document preview; apply returns the same shape after writing. */
 export interface RoleDocumentPreview {

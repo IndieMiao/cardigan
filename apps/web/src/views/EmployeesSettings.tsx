@@ -6,6 +6,7 @@ import {
   describeWriteError,
   type EmployeeOptions,
   type EmployeePatch,
+  type EmployeeStaffing,
   type EmployeeSummary,
 } from "../api.js";
 import { Drawer } from "../components/Drawer.js";
@@ -559,6 +560,13 @@ function EmployeeForm({
   );
 }
 
+/** C-1047: whether `project new` adds the employee by default. */
+const STAFFING_LABELS = {
+  auto: "自动",
+  general: "通用",
+  dedicated: "专属",
+} as const;
+
 const BLOCKED_REASONS = {
   run: "这名员工还有未结束的运行，结束后才能换角色。",
   assignment: "这名员工还有未释放的指派，释放后才能换角色。",
@@ -593,7 +601,14 @@ function EmployeeRoleDrawer({
   // read, so a retry after a re-read never writes back a value someone else
   // just changed. Picking the read's value again is no longer an edit.
   const savedProfile = employee.launch_profile_ref ?? null;
+  const savedStaffing = employee.staffing ?? null;
   const [roleEdit, setRoleEdit] = useState<string>();
+  const [staffingEdit, setStaffingEdit] = useState<{
+    value: EmployeeStaffing | null;
+  }>();
+  const staffing = staffingEdit ? staffingEdit.value : savedStaffing;
+  const setStaffing = (next: EmployeeStaffing | null) =>
+    setStaffingEdit(next === savedStaffing ? undefined : { value: next });
   const [profileEdit, setProfileEdit] = useState<{ value: string | null }>();
   const role = roleEdit ?? employee.role_id;
   const profile = profileEdit ? profileEdit.value : savedProfile;
@@ -620,7 +635,8 @@ function EmployeeRoleDrawer({
   const reasonId = useId();
   const roleChanged = role !== employee.role_id;
   const profileChanged = profile !== savedProfile;
-  const changed = roleChanged || profileChanged;
+  const staffingChanged = staffing !== savedStaffing;
+  const changed = roleChanged || profileChanged || staffingChanged;
   const guard = useDiscardGuard(changed, onClose);
   const roles = options.roles.some((r) => r.role_id === employee.role_id)
     ? options.roles
@@ -633,12 +649,16 @@ function EmployeeRoleDrawer({
   const roleProfile = roles.find((r) => r.role_id === role)?.launch_profile_ref;
   const profileLabel = (name: string | null) =>
     name ?? (roleProfile ? `跟随角色（${roleProfile}）` : "跟随角色");
-  const savedNote = () =>
-    roleChanged && profileChanged
-      ? `已将 ${employee.name} 的角色改为 ${label(role)}，启动配置改为 ${profileLabel(profile)}`
-      : roleChanged
-        ? `已将 ${employee.name} 的角色改为 ${label(role)}`
-        : `已将 ${employee.name} 的启动配置改为 ${profileLabel(profile)}`;
+  const savedNote = () => {
+    const parts = [
+      ...(roleChanged ? [`角色改为 ${label(role)}`] : []),
+      ...(profileChanged ? [`启动配置改为 ${profileLabel(profile)}`] : []),
+      ...(staffingChanged
+        ? [`新项目改为${STAFFING_LABELS[staffing ?? "auto"]}`]
+        : []),
+    ];
+    return `已将 ${employee.name} 的${parts.join("，")}`;
+  };
   return (
     <Drawer
       className={settingsDrawerClassName}
@@ -671,6 +691,7 @@ function EmployeeRoleDrawer({
             const patch: EmployeePatch = {
               ...(roleChanged ? { role_id: role } : {}),
               ...(profileChanged ? { launch_profile_ref: profile } : {}),
+              ...(staffingChanged ? { staffing } : {}),
             };
             const signature = JSON.stringify([employee.id, patch]);
             const key = keys.current.get(signature) ?? crypto.randomUUID();
@@ -726,6 +747,25 @@ function EmployeeRoleDrawer({
                   setError("");
                 }}
               />
+            </label>
+            <label title="新建项目时是否默认加入：通用加入，专属不加入，自动按是否服务主项目判断">
+              新项目
+              <SelectControl
+                value={staffing ?? "auto"}
+                disabled={busy}
+                onValueChange={(next) => {
+                  setStaffing(
+                    next === "auto" ? null : (next as EmployeeStaffing),
+                  );
+                  setError("");
+                }}
+              >
+                {(["auto", "general", "dedicated"] as const).map((key) => (
+                  <option key={key} value={key}>
+                    {STAFFING_LABELS[key]}
+                  </option>
+                ))}
+              </SelectControl>
             </label>
             <RequestFeedback
               pending={names.pending && names.data === undefined}
