@@ -15,11 +15,11 @@ cardigan project doctor --project <p>
 | 步骤 | 做什么 | 怎么做 | 要重启 |
 |---|---|---|---|
 | 1 | 仓库克隆到主机 | `git clone` 并检出基线分支 | 否 |
-| 2 | 建项目、登记代号 | `cardigan project create <p> --code <代号> --from <src>`（`--from` 同时完成第 4、6 步） | 否 |
+| 2 | 建项目、登记代号 | `cardigan project create <p> --code <代号> --template <项目模板>`（同时完成第 4、6 步，见下文“项目模板”；内置模板 `general`）。也可以 `--from <src>` 直接复制现有项目 | 否 |
 | 3 | 登记仓库和基线 | `cardigan project set-repo --path <仓库> --base-branch <基线> --project <p>` | 改基线要（合并闸门在启动时读） |
-| 4 | 角色 | 第 2 步带了 `--from` 就已完成；否则 `cardigan project copy-setup --from <src> --project <p>`。角色引用的启动配置必须在 `launch.yaml` 里 | 否 |
+| 4 | 角色 | 第 2 步带了 `--template` 或 `--from` 就已完成；否则 `cardigan project-template apply <项目模板> --project <p>` 或 `cardigan project copy-setup --from <src> --project <p>`。角色引用的启动配置必须在 `launch.yaml` 里 | 否 |
 | 5 | 员工 | 员工是全局的：给现有员工加上本项目 `cardigan employee update <E-n> --projects <原项目>,<p>`（整表替换），或 `employee add`。常驻 PM 和主机运维各至少一名 | 否 |
-| 6 | 项目偏好 | 同第 4 步一起复制，但**授权和门禁类不复制**（见下），保持新项目默认，由人按需 `cardigan preference set … --project <p>` | 否 |
+| 6 | 项目偏好 | 同第 4 步一起设置。按项目模板时带上模板里的流程版本、高危路径和安全路径，**授权类不进模板**；用 `--from` 复制时**授权和门禁类都不复制**（见下）。不带的保持新项目默认，由人按需 `cardigan preference set … --project <p>` | 否 |
 | 7 | `merge-gate.yaml` 项目段和执行器 | 手改。用 GitHub 检查时照 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 加项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目） | **要** |
 | 8 | GitHub App、部署密钥 | 所有者在 GitHub 上把 App 装到仓库、加可写的部署密钥 | 否 |
 | 9 | 每条基线加检查工作流 | 复制 [`templates/cardigan-check.yml`](templates/cardigan-check.yml) 到每条基线的 `.github/workflows/cardigan-check.yml`，只换六步的命令；第 7 步的 `step_contract` 要与它一致 | 否（合同在第 7 步） |
@@ -33,7 +33,29 @@ cardigan project doctor --project <p>
 
 只用本机（`local`）的项目跳过 12–18。
 
-## 复制时不带的偏好
+## 项目模板
+
+项目模板是新项目的一整套默认配置，按版本保存：角色（默认角色包引用，或完整的角色定义）、流程偏好（含流程版本、高危路径和安全路径）、自定义卡片模板和人可开的卡片模板、检查工作流 install/build/test/lint/deps/e2e 六步的命令、默认机器（本机 `local`）。
+
+```sh
+cardigan project-template list                                   # 编号、名称、内置或自建、版本、启停、在用项目数
+cardigan project-template show <t> [--version <n>] [--yaml]      # 分块查看；--yaml 输出可编辑的内容
+cardigan project-template create <t> [--name <名字>]             # 从空白新建
+cardigan project-template create <t> --from-template <模板> [--version <n>]
+cardigan project-template create <t> --from-project <项目>       # 把现有项目另存为模板
+cardigan project-template update <t> --file <模板.yaml>          # 保存为下一个版本
+cardigan project-template activate|deactivate <t>
+cardigan project-template apply <t> --project <p>               # project create --template 中途失败后补套
+cardigan project create <p> --code <代号> --template <t>
+```
+
+- **内置“通用”模板**（`general`）：默认角色包的全部角色（前端工程师以外的产出角色用 codex/`codex-astra`，其余用 claude-code/`claude-opus`；主机的 `launch.yaml` 里须有这两个启动配置，否则不套用并列出缺的）；流程版本 5，审核轮数 5、独立复核 3；高危路径 `.github/**`、`deploy/**`、`infra/**`、`migrations/**`、`db/migrations/**`，安全路径 `.github/**`、`deploy/**`、`infra/**`，发布和角色规则路径为空；人只能开需求卡；检查命令同 [`templates/cardigan-check.yml`](templates/cardigan-check.yml)；只用本机。内置模板只能复制，不能修改或停用。
+- **另存现有项目**：取项目当前启用的角色（完整定义，记下来源项目和角色版本）、非授权类偏好、启用的自定义卡片模板和人可开的卡片模板；检查命令从项目基线的检查工作流里按步骤名读取，读不到的步骤沿用通用命令并在输出里列出。
+- **版本**：每次 `update` 生成下一个版本，内容没变时不生成。建项目时把所选版本的值复制进项目，并记下用的是哪个模板的第几版；之后模板再改，已建的项目不受影响。启停不算修改，不升版本；停用的模板不能再用来建项目。
+- **授权类偏好不进模板**，模板文件里写了会被拒绝，新项目保持默认，由人在新项目里自己设置：类别授权 `decision-delegation`；自动合并 `auto-merge`、`auto-merge-after`、`auto-merge-paused`；PM 代确认合并 `pm-merge-confirmation`、`pm-confirm-role-rule-implementations`、`pm-confirm-human-decided-merges`、`reviewer-browser`；代批加轮 `independent-review-limit-delegation`、`independent-review-limit-delegation-max`、`system-review-limit-raise`、`system-review-limit-max-raises`；PM 给所有者发私聊 `pm-owner-messages`。
+- 模板只设置角色、偏好和卡片模板；检查命令和默认机器供后续的仓库引导和一条龙新建使用，现在仍按第 7、9 步手工配置。
+
+## 用 `--from` 复制时不带的偏好
 
 为了不把源项目已放宽的权限带到新项目，下面这些偏好不复制，由人在新项目里自己设置（`cardigan preference set <名字> … --project <p>`）；`project doctor` 第 6 步列出其中还没设的：
 
