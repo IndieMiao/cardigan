@@ -56,6 +56,19 @@ export const CHECK_STEP_NAMES = [
 export type CheckStepCommands = Partial<
   Record<(typeof CHECK_STEP_NAMES)[number], string>
 >;
+/**
+ * Every step `true`: what a repository with nothing to install or build yet
+ * runs, so its first merge check passes. The one copy (C-1042#3): project
+ * templates start blank from it and the bootstrap commits it.
+ */
+export const BLANK_CHECK_COMMANDS: Readonly<
+  Record<(typeof CHECK_STEP_NAMES)[number], string>
+> = Object.freeze(
+  Object.fromEntries(CHECK_STEP_NAMES.map((step) => [step, "true"])) as Record<
+    (typeof CHECK_STEP_NAMES)[number],
+    string
+  >,
+);
 
 /**
  * Body of docs/templates/cardigan-check.yml below its usage comment; a test
@@ -150,10 +163,12 @@ const WORKFLOW_HEADER = [
 ].join("\n");
 
 /** Single-line commands only; a step this repository has no use for runs `true`. */
-export function renderCheckWorkflow(commands: CheckStepCommands = {}): string {
+export function renderCheckWorkflow(
+  commands: CheckStepCommands = BLANK_CHECK_COMMANDS,
+): string {
   let body = CHECK_WORKFLOW_TEMPLATE;
   for (const step of CHECK_STEP_NAMES) {
-    const command = commands[step] ?? "true";
+    const command = commands[step] ?? BLANK_CHECK_COMMANDS[step];
     if (!command.trim() || /[\r\n\0]/u.test(command))
       throw new Error(`检查命令 ${step} 必须是非空的一行`);
     const pattern = new RegExp(
@@ -645,7 +660,7 @@ export async function bootstrapGithubRepo(
     throw new GithubBootstrapError("repo", "基线分支名无效");
   // Validated up front; used only where the repository can run them.
   const given = renderCheckWorkflow(input.checks);
-  const blank = renderCheckWorkflow();
+  const blank = renderCheckWorkflow(BLANK_CHECK_COMMANDS);
   const state: GithubBootstrapState = (await readBootstrapState(
     dataDir,
     input.project,
@@ -845,22 +860,7 @@ export async function bootstrapGithubRepo(
 
   // 5. Initial commit or missing workflow, pushed with the deploy key itself.
   const remote = sshRemote(repo);
-  const sshCommand = [
-    `'${input.sshProgram ?? "ssh"}'`,
-    "-F /dev/null",
-    `-i '${keyPath}'`,
-    "-o IdentitiesOnly=yes",
-    "-o IdentityAgent=none",
-    "-o BatchMode=yes",
-    "-o StrictHostKeyChecking=yes",
-    `-o UserKnownHostsFile='${resolve(dataDir, paths.knownHostsFile)}'`,
-  ].join(" ");
-  const gitEnv = {
-    GIT_SSH_COMMAND: sshCommand,
-    GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_CONFIG_GLOBAL: "/dev/null",
-  };
+  const gitEnv = deployKeyGitEnv(dataDir, input.project, input.sshProgram);
   const work = await mkdtemp(join(tmpdir(), "cardigan-github-bootstrap-"));
   const git = async (args: readonly string[], cwd = work) => {
     const result = await run("git", args, {
@@ -1025,6 +1025,133 @@ export async function bootstrapGithubRepo(
     app,
     state,
   };
+}
+
+/**
+ * `ssh` through the project's deploy key and pinned github.com host keys only:
+ * no agent, no user config, no first-use trust.
+ */
+export function deployKeySshCommand(
+  dataDir: string,
+  project: string,
+  sshProgram = "ssh",
+): string {
+  const paths = bootstrapPaths(project);
+  return [
+    `'${sshProgram}'`,
+    "-F /dev/null",
+    `-i '${resolve(dataDir, paths.keyFile)}'`,
+    "-o IdentitiesOnly=yes",
+    "-o IdentityAgent=none",
+    "-o BatchMode=yes",
+    "-o StrictHostKeyChecking=yes",
+    `-o UserKnownHostsFile='${resolve(dataDir, paths.knownHostsFile)}'`,
+  ].join(" ");
+}
+function deployKeyGitEnv(
+  dataDir: string,
+  project: string,
+  sshProgram?: string,
+): Readonly<Record<string, string>> {
+  return {
+    GIT_SSH_COMMAND: deployKeySshCommand(dataDir, project, sshProgram),
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+}
+
+export class GithubCloneError extends Error {
+  constructor(message: string) {
+    super(redactBootstrapText(message));
+    this.name = "GithubCloneError";
+  }
+}
+
+/**
+ * C-1042: the host checkout of a bootstrapped repository, cloned with the
+ * project's deploy key; the clone keeps using that key for later fetches. A
+ * directory that is already a clone of the same remote is kept as it is;
+ * anything else there is never touched.
+ */
+export async function cloneBootstrappedRepo(input: {
+  readonly dataDir: string;
+  readonly project: string;
+  readonly remote: string;
+  /** Absolute target directory. */
+  readonly path: string;
+  readonly baseBranch: string;
+  readonly run?: ToolRunner;
+  readonly sshProgram?: string;
+}): Promise<"cloned" | "present"> {
+  const run = input.run ?? runTool;
+  const dataDir = resolve(input.dataDir);
+  if (!BRANCH.test(input.baseBranch) || input.baseBranch.includes(".."))
+    throw new GithubCloneError("基线分支名无效");
+  const env = deployKeyGitEnv(dataDir, input.project, input.sshProgram);
+  const git = async (args: readonly string[], cwd?: string) => {
+    const result = await run("git", args, {
+      ...(cwd === undefined ? {} : { cwd }),
+      env,
+      timeoutMs: 600_000,
+    });
+    return result;
+  };
+  if (await exists(input.path)) {
+    const origin = await git(
+      ["-C", input.path, "config", "--get", "remote.origin.url"],
+      input.path,
+    );
+    if (origin.code !== 0 || origin.stdout.trim() !== input.remote)
+      throw new GithubCloneError(
+        `${input.path} 已存在，但不是 ${input.remote} 的克隆，没有改动它；换一个目录或移走它再重试`,
+      );
+    const branch = await git(
+      [
+        "-C",
+        input.path,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        `refs/heads/${input.baseBranch}`,
+      ],
+      input.path,
+    );
+    if (branch.code !== 0)
+      throw new GithubCloneError(
+        `${input.path} 没有基线分支 ${input.baseBranch}`,
+      );
+    return "present";
+  }
+  await mkdir(dirname(input.path), { recursive: true });
+  const cloned = await git([
+    "clone",
+    "-q",
+    "--branch",
+    input.baseBranch,
+    "--",
+    input.remote,
+    input.path,
+  ]);
+  if (cloned.code !== 0)
+    throw new GithubCloneError(
+      `git clone 失败：${excerpt(cloned.stderr) || `退出码 ${cloned.code}`}`,
+    );
+  const configured = await git(
+    [
+      "-C",
+      input.path,
+      "config",
+      "core.sshCommand",
+      deployKeySshCommand(dataDir, input.project, input.sshProgram),
+    ],
+    input.path,
+  );
+  if (configured.code !== 0)
+    throw new GithubCloneError(
+      `设置克隆的部署密钥失败：${excerpt(configured.stderr)}`,
+    );
+  return "cloned";
 }
 
 /** Recheck an App the bootstrap is waiting on and record the outcome. */

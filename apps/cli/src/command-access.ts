@@ -41,6 +41,7 @@ export const CLI_TOOLS = {
   "project copy-setup": null,
   "project doctor": null,
   "project github-bootstrap": null,
+  "project new": null,
   "project-template list": null,
   "project-template show": null,
   "project-template create": null,

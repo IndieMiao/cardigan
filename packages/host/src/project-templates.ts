@@ -48,6 +48,7 @@ import {
   storedProjectTemplateVersions,
 } from "@cardigan/store";
 import { parse as parseYaml } from "yaml";
+import { BLANK_CHECK_COMMANDS } from "./github-bootstrap.js";
 import type { ProjectMergeGate } from "./merge-gate-config.js";
 
 /**
@@ -76,9 +77,6 @@ export const GENERIC_CHECK_COMMANDS: Readonly<
   deps: "true",
   e2e: "true",
 };
-const BLANK_CHECK_COMMANDS = Object.fromEntries(
-  PROJECT_TEMPLATE_CHECK_STEPS.map((step) => [step, "true"]),
-) as Record<ProjectTemplateCheckStep, string>;
 
 /**
  * Generic paths only: CI, deployment, infrastructure and database

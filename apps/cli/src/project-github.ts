@@ -187,7 +187,7 @@ export async function runProjectGithubBootstrap(
   }
 }
 
-async function waitForApp(
+export async function waitForApp(
   store: Store,
   io: CliIo,
   dataDir: string,
