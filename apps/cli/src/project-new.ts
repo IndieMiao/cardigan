@@ -4,6 +4,7 @@ import {
   createHostOpsAssignment,
   createHumanCard,
   type EmployeeCommandPorts,
+  employeeInProject,
   type ProjectId,
   postComment,
   suggestProjectCode,
@@ -14,7 +15,9 @@ import {
   BUILTIN_PROJECT_TEMPLATE_ID,
   bootstrapGithubRepo,
   CHECK_WORKFLOW_PATH,
+  checkSeatEmployee,
   cloneBootstrappedRepo,
+  describeEmployee,
   GENERIC_CHECK_COMMANDS,
   GithubBootstrapError,
   type GithubBootstrapInput,
@@ -25,14 +28,18 @@ import {
   PROJECT_NEW_STEPS,
   type ProjectNewState,
   type ProjectNewStep,
+  parseEmployeeList,
+  planProjectNewStaff,
   projectIdFromName,
   projectTemplateVersion,
   readBootstrapState,
   readCheckCommands,
+  readProjectNewStaffFacts,
   readProjectNewState,
   recheckBootstrapApp,
   recordGithubAppCoverage,
   recordProjectNewStep,
+  STANDING_SEATS,
   writeProjectNewState,
 } from "@cardigan/host";
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
@@ -74,6 +81,7 @@ const USAGE = [
   "用法：cardigan project new <项目名> [--repo <仓库地址>] [--code <代号>] [--id <项目编号>]",
   "         [--template <项目模板> | --from <现有项目>] [--app-from <合并闸门执行器>]",
   "         [--path <克隆目录>] [--base-branch main] [--no-wait] [--data-dir <目录>]",
+  "         [--employees E-1,E-2] [--pm-office <E-n>] [--pm-ops <E-n>] [--host-ops <E-n>]",
   "",
   "不带 --repo 时在主机 gh 登录的账号下建同名私有仓库；带 --repo 时接入已有仓库。",
   "依次建项目和代号、套用项目模板（默认 general）、建或接仓库、等 GitHub App 覆盖仓库、",
@@ -92,6 +100,10 @@ const VALUE_FLAGS = [
   "path",
   "base-branch",
   "data-dir",
+  "employees",
+  "pm-office",
+  "pm-ops",
+  "host-ops",
 ] as const;
 type Flag = (typeof VALUE_FLAGS)[number];
 const IDENTIFIER = /^[a-z0-9][a-z0-9._-]*$/u;
@@ -281,6 +293,7 @@ async function openState(
         `项目 ${existing.project} 上次的项目名是 ${existing.input.name}，续做时不能改`,
         EXIT.usage,
       );
+    resumeStaffFlags(store, existing, flags);
     return existing;
   }
 
@@ -329,6 +342,7 @@ async function openState(
         : { app_from: flags["app-from"] }),
       path,
       base_branch: flags["base-branch"] ?? "main",
+      ...staffInput(store, flags),
     },
     outputs: {},
     steps: {},
@@ -337,6 +351,83 @@ async function openState(
   };
   await writeProjectNewState(dataDir, state);
   return state;
+}
+
+type StaffInput = Pick<
+  ProjectNewState["input"],
+  "employees" | "pm_office" | "pm_ops" | "host_ops"
+>;
+
+/**
+ * The staffing flags given now, checked against the employee table up front
+ * (missing, inactive, wrong role or external), so a typo stops the command
+ * before a repository is created.
+ */
+function staffInput(
+  store: Store,
+  flags: Partial<Record<Flag, string>>,
+): StaffInput {
+  const input: {
+    employees?: readonly string[];
+    pm_office?: string;
+    pm_ops?: string;
+    host_ops?: string;
+  } = {};
+  if (flags.employees !== undefined) {
+    const list = parseEmployeeList(flags.employees);
+    if (!list.length)
+      throw new CliError("--employees 需要至少一个员工编号", EXIT.usage);
+    input.employees = list;
+  }
+  // External seats are checked again when the staffing is planned.
+  const facts = {
+    employees: store.uow.read((tx) => tx.employees.list()),
+    external: new Set<string>(),
+  };
+  const problems: string[] = [];
+  for (const spec of STANDING_SEATS) {
+    const reference = flags[spec.flag]?.trim();
+    if (reference === undefined) continue;
+    const checked = checkSeatEmployee(facts, spec.key, reference);
+    if (checked.ok) input[spec.key] = checked.employee.id;
+    else problems.push(checked.problem);
+  }
+  if (problems.length) throw new CliError(problems.join("；"), EXIT.usage);
+  return input;
+}
+
+/**
+ * Rerun: staffing flags may still be added while no staffing is recorded
+ * (e.g. the first run stopped because no PM could be chosen); once recorded
+ * they must match it, like every other flag.
+ */
+function resumeStaffFlags(
+  store: Store,
+  state: ProjectNewState,
+  flags: Partial<Record<Flag, string>>,
+): void {
+  const given = staffInput(store, flags);
+  const keys = ["employees", "pm_office", "pm_ops", "host_ops"] as const;
+  const flagOf = {
+    employees: "employees",
+    pm_office: "pm-office",
+    pm_ops: "pm-ops",
+    host_ops: "host-ops",
+  } as const;
+  const text = (value: string | readonly string[] | undefined) =>
+    Array.isArray(value) ? value.join(",") : (value as string | undefined);
+  for (const key of keys) {
+    const after = text(given[key]);
+    if (after === undefined) continue;
+    const before = text(state.input[key]);
+    if (after === before) continue;
+    if (state.outputs.staff !== undefined)
+      throw new CliError(
+        `项目 ${state.project} 的员工和常驻 PM 已经定了，上次的 --${flagOf[key]} 是 ${before ?? "（未给）"}，续做时不能改`,
+        EXIT.usage,
+      );
+    (state.input as { [k in typeof key]?: unknown })[key] = given[key];
+  }
 }
 
 const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
@@ -544,87 +635,64 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
     };
   },
 
-  employees: async ({ store, state, project }) => {
-    const added = store.uow.run((tx) => {
+  employees: async (context) => {
+    const { store, state, project } = context;
+    const { staff, left_out } = await ensureStaff(context);
+    const added = addProjectToEmployees(store, project, staff.add);
+    const unstaffed = store.uow.read((tx) => {
       const roles = new Set(
         listRoleVersions(tx, project)
           .filter((role) => role.status !== "inactive")
-          .map((role) => role.role_id),
+          .map((role) => role.role_id as string),
       );
-      const operator = globalActorIn(tx);
-      const ports: EmployeeCommandPorts = {
-        clock: systemClock,
-        ids: tx.global_ids,
-        roleTransferFacts: tx.employees.roleTransferFacts,
-      };
-      const names: string[] = [];
-      for (const employee of tx.employees.list()) {
-        const projects = employee.projects ?? [];
-        // An empty list already serves every project.
-        if (
-          employee.status !== "active" ||
-          !roles.has(employee.role_id) ||
-          !projects.length ||
-          projects.includes(project)
-        )
-          continue;
-        const result = updateEmployee(
-          tx.employees.list(),
-          operator,
-          employee.id,
-          { projects: [...projects, project] },
-          ports,
-        );
-        if (!result.ok)
-          throw new CliError(
-            formatCommandError("更新员工", employee.id, result.error),
-            EXIT.usage,
-          );
-        persistEmployeeEffect(tx, result.value);
-        names.push(`${employee.id} ${employee.name}`);
-      }
       const staffed = new Set(
         tx.employees
           .list()
-          .filter(
-            (e) =>
-              e.status === "active" &&
-              (!e.projects?.length || e.projects.includes(project)),
-          )
-          .map((e) => e.role_id),
+          .filter((e) => e.status === "active" && employeeInProject(e, project))
+          .map((e) => e.role_id as string),
       );
-      return {
-        names,
-        unstaffed: [...roles].filter((role) => !staffed.has(role)),
-      };
+      return [...roles].filter((role) => !staffed.has(role));
     });
     state.outputs.employees = [
-      ...(state.outputs.employees ?? []),
-      ...added.names,
+      ...new Set([...(state.outputs.employees ?? []), ...added]),
     ];
     return {
       message: [
-        added.names.length
-          ? `加上本项目：${added.names.join("、")}`
-          : "现有员工都已服务本项目",
-        ...(added.unstaffed.length
-          ? [`没有员工的角色：${added.unstaffed.join("、")}`]
+        added.length
+          ? `加上本项目：${added.join("、")}`
+          : staff.add.length
+            ? "选中的员工都已服务本项目"
+            : "没有要加的员工",
+        ...(left_out.length
+          ? [`其它项目专属、没加的：${left_out.join("、")}`]
+          : []),
+        `常驻：${seatSummary(store, staff)}`,
+        ...(unstaffed.length
+          ? [`没有员工的角色：${unstaffed.join("、")}`]
           : []),
       ].join("；"),
     };
   },
 
-  standing: async ({ store, state, project }) => {
+  standing: async (context) => {
+    const { store, state, project } = context;
+    const { staff, fresh } = await ensureStaff(context);
+    // A progress file from before C-1045 recorded no staffing in step 8.
+    if (fresh) addProjectToEmployees(store, project, staff.add);
     warmCommandState(store, project);
     const office = createStandingPm(store, project, "office", {
+      ...(staff.pm_office === undefined ? {} : { employee: staff.pm_office }),
       issueToken: false,
     });
-    const ops = createStandingPm(store, project, "ops", { issueToken: false });
+    const ops = createStandingPm(store, project, "ops", {
+      ...(staff.pm_ops === undefined ? {} : { employee: staff.pm_ops }),
+      issueToken: false,
+    });
     const hostOps = store.uow.run((tx) => {
       const result = createHostOpsAssignment(
         loadCommandState(tx, project),
         humanActor(project, store),
-        {},
+        staff.host_ops === undefined ? {} : { employee_id: staff.host_ops },
         { clock: systemClock, ids: tx.ids },
       );
       if (!result.ok)
@@ -640,11 +708,12 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
       pm_ops: ops.assignment.id,
       host_ops: hostOps.assignment.id,
     });
+    const holder = (a: Assignment) =>
+      a.employee_id === undefined ? "" : `（${a.employee_id}）`;
     return {
-      message: `PM Office ${office.assignment.id}、PM Ops ${ops.assignment.id}、主机运维 ${hostOps.assignment.id}`,
+      message: `PM Office ${office.assignment.id}${holder(office.assignment)}、PM Ops ${ops.assignment.id}${holder(ops.assignment)}、主机运维 ${hostOps.assignment.id}${holder(hostOps.assignment)}`,
     };
   },
-
   start: async ({ store, io, dataDir, state, project, deps }) => {
     const standing = [
       ["PM Office", state.outputs.pm_office],
@@ -772,6 +841,112 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
     };
   },
 };
+
+type RecordedStaff = NonNullable<ProjectNewState["outputs"]["staff"]>;
+
+/**
+ * The staffing of the first run, or the default plan (C-1045) recorded now:
+ * saved before anything is changed, so every rerun keeps the same people.
+ */
+async function ensureStaff({
+  store,
+  dataDir,
+  state,
+  project,
+}: Context): Promise<{
+  staff: RecordedStaff;
+  left_out: readonly string[];
+  fresh: boolean;
+}> {
+  if (state.outputs.staff)
+    return { staff: state.outputs.staff, left_out: [], fresh: false };
+  const facts = readProjectNewStaffFacts(store, project);
+  const { employees, pm_office, pm_ops, host_ops } = state.input;
+  const planned = planProjectNewStaff(facts, {
+    ...(employees === undefined ? {} : { employees }),
+    ...(pm_office === undefined ? {} : { pm_office }),
+    ...(pm_ops === undefined ? {} : { pm_ops }),
+    ...(host_ops === undefined ? {} : { host_ops }),
+  });
+  if (!planned.ok) throw new CliError(planned.problems.join("；"), EXIT.usage);
+  const { plan } = planned;
+  const reasons: Record<string, string> = {};
+  for (const spec of STANDING_SEATS) {
+    const reason = plan.reasons[spec.key];
+    if (reason !== undefined) reasons[spec.key] = reason;
+  }
+  const staff: RecordedStaff = {
+    add: plan.add,
+    ...(plan.seats.pm_office === undefined
+      ? {}
+      : { pm_office: plan.seats.pm_office }),
+    ...(plan.seats.pm_ops === undefined ? {} : { pm_ops: plan.seats.pm_ops }),
+    ...(plan.seats.host_ops === undefined
+      ? {}
+      : { host_ops: plan.seats.host_ops }),
+    reasons,
+  };
+  state.outputs.staff = staff;
+  await writeProjectNewState(dataDir, state);
+  const name = new Map<string, { id: string; name: string }>(
+    facts.employees.map((e) => [e.id, e]),
+  );
+  return {
+    staff,
+    left_out: plan.dedicated.map((id) =>
+      describeEmployee(name.get(id) ?? { id, name: "" }).trim(),
+    ),
+    fresh: true,
+  };
+}
+
+function seatSummary(store: Store, staff: RecordedStaff): string {
+  const employees = store.uow.read((tx) => tx.employees.list());
+  return STANDING_SEATS.map((spec) => {
+    const id = staff[spec.key];
+    if (id === undefined) return `${spec.label}（未指定员工）`;
+    const employee = employees.find((e) => e.id === id);
+    const reason = staff.reasons[spec.key];
+    return `${spec.label} ${employee ? describeEmployee(employee) : id}${reason ? `（${reason}）` : ""}`;
+  }).join("、");
+}
+
+/** Add `project` to these employees' project lists; returns who changed. */
+function addProjectToEmployees(
+  store: Store,
+  project: ProjectId,
+  ids: readonly string[],
+): string[] {
+  if (!ids.length) return [];
+  return store.uow.run((tx) => {
+    const operator = globalActorIn(tx);
+    const ports: EmployeeCommandPorts = {
+      clock: systemClock,
+      ids: tx.global_ids,
+      roleTransferFacts: tx.employees.roleTransferFacts,
+    };
+    const names: string[] = [];
+    for (const id of ids) {
+      const employee = tx.employees.list().find((e) => e.id === id);
+      if (!employee || employeeInProject(employee, project)) continue;
+      const result = updateEmployee(
+        tx.employees.list(),
+        operator,
+        employee.id,
+        { projects: [...(employee.projects ?? []), project] },
+        ports,
+      );
+      if (!result.ok)
+        throw new CliError(
+          formatCommandError("更新员工", employee.id, result.error),
+          EXIT.usage,
+        );
+      persistEmployeeEffect(tx, result.value);
+      names.push(describeEmployee(employee));
+    }
+    return names;
+  });
+}
 
 /** The App identity the new executor shares: the named one, or the only one. */
 async function chooseApp(

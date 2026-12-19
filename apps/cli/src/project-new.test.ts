@@ -339,7 +339,7 @@ describe("project new", () => {
       "8": "manual",
       "9": "ok",
       "10": "ok",
-      "11": "manual",
+      "11": "ok",
       "12-18": "skip",
       "19": "skip",
     });
@@ -573,6 +573,201 @@ describe("project new", () => {
         bootstrap: github.bootstrap,
       }),
     ).rejects.toThrow("上次用的 --repo 是 （未给），续做时不能改");
+  });
+
+  /**
+   * C-1045: the real host — general staff on alpha and sensen, a second PM,
+   * sensen's own “·森” staff, and alpha's standing seats held by named PMs.
+   */
+  async function sharedHost() {
+    await cli(["project", "create", "sensen", "--code", "SEN"]);
+    for (const e of snapshot("alpha").employees)
+      await cli(["employee", "update", e.id, "--projects", "alpha,sensen"]);
+    const add = async (name: string, role: string, projects: string) => {
+      await cli([
+        "employee",
+        "add",
+        "--name",
+        name,
+        "--title",
+        role,
+        "--role",
+        role,
+        "--projects",
+        projects,
+      ]);
+      const found = snapshot("alpha").employees.find((e) => e.name === name);
+      return found?.id as string;
+    };
+    const pm = snapshot("alpha").employees.find((e) => e.role_id === "pm")
+      ?.id as string;
+    const xiao = await add("萧何", "pm", "alpha,sensen");
+    const sen = await add("萧何·森", "pm", "sensen");
+    const painter = await add("王希孟·森", "coder", "sensen");
+    // alpha: 萧何 is the Office, the first PM the Ops.
+    await cli(["project-template", "apply", "general", "--project", "alpha"]);
+    await cli([
+      "pm",
+      "create",
+      "--office",
+      "--employee",
+      xiao,
+      "--project",
+      "alpha",
+    ]);
+    await cli([
+      "pm",
+      "create",
+      "--ops",
+      "--employee",
+      pm,
+      "--project",
+      "alpha",
+    ]);
+    return { pm, xiao, sen, painter };
+  }
+
+  const seatHolders = (project: string) =>
+    Object.fromEntries(
+      snapshot(project).standing.map((a) => [
+        a.standing_mode ?? a.role_id,
+        a.employee_id,
+      ]),
+    );
+
+  test("several PM employees: no flags, the default rule picks alpha's Office and Ops holders and finishes; sensen's own staff stay out", async () => {
+    const { pm, xiao, sen, painter } = await sharedHost();
+    const code = await run(["demo"], {
+      bootstrap: fakeGithub().bootstrap,
+      start: fakeStart().start,
+    });
+    expect(code, [...out, ...err].join("\n")).toBe(0);
+    expect(seatHolders("demo")).toMatchObject({ office: xiao, ops: pm });
+    const text = out.join("\n");
+    expect(text).toContain(
+      `PM Office ${xiao} 萧何（已在 1 个项目当PM Office）`,
+    );
+    expect(text).toContain(
+      `其它项目专属、没加的：${sen} 萧何·森、${painter} 王希孟·森`,
+    );
+    const employees = snapshot("demo").employees;
+    for (const id of [sen, painter])
+      expect(employees.find((e) => e.id === id)?.projects).toEqual(["sensen"]);
+    expect(employees.find((e) => e.id === xiao)?.projects).toEqual([
+      "alpha",
+      "sensen",
+      "demo",
+    ]);
+    const state = await readProjectNewState(dataDir, "demo");
+    expect(state?.outputs.staff).toMatchObject({ pm_office: xiao, pm_ops: pm });
+  });
+
+  test("--pm-office/--pm-ops/--employees are used; a wrong employee is refused with its reason before anything is created", async () => {
+    const { pm, xiao, sen, painter } = await sharedHost();
+    await expect(
+      runProjectNew(["demo", "--pm-office", painter], io, {}),
+    ).rejects.toThrow(
+      `--pm-office ${painter}：${painter} 王希孟·森 的角色是 coder，PM Office要 pm 角色的员工`,
+    );
+    await expect(
+      runProjectNew(["demo", "--pm-ops", "E-999"], io, {}),
+    ).rejects.toThrow("--pm-ops E-999：没有这个员工");
+    expect(snapshot("demo").project).toBeUndefined();
+
+    const host = snapshot("alpha").employees.find(
+      (e) => e.role_id === "host_ops",
+    )?.id as string;
+    const code = await run(
+      [
+        "demo",
+        "--employees",
+        `${sen},${painter}`,
+        "--pm-office",
+        sen,
+        "--pm-ops",
+        xiao,
+        "--host-ops",
+        host,
+      ],
+      { bootstrap: fakeGithub().bootstrap, start: fakeStart().start },
+    );
+    expect(code, [...out, ...err].join("\n")).toBe(0);
+    expect(seatHolders("demo")).toMatchObject({
+      office: sen,
+      ops: xiao,
+      host_ops: host,
+    });
+    const serving = snapshot("demo")
+      .employees.filter((e) => e.projects?.includes("demo"))
+      .map((e) => e.id)
+      .sort();
+    expect(serving).toEqual([sen, painter, xiao, host].sort());
+    expect(serving).not.toContain(pm);
+  });
+
+  test("no PM can be chosen: the command lists the candidates; the rerun may name one, and the choice then stays", async () => {
+    // Two PMs, neither seated anywhere.
+    await cli(["project", "create", "sensen", "--code", "SEN"]);
+    for (const e of snapshot("alpha").employees)
+      await cli(["employee", "update", e.id, "--projects", "alpha,sensen"]);
+    await cli([
+      "employee",
+      "add",
+      "--name",
+      "萧何",
+      "--title",
+      "pm",
+      "--role",
+      "pm",
+      "--projects",
+      "alpha,sensen",
+    ]);
+    const pms = snapshot("alpha")
+      .employees.filter((e) => e.role_id === "pm")
+      .map((e) => e.id);
+    expect(pms).toHaveLength(2);
+    const github = fakeGithub();
+    expect(
+      await run(["demo"], {
+        bootstrap: github.bootstrap,
+        start: fakeStart().start,
+      }),
+    ).toBe(1);
+    expect(err.join("\n")).toContain(
+      `✗ 员工加上本项目：PM Office选不出来：候选 ${pms[0]} 员工-pm、${pms[1]} 萧何 都没在其它项目当PM Office；用 --pm-office <E-n> 指定`,
+    );
+    expect(
+      (await readProjectNewState(dataDir, "demo"))?.outputs.staff,
+    ).toBeUndefined();
+
+    // The rerun names the Office; Ops goes to the other PM. It fails later.
+    const broken = fakeStart(new Set(["A-1"]));
+    expect(
+      await run(
+        ["demo", "--pm-office", pms[1] as string, "--pm-ops", pms[0] as string],
+        {
+          bootstrap: github.bootstrap,
+          start: broken.start,
+        },
+      ),
+    ).toBe(1);
+    const first = (await readProjectNewState(dataDir, "demo"))?.outputs.staff;
+    expect(first).toMatchObject({ pm_office: pms[1], pm_ops: pms[0] });
+
+    // Now settled: a different choice is refused, the plain rerun keeps it.
+    await expect(
+      runProjectNew(["demo", "--pm-office", pms[0] as string], io, {}),
+    ).rejects.toThrow("员工和常驻 PM 已经定了，上次的 --pm-office 是");
+    expect(
+      await run(["demo"], {
+        bootstrap: github.bootstrap,
+        start: fakeStart().start,
+      }),
+    ).toBe(0);
+    expect((await readProjectNewState(dataDir, "demo"))?.outputs.staff).toEqual(
+      first,
+    );
+    expect(seatHolders("demo")).toMatchObject({ office: pms[1], ops: pms[0] });
   });
 
   test("human-only: Token mode is refused", async () => {

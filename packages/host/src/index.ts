@@ -116,6 +116,7 @@ export * from "./probe-config.js";
 export * from "./probe-service.js";
 export * from "./project-delete.js";
 export * from "./project-new.js";
+export * from "./project-new-staff.js";
 export * from "./project-quotas.js";
 export * from "./project-templates.js";
 export * from "./repository-lock.js";
