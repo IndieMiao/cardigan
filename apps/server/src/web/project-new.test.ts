@@ -482,8 +482,10 @@ test("staffing: the command's defaults are offered; only changes become flags", 
       s.selected,
     ]),
   ).toEqual([
-    ["pm_office", ["E-4", "E-6"], null],
-    ["pm_ops", ["E-4", "E-6"], null],
+    // C-1048: neither PM holds a seat anywhere: by employee number, and
+    // PM Ops goes to the other PM.
+    ["pm_office", ["E-4", "E-6"], "E-4"],
+    ["pm_ops", ["E-4", "E-6"], "E-6"],
     ["host_ops", ["E-7"], "E-7"],
   ]);
   expect(
@@ -495,15 +497,23 @@ test("staffing: the command's defaults are offered; only changes become flags", 
   ).toBe(400);
 
   const base = { employees: ["E-1", "E-4", "E-6", "E-7"], host_ops: "E-7" };
-  // No PM Office: refused before the command starts.
+  // No PM in the roster: refused before the command starts.
   const unchosen = await post(
     h,
     "/api/project-new",
-    { name: "Demo", staff: { ...base, pm_office: null, pm_ops: null } },
+    {
+      name: "Demo",
+      staff: {
+        employees: ["E-1"],
+        pm_office: null,
+        pm_ops: null,
+        host_ops: null,
+      },
+    },
     admin,
   );
   expect(unchosen.status).toBe(400);
-  expect(unchosen.body).toContain("PM Office选不出来");
+  expect(unchosen.body).toContain("PM Office没有候选");
   const wrong = await post(
     h,
     "/api/project-new",
@@ -593,7 +603,7 @@ test("staffing on 重试: changeable until step 8 records it, then kept", async 
     host_ops: null,
   });
   const offered = await staffOf(h, admin, "/api/project-new/demo/staff");
-  expect(offered.seats.map((s) => s.selected)).toEqual([null, null, "E-7"]);
+  expect(offered.seats.map((s) => s.selected)).toEqual(["E-4", "E-6", "E-7"]);
 
   // The record's own choice is passed again; a new one replaces it.
   const retried = await post(
