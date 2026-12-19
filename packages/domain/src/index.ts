@@ -224,6 +224,7 @@ export * from "./preparation-retry.js";
 export * from "./priority.js";
 export * from "./probes.js";
 export * from "./project-code.js";
+export * from "./project-template.js";
 export * from "./provider-start.js";
 export * from "./readiness.js";
 export * from "./references.js";
