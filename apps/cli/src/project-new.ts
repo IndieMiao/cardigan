@@ -664,7 +664,7 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
             ? "选中的员工都已服务本项目"
             : "没有要加的员工",
         ...(left_out.length
-          ? [`其它项目专属、没加的：${left_out.join("、")}`]
+          ? [`专属员工、没加的：${left_out.join("、")}`]
           : []),
         `常驻：${seatSummary(store, staff)}`,
         ...(unstaffed.length

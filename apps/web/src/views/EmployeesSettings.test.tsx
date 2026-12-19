@@ -590,6 +590,51 @@ test("C-516: a blocked role change still lets the profile be cleared to follow t
   });
 });
 
+test("C-1047: the new-project mark is auto, general or dedicated, sending only that field", async () => {
+  const updateEmployee = vi
+    .fn()
+    .mockResolvedValue({ id: "E-1", name: "云长", role_id: "coder" });
+  await open({
+    employeeOptions: async () => staffed,
+    launchProfileNames: profileNames,
+    updateEmployee,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "云长" }));
+  const drawer = await screen.findByRole("dialog", { name: "云长" });
+  const select = within(drawer).getByLabelText("新项目") as HTMLButtonElement;
+  expect(select.textContent).toBe("自动");
+  expect(optionTexts(select)).toEqual(["自动", "通用", "专属"]);
+  changeControl(select, { target: { value: "dedicated" } });
+  fireEvent.click(within(drawer).getByRole("button", { name: "保存" }));
+  await waitFor(() => expect(updateEmployee).toHaveBeenCalled());
+  expect(await screen.findByText("已将 云长 的新项目改为专属")).toBeTruthy();
+  expect(updateEmployee.mock.calls[0]?.[2]).toEqual({ staffing: "dedicated" });
+});
+
+test("C-1047: a marked employee can be set back to auto", async () => {
+  const updateEmployee = vi
+    .fn()
+    .mockResolvedValue({ id: "E-1", name: "云长", role_id: "coder" });
+  await open({
+    employeeOptions: async () => ({
+      ...staffed,
+      employees: staffed.employees?.map((e) =>
+        e.id === "E-1" ? { ...e, staffing: "general" as const } : e,
+      ),
+    }),
+    launchProfileNames: profileNames,
+    updateEmployee,
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "云长" }));
+  const drawer = await screen.findByRole("dialog", { name: "云长" });
+  const select = within(drawer).getByLabelText("新项目") as HTMLButtonElement;
+  expect(select.textContent).toBe("通用");
+  changeControl(select, { target: { value: "auto" } });
+  fireEvent.click(within(drawer).getByRole("button", { name: "保存" }));
+  expect(await screen.findByText("已将 云长 的新项目改为自动")).toBeTruthy();
+  expect(updateEmployee.mock.calls[0]?.[2]).toEqual({ staffing: null });
+});
+
 test("C-516: the profile choice waits for the valid names and offers a retry when they fail", async () => {
   const launchProfileNames = vi
     .fn()

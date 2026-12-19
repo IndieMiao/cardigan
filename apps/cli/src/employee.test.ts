@@ -374,6 +374,35 @@ test("--projects round trips multiple memberships; omitted preserves and empty c
   expect(snapshot().employees[0]?.projects).toEqual([]);
 });
 
+test("C-1047: --staffing marks general or dedicated, auto clears; list shows the mark", async () => {
+  expect(await run([...add, "--staffing", "general"])).toBe(0);
+  expect(snapshot().employees[0]?.staffing).toBe("general");
+  expect(await run(["update", "E-1", "--staffing=专属"])).toBe(0);
+  expect(snapshot().employees[0]?.staffing).toBe("dedicated");
+  output.length = 0;
+  expect(await run(["list"])).toBe(0);
+  expect(output.join("\n")).toContain("新项目：专属");
+  expect(await run(["update", "E-1", "--staffing", "auto"])).toBe(0);
+  expect(snapshot().employees[0]).not.toHaveProperty("staffing");
+  const before = snapshot();
+  expect(await run(["update", "E-1", "--staffing", "shared"])).toBe(2);
+  expect(
+    await run([
+      "add",
+      "--name",
+      "王熙凤",
+      "--title",
+      "PM",
+      "--role",
+      "pm",
+      "--staffing",
+      "auto",
+    ]),
+  ).toBe(2);
+  expect(errors.join("\n")).toContain("--staffing 只能是");
+  expect(snapshot()).toEqual(before);
+});
+
 test("transfer checks the latest role in every project, not the CLI project or an obsolete version", async () => {
   expect(await run(add)).toBe(0);
   const change = ["update", "E-1", "--role", "coder"];

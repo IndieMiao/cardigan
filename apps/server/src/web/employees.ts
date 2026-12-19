@@ -4,6 +4,7 @@ import {
   activeOwner,
   type Clock,
   createEmployee,
+  EMPLOYEE_STAFFING,
   type EmployeeCommandPorts,
   type EmployeeId,
   type EventId,
@@ -205,6 +206,8 @@ export async function serveEmployees(
                   : null,
             role_id: e.role_id,
             projects: e.projects ?? [],
+            // C-1047: general / dedicated for new projects; null is inferred.
+            staffing: e.staffing ?? null,
             // C-516: an explicit launch profile, or null to follow the role.
             launch_profile_ref: e.launch_profile_ref ?? null,
             role_change_blocked: facts.has_unfinished_run
@@ -278,6 +281,7 @@ export async function serveEmployees(
         role_id: z.string().optional(),
         launch_profile_ref: z.string().nullable().optional(),
         projects: z.array(z.string()).optional(),
+        staffing: z.enum(EMPLOYEE_STAFFING).nullable().optional(),
       })
       .strict()
       .refine((patch) => Object.keys(patch).length > 0)
@@ -286,9 +290,9 @@ export async function serveEmployees(
       throw new HttpRejection(
         400,
         "validation_failed",
-        "请指定角色、所属项目或启动配置",
+        "请指定角色、所属项目、启动配置或新项目标记",
       );
-    const { role_id, launch_profile_ref, projects } = parsed.data;
+    const { role_id, launch_profile_ref, projects, staffing } = parsed.data;
     const result = execute((tx, ownerId) => {
       const effect = must(
         updateEmployee(
@@ -299,6 +303,7 @@ export async function serveEmployees(
             ...(role_id === undefined ? {} : { role_id }),
             ...(launch_profile_ref === undefined ? {} : { launch_profile_ref }),
             ...(projects === undefined ? {} : { projects }),
+            ...(staffing === undefined ? {} : { staffing }),
           },
           {
             clock: c.clock,
@@ -317,6 +322,7 @@ export async function serveEmployees(
         role_id: effect.data.role_id,
         launch_profile_ref: effect.data.launch_profile_ref,
         projects: effect.data.projects ?? [],
+        staffing: effect.data.staffing ?? null,
       };
     });
     sendJson(c.res, 200, result);

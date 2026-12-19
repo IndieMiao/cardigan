@@ -489,3 +489,55 @@ test("a transfer requires trusted global facts and a human actor", () => {
     "forbidden_tool",
   );
 });
+
+test("C-1047: the new-project mark is general, dedicated or cleared back to inferred", () => {
+  const p = ports();
+  const general = value(
+    createEmployee([], human, { ...input, staffing: "general" }, p),
+  ).data;
+  expect(general.staffing).toBe("general");
+  const plain = created(p, { ...input, name: "王熙凤" });
+  expect(plain).not.toHaveProperty("staffing");
+
+  const dedicated = value(
+    updateEmployee([general], human, general.id, { staffing: "dedicated" }, p),
+  );
+  expect(dedicated.data.staffing).toBe("dedicated");
+  expect(dedicated.events[0]).toMatchObject({
+    type: "employee_updated",
+    payload: { employee: { staffing: "dedicated" } },
+  });
+  const cleared = value(
+    updateEmployee([dedicated.data], human, general.id, { staffing: null }, p),
+  ).data;
+  expect(cleared).not.toHaveProperty("staffing");
+  expect(cleared).toMatchObject({ id: general.id, role_id: "pm" });
+
+  rejects(
+    updateEmployee(
+      [general],
+      human,
+      general.id,
+      { staffing: "shared" as never },
+      p,
+    ),
+  );
+  rejects(
+    createEmployee(
+      [],
+      human,
+      { ...input, name: "萧何", staffing: "any" as never },
+      p,
+    ),
+  );
+  rejects(
+    updateEmployee(
+      [general],
+      { kind: "agent" } as never,
+      general.id,
+      { staffing: "dedicated" },
+      p,
+    ),
+    "forbidden_tool",
+  );
+});

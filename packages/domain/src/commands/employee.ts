@@ -1,4 +1,5 @@
 import {
+  EMPLOYEE_STAFFING,
   type Employee,
   type EmployeeActor,
   type EmployeeCommandPorts,
@@ -18,6 +19,7 @@ export interface CreateEmployeeInput {
   readonly title: string;
   readonly role_id: string;
   readonly projects?: Employee["projects"];
+  readonly staffing?: Employee["staffing"];
   readonly bio?: string;
   readonly avatar?: string | null;
   readonly launch_profile_ref?: string | null;
@@ -32,6 +34,7 @@ export type UpdateEmployeeInput = Partial<
     | "avatar"
     | "launch_profile_ref"
     | "projects"
+    | "staffing"
   >
 >;
 
@@ -77,6 +80,13 @@ function validate(
       "所属项目不能重复",
     );
   }
+  ensure(
+    employee.staffing === undefined ||
+      employee.staffing === null ||
+      (EMPLOYEE_STAFFING as readonly unknown[]).includes(employee.staffing),
+    "validation_failed",
+    "新项目标记只能是 general（通用）、dedicated（专属）或留空（自动）",
+  );
   field(employee.name, "名字", 40, true);
   field(employee.title, "职位", 40, true);
   field(employee.bio, "简介", 200);
@@ -167,6 +177,7 @@ export function createEmployee(
     const employee: Omit<Employee, "id"> = {
       name: input.name,
       projects: input.projects === undefined ? [] : input.projects,
+      ...(input.staffing ? { staffing: input.staffing } : {}),
       title: input.title,
       role_id: input.role_id,
       bio: input.bio ?? "",
@@ -214,12 +225,16 @@ export function updateEmployee(
           "avatar",
           "launch_profile_ref",
           "projects",
+          "staffing",
         ].includes(key),
       ),
       "validation_failed",
       "不支持修改员工编号、状态或审计字段",
     );
-    const employee = { ...previous, ...input, updated_at: ports.clock.now() };
+    const merged = { ...previous, ...input, updated_at: ports.clock.now() };
+    // C-1047: clearing the mark (null) stores no field, like never marked.
+    const { staffing, ...rest } = merged;
+    const employee: Employee = staffing ? { ...rest, staffing } : rest;
     validate(
       employee,
       employees,
