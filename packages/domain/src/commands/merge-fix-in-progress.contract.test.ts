@@ -368,3 +368,75 @@ test.each([
     expect(mergePlan(f.state, f.card.id).ok).toBe(true);
   },
 );
+
+test("C-1051: PM's open 审核问题确认 holds the merge and lets the producer deliver the fix from any Run", async () => {
+  const { f, q, check } = await autoMerge();
+  check();
+  f.commit(
+    updateCard(
+      f.state,
+      human,
+      {
+        card_id: f.card.id,
+        pre_merge_check: { label: REVIEW_ISSUE_CHECK_LABEL, status: "failed" },
+      },
+      f.io,
+    ),
+  );
+  expect(systemMergeBlockers(f.state, q)).toEqual([
+    `${REVIEW_ISSUE_CHECK_LABEL}：未通过`,
+  ]);
+  // The Run that submitted the completion is still open and was never woken.
+  const run = f.state.runs.findLast((r) => r.assignment_id === f.coder.id);
+  expect(run?.status).toBe("running");
+  await deliverFromCurrentRun(f, sha("e"));
+  expect(f.state.cards[0]?.status).toBe("review");
+  expect(
+    f.state.events.findLast((e) => e.type === "merge_fix_redelivered")?.payload,
+  ).toMatchObject({ run_id: run?.id, reason: "review_issue_check" });
+  // The conclusion was for the old deliveries only.
+  expect(
+    effectivePreMergeChecks(
+      f.state.cards[0] ?? f.card,
+      f.state.work_items,
+      f.state.deliveries,
+    ),
+  ).toEqual([]);
+});
+
+test("C-1051: a fix waits for a merge check in flight, with its own reason", async () => {
+  const { f, completion } = await autoMerge();
+  decideFixOnCard(f);
+  f.commit(
+    recordMergeCheck(
+      { ...f.state, project_settings: { merge_gate_enabled: true } },
+      system,
+      {
+        card_id: f.card.id,
+        completion_id: completion.id,
+        attempt_id: "in-flight",
+        candidate_sha: sha("d"),
+        tree_sha: sha("c"),
+        status: "queued",
+      },
+      f.io,
+    ),
+  );
+  await expect(deliverFromCurrentRun(f, sha("e"))).rejects.toThrow(
+    "合并检查或合并批次正在进行，等它结束后再提交修复交付",
+  );
+  expect(f.state.cards[0]?.status).toBe("awaiting_merge");
+});
+
+test("C-1051: under the automatic-merge switch an optional verifier's major problem does not hold the merge", async () => {
+  const { f, q, product, check } = await autoMerge();
+  const review = setReviewIssues(f, product, [major]);
+  check();
+  const optional = {
+    ...f.state,
+    work_items: f.state.work_items.map((w) =>
+      w.id === review.work_item_id ? { ...w, required: false } : w,
+    ),
+  };
+  expect(systemMergeBlockers(optional, q)).toEqual([]);
+});

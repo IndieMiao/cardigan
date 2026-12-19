@@ -1,5 +1,5 @@
 import type { Delivery, Run } from "../entities.js";
-import { eventById, eventsOfType } from "../event-index.js";
+import { eventsOfType } from "../event-index.js";
 import type { CardId } from "../ids.js";
 import { prechecks } from "../precheck.js";
 import { originalRunTrigger } from "../run-trigger.js";
@@ -60,9 +60,7 @@ export function isPostDeliveryRun(
     state.deliveries.some((d) => d.run_id === run.id)
   )
     return false;
-  const trigger =
-    originalRunTrigger(state, run) ??
-    eventById(state.events, run.trigger_event_id);
+  const trigger = originalRunTrigger(state, run);
   return (
     trigger !== undefined &&
     trigger.type !== "run_queued" &&

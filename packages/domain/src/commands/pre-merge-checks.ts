@@ -370,7 +370,9 @@ function writePreMergeCheck(
   ensure(
     versions === undefined || versions.length > 0,
     "illegal_transition",
-    "还没有可核对的交付版本，不能标为已通过或有问题",
+    input.status === "pending"
+      ? `还没有可核对的交付版本，不能记录${label}`
+      : "还没有可核对的交付版本，不能标为已通过或有问题",
   );
   if (
     previous?.status === input.status &&

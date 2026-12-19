@@ -139,7 +139,8 @@ function inspect(d: CommandDraft, p: SubmitDeliveryParams) {
     item,
     p.kind === "card_completion",
   );
-  // C-1051: or the fix a PM or a return asked for after this delivery.
+  // C-1051: or a fix asked for after this delivery (a Run woken since, or
+  // PM's open 审核问题确认).
   const fix = redelivery
     ? undefined
     : fixRedelivery(d, card, item, p.kind === "card_completion");

@@ -238,10 +238,19 @@ export function systemMergeBlockers(
       ? q.target.delivery_id
       : undefined;
   const completion = state.deliveries.find((v) => v.id === completionId);
+  // Flow Lite: optional verifiers do not gate the merge here either.
+  const optional = new Set(
+    lite
+      ? state.work_items
+          .filter((w) => w.card_id === card.id && !w.required)
+          .map((w) => w.id)
+      : [],
+  );
   const major = majorPassBlocker(
     state,
     [...currentByItem.values(), ...(completion ? [completion] : [])],
     checks,
+    optional,
   );
   return [
     ...new Set([
@@ -269,11 +278,13 @@ function majorPassBlocker(
   state: CommandState,
   deliveries: readonly Delivery[],
   checks: readonly EffectivePreMergeCheck[],
+  optional: ReadonlySet<string>,
 ): string | undefined {
   const reviews = new Set<string>();
   for (const v of deliveries)
     for (const r of latestReviews(state, v).values())
       if (
+        !optional.has(r.work_item_id) &&
         reviewPassed(r) &&
         r.issues.some(
           (i) => !i.pre_existing && MAJOR_SEVERITIES.has(i.severity),

@@ -1,12 +1,16 @@
-import type { Card, Event, Run, WorkItem } from "../entities.js";
+import type { Card, Delivery, Event, Run, WorkItem } from "../entities.js";
 import { activeMergeFamilies } from "../merge-batch.js";
 import { transition } from "../transitions.js";
-import { attempt, type CommandDraft, unwrap } from "./core.js";
+import { attempt, type CommandDraft, ensure, unwrap } from "./core.js";
 import { mergeContext } from "./merge.js";
 import { latestMergeCheck } from "./merge-check-view.js";
 import { deliverySeq, isPostDeliveryRun } from "./merge-fix-in-progress.js";
 import { currentMergeExecutionFailure } from "./merge-noop.js";
 import { supersedeCompletion } from "./merge-rework.js";
+import {
+  effectivePreMergeChecks,
+  REVIEW_ISSUE_CHECK_LABEL,
+} from "./pre-merge-check-view.js";
 
 /**
  * C-854: the failed merge execution a producer of this card may redeliver
@@ -21,24 +25,35 @@ export function failedMergeRedelivery(
   item: WorkItem,
   completion: boolean,
 ): Event | undefined {
-  const target = redeliverableMerge(d, card, item, completion);
-  return target
+  const target = awaitingMergeTarget(d, card, item, completion);
+  return target && !mergeInFlight(d, card, target)
     ? currentMergeExecutionFailure(d.state.events, card.id, target.id)
     : undefined;
 }
 
+export interface FixRedelivery {
+  readonly run: Run;
+  /** A Run woken after the current delivery, or PM's open 审核问题确认. */
+  readonly reason: "post_delivery_run" | "review_issue_check";
+}
+
 /**
- * C-1051: the post-delivery Run (for example a PM's "fix it on this card")
- * a producer redelivers from while the card awaits merge, under the same
- * conditions as C-854; otherwise nothing.
+ * C-1051: a producer may deliver the fix while the card awaits merge, from a
+ * Run woken after the current delivery (for example a PM's "fix it on this
+ * card") or while PM holds 审核问题确认 on the current deliveries; otherwise
+ * nothing. A merge check or batch in flight refuses it, as in C-854, with
+ * its own reason so the author retries afterwards.
  */
 export function fixRedelivery(
   d: CommandDraft,
   card: Card,
   item: WorkItem,
   completion: boolean,
-): Run | undefined {
-  if (!redeliverableMerge(d, card, item, completion)) return undefined;
+): FixRedelivery | undefined {
+  const target = awaitingMergeTarget(d, card, item, completion);
+  if (!target) return undefined;
+  const run = attempt(() => d.currentRun());
+  if (!run.ok) return undefined;
   const current = d.state.deliveries
     .filter(
       (v) =>
@@ -48,16 +63,30 @@ export function fixRedelivery(
     )
     .sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))[0];
   const since = current && deliverySeq(d.state.events, card.id, current);
-  const run = attempt(() => d.currentRun());
-  return since !== undefined &&
-    run.ok &&
-    isPostDeliveryRun(d.state, run.value, since)
-    ? run.value
-    : undefined;
+  const reason =
+    since !== undefined && isPostDeliveryRun(d.state, run.value, since)
+      ? "post_delivery_run"
+      : effectivePreMergeChecks(
+            card,
+            d.list("work_items"),
+            d.list("deliveries"),
+          ).some(
+            (c) =>
+              c.label === REVIEW_ISSUE_CHECK_LABEL && c.status !== "passed",
+          )
+        ? "review_issue_check"
+        : undefined;
+  if (!reason) return undefined;
+  ensure(
+    !mergeInFlight(d, card, target),
+    "illegal_transition",
+    "合并检查或合并批次正在进行，等它结束后再提交修复交付",
+  );
+  return { run: run.value, reason };
 }
 
 /** The current completion of an awaiting-merge card a producer may leave. */
-function redeliverableMerge(
+function awaitingMergeTarget(
   d: CommandDraft,
   card: Card,
   item: WorkItem,
@@ -72,17 +101,22 @@ function redeliverableMerge(
   )
     return undefined;
   const context = attempt(() => mergeContext(d.state, card.id));
-  if (!context.ok) return undefined;
-  const target = context.value.target;
+  return context.ok ? context.value.target : undefined;
+}
+
+/** A merge check queued or running, or an active batch holding the card. */
+function mergeInFlight(
+  d: CommandDraft,
+  card: Card,
+  target: Pick<Delivery, "id">,
+): boolean {
   const check = latestMergeCheck(d.state.events, card.id, target.id);
-  if (
-    (check && ["queued", "running"].includes(check.status)) ||
+  return (
+    (check !== undefined && ["queued", "running"].includes(check.status)) ||
     activeMergeFamilies(d.state.events).some((b) =>
       b.members.some((m) => m.card_id === card.id),
     )
-  )
-    return undefined;
-  return target;
+  );
 }
 
 /**
@@ -132,7 +166,7 @@ export function reopenFixedMerge(
   d: CommandDraft,
   card: Card,
   item: WorkItem,
-  run: Run,
+  fix: FixRedelivery,
 ): Card {
   const { target } = mergeContext(d.state, card.id);
   supersedeCompletion(d, card, target);
@@ -144,7 +178,12 @@ export function reopenFixedMerge(
   d.emit(
     "merge_fix_redelivered",
     card.id,
-    { completion_id: target.id, run_id: run.id, work_item_id: item.id },
+    {
+      completion_id: target.id,
+      run_id: fix.run.id,
+      work_item_id: item.id,
+      reason: fix.reason,
+    },
     {
       type: "status_change",
       work_item_id: item.id,
