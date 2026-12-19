@@ -346,8 +346,9 @@ export interface ProjectRecord {
   readonly code: string | null;
   /**
    * C-1046: set while the project is archived (`cardigan project delete
-   * --archive`): its data stays, but `listProjects` leaves it out, so no loop
-   * dispatches or merges for it until `cardigan project restore`.
+   * --archive`): its data stays, but `activeProjects` leaves it out, so no
+   * session is dispatched and nothing is merged for it until `cardigan
+   * project restore`.
    */
   readonly archived_at?: string;
 }
@@ -1527,28 +1528,28 @@ export class Store {
     return Number(row?.mark ?? 0);
   }
 
-  /**
-   * Registered projects, oldest first. C-1046: archived projects are left
-   * out unless asked for, so every loop and list skips them.
-   */
-  listProjects(
-    options: { readonly includeArchived?: boolean } = {},
-  ): ProjectRecord[] {
-    const active =
-      options.includeArchived || !this.#hasProjectArchive()
-        ? ""
-        : " WHERE archived_at IS NULL";
+  /** Every registered project, archived ones included, oldest first. */
+  listProjects(): ProjectRecord[] {
     return this.#db
       .prepare(
-        `SELECT ${this.#projectColumns()} FROM projects${active} ORDER BY created_at, id`,
+        `SELECT ${this.#projectColumns()} FROM projects ORDER BY created_at, id`,
       )
       .all()
       .map((row) => projectRecord(row as unknown as ProjectRow));
   }
 
   /**
+   * C-1046: the projects that are not archived. Dispatch, merging and the
+   * project lists people pick from use these; everything that keeps, checks
+   * or cleans up data still sees archived projects through `listProjects`.
+   */
+  activeProjects(): ProjectRecord[] {
+    return this.listProjects().filter((p) => p.archived_at === undefined);
+  }
+
+  /**
    * C-1046: archive (`at`) or restore (`null`) a project. Archiving keeps all
-   * of its data; only `listProjects` stops returning it.
+   * of its data; only `activeProjects` stops returning it.
    */
   setProjectArchived(
     project_id: ProjectId,

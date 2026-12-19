@@ -101,6 +101,18 @@ test("keeps blobs that a project still references", async () => {
   expect(existsSync(path)).toBe(true);
 });
 
+test("C-1046 keeps an archived project's blobs, so restoring it finds them", async () => {
+  const f = fixture();
+  const kept = digest("e");
+  const path = blob(f.directory, kept, 30 * DAY);
+  record(f.store, "F-1", kept);
+  expect(f.store.setProjectArchived("p-1" as never, clock.now()).ok).toBe(true);
+  const result = await sweep(f);
+  expect(result.deleted).toEqual([]);
+  expect(f.store.setProjectArchived("p-1" as never, null).ok).toBe(true);
+  expect(existsSync(path)).toBe(true);
+});
+
 test("C-880 keeps blobs a memory reference image uses", async () => {
   const f = fixture();
   const image = digest("9");

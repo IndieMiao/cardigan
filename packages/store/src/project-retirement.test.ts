@@ -189,15 +189,13 @@ test("archiving keeps the data and hides the project from the list until restore
     ok: true,
     value: { id: doomed, archived_at: NOW },
   });
-  expect(store.listProjects().map((p) => p.id)).toEqual([kept]);
-  expect(
-    store.listProjects({ includeArchived: true }).map((p) => p.id),
-  ).toEqual([doomed, kept]);
+  expect(store.activeProjects().map((p) => p.id)).toEqual([kept]);
+  expect(store.listProjects().map((p) => p.id)).toEqual([doomed, kept]);
   expect(store.getProject(doomed)?.archived_at).toBe(NOW);
   expect(countProjectRows(store.database, doomed).length).toBeGreaterThan(5);
 
   expect(store.setProjectArchived(doomed, null).ok).toBe(true);
-  expect(store.listProjects().map((p) => p.id)).toEqual([doomed, kept]);
+  expect(store.activeProjects().map((p) => p.id)).toEqual([doomed, kept]);
   expect(store.getProject(doomed)).not.toHaveProperty("archived_at");
   expect(store.setProjectArchived("p-none" as ProjectId, NOW).ok).toBe(false);
 });

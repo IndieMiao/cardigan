@@ -15,6 +15,7 @@ import {
   BLANK_CHECK_COMMANDS,
   bootstrapPaths,
   CHECK_WORKFLOW_PATH,
+  checkHostConfig,
   type GithubBootstrapInput,
   type GithubBootstrapResult,
   type GithubBootstrapState,
@@ -871,7 +872,7 @@ describe("project delete", () => {
       return {
         rows: countProjectRows(store.database, project as never),
         project: store.getProject(project as never),
-        listed: store.listProjects().map((p) => p.id),
+        listed: store.activeProjects().map((p) => p.id),
         employees: store.uow.read((tx) => tx.employees.list()),
         global: store.database
           .prepare("SELECT id FROM global_events ORDER BY seq")
@@ -1072,6 +1073,24 @@ describe("project delete", () => {
         ).includes(`${project}:`),
     ).toBe(true);
     expect(out.join("\n")).toContain(`cardigan project restore ${project}`);
+    // The kept merge-gate section stays valid, so host self-deploys go on.
+    const check = await (() => {
+      const store = Store.open({ dataDir });
+      try {
+        return checkHostConfig({
+          configDir: io.env.CARDIGAN_CONFIG_DIR as string,
+          dataDir,
+          projects: store
+            .listProjects()
+            .map((p) => ({ id: p.id, base_branch: p.base_branch ?? "main" })),
+        });
+      } finally {
+        store.close();
+      }
+    })();
+    expect(
+      check.files.find((f) => f.file === "merge-gate.yaml"),
+    ).not.toMatchObject({ status: "invalid" });
     // Nothing starts on an archived project until it is restored.
     expect(
       await main(["assignment", "start", "A-1", "--project", project], {

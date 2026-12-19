@@ -203,10 +203,12 @@ function keepEventRowids(
   if (!newest || maxEventRowid(db) >= newest) return;
   const id = `deleted-project-${newest}`;
   db.prepare(
-    "INSERT INTO events (rowid, project_id, id, card_id, stream, seq, type, doc) VALUES (?, '', ?, NULL, '', ?, ?, ?)",
+    "INSERT INTO events (rowid, project_id, id, card_id, stream, seq, type, doc) VALUES (?, '', ?, NULL, ?, ?, ?, ?)",
   ).run(
     newest,
     id,
+    // Its own stream: no stream of the '' project ever collides with it.
+    DELETED_PROJECT_MARKER,
     newest,
     DELETED_PROJECT_MARKER,
     JSON.stringify({

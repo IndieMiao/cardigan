@@ -1,4 +1,4 @@
-import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type Assignment,
@@ -200,9 +200,7 @@ function unshared(
   project: ProjectId,
   paths: readonly string[],
 ): string[] {
-  const others = store
-    .listProjects({ includeArchived: true })
-    .filter((p) => p.id !== project);
+  const others = store.listProjects().filter((p) => p.id !== project);
   const used = others.flatMap((p) => [
     ...(p.repo_path ? [resolve(p.repo_path)] : []),
     ...projectDataPaths(p.id).map((path) => resolve(dataDir, path)),
@@ -402,7 +400,7 @@ export async function runProjectDelete(
         project,
         dataDir,
         projects: store
-          .listProjects({ includeArchived: true })
+          .listProjects()
           .map((p) => ({ id: p.id, base_branch: p.base_branch ?? "main" })),
         env: io.env,
       });
@@ -412,11 +410,22 @@ export async function runProjectDelete(
           EXIT.failure,
           [`处理后重跑 cardigan project delete ${project}，从这一步接着做。`],
         );
+      // Push credentials go only as plain files no other project uses.
+      const credentials: string[] = [];
       for (const credential of removal.status === "removed"
         ? removal.credentials
-        : [])
-        if (!paths.includes(resolve(dataDir, credential)))
-          paths.push(resolve(dataDir, credential));
+        : []) {
+        const path = resolve(dataDir, credential);
+        if (
+          !paths.includes(path) &&
+          (await lstat(path).then(
+            (entry) => entry.isFile(),
+            () => false,
+          ))
+        )
+          credentials.push(path);
+      }
+      paths.push(...unshared(store, dataDir, project, credentials));
       io.stdout(
         `✓ 合并闸门：${removal.status === "removed" ? `已删本项目段${removal.executor ? `和执行器 ${removal.executor}` : ""}` : "没有本项目段"}`,
       );

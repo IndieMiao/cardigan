@@ -445,11 +445,9 @@ async function assembleServer(
   const hostEnv = { ...(options.env ?? process.env) };
   const mergeGate = await liveMergeGateConfig({
     file: mergeGateConfigPath({ env: hostEnv }),
-    // C-1046: an archived project's section stays valid; it is not merged
-    // because the merge loops only see active projects.
     projects: () =>
       store
-        .listProjects({ includeArchived: true })
+        .listProjects()
         .map((p) => ({ id: p.id, base_branch: p.base_branch ?? "main" })),
     load: (projects) =>
       loadMergeGateConfig({
@@ -1473,13 +1471,9 @@ async function assembleServer(
           loadMergeGateConfig({
             dataDir: config.dataDir,
             baseBranches: Object.fromEntries(
-              store
-                .listProjects({ includeArchived: true })
-                .map((p) => [p.id, p.base_branch ?? "main"]),
+              store.listProjects().map((p) => [p.id, p.base_branch ?? "main"]),
             ),
-            projectIds: store
-              .listProjects({ includeArchived: true })
-              .map((p) => p.id),
+            projectIds: store.listProjects().map((p) => p.id),
             env: { ...(options.env ?? process.env) },
           }),
         approval: () => readCheckApproval(config.dataDir),

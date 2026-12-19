@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, normalize } from "node:path";
 import { Document, parseDocument } from "yaml";
 import type { LiveProject } from "./live-config.js";
 import {
@@ -338,12 +338,17 @@ export async function removeMergeGateProject(input: {
       ? name
       : undefined;
   const push = object(section) && object(section.push) ? section.push : {};
-  const elsewhere = JSON.stringify([
-    others.map(([, value]) => value),
-    Object.entries(executors)
-      .filter(([key]) => key !== executor)
-      .map(([, value]) => value),
-  ]);
+  // Every string anywhere else in the file, normalized like a path, so
+  // `./keys/x` and `keys/x` count as the same file.
+  const elsewhere = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (typeof value === "string") elsewhere.add(normalize(value));
+    else if (Array.isArray(value)) value.forEach(collect);
+    else if (object(value)) Object.values(value).forEach(collect);
+  };
+  for (const [, value] of others) collect(value);
+  for (const [key, value] of Object.entries(executors))
+    if (key !== executor) collect(value);
   const credentials = [push.key_file, push.known_hosts_file]
     .filter(
       (path): path is string =>
@@ -351,10 +356,13 @@ export async function removeMergeGateProject(input: {
         path.length > 0 &&
         !isAbsolute(path) &&
         !path.split(/[\\/]/u).includes("..") &&
-        !elsewhere.includes(JSON.stringify(path)),
+        !elsewhere.has(normalize(path)),
     )
+    .map((path) => normalize(path))
     .flatMap((path) =>
-      path === push.key_file ? [path, `${path}.pub`] : [path],
+      path === normalize(String(push.key_file))
+        ? [path, `${path}.pub`]
+        : [path],
     );
   document.deleteIn(["projects", input.project]);
   if (executor !== undefined) document.deleteIn(["executors", executor]);

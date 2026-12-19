@@ -297,8 +297,7 @@ async function openState(
     return existing;
   }
 
-  // C-1046: an archived project keeps its number and code.
-  const taken = store.listProjects({ includeArchived: true });
+  const taken = store.listProjects();
   const codes = taken.flatMap((p) => (p.code ? [p.code] : []));
   let project = flags.id ?? projectIdFromName(name);
   let code = flags.code;

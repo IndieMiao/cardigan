@@ -269,9 +269,7 @@ async function createProject(
           id: projectId,
           name: options.flags.name ?? projectId,
         }),
-        store
-          .listProjects({ includeArchived: true })
-          .flatMap((p) => (p.code ? [p.code] : [])),
+        store.listProjects().flatMap((p) => (p.code ? [p.code] : [])),
       );
       throw new CliError(
         `创建项目需要 --code <代号>（3–4 位大写字母或数字，首位是字母，登记后不可改）；建议：--code ${suggestion}`,
@@ -375,9 +373,7 @@ function projectCode(
     }
     const suggestion = suggestProjectCode(
       projectCodeSource(project ?? { id: projectId, name: projectId }),
-      store
-        .listProjects({ includeArchived: true })
-        .flatMap((p) => (p.code ? [p.code] : [])),
+      store.listProjects().flatMap((p) => (p.code ? [p.code] : [])),
     );
     io.stdout(
       `项目 ${projectId} 还没有登记代号；建议：cardigan project code --set ${suggestion} --project ${projectId}`,
