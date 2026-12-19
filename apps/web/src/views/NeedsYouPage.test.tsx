@@ -972,7 +972,7 @@ test("C-196: a hold over the cap names the settings label, not the preference ke
   fireEvent.click(screen.getByRole("button", { name: "登记暂缓" }));
   const alert = (await screen.findByRole("alert")).textContent ?? "";
   expect(alert).toContain(
-    "暂缓到期时间距现在不能超过 4320 分钟（可在项目设置的“合并确认最长暂缓时长”中调整）",
+    "暂缓到期时间距现在不能超过 4320 分钟（可请 PM 调整项目的合并确认最长暂缓时长）",
   );
   expect(alert).not.toContain("merge-confirm-snooze-max");
   expect(
@@ -3495,7 +3495,7 @@ test.each(["accepted_delivery_rework", null] as const)(
 );
 
 test.each([0, 3])(
-  "A3b pause banner shows %i waiting cards and a settings link",
+  "A3b pause banner shows %i waiting cards (C-1034: no settings link)",
   async (waiting_count) => {
     const client = fakeClient({
       needsYou: async () => ({
@@ -3510,11 +3510,10 @@ test.each([0, 3])(
     expect(
       await screen.findByText(`自动合并已暂停（${waiting_count} 张等待）`),
     ).toBeTruthy();
+    // C-1034: the pause has no settings control; it is set from the CLI.
     expect(
-      screen
-        .getByRole("link", { name: "前往设置管理暂停" })
-        .getAttribute("href"),
-    ).toBe("#/p/p-1/settings");
+      within(screen.getByLabelText("自动合并暂停")).queryByRole("link"),
+    ).toBeNull();
     expect(screen.getByText(/条合并确认的检查在排队或运行中/)).toBeTruthy();
   },
 );

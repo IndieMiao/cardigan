@@ -17,6 +17,7 @@ import {
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { launchSettingsFixture } from "../testing/launch-settings-fixture.js";
+import { findSettingsTab } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 /**
@@ -106,7 +107,7 @@ function harness(overrides: Partial<CardiganClient> = {}) {
 }
 async function openModels(client: CardiganClient) {
   render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+  fireEvent.click(await findSettingsTab("模型"));
   return screen.findByRole("table", { name: "Provider" });
 }
 const field = (scope: HTMLElement, name: string) =>

@@ -17,6 +17,7 @@ import { EmptyState, StatusTag, Time } from "../components/Foundation.js";
 import { CardDetailLayout } from "../components/layout/CardDetailLayout.js";
 import { DataTableCell } from "../components/layout/DataTableLayout.js";
 import {
+  SettingsDetails,
   SettingsDialogActions,
   SettingsDialogFields,
   SettingsFact,
@@ -735,6 +736,85 @@ function RoleDetail({
       active ? "角色已启用" : "角色已停用，不能再被新指派",
     );
   };
+  // The version history shows while editing too; in view it is under 详情.
+  const historySection = data && (
+    <SettingsSection title="版本历史">
+      <RequestFeedback
+        {...history}
+        retry={history.reload}
+        pendingMessage="正在加载版本历史…"
+      />
+      {history.data && (
+        <SettingsTable aria-label="版本历史">
+          <TableHeader>
+            <TableRow>
+              <TableHead>版本</TableHead>
+              <TableHead>摘要</TableHead>
+              <TableHead>作者</TableHead>
+              <TableHead>时间</TableHead>
+              <TableHead>操作</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {history.data.versions.map((entry) => (
+              <TableRow
+                key={entry.version}
+                current={entry.version === linkedVersion}
+                ref={entry.version === linkedVersion ? linkedEntry : undefined}
+              >
+                <DataTableCell nowrap data-record="lead">
+                  v{entry.version}
+                </DataTableCell>
+                <DataTableCell data-label="摘要">{entry.summary}</DataTableCell>
+                <DataTableCell nowrap data-label="作者">
+                  {entry.author_display ? (
+                    <EmployeeIdentity
+                      {...entry}
+                      author_display={entry.author_display}
+                      showTitle={false}
+                    />
+                  ) : (
+                    "—"
+                  )}
+                </DataTableCell>
+                <DataTableCell nowrap data-label="时间">
+                  {entry.created_at ? <Time value={entry.created_at} /> : "—"}
+                </DataTableCell>
+                <DataTableCell nowrap data-record="aside">
+                  {entry.version !== data.role.version && !editing && (
+                    <Button
+                      disabled={write.busy}
+                      onClick={async () =>
+                        saved(
+                          await write.submit(
+                            {
+                              roleId,
+                              rollback: entry.version,
+                              from: data.role.version,
+                            },
+                            (key) =>
+                              client.rollbackRole(
+                                projectId,
+                                roleId,
+                                entry.version,
+                                key,
+                              ),
+                          ),
+                          `已回退到 v${entry.version} 的内容，生成了新版本`,
+                        )
+                      }
+                    >
+                      回退到 v{entry.version}
+                    </Button>
+                  )}
+                </DataTableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </SettingsTable>
+      )}
+    </SettingsSection>
+  );
   return (
     <Drawer
       className={settingsDrawerClassName}
@@ -749,64 +829,48 @@ function RoleDetail({
       actions={
         data && !editing ? (
           <>
-            {afterCreate ? (
-              <>
-                {/* Right after creating: the next steps first, the role's own
-                    actions behind "更多" so the header stays on one line at 390px. */}
-                {afterCreate.newEmployee && (
-                  <Button
-                    aria-label={employeeCopy.afterRole}
-                    onClick={afterCreate.newEmployee}
-                  >
-                    新建员工
-                  </Button>
-                )}
-                <Button
-                  aria-haspopup="dialog"
-                  onClick={() => afterCreate.addToTemplate(data.role)}
-                >
-                  加进模板
-                </Button>
-                <Menu
-                  label="更多角色操作"
-                  trigger={
-                    <Button aria-label="更多角色操作">
-                      更多
-                      <ChevronDownIcon aria-hidden="true" />
-                    </Button>
-                  }
-                  items={[
-                    {
-                      id: "export",
-                      label: "导出 Markdown",
-                      disabled: exporting,
-                      onSelect: () => void exportMarkdown(),
-                    },
-                    {
-                      id: "active",
-                      label: data.role.status === "active" ? "停用" : "启用",
-                      disabled: write.busy,
-                      onSelect: () => void toggleActive(),
-                    },
-                  ]}
-                />
-              </>
-            ) : (
-              <>
-                <Button
-                  disabled={exporting}
-                  onClick={() => void exportMarkdown()}
-                >
-                  导出 Markdown
-                </Button>
-                <Button
-                  disabled={write.busy}
-                  onClick={() => void toggleActive()}
-                >
-                  {data.role.status === "active" ? "停用" : "启用"}
-                </Button>
-              </>
+            {/* Right after creating: the next steps first. C-1034: export
+                and enable/disable always sit behind “更多”, so 编辑 is the
+                one action in view. */}
+            {afterCreate?.newEmployee && (
+              <Button
+                aria-label={employeeCopy.afterRole}
+                onClick={afterCreate.newEmployee}
+              >
+                新建员工
+              </Button>
             )}
+            {afterCreate && (
+              <Button
+                aria-haspopup="dialog"
+                onClick={() => afterCreate.addToTemplate(data.role)}
+              >
+                加进模板
+              </Button>
+            )}
+            <Menu
+              label="更多角色操作"
+              trigger={
+                <Button aria-label="更多角色操作">
+                  更多
+                  <ChevronDownIcon aria-hidden="true" />
+                </Button>
+              }
+              items={[
+                {
+                  id: "export",
+                  label: "导出 Markdown",
+                  disabled: exporting,
+                  onSelect: () => void exportMarkdown(),
+                },
+                {
+                  id: "active",
+                  label: data.role.status === "active" ? "停用" : "启用",
+                  disabled: write.busy,
+                  onSelect: () => void toggleActive(),
+                },
+              ]}
+            />
             <Button
               variant="primary"
               disabled={write.busy}
@@ -837,134 +901,57 @@ function RoleDetail({
         {data && (
           <>
             {editing ? (
-              <SettingsSection title="编辑角色">
-                <RoleEditForm
-                  key={data.role.version}
-                  detail={data}
-                  profiles={profiles}
-                  busy={write.busy}
-                  error={write.error}
-                  onDirtyChange={setDirty}
-                  onCancel={() => guard.ask(() => onEdit(false))}
-                  onSubmit={async (patch) =>
-                    saved(
-                      await write.submit({ roleId, patch }, (key) =>
-                        client.updateRole(projectId, roleId, patch, key),
-                      ),
-                      "角色已保存，生成了新版本",
-                    )
-                  }
-                />
-              </SettingsSection>
-            ) : (
-              <SettingsSection title="角色内容">
-                <RequestFeedback
-                  interactive
-                  pending={write.busy}
-                  pendingMessage="正在提交角色…"
-                  error={write.error}
-                />
-                <RoleFields role={data.role} />
-              </SettingsSection>
-            )}
-            {!editing && (
-              <SettingsSection title="与上一版本的差异">
-                {data.previous ? (
-                  <RoleDiffView
-                    title={`v${data.previous.version} → v${data.role.version}`}
-                    diffs={roleDiff(data.previous, data.role)}
+              <>
+                <SettingsSection title="编辑角色">
+                  <RoleEditForm
+                    key={data.role.version}
+                    detail={data}
+                    profiles={profiles}
+                    busy={write.busy}
+                    error={write.error}
+                    onDirtyChange={setDirty}
+                    onCancel={() => guard.ask(() => onEdit(false))}
+                    onSubmit={async (patch) =>
+                      saved(
+                        await write.submit({ roleId, patch }, (key) =>
+                          client.updateRole(projectId, roleId, patch, key),
+                        ),
+                        "角色已保存，生成了新版本",
+                      )
+                    }
                   />
-                ) : (
-                  <p>没有上一版本</p>
-                )}
-              </SettingsSection>
+                </SettingsSection>
+                {historySection}
+              </>
+            ) : (
+              <>
+                <SettingsSection title="概况">
+                  <RoleSummary role={data.role} />
+                  <RequestFeedback
+                    interactive
+                    pending={write.busy}
+                    pendingMessage="正在提交角色…"
+                    error={write.error}
+                  />
+                </SettingsSection>
+                <SettingsDetails defaultOpen={linkedVersion !== undefined}>
+                  <SettingsSection title="角色内容">
+                    <RoleFields role={data.role} />
+                  </SettingsSection>
+                  <SettingsSection title="与上一版本的差异">
+                    {data.previous ? (
+                      <RoleDiffView
+                        title={`v${data.previous.version} → v${data.role.version}`}
+                        diffs={roleDiff(data.previous, data.role)}
+                      />
+                    ) : (
+                      <p>没有上一版本</p>
+                    )}
+                  </SettingsSection>
+                  {historySection}
+                </SettingsDetails>
+              </>
             )}
-            <SettingsSection title="版本历史">
-              <RequestFeedback
-                {...history}
-                retry={history.reload}
-                pendingMessage="正在加载版本历史…"
-              />
-              {history.data && (
-                <SettingsTable aria-label="版本历史">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>版本</TableHead>
-                      <TableHead>摘要</TableHead>
-                      <TableHead>作者</TableHead>
-                      <TableHead>时间</TableHead>
-                      <TableHead>操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {history.data.versions.map((entry) => (
-                      <TableRow
-                        key={entry.version}
-                        current={entry.version === linkedVersion}
-                        ref={
-                          entry.version === linkedVersion
-                            ? linkedEntry
-                            : undefined
-                        }
-                      >
-                        <DataTableCell nowrap data-record="lead">
-                          v{entry.version}
-                        </DataTableCell>
-                        <DataTableCell data-label="摘要">
-                          {entry.summary}
-                        </DataTableCell>
-                        <DataTableCell nowrap data-label="作者">
-                          {entry.author_display ? (
-                            <EmployeeIdentity
-                              {...entry}
-                              author_display={entry.author_display}
-                              showTitle={false}
-                            />
-                          ) : (
-                            "—"
-                          )}
-                        </DataTableCell>
-                        <DataTableCell nowrap data-label="时间">
-                          {entry.created_at ? (
-                            <Time value={entry.created_at} />
-                          ) : (
-                            "—"
-                          )}
-                        </DataTableCell>
-                        <DataTableCell nowrap data-record="aside">
-                          {entry.version !== data.role.version && !editing && (
-                            <Button
-                              disabled={write.busy}
-                              onClick={async () =>
-                                saved(
-                                  await write.submit(
-                                    {
-                                      roleId,
-                                      rollback: entry.version,
-                                      from: data.role.version,
-                                    },
-                                    (key) =>
-                                      client.rollbackRole(
-                                        projectId,
-                                        roleId,
-                                        entry.version,
-                                        key,
-                                      ),
-                                  ),
-                                  `已回退到 v${entry.version} 的内容，生成了新版本`,
-                                )
-                              }
-                            >
-                              回退到 v{entry.version}
-                            </Button>
-                          )}
-                        </DataTableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </SettingsTable>
-              )}
-            </SettingsSection>
           </>
         )}
         {guard.dialog}
@@ -983,6 +970,21 @@ function RoleStatus({ status }: { status: "active" | "inactive" }) {
   );
 }
 
+/** C-1034: what shows before “详情”: the status and the version. */
+function RoleSummary({ role }: { role: RoleDetailView["role"] }) {
+  return (
+    <SettingsFacts>
+      <SettingsFact label="状态">
+        <RoleStatus status={role.status} />
+      </SettingsFact>
+      <SettingsFact label="版本">
+        v{role.version}
+        <SettingsHelp label="版本说明">{ROLE_VERSION_PIN_NOTICE}</SettingsHelp>
+      </SettingsFact>
+    </SettingsFacts>
+  );
+}
+
 function RoleFields({ role }: { role: RoleDetailView["role"] }) {
   const list = (values: readonly string[]) =>
     values.length ? values.join("、") : "—";
@@ -992,13 +994,6 @@ function RoleFields({ role }: { role: RoleDetailView["role"] }) {
         <code>{role.role_id}</code>
       </SettingsFact>
       <SettingsFact label="类型">{ROLE_KIND_LABELS[role.kind]}</SettingsFact>
-      <SettingsFact label="状态">
-        <RoleStatus status={role.status} />
-      </SettingsFact>
-      <SettingsFact label="版本">
-        v{role.version}
-        <SettingsHelp label="版本说明">{ROLE_VERSION_PIN_NOTICE}</SettingsHelp>
-      </SettingsFact>
       <SettingsFact label="Harness / 启动配置">
         {role.harness} / {role.launch_profile_ref}
       </SettingsFact>

@@ -8,18 +8,18 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { App } from "../App.js";
-import type {
-  MachineView,
-  PreferencesView,
-  SystemReminderPolicy,
-} from "../api.js";
+import type { MachineView, PreferencesView } from "../api.js";
 import type { StreamCallbacks } from "../stream.js";
 import { fakeClient, project } from "../testing/fixtures.js";
 import { fixtureMachines } from "../testing/machines-fixture.js";
+import {
+  findSettingsTab,
+  openSettingsTab,
+  settingsTab,
+} from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
-import { SystemRulesSettings } from "./SystemRulesSettings.js";
 import { resetSettingWrites } from "./useSettingWrite.js";
 
 // C-455 review (V-2162): write ordering, idempotency keys and feedback.
@@ -31,6 +31,10 @@ vi.stubGlobal(
     disconnect() {}
   },
 );
+// C-1034: 授权 is the landing panel now; these tests start on 偏好.
+beforeEach(() => {
+  window.location.hash = "#/p/p-1/settings?tab=preferences";
+});
 afterEach(async () => {
   cleanup();
   resetSettingWrites();
@@ -158,73 +162,41 @@ test("timeout merge minutes can be chosen while off; enabling writes them in one
 });
 
 test("a numeric value is dirty against the last acknowledged write, not a pending read", async () => {
-  const s = server({ ...base, merge_confirm_stall_after_minutes: 60 });
-  const save = vi.fn(async (_p: string, value: number) =>
-    s.patch({ merge_confirm_stall_after_minutes: value }),
+  // C-1034: the review round limit (the merge-confirm minutes left the page).
+  const s = server({
+    ...base,
+    review_max_rounds: 5,
+    review_max_rounds_ceiling: 20,
+  });
+  const save = vi.fn(async (_p: string, _kind: string, value: number) =>
+    s.patch({ review_max_rounds: value }),
   );
   render(
     <SettingsPage
       projectId="p-1"
       client={fakeClient({
         preferences: s.preferences,
-        setMergeConfirmStallAfter: save,
+        setReviewMaxRounds: save,
       })}
     />,
   );
   const input = (await screen.findByLabelText(
-    "PM 合并确认停留告警（分钟）",
+    "普通审核轮数上限（轮）",
   )) as HTMLInputElement;
   s.hold();
-  enter(input, "90");
+  enter(input, "8");
   await settle();
-  enter(input, "60");
+  enter(input, "5");
   await settle();
-  expect(save.mock.calls.map((call) => call[1])).toEqual([90, 60]);
+  expect(save.mock.calls.map((call) => call[2])).toEqual([8, 5]);
   // An unsaved edit survives the confirming read.
-  fireEvent.change(input, { target: { value: "75" } });
+  fireEvent.change(input, { target: { value: "7" } });
   await s.release();
-  expect(input.value).toBe("75");
+  expect(input.value).toBe("7");
   expect(input.closest("[data-dirty]")).not.toBeNull();
   fireEvent.blur(input);
-  await waitFor(() =>
-    expect(s.state.merge_confirm_stall_after_minutes).toBe(75),
-  );
-  expect(input.value).toBe("75");
-});
-
-test("the reminder dialog cannot be dismissed while saving; a failure keeps the error and draft", async () => {
-  const write = Promise.withResolvers<void>();
-  const setSystemRules = vi.fn(() => write.promise);
-  render(
-    <SettingsPage projectId="p-1" client={fakeClient({ setSystemRules })} />,
-  );
-  const edit = await screen.findByRole("button", { name: "编辑催办阈值" });
-  edit.focus();
-  fireEvent.click(edit);
-  const dialog = await screen.findByRole("dialog", { name: "催办阈值" });
-  fireEvent.click(
-    within(dialog).getByRole("switch", { name: "设置催办阈值和允许范围" }),
-  );
-  fireEvent.change(within(dialog).getByLabelText("允许的最少分钟数"), {
-    target: { value: "7" },
-  });
-  fireEvent.click(within(dialog).getByRole("button", { name: "保存催办阈值" }));
-  await settle();
-  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-  fireEvent.keyDown(dialog, { key: "Escape" });
-  await settle();
-  expect(screen.getByRole("dialog")).toBe(dialog);
-  await act(async () => write.reject(new Error("只用于测试的保存失败")));
-  expect((await within(dialog).findByRole("alert")).textContent).toContain(
-    "只用于测试的保存失败",
-  );
-  expect(
-    (within(dialog).getByLabelText("允许的最少分钟数") as HTMLInputElement)
-      .value,
-  ).toBe("7");
-  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await waitFor(() => expect(document.activeElement).toBe(edit));
+  await waitFor(() => expect(s.state.review_max_rounds).toBe(7));
+  expect(input.value).toBe("7");
 });
 
 test("a lost delegation response confirmed by a read retires its key before the reversal", async () => {
@@ -245,7 +217,7 @@ test("a lost delegation response confirmed by a read retires its key before the 
     setDelegation,
   });
   const { rerender } = render(<SettingsPage client={client} projectId="p-1" />);
-  fireEvent.click(screen.getByRole("button", { name: "授权" }));
+  openSettingsTab("授权");
   fireEvent.click(await screen.findByRole("switch", { name: "花钱 由人拍板" }));
   await screen.findByRole("alert");
   rerender(<SettingsPage client={client} projectId="p-1" revision={1} />);
@@ -268,7 +240,7 @@ test("a failed delegation write retried without a read reuses its key", async ()
   render(
     <SettingsPage projectId="p-1" client={fakeClient({ setDelegation })} />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "授权" }));
+  openSettingsTab("授权");
   const toggle = await screen.findByRole("switch", { name: "花钱 由人拍板" });
   fireEvent.click(toggle);
   await screen.findByRole("alert");
@@ -280,38 +252,41 @@ test("a failed delegation write retried without a read reuses its key", async ()
 });
 
 test("a numeric value saved through a lost response gets a new key when chosen again later", async () => {
-  let state = 60;
+  let state = 5;
   const seen = new Set<string>();
   const keys: string[] = [];
-  const save = vi.fn(async (_p: string, next: number, key: string) => {
-    keys.push(key);
-    if (seen.has(key)) return;
-    seen.add(key);
-    state = next;
-    if (keys.length === 1) throw new Error("Response lost");
-  });
+  const save = vi.fn(
+    async (_p: string, _kind: string, next: number, key: string) => {
+      keys.push(key);
+      if (seen.has(key)) return;
+      seen.add(key);
+      state = next;
+      if (keys.length === 1) throw new Error("Response lost");
+    },
+  );
   const client = fakeClient({
     preferences: async () => ({
       ...base,
-      merge_confirm_stall_after_minutes: state,
+      review_max_rounds: state,
+      review_max_rounds_ceiling: 20,
     }),
-    setMergeConfirmStallAfter: save,
+    setReviewMaxRounds: save,
   });
   const { rerender } = render(<SettingsPage client={client} projectId="p-1" />);
   const input = (await screen.findByLabelText(
-    "PM 合并确认停留告警（分钟）",
+    "普通审核轮数上限（轮）",
   )) as HTMLInputElement;
-  enter(input, "90");
+  enter(input, "8");
   await screen.findByRole("alert");
   rerender(<SettingsPage client={client} projectId="p-1" revision={1} />);
   await settle();
-  enter(input, "120");
-  await waitFor(() => expect(state).toBe(120));
-  enter(input, "90");
-  await waitFor(() => expect(state).toBe(90));
+  enter(input, "10");
+  await waitFor(() => expect(state).toBe(10));
+  enter(input, "8");
+  await waitFor(() => expect(state).toBe(8));
   expect(keys).toHaveLength(3);
   expect(new Set(keys).size).toBe(3);
-  expect(input.value).toBe("90");
+  expect(input.value).toBe("8");
 });
 
 test("PM merge confirmation reports success and stays focusable while saving", async () => {
@@ -323,7 +298,7 @@ test("PM merge confirmation reports success and stays focusable while saving", a
       client={fakeClient({ setPmMergeConfirmation })}
     />,
   );
-  fireEvent.click(screen.getByRole("button", { name: "授权" }));
+  openSettingsTab("授权");
   const toggle = await screen.findByRole("switch", {
     name: /合并由 PM 代确认/,
   });
@@ -662,6 +637,7 @@ test("another project's settings do not share the queue", async () => {
   fireEvent.click(screen.getByRole("switch", { name: "超时自动合并" }));
   view.unmount();
   render(<SettingsPage client={client} projectId="p-2" />);
+  openSettingsTab("偏好");
   fireEvent.click(await screen.findByRole("switch", { name: "超时自动合并" }));
   // p-1's write is still held; p-2 writes immediately.
   await waitFor(() => expect(writes).toEqual(["p-1:1", "p-2:10"]));
@@ -708,87 +684,6 @@ test("a post-write read of off is not re-enabled by editing minutes alone", asyn
   await settle();
   expect({ writes, stored }).toEqual({ writes: [120], stored: null });
 });
-
-// C-455 review (V-2184): an off-page confirmation must not override a read
-// that started after it.
-// Only the first save's acknowledgement differs between the two cases.
-// All writes finish before the next editor starts; no concurrent editing.
-for (const background of [false, true])
-  test(`a fresh read after an ${background ? "off-page" : "on-page"} acknowledgement supplies the next policy draft`, async () => {
-    let policy: SystemReminderPolicy = {
-      min_minutes: 1,
-      max_minutes: 60,
-      min_count: 1,
-      max_count: 4,
-      unassigned_ready_after_minutes: 15,
-      pre_merge_check_pending_after_minutes: 20,
-      repeat: false,
-      repeat_interval_minutes: null,
-      max_reminders: 1,
-    };
-    const heldWrite = Promise.withResolvers<void>(),
-      extraRead = Promise.withResolvers<void>();
-    const readsOnReturn: number[] = [];
-    let returning = false,
-      writes = 0;
-    const client = fakeClient({
-      preferences: async () => {
-        const snapshot = { ...policy };
-        if (returning) {
-          readsOnReturn.push(snapshot.max_minutes);
-          if (readsOnReturn.length === 2) await extraRead.promise;
-        }
-        return {
-          auto_merge_after_minutes: null,
-          merge_gate_enabled: true,
-          system_reminder_policy: snapshot,
-        };
-      },
-      setSystemRules: async (_project, patch) => {
-        if (++writes === 1) await heldWrite.promise;
-        policy = { ...(patch.system_reminder_policy as SystemReminderPolicy) };
-      },
-    });
-    const page = () => <SettingsPage client={client} projectId="p-1" />;
-    const open = async () => {
-      fireEvent.click(
-        await screen.findByRole("button", { name: "编辑催办阈值" }),
-      );
-      return within(await screen.findByRole("dialog", { name: "催办阈值" }));
-    };
-    const view = render(page());
-    let dialog = await open();
-    fireEvent.change(dialog.getByLabelText(/就绪未指派：等待分钟数/), {
-      target: { value: "18" },
-    });
-    fireEvent.click(dialog.getByRole("button", { name: "保存催办阈值" }));
-    expect(writes).toBe(1);
-    if (background) view.unmount();
-    await act(async () => heldWrite.resolve());
-    if (!background) view.unmount();
-    expect(policy.unassigned_ready_after_minutes).toBe(18);
-    // Another settings window completes its save while this one is away.
-    policy = { ...policy, max_minutes: 120 };
-    returning = true;
-    render(page());
-    dialog = await open();
-    expect(readsOnReturn[0]).toBe(120);
-    // Release any additional refresh *before* the user changes anything.
-    await act(async () => extraRead.resolve());
-    const shown = Number(
-      (dialog.getByLabelText("允许的最多分钟数") as HTMLInputElement).value,
-    );
-    fireEvent.change(dialog.getByLabelText(/就绪未指派：等待分钟数/), {
-      target: { value: "25" },
-    });
-    fireEvent.click(dialog.getByRole("button", { name: "保存催办阈值" }));
-    await act(async () => {});
-    expect({
-      shown,
-      storedMax: policy.max_minutes,
-      storedWait: policy.unassigned_ready_after_minutes,
-    }).toEqual({ shown: 120, storedMax: 120, storedWait: 25 });
-  });
 
 // C-455#326: leaving never waits. A save still in flight completes; a failure
 // the reader no longer sees is reported once with a way back, success adds
@@ -867,7 +762,7 @@ async function revocationApp() {
 }
 
 test("leaving while a setting saves is immediate; success adds no notice", async () => {
-  window.location.hash = h("settings");
+  window.location.hash = h("settings", "?tab=preferences");
   const write = await timeoutApp();
   const unload = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(unload);
@@ -931,9 +826,7 @@ test("a capacity limit that fails after leaving is reported once and leads back 
   await waitFor(() =>
     expect(location.hash).toBe(h("settings", "?tab=machines")),
   );
-  expect(
-    screen.getByRole("button", { name: "机器" }).getAttribute("aria-current"),
-  ).toBe("page");
+  expect(settingsTab("机器").getAttribute("aria-current")).toBe("page");
   const input = await openLimit();
   fireEvent.change(input, { target: { value: "6" } });
   fireEvent.keyDown(input, { key: "Enter" });
@@ -1050,7 +943,7 @@ describe("a capacity limit saved and then left (C-479 review V-2216)", () => {
 });
 
 test("a failure answered before the route handles the click is still reported", async () => {
-  window.location.hash = h("settings");
+  window.location.hash = h("settings", "?tab=preferences");
   const write = await timeoutApp();
   await act(async () => {
     fireEvent.click(helpLink());
@@ -1089,7 +982,7 @@ for (const step of ["back", "forward"] as const)
 test("a failure in a panel switched away from is reported, and leads back to that panel", async () => {
   window.location.hash = h("settings", "?tab=authorization");
   const f = await revocationApp();
-  fireEvent.click(screen.getByRole("button", { name: "偏好", exact: true }));
+  openSettingsTab("偏好");
   expect(screen.getByRole("heading", { name: "偏好" })).toBeTruthy();
   await act(async () => f.write.reject(new Error("测试：授权未保存")));
   await waitFor(() =>
@@ -1106,7 +999,7 @@ test("a failure in a panel switched away from is reported, and leads back to tha
 
 for (const ok of [true, false])
   test(`a two-entry Back while saving goes there at once and keeps history (${ok ? "success" : "failure"})`, async () => {
-    seed(["cards", "help", "needs-you", "settings"]);
+    seed(["cards", "help", "needs-you", "settings?tab=preferences"]);
     const write = await timeoutApp();
     history.go(-2);
     await waitFor(() => expect(location.hash).toBe(h("help")));
@@ -1119,14 +1012,16 @@ for (const ok of [true, false])
     history.back();
     await waitFor(() => expect(location.hash).toBe(h("cards")));
     history.go(3);
-    await waitFor(() => expect(location.hash).toBe(h("settings")));
+    await waitFor(() =>
+      expect(location.hash).toBe(h("settings", "?tab=preferences")),
+    );
   });
 
 test("Forward while saving goes there at once; the save's result does not move the reader", async () => {
-  seed(["cards", "settings", "help"]);
+  seed(["cards", "settings?tab=preferences", "help"]);
   history.back();
   await tick();
-  expect(location.hash).toBe(h("settings"));
+  expect(location.hash).toBe(h("settings", "?tab=preferences"));
   const write = await timeoutApp();
   history.forward();
   await waitFor(() => expect(location.hash).toBe(h("help")));
@@ -1139,7 +1034,7 @@ test("Forward while saving goes there at once; the save's result does not move t
 test("another project chosen while saving opens with its own values; the failure names the way back", async () => {
   const write = Promise.withResolvers<void>();
   const setPreferences = vi.fn(() => write.promise);
-  window.location.hash = h("settings");
+  window.location.hash = h("settings", "?tab=preferences");
   render(
     <App
       client={fakeClient({
@@ -1156,7 +1051,7 @@ test("another project chosen while saving opens with its own values; the failure
     />,
   );
   fireEvent.click(await screen.findByRole("switch", { name: timeoutName }));
-  window.location.hash = "#/p/p-2/settings";
+  window.location.hash = "#/p/p-2/settings?tab=preferences";
   await waitFor(() =>
     expect(
       (screen.getByLabelText("等待分钟数") as HTMLInputElement).value,
@@ -1171,35 +1066,11 @@ test("another project chosen while saving opens with its own values; the failure
   expect(on(screen.getByRole("switch", { name: timeoutName }))).toBe(true);
   expect(setPreferences.mock.calls.map((c) => c[0])).toEqual(["p-1"]);
   fireEvent.click(screen.getByRole("button", { name: "回到设置" }));
-  await waitFor(() => expect(location.hash).toBe(h("settings")));
+  await waitFor(() =>
+    expect(location.hash).toBe(h("settings", "?tab=preferences")),
+  );
   await waitFor(() =>
     expect(on(screen.getByRole("switch", { name: timeoutName }))).toBe(false),
-  );
-});
-
-test("a reminder threshold save that fails after leaving is reported once", async () => {
-  window.location.hash = h("settings");
-  const write = Promise.withResolvers<void>();
-  render(
-    <App client={fakeClient({ setSystemRules: vi.fn(() => write.promise) })} />,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "编辑催办阈值" }));
-  const dialog = within(
-    await screen.findByRole("dialog", { name: "催办阈值" }),
-  );
-  fireEvent.click(
-    dialog.getByRole("switch", { name: "设置催办阈值和允许范围" }),
-  );
-  fireEvent.change(dialog.getByLabelText("允许的最少分钟数"), {
-    target: { value: "7" },
-  });
-  fireEvent.click(dialog.getByRole("button", { name: "保存催办阈值" }));
-  history.back();
-  window.location.hash = h("help");
-  await waitFor(() => expect(settingsShown()).toBe(false));
-  await act(async () => write.reject(new Error("threshold write rejected")));
-  await waitFor(() =>
-    expect(alerts()).toContain("未能保存“催办阈值”，请回到设置重试"),
   );
 });
 
@@ -1213,8 +1084,7 @@ describe("save failure notice lifecycle", () => {
       .map((el) => el.textContent)
       .join(" ");
   const row = () => screen.findByRole("switch", { name: /^对外发布/ });
-  const tab = (s: string) =>
-    screen.getByRole("button", { name: s, exact: true });
+  const tab = settingsTab;
   async function leave() {
     fireEvent.click(screen.getByRole("link", { name: "帮助", exact: true }));
     await waitFor(() =>
@@ -1397,9 +1267,7 @@ describe("requests across views", () => {
   }
   async function back() {
     fireEvent.click(screen.getByRole("link", { name: "设置", exact: true }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "授权", exact: true }),
-    );
+    fireEvent.click(await findSettingsTab("授权"));
     await screen.findByRole("switch", { name: /^花钱/ });
   }
   for (const remount of [false, true])
@@ -1817,106 +1685,13 @@ describe("a known-old read cannot seed an edit", () => {
     location.hash = "";
     await new Promise((r) => setTimeout(r, 50));
   });
-  const dialogName = { name: "催办阈值" };
-  const editName = { name: "编辑催办阈值" };
   const settleWith = (f: () => void) =>
     act(async () => {
       f();
     });
-  for (const openEarly of [false, true])
-    test(`late, known-stale return read cannot seed a policy edit (open before recheck: ${openEarly})`, async () => {
-      history.replaceState(null, "", "#/p/p-1/help");
-      history.pushState(null, "", "#/p/p-1/settings");
-      let policy: SystemReminderPolicy = {
-        min_minutes: 1,
-        max_minutes: 60,
-        min_count: 1,
-        max_count: 4,
-        unassigned_ready_after_minutes: 15,
-        pre_merge_check_pending_after_minutes: 20,
-        repeat: false,
-        repeat_interval_minutes: null,
-        max_reminders: 1,
-      };
-      const commit = Promise.withResolvers<void>(),
-        oldRead = Promise.withResolvers<void>(),
-        recheck = Promise.withResolvers<void>();
-      const samples: number[] = [];
-      const sent: SystemReminderPolicy[] = [];
-      let returning = false;
-      const client = fakeClient({
-        preferences: async () => {
-          const snapshot = { ...policy };
-          if (returning) {
-            samples.push(snapshot.max_minutes);
-            if (samples.length === 1) await oldRead.promise;
-            else if (samples.length === 2) await recheck.promise;
-          }
-          return {
-            auto_merge_after_minutes: null,
-            merge_gate_enabled: true,
-            system_reminder_policy: snapshot,
-          };
-        },
-        setSystemRules: async (_p, patch) => {
-          const next = patch.system_reminder_policy;
-          if (!next) throw new Error("expected a reminder policy");
-          sent.push({ ...next });
-          if (sent.length === 1) await commit.promise;
-          policy = { ...next };
-        },
-      });
-      render(<App client={client} />);
-      fireEvent.click(await screen.findByRole("button", editName));
-      let d = within(await screen.findByRole("dialog", dialogName));
-      fireEvent.change(d.getByLabelText("允许的最多分钟数"), {
-        target: { value: "120" },
-      });
-      fireEvent.click(d.getByRole("button", { name: "保存催办阈值" }));
-      expect(sent.map((v) => v.max_minutes)).toEqual([120]);
-      history.back();
-      await screen.findByRole("heading", { name: "帮助", exact: true });
-      returning = true;
-      history.forward();
-      await waitFor(() => expect(samples).toEqual([60]));
-      await settleWith(() => commit.resolve());
-      expect(policy.max_minutes).toBe(120);
-      await settleWith(() => oldRead.resolve());
-      await waitFor(() => expect(samples).toEqual([60, 120]));
-      // Same single project and window. No edit overlaps the first write. Allow
-      // a safe implementation to withhold the editor until its recheck finishes.
-      if (openEarly) {
-        const edit = screen.queryByRole("button", editName);
-        if (edit) fireEvent.click(edit);
-      }
-      await settleWith(() => recheck.resolve());
-      if (!screen.queryByRole("dialog", dialogName))
-        fireEvent.click(await screen.findByRole("button", editName));
-      d = within(await screen.findByRole("dialog", dialogName));
-      const displayedMax = (
-        d.getByLabelText("允许的最多分钟数") as HTMLInputElement
-      ).value;
-      fireEvent.change(d.getByLabelText(/就绪未指派：等待分钟数/), {
-        target: { value: "25" },
-      });
-      fireEvent.click(d.getByRole("button", { name: "保存催办阈值" }));
-      await waitFor(() => expect(sent).toHaveLength(2));
-      expect({
-        displayedMax,
-        sentMax: sent[1]?.max_minutes,
-        storedMax: policy.max_minutes,
-        wait: policy.unassigned_ready_after_minutes,
-      }).toEqual({
-        displayedMax: "120",
-        sentMax: 120,
-        storedMax: 120,
-        wait: 25,
-      });
-    });
-
   test("a switch shown with a known-old read sends nothing until the read again arrives", async () => {
     history.replaceState(null, "", "#/p/p-1/help");
-    history.pushState(null, "", "#/p/p-1/settings");
+    history.pushState(null, "", "#/p/p-1/settings?tab=preferences");
     let reminders = false;
     const commit = Promise.withResolvers<void>(),
       oldRead = Promise.withResolvers<void>(),
@@ -1979,211 +1754,5 @@ describe("a known-old read cannot seed an edit", () => {
     ).not.toBe("true");
     fireEvent.click(screen.getByRole("switch", { name: "催办提醒" }));
     await waitFor(() => expect(sent).toEqual([true, false]));
-  });
-  for (const cleared of [false, true])
-    test(`a newer read while the policy dialog is open replaces its draft (${cleared ? "cleared" : "changed"})`, async () => {
-      const policy = (max: number): SystemReminderPolicy => ({
-        min_minutes: 1,
-        max_minutes: max,
-        min_count: 1,
-        max_count: 4,
-        unassigned_ready_after_minutes: 15,
-        pre_merge_check_pending_after_minutes: 20,
-        repeat: false,
-        repeat_interval_minutes: null,
-        max_reminders: 1,
-      });
-      const sent: (SystemReminderPolicy | null | undefined)[] = [];
-      const client = fakeClient({
-        setSystemRules: async (_p, patch) => {
-          sent.push(patch.system_reminder_policy);
-        },
-      });
-      const view = (value: SystemReminderPolicy | null) => {
-        const read = {
-          auto_merge_after_minutes: null,
-          merge_gate_enabled: true,
-          system_reminder_policy: value,
-        };
-        return (
-          <SystemRulesSettings
-            initial={read}
-            source={read}
-            client={client}
-            projectId="p-1"
-            saved={() => {}}
-          />
-        );
-      };
-      const { rerender } = render(view(policy(60)));
-      fireEvent.click(screen.getByRole("button", { name: "编辑催办阈值" }));
-      const d = within(await screen.findByRole("dialog", { name: "催办阈值" }));
-      fireEvent.change(d.getByLabelText("允许的最多分钟数"), {
-        target: { value: "90" },
-      });
-      // A newer read arrives while the dialog shows the older value.
-      rerender(view(cleared ? null : policy(120)));
-      await waitFor(() =>
-        expect(screen.getByText("催办阈值已更新为最新值")).toBeTruthy(),
-      );
-      const configure = d.getByRole("switch", {
-        name: "设置催办阈值和允许范围",
-      });
-      if (cleared) {
-        expect(configure.getAttribute("aria-checked")).toBe("false");
-        expect(d.queryByLabelText("允许的最多分钟数")).toBeNull();
-      } else {
-        expect(
-          (d.getByLabelText("允许的最多分钟数") as HTMLInputElement).value,
-        ).toBe("120");
-        fireEvent.change(d.getByLabelText(/就绪未指派：等待分钟数/), {
-          target: { value: "25" },
-        });
-      }
-      fireEvent.click(d.getByRole("button", { name: "保存催办阈值" }));
-      await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toEqual(
-        cleared ? null : { ...policy(120), unassigned_ready_after_minutes: 25 },
-      );
-    });
-  // V-2203 (attachment-6592). Same tab, project, writer and API. The server's write succeeded but its reply
-  // was lost. The follow-up read delivers the stored null BEFORE the second save.
-  for (const [early, changeWait] of [
-    [false, false],
-    [true, false],
-    [true, true],
-  ])
-    test(`unmodified configuration switch must not reinstate a confirmed removed policy (open early=${early}, edit wait=${changeWait})`, async () => {
-      let stored: SystemReminderPolicy | null = {
-        min_minutes: 1,
-        max_minutes: 60,
-        min_count: 1,
-        max_count: 4,
-        unassigned_ready_after_minutes: 15,
-        pre_merge_check_pending_after_minutes: 20,
-        repeat: false,
-        repeat_interval_minutes: null,
-        max_reminders: 1,
-      };
-      const read = Promise.withResolvers<void>();
-      let readBack = false;
-      const writes: (SystemReminderPolicy | null)[] = [];
-      const client = fakeClient({
-        preferences: async () => {
-          const value = stored;
-          if (writes.length === 1) {
-            readBack = true;
-            await read.promise;
-          }
-          return {
-            merge_gate_enabled: true,
-            auto_merge_after_minutes: null,
-            system_reminder_policy: value,
-          };
-        },
-        setSystemRules: async (_p, patch) => {
-          stored = patch.system_reminder_policy ?? null;
-          writes.push(stored);
-          if (writes.length === 1) throw new Error("reply lost");
-        },
-      });
-      history.replaceState(null, "", "#/p/p-1/settings");
-      render(<SettingsPage projectId="p-1" client={client} />);
-      const entry = () => screen.findByRole("button", { name: "编辑催办阈值" });
-      const dialog = () =>
-        within(screen.getByRole("dialog", { name: "催办阈值" }));
-      const save = () =>
-        fireEvent.click(dialog().getByRole("button", { name: "保存催办阈值" }));
-      const policyRow = (await entry()).closest("[data-settings-row]");
-      if (!policyRow) throw new Error("expected the policy row");
-      const policyStatus = () => policyRow.querySelector("p")?.textContent;
-      expect(policyStatus()).toBe("已设置，每个等待周期提醒一次");
-      fireEvent.click(await entry());
-      fireEvent.click(
-        dialog().getByRole("switch", { name: "设置催办阈值和允许范围" }),
-      );
-      save();
-      await waitFor(() => expect(readBack).toBe(true));
-      expect(writes).toEqual([null]);
-      // Dismiss failed edit and return to Preferences from Authorization; not a retry.
-      fireEvent.click(dialog().getByRole("button", { name: "取消" }));
-      fireEvent.click(
-        screen.getByRole("button", { name: "授权", exact: true }),
-      );
-      fireEvent.click(
-        screen.getByRole("button", { name: "偏好", exact: true }),
-      );
-      if (early) fireEvent.click(await entry());
-      await act(async () => read.resolve());
-      // Even behind a modal, the read has reached the page (not a version race).
-      await waitFor(() => expect(policyStatus()).toBe("未设置"));
-      if (!screen.queryByRole("dialog")) fireEvent.click(await entry());
-      const wait = dialog().queryByLabelText(/就绪未指派：等待分钟数/);
-      if (changeWait && wait)
-        fireEvent.change(wait, { target: { value: "25" } });
-      // No second edit ever touches '设置催办阈值和允许范围'. A fresh dialog is off.
-      save();
-      await act(async () => {});
-      expect(stored).toBeNull();
-    });
-  test("after a save whose reply was lost, the open dialog cannot save again until the read again arrives", async () => {
-    let stored: SystemReminderPolicy | null = {
-      min_minutes: 1,
-      max_minutes: 60,
-      min_count: 1,
-      max_count: 4,
-      unassigned_ready_after_minutes: 15,
-      pre_merge_check_pending_after_minutes: 20,
-      repeat: false,
-      repeat_interval_minutes: null,
-      max_reminders: 1,
-    };
-    const read = Promise.withResolvers<void>();
-    let readBack = false;
-    const writes: (SystemReminderPolicy | null)[] = [];
-    const client = fakeClient({
-      preferences: async () => {
-        const value = stored;
-        if (writes.length === 1) {
-          readBack = true;
-          await read.promise;
-        }
-        return {
-          merge_gate_enabled: true,
-          auto_merge_after_minutes: null,
-          system_reminder_policy: value,
-        };
-      },
-      setSystemRules: async (_p, patch) => {
-        stored = patch.system_reminder_policy ?? null;
-        writes.push(stored);
-        if (writes.length === 1) throw new Error("reply lost");
-      },
-    });
-    render(<SettingsPage projectId="p-1" client={client} />);
-    fireEvent.click(
-      await screen.findByRole("button", { name: "编辑催办阈值" }),
-    );
-    const d = within(screen.getByRole("dialog", { name: "催办阈值" }));
-    fireEvent.change(d.getByLabelText("允许的最多分钟数"), {
-      target: { value: "120" },
-    });
-    const save = d.getByRole("button", { name: "保存催办阈值" });
-    fireEvent.click(save);
-    await waitFor(() => expect(readBack).toBe(true));
-    // The write took effect; until the read says so, the draft cannot be sent.
-    expect(save.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(save);
-    await act(async () => {});
-    expect(writes.map((w) => w?.max_minutes)).toEqual([120]);
-    await act(async () => read.resolve());
-    await waitFor(() =>
-      expect(save.getAttribute("aria-disabled")).toBe("false"),
-    );
-    // The read confirms the value: the failure is retired, the draft kept.
-    expect(screen.queryByText(/未能保存“催办阈值”/)).toBeNull();
-    expect(
-      (d.getByLabelText("允许的最多分钟数") as HTMLInputElement).value,
-    ).toBe("120");
   });
 });

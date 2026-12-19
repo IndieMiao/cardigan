@@ -2226,9 +2226,6 @@ function NeedsContent({
               <p>
                 人亲自确认的合并、检查和检查失败退回继续按原流程处理。恢复后系统会继续处理符合条件的合并。
               </p>
-              <a href={routeHash({ kind: "settings", projectId })}>
-                前往设置管理暂停
-              </a>
             </aside>
           )}
           {!!data.waiting_merge_checks_count && (

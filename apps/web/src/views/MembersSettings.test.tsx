@@ -24,6 +24,7 @@ import {
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { openSettingsTab } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 beforeEach(() => {
@@ -104,7 +105,7 @@ function server(overrides: Partial<CardiganClient> = {}) {
 
 async function open(client: CardiganClient) {
   render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(screen.getByRole("button", { name: "成员" }));
+  openSettingsTab("成员");
   return screen.findByRole("table", { name: "成员列表" });
 }
 // The table is behind the open drawer (aria-hidden) while a test reads it.

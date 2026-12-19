@@ -21,6 +21,7 @@ import {
 import { CapacityProvider } from "../components/Capacity.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { fixtureMachines } from "../testing/machines-fixture.js";
+import { openDetails, unfoldDetails } from "../testing/settings-nav.js";
 import { MachinesSettings } from "./MachinesSettings.js";
 import { resetMachineActions } from "./machine-actions.js";
 import { resetSettingWrites } from "./useSettingWrite.js";
@@ -115,6 +116,8 @@ async function openDetail(c: CardiganClient, name = "本机", canEdit = true) {
   fireEvent.click(within(table).getByRole("button", { name }));
   const dialog = await screen.findByRole("dialog");
   await within(dialog).findByText("概况");
+  // C-1034: everything past the status sits under 详情.
+  openDetails(dialog);
   return within(dialog);
 }
 const header = (dialog: ReturnType<typeof within>) =>
@@ -490,6 +493,7 @@ async function reopen(name = "本机") {
   fireEvent.click(within(table).getByRole("button", { name }));
   const dialog = await screen.findByRole("dialog");
   await within(dialog).findByText("概况");
+  openDetails(dialog);
   return within(dialog);
 }
 
@@ -714,6 +718,8 @@ test.each([401, 403, 404])(
     // Allowed again: the facts return, the write stays unknown, unsent.
     state.fail = undefined;
     fireEvent.click(await d.findByRole("button", { name: "重试" }));
+    // C-1034: the facts come back folded under 详情.
+    await unfoldDetails(screen.getByRole("dialog"));
     await d.findByRole("table", { name: "项目绑定" });
     await d.findByText(/上次检查请求结果未知/);
     expect(d.queryByRole("button", { name: "立即检查" })).toBeNull();
@@ -1948,6 +1954,7 @@ test("D2091 P1-c into R4: a terminal poll for A received after switching to B st
   fireEvent.click(within(table).getByRole("button", { name: "本机" }));
   const d = within(await screen.findByRole("dialog"));
   await d.findByText("概况");
+  openDetails(screen.getByRole("dialog"));
   fireEvent.click(d.getByRole("button", { name: "立即检查" }));
   details.state.machine = onBinding(requested("job-A", "running"));
   rerender(<Page c={c} revision={1} />);

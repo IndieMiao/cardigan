@@ -12,6 +12,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { ApiError, type EmployeeOptions, HttpCardiganClient } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
+import { openSettingsTab } from "../testing/settings-nav.js";
 import { SettingsPage } from "./SettingsPage.js";
 
 afterEach(cleanup);
@@ -47,7 +48,7 @@ async function open(overrides: Parameters<typeof fakeClient>[0] = {}) {
     ...overrides,
   });
   render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(screen.getByRole("button", { name: "员工" }));
+  openSettingsTab("员工");
   await screen.findByLabelText("搜索人物或出处");
   return client;
 }
@@ -225,7 +226,7 @@ test("empty roles prevent creation and changing projects discards the previous d
       projectId === "p-1" ? options : { ...options, roles: [] },
   });
   const view = render(<SettingsPage projectId="p-1" client={client} />);
-  fireEvent.click(screen.getByRole("button", { name: "员工" }));
+  openSettingsTab("员工");
   fireEvent.click(await screen.findByRole("button", { name: "选用孙悟空" }));
   await screen.findByRole("form", { name: "新建员工" });
   view.rerender(<SettingsPage projectId="p-2" client={client} />);
