@@ -212,7 +212,11 @@ try {
           })),
         statusTag: font(d.querySelector("[data-settings-row] .status")),
         stepDescription: font(d.querySelector("[data-settings-row] p")),
-        installLink: font(d.querySelector("[data-settings-row] a")),
+        installLink: font(
+          [...d.querySelectorAll("[data-settings-row] button")].find(
+            (b) => b.textContent.trim() === "安装 GitHub App",
+          ),
+        ),
         warning: font(d.querySelector("article [class*=notice]")),
         inputs: [...d.querySelectorAll("form input, form [role=combobox]")]
           .filter(seen)
@@ -261,14 +265,6 @@ try {
     report.scenes[name] = { drawer: await drawerFacts() };
     await shoot(name);
   };
-  const click = (text) =>
-    run((text) => {
-      const target = [
-        ...document.querySelectorAll("[role=dialog] button"),
-      ].find((b) => b.offsetParent && b.textContent.trim() === text);
-      if (!target) throw new Error(`Missing button: ${text}`);
-      target.click();
-    }, text);
   // Two screenshots of the same width and theme side by side (cards | page),
   // composed in this browser from the PNGs just written.
   const pair = async (name, left, right) => {

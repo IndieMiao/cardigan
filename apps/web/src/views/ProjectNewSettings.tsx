@@ -514,10 +514,12 @@ function ProgressDrawer({
                       }
                     >
                       {step.status === "waiting" && link && (
-                        <Button asChild>
-                          <a href={link} target="_blank" rel="noreferrer">
-                            安装 GitHub App
-                          </a>
+                        <Button
+                          onClick={() =>
+                            window.open(link, "_blank", "noopener,noreferrer")
+                          }
+                        >
+                          安装 GitHub App
                         </Button>
                       )}
                     </SettingsRow>

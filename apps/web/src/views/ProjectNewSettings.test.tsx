@@ -190,16 +190,20 @@ test("while the App step waits, the install link is offered", async () => {
   const url = "https://github.com/apps/cardigan-bot/installations/new";
   api.wait("demo", url);
   refresh();
-  const link = await within(drawer()).findByRole("link", {
-    name: "安装 GitHub App",
-  });
-  expect(link.getAttribute("href")).toBe(url);
-  expect(link.getAttribute("target")).toBe("_blank");
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  fireEvent.click(
+    await within(drawer()).findByRole("button", { name: "安装 GitHub App" }),
+  );
+  expect(opened).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
   expect(stepRow("GitHub App 覆盖仓库")?.textContent).toContain("等待安装");
   // Installed: the command goes on by itself.
   api.advance("demo");
   refresh();
-  await waitFor(() => expect(within(drawer()).queryByRole("link")).toBeNull());
+  await waitFor(() =>
+    expect(
+      within(drawer()).queryByRole("button", { name: "安装 GitHub App" }),
+    ).toBeNull(),
+  );
   expect(stepRow("仓库克隆到主机")?.textContent).toContain("进行中");
 });
 
@@ -213,7 +217,9 @@ test("an install link that is not GitHub's is not shown", async () => {
   await waitFor(() =>
     expect(stepRow("GitHub App 覆盖仓库")?.textContent).toContain("等待安装"),
   );
-  expect(within(drawer()).queryByRole("link")).toBeNull();
+  expect(
+    within(drawer()).queryByRole("button", { name: "安装 GitHub App" }),
+  ).toBeNull();
 });
 
 test("done while watched: the new board opens", async () => {
