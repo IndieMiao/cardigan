@@ -61,6 +61,7 @@ export function MergeDialogs({
   done,
   close,
   restoreFocus,
+  onMerged,
 }: {
   /** The open dialog; undefined when none is. */
   readonly mode: MergeDialogMode | undefined;
@@ -78,6 +79,8 @@ export function MergeDialogs({
   readonly close: () => void;
   /** Focus the control that opened the dialog (or its ⋯ menu). */
   readonly restoreFocus: () => void;
+  /** C-1037: a merge written here (仍要合并, a suggested merge) used `quote`. */
+  readonly onMerged?: (() => void) | undefined;
 }) {
   const action = useAction(done);
   const { clearFeedback } = action;
@@ -94,7 +97,11 @@ export function MergeDialogs({
       await write(key);
       close();
     });
-  const applySuggestion = (option: string, said: string) =>
+  const applySuggestion = (
+    option: string,
+    said: string,
+    written?: () => void,
+  ) =>
     run(
       [
         projectId,
@@ -105,8 +112,8 @@ export function MergeDialogs({
         suggestion?.progress?.token,
         suggestion?.version,
       ],
-      (key) =>
-        client.applySuggestion(
+      async (key) => {
+        await client.applySuggestion(
           projectId,
           q.id,
           option,
@@ -114,7 +121,9 @@ export function MergeDialogs({
           key,
           suggestion?.progress?.token,
           suggestion?.version,
-        ),
+        );
+        written?.();
+      },
     );
   return (
     <Dialog
@@ -196,7 +205,7 @@ export function MergeDialogs({
                 case "suggested-return":
                   return applySuggestion("request_changes", reason);
                 case "suggested-merge":
-                  return applySuggestion("merge", quote);
+                  return applySuggestion("merge", quote, onMerged);
                 case "other":
                   return run(
                     [
@@ -225,8 +234,8 @@ export function MergeDialogs({
                       values.text,
                       !!values.followUp,
                     ],
-                    (key) =>
-                      values.followUp
+                    async (key) => {
+                      await (values.followUp
                         ? client.recordDecision(
                             projectId,
                             q.id,
@@ -247,7 +256,9 @@ export function MergeDialogs({
                             false,
                             undefined,
                             values.text,
-                          ),
+                          ));
+                      onMerged?.();
+                    },
                   );
               }
             }}

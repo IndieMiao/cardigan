@@ -23,7 +23,9 @@ import {
 import { changeControl } from "../testing/controls.js";
 import { chooseFiles, dropFiles, pasteFiles } from "../testing/files.js";
 import { attachment, fakeClient } from "../testing/fixtures.js";
+import { menuItems, selectMenu } from "../testing/menu.js";
 import { writeFailures } from "../testing/write-errors.js";
+import { clearMergeQuoteDrafts } from "./merge-quote-draft.js";
 import { NeedsYouPanel as NeedsYouPage } from "./NeedsYouPage.js";
 
 const q = (overrides: Partial<NeedsDecision> = {}): NeedsDecision => ({
@@ -188,14 +190,18 @@ test("C-171: a failed human merge check is listed with return, hold and recheck"
     ),
   ).toBeTruthy();
   expect(article.getAllByText(/合并检查：未通过/).length).toBeGreaterThan(0);
-  for (const name of ["确认合并", "退回修改", "暂不合并", "重新检查"])
-    expect(article.getByRole("button", { name })).toBeTruthy();
-  expect(article.getByText("等待中：")).toBeTruthy();
+  // C-1037: one main button; the rest of the actions are in ⋯.
+  const main = article.getByRole("button", { name: "确认合并", exact: true });
+  expect(main.hasAttribute("disabled")).toBe(true);
   expect(
-    article
-      .getByRole("button", { name: "确认合并", exact: true })
-      .hasAttribute("disabled"),
-  ).toBe(true);
+    article.getByRole("status", { name: "合并前置条件" }).textContent,
+  ).toBe("还不能合并：合并检查：未通过");
+  expect(main.getAttribute("aria-describedby")).toBe(
+    article.getByRole("status", { name: "合并前置条件" }).id,
+  );
+  expect(await menuItems(/^更多合并操作$/, group.getByRole("article"))).toEqual(
+    ["重新检查", "暂不合并…", "退回修改…", "其他（自己填写）…", "仍要合并…"],
+  );
   expect(
     within(article.getByRole("list", { name: "影响的卡片" }))
       .getByRole("link", { name: /C-2 受影响卡 审核中/ })
@@ -280,6 +286,7 @@ test.each([[], ["C-1"]].map((ids) => ({ ids })))(
 );
 afterEach(() => {
   cleanup();
+  clearMergeQuoteDrafts();
   vi.useRealTimers();
   window.location.hash = "";
 });
@@ -618,11 +625,11 @@ test("C-682: merge confirmations offer 其他 with required words and never merg
       projectId="p-1"
     />,
   );
-  const card = await screen.findByRole("article", { name: "合并确认 Q-3" });
-  fireEvent.click(
-    within(card).getByRole("button", { name: "其他（自己填写）" }),
-  );
-  const form = within(card).getByRole("form", { name: "Q-3 其他（自己填写）" });
+  await screen.findByRole("article", { name: "合并确认 Q-3" });
+  await selectMenu(/^更多合并操作$/, "其他（自己填写）…");
+  const form = await screen.findByRole("form", {
+    name: "Q-3 其他（自己填写）",
+  });
   const submit = within(form).getByRole("button", { name: "提交" });
   expect((submit as HTMLButtonElement).disabled).toBe(true);
   changeControl(within(form).getByLabelText("Q-3 其他决定"), {
@@ -645,6 +652,135 @@ test("C-682: merge confirmations offer 其他 with required words and never merg
     expect.anything(),
     expect.anything(),
   );
+});
+
+test.each([
+  {
+    state: "ready",
+    decision: () => merge(),
+    main: "确认合并",
+    disabled: false,
+    items: ["暂不合并…", "退回修改…", "其他（自己填写）…"],
+  },
+  {
+    state: "failed check",
+    decision: () => {
+      const failed = merge();
+      if (!failed.merge_confirmation) throw new Error("Missing fixture");
+      return {
+        ...failed,
+        merge_confirmation: {
+          ...failed.merge_confirmation,
+          merge_gate_enabled: true,
+          blockers: ["合并检查：未通过"],
+          merge_check: {
+            status: "failed" as const,
+            attempt_id: "a-1",
+            completion_id: "D-9",
+            checks: [],
+            updated_at: "2026-01-01T00:00:00.000Z",
+          },
+        },
+      };
+    },
+    main: "确认合并",
+    disabled: true,
+    items: [
+      "重新检查",
+      "暂不合并…",
+      "退回修改…",
+      "其他（自己填写）…",
+      "仍要合并…",
+    ],
+  },
+  {
+    state: "fresh suggestion",
+    decision: () =>
+      merge({
+        suggestion: {
+          option: "merge",
+          rationale: "检查通过",
+          stale: false,
+          version: 1,
+          by: "assignment:A-2",
+          at: "2026-01-01T00:00:00.000Z",
+        },
+      }),
+    main: "按建议：确认合并",
+    disabled: false,
+    items: ["确认合并", "暂不合并…", "退回修改…", "其他（自己填写）…"],
+  },
+  {
+    state: "confirmed",
+    decision: () => merge({ status: "resolved" }),
+    main: "退回修改",
+    disabled: false,
+    items: null,
+  },
+])(
+  "C-1037: a $state merge confirmation shows one main button and keeps every other action in ⋯",
+  async ({ decision, main, disabled, items }) => {
+    render(
+      <NeedsYouPage
+        client={fakeClient({ needsYou: async () => page([decision()]) })}
+        projectId="p-1"
+      />,
+    );
+    const article = await screen.findByRole("article", {
+      name: "合并确认 Q-3",
+    });
+    const form = within(article).getByRole("form", { name: "合并处理操作" });
+    expect(
+      within(form)
+        .getAllByRole("button")
+        .map(
+          (button) => button.getAttribute("aria-label") ?? button.textContent,
+        ),
+    ).toEqual(items ? [main, "更多合并操作"] : [main]);
+    const button = within(form).getByRole("button", { name: main });
+    expect(button.className).toContain("ui-button-emphasis");
+    expect(button.hasAttribute("disabled")).toBe(disabled);
+    if (items)
+      expect(await menuItems(/^更多合并操作$/, article)).toEqual(items);
+  },
+);
+
+test("C-1037: an unsent 补充说明 survives leaving Needs You and is dropped once merged", async () => {
+  const recordDecision = vi.fn().mockResolvedValue(undefined);
+  const client = fakeClient({
+    needsYou: async () => page([merge()]),
+    recordDecision,
+  });
+  const first = render(<NeedsYouPage client={client} projectId="p-1" />);
+  changeControl(await screen.findByLabelText("Q-3 原话或补充说明"), {
+    target: { value: "合并后通知设计" },
+  });
+  first.unmount();
+  const second = render(<NeedsYouPage client={client} projectId="p-1" />);
+  const quote = (await screen.findByLabelText(
+    "Q-3 原话或补充说明",
+  )) as HTMLTextAreaElement;
+  expect(quote.value).toBe("合并后通知设计");
+  expect(quote.closest("details")?.open).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "确认合并" }));
+  await waitFor(() =>
+    expect(recordDecision).toHaveBeenCalledWith(
+      "p-1",
+      "Q-3",
+      "merge",
+      "合并后通知设计",
+      expect.any(String),
+    ),
+  );
+  second.unmount();
+  render(<NeedsYouPage client={client} projectId="p-1" />);
+  expect(
+    (
+      (await screen.findByLabelText(
+        "Q-3 原话或补充说明",
+      )) as HTMLTextAreaElement
+    ).value,
+  ).toBe("");
 });
 
 test("merge confirmation lists the deliveries, reviews and known gaps and records merge", async () => {
@@ -736,13 +872,15 @@ test.each(["open", "resolved"])(
         projectId="p-1"
       />,
     );
-    fireEvent.click(await screen.findByRole("button", { name: "退回修改" }));
+    await screen.findByRole("article", { name: "合并确认 Q-3" });
     if (status === "resolved") {
+      // C-1037: once confirmed, returning is the only action left.
       expect(screen.queryByRole("button", { name: "确认合并" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "暂不合并" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "更多合并操作" })).toBeNull();
       expect(screen.getByText("合并检查失败或超时，可以退回修改")).toBeTruthy();
-    }
-    const reason = screen.getByLabelText("Q-3 退回原因");
+      fireEvent.click(screen.getByRole("button", { name: "退回修改" }));
+    } else await selectMenu(/^更多合并操作$/, "退回修改…");
+    const reason = await screen.findByLabelText("Q-3 退回原因");
     const submit = screen.getByRole("button", {
       name: "确认退回修改",
     }) as HTMLButtonElement;
@@ -777,11 +915,15 @@ test("hold requires a separate reason after cancelling the return form", async (
       projectId="p-1"
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "退回修改" }));
-  fireEvent.click(screen.getByRole("button", { name: "取消" }));
-  expect(screen.queryByLabelText("Q-3 退回原因")).toBeNull();
+  await screen.findByRole("article", { name: "合并确认 Q-3" });
+  await selectMenu(/^更多合并操作$/, "退回修改…");
+  fireEvent.click(await screen.findByRole("button", { name: "取消" }));
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Q-3 退回原因")).toBeNull(),
+  );
   expect(recordDecision).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "暂不合并" }));
+  await selectMenu(/^更多合并操作$/, "暂不合并…");
+  await screen.findByLabelText("暂缓原因（必填）");
   expect(
     (screen.getByRole("button", { name: "登记暂缓" }) as HTMLButtonElement)
       .disabled,
@@ -822,8 +964,9 @@ test("C-196: a hold over the cap names the settings label, not the preference ke
       projectId="p-1"
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "暂不合并" }));
-  changeControl(screen.getByLabelText("暂缓原因（必填）"), {
+  await screen.findByRole("article", { name: "合并确认 Q-3" });
+  await selectMenu(/^更多合并操作$/, "暂不合并…");
+  changeControl(await screen.findByLabelText("暂缓原因（必填）"), {
     target: { value: "等待核对" },
   });
   fireEvent.click(screen.getByRole("button", { name: "登记暂缓" }));
@@ -2141,12 +2284,11 @@ test("failed confirmed merges remain returnable beside read-only decision follow
   fireEvent.click(
     within(confirmation).getByRole("button", { name: "退回修改" }),
   );
-  changeControl(within(confirmation).getByLabelText("Q-3 退回原因"), {
+  const dialog = within(await screen.findByRole("dialog"));
+  changeControl(dialog.getByLabelText("Q-3 退回原因"), {
     target: { value: "修复检查失败" },
   });
-  fireEvent.click(
-    within(confirmation).getByRole("button", { name: "确认退回修改" }),
-  );
+  fireEvent.click(dialog.getByRole("button", { name: "确认退回修改" }));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -2395,10 +2537,17 @@ test.each(checkStates)(
         .querySelector("svg.status-shape-success")
         ?.getAttribute("aria-hidden"),
     ).toBe("true");
-    expect(content.queryByRole("button", { name: "重新检查" }) !== null).toBe(
+    // C-1037: the actions besides 确认合并 are in ⋯.
+    const actions = await menuItems(/^更多合并操作$/, article);
+    expect(actions.includes("重新检查")).toBe(
       ["failed", "timed_out"].includes(status),
     );
-    expect(content.queryByText("等待中：") !== null).toBe(status !== "passed");
+    expect(actions).toEqual(expect.arrayContaining(["暂不合并…", "退回修改…"]));
+    expect(
+      content.getByRole("status", { name: "合并前置条件" }).textContent,
+    ).toBe(
+      status === "passed" ? "检查都已通过" : `还不能合并：合并检查：${label}`,
+    );
     // C-171: an ended, unpassed check says it will not pass by itself.
     expect(
       content.queryByText(
@@ -2410,8 +2559,6 @@ test.each(checkStates)(
         "合并检查：已中断。主机恢复后会自动重新排队；也可以先退回修改或暂不合并。",
       ) !== null,
     ).toBe(["interrupted", "executor_unreachable"].includes(status));
-    expect(content.getByRole("button", { name: "退回修改" })).toBeTruthy();
-    expect(content.getByRole("button", { name: "暂不合并" })).toBeTruthy();
     expect(
       content.getByRole("link", { name: "查看日志" }).getAttribute("href"),
     ).toBe(`/api/projects/p%2Fa/merge-checks/${attempt}`);
@@ -2457,12 +2604,13 @@ test("recheck preserves its idempotency key on uncertain failure and refreshes o
       })}
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "重新检查" }));
+  await screen.findByRole("article", { name: "合并确认 Q-3" });
+  await selectMenu(/^更多合并操作$/, "重新检查");
   expect(await screen.findByText(/操作可能已经成功/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "重新检查" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "重新检查" })).toBeNull(),
-  );
+  await selectMenu(/^更多合并操作$/, "重新检查");
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.getByText("排队中")).toBeTruthy());
+  expect(await menuItems(/^更多合并操作$/)).not.toContain("重新检查");
   expect(retry.mock.calls[0]).toEqual([
     "p-1",
     "C-1",
@@ -2495,9 +2643,9 @@ test.each(["failed", "timed_out"] as const)(
     ).toBeTruthy();
     expect(article.getByRole("link", { name: "查看日志" })).toBeTruthy();
     expect(article.queryByRole("button", { name: "确认合并" })).toBeNull();
-    expect(article.queryByRole("button", { name: "暂不合并" })).toBeNull();
     expect(article.getByRole("button", { name: "退回修改" })).toBeTruthy();
-    fireEvent.click(article.getByRole("button", { name: "重新检查" }));
+    expect(await menuItems(/^更多合并操作$/)).toEqual(["重新检查"]);
+    await selectMenu(/^更多合并操作$/, "重新检查");
     await waitFor(() =>
       expect(recheckMerge).toHaveBeenCalledWith(
         "p-1",
@@ -2903,11 +3051,11 @@ test("PM-held merges keep their count and existing actions after explicit takeov
   );
   expect(recordDecision).not.toHaveBeenCalled();
   expect(within(item).getByText("PM 代确认中")).toBeTruthy();
-  fireEvent.click(within(item).getByRole("button", { name: "暂不合并" }));
-  changeControl(within(item).getByLabelText("暂缓原因（必填）"), {
+  await selectMenu(/^更多合并操作$/, "暂不合并…");
+  changeControl(await screen.findByLabelText("暂缓原因（必填）"), {
     target: { value: "等待核对" },
   });
-  fireEvent.click(within(item).getByRole("button", { name: "登记暂缓" }));
+  fireEvent.click(screen.getByRole("button", { name: "登记暂缓" }));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -3090,7 +3238,7 @@ test.each([undefined, "queued", "running", "passed"] as const)(
       name: "确认合并",
     }) as HTMLButtonElement;
     expect(submit.disabled).toBe(status !== "passed");
-    expect(!!screen.queryByRole("button", { name: "仍要合并" })).toBe(
+    expect((await menuItems(/^更多合并操作$/)).includes("仍要合并…")).toBe(
       status !== "passed",
     );
     expect(recordDecision).not.toHaveBeenCalled();

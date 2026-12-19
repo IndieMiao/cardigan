@@ -5,7 +5,6 @@ import {
   humanDecisionOptions,
   reviewImpactLabel,
 } from "@cardigan/domain";
-import { mergeOverrideReasonError } from "@cardigan/domain/merge-override";
 import {
   type ReactNode,
   useCallback,
@@ -27,7 +26,6 @@ import {
   type NeedsPage,
   type NeedsStoryProposal,
   type NoticeView,
-  type PreMergeCheckView,
 } from "../api.js";
 import { ActionQuickResults } from "../components/ActionQuickResults.js";
 import { DecisionAffectedCards } from "../components/DecisionAffectedCards.js";
@@ -42,6 +40,7 @@ import {
 import { DecisionRouting } from "../components/DecisionRouting.js";
 import {
   DecisionSuggestion,
+  SuggestionProgressEntries,
   usePrefilledReason,
 } from "../components/DecisionSuggestion.js";
 import { EmployeeIdentity } from "../components/EmployeeIdentity.js";
@@ -67,6 +66,7 @@ import {
   NeedsRow,
   NeedsRowReadOnly,
 } from "../components/layout/NeedsRowLayout.js";
+import { Menu, type MenuItem } from "../components/Menu.js";
 import { MergeBlockingControl } from "../components/MergeBlockingControl.js";
 import { MergeStatusLine } from "../components/MergeStatusLine.js";
 import {
@@ -95,9 +95,10 @@ import {
   type StoryRefusal,
   storyRefusal,
 } from "../components/StoryProposal.js";
+import { Tooltip } from "../components/Tooltip.js";
 import { Button } from "../components/ui/button.js";
-import { Checkbox } from "../components/ui/checkbox.js";
 import * as Dialog from "../components/ui/dialog.js";
+import { MoreButton } from "../components/ui/more-button.js";
 import { SelectControl } from "../components/ui/select-control.js";
 import { Skeleton } from "../components/ui/skeleton.js";
 import { Textarea } from "../components/ui/textarea.js";
@@ -110,7 +111,9 @@ import { routeHash } from "../route.js";
 import { statusLabel } from "../status.js";
 import { SUGGESTION_COPY } from "../suggestion-copy.js";
 import { useResource } from "../useResource.js";
-import { MergeEvidence, PreMergeCheckList } from "./MergeEvidence.js";
+import { type MergeDialogMode, MergeDialogs } from "./MergeDialogs.js";
+import { MergeEvidence } from "./MergeEvidence.js";
+import { useMergeQuoteDraft } from "./merge-quote-draft.js";
 import { DistillationRow } from "./NeedsDistillation.js";
 import { useAction } from "./useAction.js";
 
@@ -608,30 +611,13 @@ export function SuggestedDecision({
   );
 }
 /**
- * C-160: checks the human wants done before confirming (e.g. an independent
- * security review). Advisory: the confirm button stays available.
+ * C-1037: a merge confirmation in Needs You keeps one main button (确认合并,
+ * 按建议 when the suggestion is fresh, 接手处理 before a PM takeover, 退回修改
+ * once confirmed) and a ⋯ menu with every other action. Actions that need
+ * words (暂不合并, 退回修改, 其他, 仍要合并, a suggestion with news) open the
+ * fixed-footer dialogs card details use. Check lists, must-fix items, gaps and
+ * the evidence fold under “合并详情”. Writes are unchanged.
  */
-function PreMergeChecks({ checks }: { checks: readonly PreMergeCheckView[] }) {
-  if (checks.length === 0) return null;
-  const open = checks.filter((c) => c.status !== "passed");
-  if (open.length > 0)
-    return (
-      <section
-        className="pre-merge-checks pre-merge-waiting"
-        role="status"
-        aria-label={PRE_MERGE_COPY.region}
-      >
-        <p className="pre-merge-title">
-          {PRE_MERGE_COPY.waitingTitle(open.map((c) => c.label))}
-        </p>
-        <p>{PRE_MERGE_COPY.missingHeading}</p>
-        <PreMergeCheckList checks={open} />
-        <p className="hint">{PRE_MERGE_COPY.waitingHint}</p>
-      </section>
-    );
-  return null;
-}
-/** Shared by Needs You and card details so human writes use the same controls. */
 export function MergeConfirmation({
   q,
   client,
@@ -645,29 +631,28 @@ export function MergeConfirmation({
   elapsed: number;
   confirmPmTakeover?: boolean;
 }) {
-  const [quote, setQuote] = useState("");
-  const [returning, setReturning] = useState(false);
-  const [holding, setHolding] = useState(false);
-  const [holdReason, setHoldReason] = useState("");
-  const [holdUntil, setHoldUntil] = useState("");
-  const [overriding, setOverriding] = useState(false);
-  const [overrideReason, setOverrideReason] = useState("");
-  const [overrideFollowUp, setOverrideFollowUp] = useState(false);
-  const [answeringOther, setAnsweringOther] = useState(false);
-  const [otherWords, setOtherWords] = useState("");
-  const overrideError = mergeOverrideReasonError(overrideReason);
-  const overrideTrigger = useRef<HTMLButtonElement>(null);
-  const overrideCancel = useRef<HTMLButtonElement>(null);
+  const confirmed = q.status === "resolved";
+  const [quote, setQuote] = useMergeQuoteDraft(projectId, q.id, confirmed);
+  // A kept draft shows on return; afterwards the fold is the person's.
+  const [quoteOpen] = useState(() => !!quote);
+  const [dialog, setDialog] = useState<{
+    mode: MergeDialogMode;
+    /** Suggested writes are for one suggestion version and its news. */
+    suggestion?: string;
+  }>();
+  const opener = useRef<HTMLElement | null>(null);
+  const menuOpensDialog = useRef(false);
+  const more = useRef<HTMLButtonElement>(null);
   // C-192: once confirmed, only a return is still possible (failed check).
   const suggestion =
-    q.status === "resolved" && q.suggestion?.option !== "request_changes"
+    confirmed && q.suggestion?.option !== "request_changes"
       ? undefined
       : q.suggestion;
+  const fresh = suggestion && !suggestion.stale ? suggestion : undefined;
   const [reason, setReason] = usePrefilledReason(suggestion);
   const action = useAction(done);
   const merge = q.merge_confirmation;
   const check = merge?.merge_check;
-  const confirmed = q.status === "resolved";
   const controls = useRef<HTMLFormElement>(null);
   const [acceptedTakeover, setAcceptedTakeover] = useState<string>();
   const takeoverKey = JSON.stringify([
@@ -682,130 +667,191 @@ export function MergeConfirmation({
     !confirmed;
   const needsTakeover = pmTakeover && acceptedTakeover !== takeoverKey;
   const preChecks = merge?.pre_merge_checks ?? [];
+  const openPreChecks = preChecks.filter((c) => c.status !== "passed");
   const blockers = merge?.blockers ?? ["检查状态尚未读取，请刷新"];
-  const holds = merge?.blocking_human_actions ?? [];
   const optionalPending = merge?.optional_pending ?? [];
   const mergeBlocked = blockers.length > 0;
   const cardId = q.card_id ?? q.related_cards[0]?.id ?? null;
-  const decide = (option: "merge", viaSuggestion = false) =>
+  const failed =
+    !!merge?.merge_gate_enabled &&
+    !merge.merge_noop &&
+    !!check &&
+    ["failed", "timed_out"].includes(check.status);
+  const interrupted =
+    !!merge?.merge_gate_enabled &&
+    !merge.merge_noop &&
+    !!check &&
+    ["interrupted", "executor_unreachable"].includes(check.status);
+  const suggestionKey = JSON.stringify([
+    suggestion?.version,
+    suggestion?.progress?.token,
+  ]);
+  // A dialog closes once what it would write no longer applies.
+  const dialogMode =
+    dialog &&
+    !needsTakeover &&
+    // C-192: once confirmed, only a return (own or suggested) still applies.
+    (dialog.mode === "return" ||
+      dialog.mode === "suggested-return" ||
+      !confirmed) &&
+    (dialog.suggestion === undefined ||
+      (dialog.suggestion === suggestionKey && !!fresh))
+      ? dialog.mode
+      : undefined;
+  const openDialog = (mode: MergeDialogMode, from: HTMLElement | null) => {
+    opener.current = from;
+    setDialog({
+      mode,
+      ...(mode.startsWith("suggested-") ? { suggestion: suggestionKey } : {}),
+    });
+  };
+  const fromMenu = (mode: MergeDialogMode) => () => {
+    menuOpensDialog.current = true;
+    openDialog(mode, more.current);
+  };
+  const decide = (viaSuggestion = false) =>
     action.run(
       [
         projectId,
         q.id,
         "resolve",
-        option,
+        "merge",
         quote,
         viaSuggestion,
         viaSuggestion ? suggestion?.progress?.token : undefined,
         viaSuggestion ? suggestion?.version : undefined,
       ],
-      (key) =>
-        viaSuggestion
+      async (key) => {
+        await (viaSuggestion
           ? client.applySuggestion(
               projectId,
               q.id,
-              option,
+              "merge",
               quote,
               key,
               suggestion?.progress?.token,
               suggestion?.version,
             )
-          : client.recordDecision(projectId, q.id, option, quote, key),
+          : client.recordDecision(projectId, q.id, "merge", quote, key));
+        setQuote("");
+      },
     );
-  const directActions = (
-    <>
-      {q.decider === "role:pm" &&
-        !!merge?.decision_evidence_required?.length && (
-          <p className="hint">
-            你已批准相关范围或权限改动。PM
-            确认合并前仍须逐项核对当前交付与拍板一致；超出批准的内容会交给你。
-          </p>
-        )}
-      {!confirmed && (
-        <button
-          type="submit"
-          form={`merge-${q.id}`}
-          className={suggestion && !suggestion.stale ? "quiet" : undefined}
-          disabled={action.busy || mergeBlocked}
-        >
-          {merge?.merge_check?.level === "card"
-            ? "确认合并（批次检查通过后生效）"
-            : "确认合并"}
-        </button>
-      )}
-      {!confirmed && mergeBlocked && (
-        <Button
-          ref={overrideTrigger}
-          disabled={action.busy}
-          onClick={() => {
-            setOverrideReason("");
-            setOverrideFollowUp(false);
-            setOverriding(true);
-          }}
-        >
-          仍要合并
-        </Button>
-      )}
-      {merge?.merge_gate_enabled &&
-        !merge.merge_noop &&
-        check &&
-        ["failed", "timed_out"].includes(check.status) &&
-        cardId && (
-          <button
-            type="button"
-            className="quiet"
-            disabled={action.busy}
-            onClick={() =>
-              void action.run(
-                [
-                  projectId,
-                  cardId,
-                  "recheck",
-                  check.completion_id,
-                  check.attempt_id,
-                ],
-                (key) =>
-                  client.recheckMerge(
-                    projectId,
-                    cardId,
-                    check.completion_id,
-                    key,
-                  ),
-              )
-            }
-          >
-            重新检查
-          </button>
-        )}
-      {!confirmed && (
-        <button
-          type="button"
-          className="quiet"
-          disabled={action.busy}
-          onClick={() => setHolding(true)}
-        >
-          暂不合并
-        </button>
-      )}
-      <button
-        type="button"
-        className="quiet"
-        disabled={action.busy}
-        onClick={() => setReturning(true)}
-      >
-        退回修改
-      </button>
-      {!confirmed && (
-        <Button
-          variant="ghost"
-          disabled={action.busy}
-          onClick={() => setAnsweringOther(true)}
-        >
-          {decisionOtherOption.description}
-        </Button>
-      )}
-    </>
+  const recheck =
+    failed && cardId && check
+      ? () =>
+          void action.run(
+            [
+              projectId,
+              cardId,
+              "recheck",
+              check.completion_id,
+              check.attempt_id,
+            ],
+            (key) =>
+              client.recheckMerge(projectId, cardId, check.completion_id, key),
+          )
+      : undefined;
+  const follow = (button: HTMLElement) => {
+    if (!fresh) return;
+    if (fresh.option === "request_changes")
+      openDialog("suggested-return", button);
+    else if (mergeBlocked) return;
+    else if (fresh.progress) openDialog("suggested-merge", button);
+    else void decide(true);
+  };
+  const suggestionLabel =
+    suggestion &&
+    (SUGGESTION_COPY.mergeOptions[suggestion.option] ?? suggestion.option);
+  const mergeLabel =
+    check?.level === "card" ? "确认合并（批次检查通过后生效）" : "确认合并";
+  const reasonId = `merge-blocked-${q.id}`;
+  const menu: MenuItem[] = [
+    ...(fresh && !confirmed
+      ? [
+          {
+            id: "merge",
+            label: mergeLabel,
+            disabled: mergeBlocked,
+            onSelect: () => void decide(),
+          },
+        ]
+      : []),
+    ...(recheck
+      ? [{ id: "recheck", label: "重新检查", onSelect: recheck }]
+      : []),
+    ...(confirmed
+      ? []
+      : [{ id: "hold", label: "暂不合并…", onSelect: fromMenu("hold") }]),
+    // Confirmed without a suggestion, 退回修改 is the main button.
+    ...(confirmed && !fresh
+      ? []
+      : [{ id: "return", label: "退回修改…", onSelect: fromMenu("return") }]),
+    ...(confirmed
+      ? []
+      : [
+          {
+            id: "other",
+            label: `${decisionOtherOption.description}…`,
+            onSelect: fromMenu("other"),
+          },
+          ...(mergeBlocked
+            ? [
+                { id: "override-separator", kind: "separator" as const },
+                {
+                  id: "override",
+                  label: "仍要合并…",
+                  onSelect: fromMenu("override"),
+                },
+              ]
+            : []),
+        ]),
+  ];
+  const main = needsTakeover ? null : fresh ? (
+    <Button
+      size="regular"
+      variant="emphasis"
+      disabled={action.busy || (fresh.option === "merge" && mergeBlocked)}
+      aria-describedby={
+        fresh.option === "merge" && mergeBlocked ? reasonId : undefined
+      }
+      onClick={(event) => follow(event.currentTarget)}
+    >
+      按建议：{suggestionLabel}
+    </Button>
+  ) : confirmed ? (
+    <Button
+      size="regular"
+      variant="emphasis"
+      disabled={action.busy}
+      onClick={(event) => openDialog("return", event.currentTarget)}
+    >
+      退回修改
+    </Button>
+  ) : (
+    <Button
+      type="submit"
+      size="regular"
+      variant="emphasis"
+      disabled={action.busy || mergeBlocked}
+      aria-describedby={mergeBlocked ? reasonId : undefined}
+    >
+      {mergeLabel}
+    </Button>
   );
+  const mustFix =
+    merge?.reviews.flatMap((review) =>
+      review.issues
+        .filter(
+          (issue) =>
+            issue.must_fix &&
+            !(
+              review.verdict === "conditional" &&
+              review.followup_card_id &&
+              issue.impact === "ux_only"
+            ),
+        )
+        .map((issue) => ({ review, issue })),
+    ) ?? [];
   const content = (
     <>
       {q.plain_summary ? (
@@ -813,103 +859,50 @@ export function MergeConfirmation({
       ) : (
         <p className="hint">尚未提供改动概述 / 风险尚未说明</p>
       )}
+      <MergeStatusLine q={q} elapsed={elapsed} />
       <DecisionRouting decision={q} />
       {q.status === "snoozed" && q.snooze && (
         <p role="status" aria-label="已暂缓">
           暂缓原因：{q.snooze.reason}
         </p>
       )}
-      <SourceMergeSuggestion
-        client={client}
-        projectId={projectId}
-        decision={q}
-        done={done}
-      />
-      {!confirmed && <PreMergeChecks checks={preChecks} />}
-      {merge?.reviews.flatMap((review) =>
-        review.issues
-          .filter(
-            (issue) =>
-              issue.must_fix &&
-              !(
-                review.verdict === "conditional" &&
-                review.followup_card_id &&
-                issue.impact === "ux_only"
-              ),
-          )
-          .map((issue) => (
-            <p className="error" key={`${review.id}/${issue.description}`}>
-              必须修复：{issue.description}
-              {issue.impact && ` · ${reviewImpactLabel[issue.impact]}`}
-            </p>
-          )),
+      {suggestion && (
+        <section
+          className="decision-suggestion-line"
+          aria-label={`${q.id} ${SUGGESTION_COPY.region}`}
+        >
+          <span>
+            {SUGGESTION_COPY.line(suggestionLabel ?? "", suggestion.rationale)}
+          </span>{" "}
+          {suggestion.stale && (
+            <Tooltip content={SUGGESTION_COPY.staleHint}>
+              <span>
+                <StatusTag status="superseded" label={SUGGESTION_COPY.stale} />
+              </span>
+            </Tooltip>
+          )}
+          {fresh?.progress && (
+            <details>
+              <summary>
+                {SUGGESTION_COPY.progress(fresh.progress.count)}
+              </summary>
+              <SuggestionProgressEntries progress={fresh.progress} />
+            </details>
+          )}
+        </section>
       )}
-      {merge?.known_gaps
-        ?.filter((gap) => gap.precondition)
-        .map((gap) => (
-          <p
-            className="merge-exception"
-            key={`${gap.description}/${gap.precondition}`}
-          >
-            {gap.description} · 前置条件：{gap.precondition}
-          </p>
-        ))}
-      {check?.summary &&
-        ["failed", "timed_out", "interrupted", "executor_unreachable"].includes(
-          check.status,
-        ) && <p className="merge-check-summary">{check.summary}</p>}
-      <DecisionAttachments attachments={q.attachments} />
-      {merge?.merge_gate_invalid && (
-        <p className="error">合并闸门配置无效，请查看 server 启动日志</p>
-      )}
-      {merge?.merge_noop && (
-        <p className="hint">
-          主机已验证交付均在基线中，无需合并检查；请确认是否完成此次合并。
+      {!confirmed && openPreChecks.length > 0 && (
+        <p role="status" aria-label={PRE_MERGE_COPY.region}>
+          {PRE_MERGE_COPY.waitingTitle(openPreChecks.map((c) => c.label))}
         </p>
       )}
-      {merge?.merge_gate_enabled &&
-        !merge.merge_noop &&
-        check &&
-        ["failed", "timed_out"].includes(check.status) && (
-          <p className="hint" role="note">
-            合并检查：未通过。检查不会自己变成通过，请退回修改；确认是偶发失败的，可以重新检查。
-          </p>
-        )}
-      {merge?.merge_gate_enabled &&
-        !merge.merge_noop &&
-        check &&
-        ["interrupted", "executor_unreachable"].includes(check.status) && (
-          <p className="hint" role="note">
-            合并检查：已中断。主机恢复后会自动重新排队；也可以先退回修改或暂不合并。
-          </p>
-        )}
-      {!confirmed && (
-        <div role="status" aria-label="合并前置条件">
-          {mergeBlocked ? (
-            <>
-              <p>等待中：</p>
-              <ul>
-                {blockers.map((reason) => (
-                  <li key={reason}>{reason}</li>
-                ))}
-              </ul>
-            </>
-          ) : (
-            <p>检查都已通过</p>
-          )}
-          {optionalPending.length > 0 && (
-            <>
-              <p>{OPTIONAL_VERIFIERS_LABEL}：</p>
-              <ul aria-label={OPTIONAL_VERIFIERS_LABEL}>
-                {optionalPending.map((item) => (
-                  <li key={item.id}>
-                    {item.title}（{item.id}）
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </div>
+      {!confirmed && optionalPending.length > 0 && (
+        <p>
+          {OPTIONAL_VERIFIERS_LABEL}：
+          {optionalPending
+            .map((item) => `${item.title}（${item.id}）`)
+            .join("、")}
+        </p>
       )}
       {pmTakeover && (
         <div data-needs-focus={needsTakeover ? "" : undefined}>
@@ -927,51 +920,8 @@ export function MergeConfirmation({
             accepted={!needsTakeover}
             onAccept={() => setAcceptedTakeover(takeoverKey)}
             controls={controls}
+            regular
             system={q.decider === "system"}
-          />
-        </div>
-      )}
-      {!needsTakeover && suggestion && (
-        <div data-needs-focus="">
-          <DecisionSuggestion
-            id={q.id}
-            suggestion={suggestion}
-            explicitAction
-            actions={directActions}
-            label={
-              SUGGESTION_COPY.mergeOptions[suggestion.option] ??
-              suggestion.option
-            }
-            busy={
-              action.busy || (suggestion.option === "merge" && mergeBlocked)
-            }
-            reason={reason}
-            onReason={setReason}
-            onApply={() => {
-              if (suggestion.option === "request_changes")
-                void action.run(
-                  [
-                    projectId,
-                    q.id,
-                    "suggestion",
-                    "request_changes",
-                    reason,
-                    suggestion.progress?.token,
-                    suggestion.version,
-                  ],
-                  (key) =>
-                    client.applySuggestion(
-                      projectId,
-                      q.id,
-                      "request_changes",
-                      reason,
-                      key,
-                      suggestion.progress?.token,
-                      suggestion.version,
-                    ),
-                );
-              else if (!mergeBlocked) void decide("merge", true);
-            }}
           />
         </div>
       )}
@@ -984,13 +934,69 @@ export function MergeConfirmation({
         onSubmit={(e) => {
           e.preventDefault();
           if (needsTakeover || confirmed || mergeBlocked) return;
-          void decide("merge");
+          void decide();
         }}
       >
+        <div data-needs-focus="">
+          <NeedsFormActions>
+            {main}
+            {menu.length > 0 && (
+              <Menu
+                label="更多合并操作"
+                onCloseAutoFocus={(event) => {
+                  // The dialog being opened takes focus; it returns it to ⋯.
+                  if (menuOpensDialog.current) {
+                    event.preventDefault();
+                    menuOpensDialog.current = false;
+                  }
+                }}
+                trigger={
+                  <MoreButton
+                    ref={more}
+                    label="更多合并操作"
+                    size="regular"
+                    variant="default"
+                    disabled={action.busy}
+                  />
+                }
+                items={menu}
+              />
+            )}
+          </NeedsFormActions>
+        </div>
+        {!confirmed &&
+          (mergeBlocked ? (
+            <p
+              id={reasonId}
+              className="hint"
+              role="status"
+              aria-label="合并前置条件"
+            >
+              还不能合并：{blockers.join("；")}
+            </p>
+          ) : (
+            // Announced, not shown twice: the status line already says so.
+            <div
+              role="status"
+              aria-label="合并前置条件"
+              className="visually-hidden"
+            >
+              检查都已通过
+            </div>
+          ))}
+        <NeedsFormFeedback>
+          <RequestFeedback
+            interactive
+            pending={action.busy}
+            pendingMessage="提交中…"
+            error={action.error}
+            message={action.message}
+          />
+        </NeedsFormFeedback>
         {confirmed ? (
           <p className="hint">{q.why}</p>
         ) : (
-          <details className="merge-quote">
+          <details className="merge-quote" open={quoteOpen || undefined}>
             <summary>补充说明</summary>
             <label>
               补充说明（可选，会作为你的原话记录）
@@ -1002,296 +1008,80 @@ export function MergeConfirmation({
             </label>
           </details>
         )}
-        {(!suggestion || suggestion.stale) && (
-          <div className="action-row" data-needs-focus="">
-            {directActions}
-          </div>
-        )}
       </form>
-      {holding && !confirmed && !needsTakeover && (
-        <form
-          aria-label="暂缓合并"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (
-              !holdReason.trim() ||
-              (holdUntil && !Number.isFinite(Date.parse(holdUntil)))
-            )
-              return;
-            const until = holdUntil
-              ? new Date(holdUntil).toISOString()
-              : undefined;
-            void action.run(
-              [projectId, q.id, "hold", holdReason, until],
-              async (key) => {
-                await client.recordDecision(
-                  projectId,
-                  q.id,
-                  "hold",
-                  holdReason,
-                  key,
-                  false,
-                  until,
-                );
-                setHolding(false);
-                setHoldReason("");
-                setHoldUntil("");
-              },
-            );
-          }}
-        >
-          <label>
-            暂缓原因（必填）
-            <Textarea
-              required
-              value={holdReason}
-              onChange={(e) => setHoldReason(e.target.value)}
-            />
-          </label>
-          <label>
-            暂缓到期时间（可选）
-            <input
-              type="datetime-local"
-              value={holdUntil}
-              onChange={(e) => setHoldUntil(e.target.value)}
-            />
-          </label>
-          <p className="hint">
-            不填到期时间时使用项目默认暂缓时长，到期后自动放回待处理。
+      <SourceMergeSuggestion
+        client={client}
+        projectId={projectId}
+        decision={q}
+        done={done}
+      />
+      <details className="needs-merge-section">
+        <summary>合并详情</summary>
+        <DecisionDetailsMeta q={q} projectId={projectId} elapsed={elapsed} />
+        {mustFix.map(({ review, issue }) => (
+          <p className="error" key={`${review.id}/${issue.description}`}>
+            必须修复：{issue.description}
+            {issue.impact && ` · ${reviewImpactLabel[issue.impact]}`}
           </p>
-          <button type="submit" disabled={action.busy || !holdReason.trim()}>
-            登记暂缓
-          </button>
-          <button
-            type="button"
-            className="quiet"
-            disabled={action.busy}
-            onClick={() => setHolding(false)}
-          >
-            取消暂缓
-          </button>
-        </form>
-      )}
-      <Dialog.Root
-        open={overriding && !confirmed && !needsTakeover}
-        onOpenChange={setOverriding}
-      >
-        <Dialog.Portal>
-          <Dialog.Overlay className="pre-merge-overlay" />
-          <Dialog.Content
-            role="alertdialog"
-            aria-modal="true"
-            className="pre-merge-dialog pre-merge-checks pre-merge-waiting"
-            aria-describedby={undefined}
-            onOpenAutoFocus={(event) => {
-              event.preventDefault();
-              overrideCancel.current?.focus();
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              overrideTrigger.current?.focus();
-            }}
-          >
-            <Dialog.Title>仍要确认合并？</Dialog.Title>
-            <p>
-              以下条件尚未满足。请写明仍要确认的理由，系统会记录理由和当前缺项。
+        ))}
+        {merge?.known_gaps
+          ?.filter((gap) => gap.precondition)
+          .map((gap) => (
+            <p
+              className="merge-exception"
+              key={`${gap.description}/${gap.precondition}`}
+            >
+              {gap.description} · 前置条件：{gap.precondition}
             </p>
-            <ul>
-              {blockers.map((reason) => (
-                <li key={reason}>{reason}</li>
-              ))}
-            </ul>
-            <label>
-              强行合并理由（必填）
-              <Textarea
-                value={overrideReason}
-                aria-invalid={!!overrideReason.trim() && !!overrideError}
-                aria-describedby={
-                  overrideReason.trim() && overrideError
-                    ? `override-error-${q.id}`
-                    : undefined
-                }
-                onChange={(event) => setOverrideReason(event.target.value)}
-              />
-            </label>
-            {overrideReason.trim() && overrideError && (
-              <p id={`override-error-${q.id}`} className="error" role="alert">
-                {overrideError}
-              </p>
-            )}
-            {holds.length > 0 && (
-              <fieldset aria-label="挡合并的人工事项">
-                <p>
-                  {`人工事项 ${holds.map((h) => h.id).join("、")} 未完成，会继续挡住合并。`}
-                </p>
-                <label>
-                  <Checkbox
-                    checked={overrideFollowUp}
-                    onCheckedChange={(v) => setOverrideFollowUp(v === true)}
-                  />
-                  一并改为合并后跟进
-                </label>
-              </fieldset>
-            )}
-            {action.error && (
-              <p className="error" role="alert">
-                {action.error}
-              </p>
-            )}
-            <div className="action-row">
-              <Dialog.Close asChild>
-                <button ref={overrideCancel} type="button">
-                  先不确认
-                </button>
-              </Dialog.Close>
-              <Button
-                disabled={
-                  action.busy ||
-                  !!overrideError ||
-                  (holds.length > 0 && !overrideFollowUp)
-                }
-                onClick={() => {
-                  if (overrideError || (holds.length > 0 && !overrideFollowUp))
-                    return;
-                  void action.run(
-                    [
-                      projectId,
-                      q.id,
-                      "merge-override",
-                      quote,
-                      overrideReason,
-                      holds.length > 0,
-                    ],
-                    async (key) => {
-                      if (holds.length > 0)
-                        await client.recordDecision(
-                          projectId,
-                          q.id,
-                          "merge",
-                          quote,
-                          key,
-                          false,
-                          undefined,
-                          overrideReason,
-                          true,
-                        );
-                      else
-                        await client.recordDecision(
-                          projectId,
-                          q.id,
-                          "merge",
-                          quote,
-                          key,
-                          false,
-                          undefined,
-                          overrideReason,
-                        );
-                      setOverriding(false);
-                    },
-                  );
-                }}
-              >
-                确认仍要合并
-              </Button>
-            </div>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      {answeringOther && !confirmed && !needsTakeover && (
-        <form
-          aria-label={`${q.id} ${decisionOtherOption.description}`}
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!otherWords.trim()) return;
-            void action.run(
-              [projectId, q.id, "resolve", DECISION_OTHER_OPTION, otherWords],
-              (key) =>
-                client.recordDecision(
-                  projectId,
-                  q.id,
-                  DECISION_OTHER_OPTION,
-                  otherWords,
-                  key,
-                ),
-            );
-          }}
-        >
-          <label>
-            你的决定（必填，会作为你的原话记录）
-            <Textarea
-              aria-label={`${q.id} 其他决定`}
-              required
-              value={otherWords}
-              onChange={(e) => setOtherWords(e.target.value)}
-            />
-          </label>
-          <div className="action-row">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={action.busy || !otherWords.trim()}
-            >
-              提交
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={action.busy}
-              onClick={() => setAnsweringOther(false)}
-            >
-              取消
-            </Button>
-          </div>
-        </form>
-      )}
-      {returning && !needsTakeover && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!reason.trim()) return;
-            void action.run(
-              [projectId, q.id, "resolve", "request_changes", reason],
-              (key) =>
-                client.recordDecision(
-                  projectId,
-                  q.id,
-                  "request_changes",
-                  reason,
-                  key,
-                ),
-            );
-          }}
-        >
-          <label>
-            退回原因（必填）
-            <Textarea
-              aria-label={`${q.id} 退回原因`}
-              required
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-            />
-          </label>
-          <div className="action-row">
-            <button type="submit" disabled={action.busy || !reason.trim()}>
-              确认退回修改
-            </button>
-            <button
-              type="button"
-              className="quiet"
-              disabled={action.busy}
-              onClick={() => setReturning(false)}
-            >
-              取消
-            </button>
-          </div>
-        </form>
-      )}
-      <MergeEvidence q={q} projectId={projectId} cardId={cardId} />
-      <RequestFeedback
-        interactive
-        pending={action.busy}
-        pendingMessage="提交中…"
-        error={action.error}
-        message={action.message}
+          ))}
+        {check?.summary && (failed || interrupted) && (
+          <p className="merge-check-summary">{check.summary}</p>
+        )}
+        {merge?.merge_gate_invalid && (
+          <p className="error">合并闸门配置无效，请查看 server 启动日志</p>
+        )}
+        {merge?.merge_noop && (
+          <p className="hint">
+            主机已验证交付均在基线中，无需合并检查；请确认是否完成此次合并。
+          </p>
+        )}
+        {failed && (
+          <p className="hint" role="note">
+            合并检查：未通过。检查不会自己变成通过，请退回修改；确认是偶发失败的，可以重新检查。
+          </p>
+        )}
+        {interrupted && (
+          <p className="hint" role="note">
+            合并检查：已中断。主机恢复后会自动重新排队；也可以先退回修改或暂不合并。
+          </p>
+        )}
+        {q.decider === "role:pm" &&
+          !!merge?.decision_evidence_required?.length && (
+            <p className="hint">
+              你已批准相关范围或权限改动。PM
+              确认合并前仍须逐项核对当前交付与拍板一致；超出批准的内容会交给你。
+            </p>
+          )}
+        <DecisionAttachments attachments={q.attachments} />
+        <MergeEvidence q={q} projectId={projectId} cardId={cardId} />
+      </details>
+      <MergeDialogs
+        mode={dialogMode}
+        q={q}
+        client={client}
+        projectId={projectId}
+        quote={quote}
+        reason={reason}
+        onReason={setReason}
+        suggestion={suggestion}
+        blockers={blockers}
+        done={done}
+        close={() => setDialog(undefined)}
+        restoreFocus={() => {
+          const target = opener.current;
+          (target?.isConnected ? target : more.current)?.focus();
+        }}
+        onMerged={() => setQuote("")}
       />
     </>
   );
@@ -1339,8 +1129,6 @@ export function MergeConfirmation({
       }
       bodyClassName="needs-merge"
     >
-      <DecisionDetailsMeta q={q} projectId={projectId} elapsed={elapsed} />
-      <MergeStatusLine q={q} elapsed={elapsed} />
       {content}
     </NeedsRow>
   );
