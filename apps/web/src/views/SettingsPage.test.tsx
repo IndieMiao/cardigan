@@ -1040,6 +1040,7 @@ test("C-1034 the first screen is 授权 with four common panels; 高级 folds th
     "角色",
     "卡片模板",
     "项目模板",
+    "新建项目",
     "成员",
     "飞书绑定",
   ]);

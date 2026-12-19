@@ -1,5 +1,7 @@
 # Workbench 布局回归
 
+C-1043 设置 → 高级 → 新建项目：`CHROMIUM_PATH=<Chrome Headless Shell> FONTCONFIG_FILE=apps/web/test-support/page-skeleton-fonts.conf TZ=UTC LANG=C.UTF-8 node apps/web/test-support/c1043-capture.mjs <新输出目录> [--before]`（仓库根目录运行；改前在基线 `apps/web/src` 上跑 `--before`，截最接近的“项目模板”分栏）。合成夹具 `c1043-fixture.tsx`：C-1044 设置夹具加三条新建记录——“Alpha 商城”停在 GitHub 步骤（失败并写明原因）、“Beta 看板”等 GitHub App 安装（进行中，带安装链接）、“Gamma 工具”已建好；模板可选“通用”“网页应用”。只在内存里，不跑真实命令、不连后端和生产数据。1440/390 亮暗：卡片列表、新建记录列表、三条记录的进度抽屉（Beta 展开“详情”）、新建表单，并输出卡片页 | 本页的并排图和 `report.json`（页标题、导航、面板标题与操作、表格、抽屉标题与操作、步骤行、状态标签、输入框的尺寸字号，横向溢出），断言无横向溢出。
+
 macOS 上 `<本机 Chromium>` 用 Playwright 自带浏览器（chrome-headless-shell、Chrome for Testing 或 Chromium），不用系统 Google Chrome：它每次启动都会把整个 App 复制到临时目录，被强制结束时副本留下（C-933）。`chromium.mjs` 和直接用 Playwright 的旧脚本在 macOS 上找到 `PLAYWRIGHT_BROWSERS_PATH` 或 `~/Library/Caches/ms-playwright` 里的自带浏览器时就用它，`CHROMIUM_PATH` 指向系统 Chrome 也会改用它；没有自带浏览器才用系统 Chrome。
 
 C-1037 Needs You 合并确认只留一个主按钮：`CHROMIUM_PATH=<本机 Chromium> TZ=UTC LANG=C.UTF-8 node apps/web/test-support/c1037-capture.mjs <新输出目录> [--before]`（仓库根目录运行），再用 `--compose <改前目录> <改后目录> <新输出目录>` 拼改前 | 改后、卡片页 | 改后的并排图。合成夹具 `c1037-fixture.tsx`：一条合并确认 Q-91（C-61），`?case=ready|failed|suggested|pm` 分别是检查都已通过、合并检查未通过（带必改项和带前置条件的遗留）、未过期的合并建议加一个可选验证项、PM 代确认未接手，`?fail` 让写入被拒；固定时钟，无业务服务和生产数据。`--before` 加载 `C1037_BASELINE_REF`（默认与 origin/main 的分叉点）的 `src/`。1440/390 亮暗：卡片页列表，四种情况点“处理”展开后的整页（截图前移走焦点，免得提示框盖住状态行）；改后另有打开 ⋯ 菜单（ready、failed）、⋯ → 暂不合并…（未填原因）和确认合并被拒。`c1037-measurements.json` 记录展开行内可见的按钮（文字、样式、尺寸、字号）、输入框、折叠标题、菜单项、“还不能合并”一句、对话框按钮和横向溢出，只记录不断言。
