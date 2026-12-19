@@ -17,6 +17,7 @@ import type {
 import { AGENT_TOOLS_CAPABILITY } from "./agent-tools.js";
 import {
   loadReadinessConfig,
+  networkThresholds,
   type ReadinessConfig,
 } from "./machine-readiness-config.js";
 import {
@@ -467,7 +468,11 @@ export interface ReadinessInput {
   readonly now: () => string;
   readonly signal?: AbortSignal | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
-  readonly config?: () => { config: ReadinessConfig; invalid: boolean };
+  readonly config?: () => {
+    config: ReadinessConfig;
+    invalid: boolean;
+    previous?: boolean;
+  };
   readonly run?: ReadinessRunner;
   readonly jumpProbe?: JumpProbeRunner;
   /** C-1026: the binding's MCP tunnel state; defaults to the supervisor's record. */
@@ -503,9 +508,11 @@ export async function observeReadiness(
 ): Promise<ReadinessOutcome> {
   const { store, project, machine, execution, health } = input;
   const run = input.run ?? runReadinessScript;
-  const { config, invalid } = (
+  const { config, invalid, previous } = (
     input.config ?? (() => loadReadinessConfig(input.env))
   )();
+  // C-1053: a machine's own network entry, otherwise the global thresholds.
+  const net = networkThresholds(config, machine);
   const declared = config.projects[project];
   const remote = machine !== "local";
   const endpoint = remote ? mcpEndpoint(execution) : undefined;
@@ -629,16 +636,16 @@ export async function observeReadiness(
     // Through a tunnel a loopback connect says nothing about the link.
     const rtt = tunnel ? undefined : observed?.rtt_ms;
     const measured =
-      config.payload_bytes > 0
+      net.payload_bytes > 0
         ? await probe<{
             bytes?: unknown;
             seconds?: unknown;
             complete?: unknown;
           }>(
             "throughput",
-            { bytes: config.payload_bytes },
+            { bytes: net.payload_bytes },
             30_000,
-            config.payload_bytes,
+            net.payload_bytes,
           )
         : undefined;
     const speed = (
@@ -663,13 +670,13 @@ export async function observeReadiness(
       sshRtt = (await probe<{ rtt_ms?: unknown }>("echo", { count: 5 }, 30_000))
         ?.rtt_ms;
       upload =
-        config.payload_bytes > 0
+        net.payload_bytes > 0
           ? speed(
               await probe<{
                 bytes?: unknown;
                 seconds?: unknown;
                 complete?: unknown;
-              }>("upload", { bytes: config.payload_bytes }, 30_000),
+              }>("upload", { bytes: net.payload_bytes }, 30_000),
             )
           : undefined;
       if (upload !== undefined && Number.isFinite(upload))
@@ -682,7 +689,7 @@ export async function observeReadiness(
       metrics.throughput_bytes_per_s = Math.round(rate);
     const parts = [
       rate === undefined
-        ? config.payload_bytes > 0
+        ? net.payload_bytes > 0
           ? "下行测速未完成"
           : undefined
         : Number.isFinite(rate)
@@ -691,7 +698,7 @@ export async function observeReadiness(
       ...(relay
         ? [
             upload === undefined
-              ? config.payload_bytes > 0
+              ? net.payload_bytes > 0
                 ? "上行测速未完成"
                 : undefined
               : Number.isFinite(upload)
@@ -709,14 +716,14 @@ export async function observeReadiness(
           : `${relay ? "到 MCP " : ""}往返未测到`,
     ].filter(Boolean);
     const tooSlow =
-      (finite(rtt) && rtt > config.max_rtt_ms) ||
-      (relay && finite(sshRtt) && sshRtt > config.max_rtt_ms) ||
-      (config.payload_bytes > 0 &&
+      (finite(rtt) && rtt > net.max_rtt_ms) ||
+      (relay && finite(sshRtt) && sshRtt > net.max_rtt_ms) ||
+      (net.payload_bytes > 0 &&
         (rate === undefined ||
-          rate < config.min_throughput_bytes_per_s ||
+          rate < net.min_throughput_bytes_per_s ||
           (relay &&
             (upload === undefined ||
-              upload < config.min_throughput_bytes_per_s))));
+              upload < net.min_throughput_bytes_per_s))));
     if (relay)
       items.push(
         jump === undefined
@@ -744,7 +751,7 @@ export async function observeReadiness(
     if (!observed && !measured)
       items.push({ key: "network", status: "unknown", detail: "链路未能测量" });
     else if (tooSlow) {
-      slow = `链路慢：${parts.join("，")}（阈值 ${mbps(config.min_throughput_bytes_per_s)}、${config.max_rtt_ms} ms）`;
+      slow = `链路慢：${parts.join("，")}（阈值 ${mbps(net.min_throughput_bytes_per_s)}、${net.max_rtt_ms} ms）`;
       items.push({ key: "network", status: "warning", detail: slow });
     } else
       items.push({ key: "network", status: "ok", detail: parts.join("，") });
@@ -832,7 +839,9 @@ export async function observeReadiness(
     items.push({
       key: "config",
       status: "warning",
-      detail: "就绪巡检配置无效，已按默认值检查",
+      detail: previous
+        ? "就绪巡检配置无效，整份未生效，已按上次有效配置检查"
+        : "就绪巡检配置无效，已按默认值检查",
     });
   return {
     readiness: {
