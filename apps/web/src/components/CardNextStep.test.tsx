@@ -2442,3 +2442,34 @@ test("C-936: Ctrl+Enter in a host action's result presses “确认已完成”,
     expect.any(String),
   );
 });
+
+test("C-1036: an action's unsent result survives leaving the card", async () => {
+  const detail = cardDetail({
+    card: {
+      ...card,
+      waiting_on: [{ kind: "human_action", ref: "H-4", label: "等你执行" }],
+    },
+    human_actions: [
+      {
+        id: "H-4",
+        card_id: "C-1",
+        instructions: "清理会话",
+        why_human: "",
+        expected_return: "",
+        status: "open",
+        quick_results: [{ key: "done", label: "已执行", text: "已执行" }],
+      },
+    ],
+  });
+  const first = panel(detail).region;
+  await pickMenu(first, "其他（自己填写）…");
+  fireEvent.change(within(first).getByLabelText("H-4 执行结果"), {
+    target: { value: "手动清理了一半" },
+  });
+  cleanup();
+  const back = panel(detail).region;
+  expect(
+    (within(back).getByLabelText("H-4 执行结果") as HTMLTextAreaElement).value,
+  ).toBe("手动清理了一半");
+  expect(actionNames(back)).toEqual(["确认已完成", "取消", "写评论"]);
+});

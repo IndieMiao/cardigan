@@ -209,7 +209,12 @@ const detail = (id: CardKey): CardDetail => {
     updated_at: now,
     merge_confirmations: [],
     decisions: q
-      ? [{ ...q, status: open ? "open" : "resolved" } as unknown as DecisionView]
+      ? [
+          {
+            ...q,
+            status: open ? "open" : "resolved",
+          } as unknown as DecisionView,
+        ]
       : [],
     human_actions: action
       ? [{ ...action, status: open ? "open" : "done" }]

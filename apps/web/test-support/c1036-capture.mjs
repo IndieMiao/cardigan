@@ -317,7 +317,8 @@ for (const stage of ["before", "after"]) {
               ...rect(summaryEl),
               font: font(summaryEl),
             },
-            actionsBox: q("[data-next-actions]") && rect(q("[data-next-actions]")),
+            actionsBox:
+              q("[data-next-actions]") && rect(q("[data-next-actions]")),
             textareas: root.querySelectorAll("textarea").length,
             radios: root.querySelectorAll("input[type=radio]").length,
             emphasis: root.querySelectorAll(".ui-button-emphasis").length,
@@ -418,7 +419,10 @@ for (const stage of ["before", "after"]) {
         await run(() => sessionStorage.clear());
         // The ⋯ menu of a decision with a recommendation, open.
         await openCard(theme, "C-61");
-        await run((p) => document.querySelector(p).scrollIntoView({ block: "start" }), panel);
+        await run(
+          (p) => document.querySelector(p).scrollIntoView({ block: "start" }),
+          panel,
+        );
         await press(more);
         await until("!!document.querySelector('[role=menu]')");
         await delay(200);
@@ -433,7 +437,9 @@ for (const stage of ["before", "after"]) {
         // 详细信息 of the completion review, expanded.
         await openCard(theme, "C-62");
         await pick(`${panel} details > summary`);
-        await until(`document.querySelector('${panel} details')?.open === true`);
+        await until(
+          `document.querySelector('${panel} details')?.open === true`,
+        );
         await record(`attach-open-${tag}.png`, panel);
         // A refused answer: the reason in the panel, the button for a retry.
         await openCard(theme, "C-60", "?answer=fail");
@@ -442,13 +448,26 @@ for (const stage of ["before", "after"]) {
         await record(`approve-failed-${tag}.png`, panel);
         // The action's ⋯ menu.
         await openCard(theme, "C-63");
-        await run((p) => document.querySelector(p).scrollIntoView({ block: "start" }), panel);
+        await run(
+          (p) => document.querySelector(p).scrollIntoView({ block: "start" }),
+          panel,
+        );
         await press(more);
         await until("!!document.querySelector('[role=menu]')");
         await delay(200);
         await record(`quick-menu-${tag}.png`, panel, true);
-        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-        await send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await send("Input.dispatchKeyEvent", {
+          type: "keyDown",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+        });
+        await send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: "Escape",
+          code: "Escape",
+          windowsVirtualKeyCode: 27,
+        });
       }
   } finally {
     await browser?.close();
@@ -467,7 +486,14 @@ try {
   for (const width of [1440, 390])
     for (const theme of ["light", "dark"]) {
       const t = `${width}-${theme}`;
-      for (const page of ["approve", "choose", "attach", "quick", "plain", "list"])
+      for (const page of [
+        "approve",
+        "choose",
+        "attach",
+        "quick",
+        "plain",
+        "list",
+      ])
         pairs.push([
           `${page}-${t}`,
           `${page}-before-${t}.png`,
