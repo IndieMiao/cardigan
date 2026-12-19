@@ -148,7 +148,8 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   // C-1043: the new project page.
   "/api/project-new",
   "/api/project-new/:project",
-  "/api/project-new/:project/retry",
+  "/api/project-new/:project/(retry|staff)",
+  "/api/project-new-staff",
   "/api/feishu-settings",
   "/api/feishu-settings/(preview|confirm)",
   "/api/feishu-settings/test/(lark|lark_app)",

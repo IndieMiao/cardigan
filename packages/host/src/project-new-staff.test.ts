@@ -105,6 +105,13 @@ describe("project new staffing (C-1045)", () => {
     expect(result.problems.join("\n")).toContain(
       "PM Office选不出来：候选 E-4 张良、E-6 萧何 都没在其它项目当PM Office；用 --pm-office <E-n> 指定",
     );
+    // C-1043: the roster and the decided seats still come back for the page.
+    expect(result.partial?.add).toEqual(["E-1", "E-4", "E-6", "E-7", "E-8"]);
+    expect(result.partial?.seats).toEqual({
+      pm_office: undefined,
+      pm_ops: undefined,
+      host_ops: "E-7",
+    });
   });
 
   test("explicit seats are used and join the project; wrong ones say why", () => {

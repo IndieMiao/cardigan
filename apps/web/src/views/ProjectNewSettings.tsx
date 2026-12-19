@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type CardiganClient,
   describeWriteError,
+  type ProjectNewStaffInput,
+  type ProjectNewStaffOptions,
   type ProjectNewStepStatus,
   type ProjectNewView,
 } from "../api.js";
@@ -9,6 +11,12 @@ import { Drawer } from "../components/Drawer.js";
 import { EmptyState, StatusTag, Time } from "../components/Foundation.js";
 import { CardDetailLayout } from "../components/layout/CardDetailLayout.js";
 import { DataTableCell } from "../components/layout/DataTableLayout.js";
+import {
+  EvidenceEmpty,
+  EvidenceList,
+  EvidencePicker,
+  EvidenceRow,
+} from "../components/layout/EvidencePickerLayout.js";
 import {
   SettingsDetails,
   SettingsDialogActions,
@@ -27,6 +35,7 @@ import {
 } from "../components/layout/SettingsLayout.js";
 import { RequestFeedback } from "../components/RequestFeedback.js";
 import { Button } from "../components/ui/button.js";
+import { IdBadge } from "../components/ui/id-badge.js";
 import { Input } from "../components/ui/input.js";
 import { SelectControl } from "../components/ui/select-control.js";
 import {
@@ -85,6 +94,161 @@ const installLink = (url: string | null) =>
     ? url
     : undefined;
 
+/** The page's choice; seeded with the command's defaults (C-1045). */
+type StaffDraft = ProjectNewStaffInput;
+
+function staffDraft(
+  options: ProjectNewStaffOptions,
+  asked?: ProjectNewView["staff"],
+): StaffDraft {
+  const seat = (key: ProjectNewStaffOptions["seats"][number]["key"]) => {
+    const spec = options.seats.find((s) => s.key === key);
+    const given = asked?.[key] ?? null;
+    if (given !== null && spec?.candidates.some((c) => c.id === given))
+      return given;
+    return spec?.selected ?? null;
+  };
+  const offered = new Set(options.employees.map((e) => e.id));
+  return {
+    employees:
+      asked?.employees != null
+        ? asked.employees.filter((id) => offered.has(id))
+        : options.employees.filter((e) => e.selected).map((e) => e.id),
+    pm_office: seat("pm_office"),
+    pm_ops: seat("pm_ops"),
+    host_ops: seat("host_ops"),
+  };
+}
+
+/** The first seat that has candidates but no holder yet. */
+function missingSeat(options: ProjectNewStaffOptions, draft: StaffDraft) {
+  return options.seats.find(
+    (seat) => seat.candidates.length > 0 && draft[seat.key] === null,
+  );
+}
+
+/** Seat holders, then the employees who join; a checklist like 标记完成's. */
+function StaffFields({
+  options,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  options: ProjectNewStaffOptions;
+  value: StaffDraft;
+  onChange: (next: StaffDraft) => void;
+  disabled?: boolean;
+}) {
+  const all = options.employees.map((e) => e.id);
+  const allPicked =
+    all.length > 0 && all.every((id) => value.employees.includes(id));
+  return (
+    <>
+      {options.seats.map((seat) => (
+        <label key={seat.key}>
+          {seat.label}
+          <SelectControl
+            required={seat.candidates.length > 0}
+            disabled={disabled || seat.candidates.length === 0}
+            value={value[seat.key] ?? ""}
+            onValueChange={(next) =>
+              onChange({ ...value, [seat.key]: next || null })
+            }
+          >
+            {seat.candidates.length === 0 ? (
+              <option value="">不指定员工</option>
+            ) : (
+              <>
+                {value[seat.key] === null && (
+                  <option value="" disabled>
+                    请选择
+                  </option>
+                )}
+                {seat.candidates.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.id} {c.name}
+                  </option>
+                ))}
+              </>
+            )}
+          </SelectControl>
+        </label>
+      ))}
+      <EvidencePicker
+        label="员工"
+        count={`已选 ${value.employees.length}/${all.length}`}
+        actions={
+          all.length > 0 && (
+            <Button
+              variant="ghost"
+              disabled={disabled}
+              onClick={() =>
+                onChange({ ...value, employees: allPicked ? [] : all })
+              }
+            >
+              {allPicked ? "全不选" : "全选"}
+            </Button>
+          )
+        }
+      >
+        {all.length > 0 ? (
+          <EvidenceList label="加进新项目的员工">
+            {options.employees.map((e) => (
+              <EvidenceRow
+                key={e.id}
+                checked={value.employees.includes(e.id)}
+                disabled={disabled}
+                onCheckedChange={(checked) =>
+                  onChange({
+                    ...value,
+                    employees: checked
+                      ? all.filter(
+                          (id) => id === e.id || value.employees.includes(id),
+                        )
+                      : value.employees.filter((id) => id !== e.id),
+                  })
+                }
+                name={e.name}
+                trailing={<IdBadge id={e.id} />}
+              />
+            ))}
+          </EvidenceList>
+        ) : (
+          <EvidenceEmpty>没有要加的员工</EvidenceEmpty>
+        )}
+      </EvidencePicker>
+    </>
+  );
+}
+
+/** Staffing choices for `target`; undefined target loads nothing. */
+function useStaffOptions(
+  client: CardiganClient,
+  target:
+    | { readonly template: string }
+    | { readonly project: string }
+    | undefined,
+) {
+  const key =
+    target === undefined
+      ? ""
+      : "project" in target
+        ? `project:${target.project}`
+        : `template:${target.template}`;
+  const load = useCallback(async () => {
+    if (!key) return undefined;
+    if (!client.projectNewStaff) throw new Error("当前服务不支持选员工");
+    const [kind, id] = [
+      key.slice(0, key.indexOf(":")),
+      key.slice(key.indexOf(":") + 1),
+    ];
+    return client.projectNewStaff(
+      kind === "project" ? { project: id } : { template: id },
+    );
+  }, [client, key]);
+  return { target: key, ...useResource(load) };
+}
+
 type View =
   | { readonly kind: "create" }
   | { readonly kind: "progress"; readonly project: string };
@@ -129,7 +293,7 @@ export function ProjectNewSettings({
       tabIndex={-1}
       title="新建项目"
       titleId="project-new-title"
-      help="填项目名就能建：不填仓库地址时在主机 gh 登录的账号下新建同名私有仓库，不填代号时自动生成，项目模板默认“通用”。依次建项目、套用模板、建或接仓库、等 GitHub App 覆盖仓库、克隆并登记、写合并闸门、给员工加上本项目、建并启动常驻 PM 和主机运维、跑 project doctor、建开工需求卡。某一步失败时写明原因，点“重试”从这一步接着做；离开页面不影响进行中的步骤。与终端的 cardigan project new 共用同一流程和进度记录。"
+      help="填项目名就能建：不填仓库地址时在主机 gh 登录的账号下新建同名私有仓库，不填代号时自动生成，项目模板默认“通用”。员工和 PM Office、PM Ops、主机运维按与命令行相同的规则预选，可以改。依次建项目、套用模板、建或接仓库、等 GitHub App 覆盖仓库、克隆并登记、写合并闸门、给选中的员工加上本项目、建并启动常驻 PM 和主机运维、建开工需求卡、跑 project doctor。某一步失败时写明原因，点“重试”从这一步接着做；离开页面不影响进行中的步骤。与终端的 cardigan project new 共用同一流程和进度记录。"
       actions={
         <Button
           variant="primary"
@@ -254,6 +418,30 @@ function CreateDrawer({
     (templates.some((t) => t.id === DEFAULT_TEMPLATE)
       ? DEFAULT_TEMPLATE
       : (templates[0]?.id ?? ""));
+  const staffOptions = useStaffOptions(
+    client,
+    chosen ? { template: chosen } : undefined,
+  );
+  // A new template offers other people: start again from its defaults.
+  const [staff, setStaff] = useState<{
+    readonly key: string;
+    readonly draft: StaffDraft;
+    readonly touched: boolean;
+  }>();
+  const options = staffOptions.data;
+  useEffect(() => {
+    if (!options) return;
+    setStaff((old) =>
+      old?.key === staffOptions.target
+        ? old
+        : {
+            key: staffOptions.target,
+            draft: staffDraft(options),
+            touched: false,
+          },
+    );
+  }, [options, staffOptions.target]);
+  const draft = staff?.key === staffOptions.target ? staff.draft : undefined;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const sending = useRef(false);
@@ -264,7 +452,7 @@ function CreateDrawer({
     },
     [],
   );
-  const dirty = Boolean(name || repo || code || template);
+  const dirty = Boolean(name || repo || code || template || staff?.touched);
   const guard = useDraftLeaveGuard(
     dirty && !busy,
     projectId,
@@ -277,7 +465,13 @@ function CreateDrawer({
     code && !/^[A-Z][A-Z0-9]{2,3}$/u.test(code.trim())
       ? "3～4 位大写字母或数字，以字母开头"
       : undefined;
-  const ready = name.trim() !== "" && !codeError && chosen !== "" && !busy;
+  const ready =
+    name.trim() !== "" &&
+    !codeError &&
+    chosen !== "" &&
+    options !== undefined &&
+    draft !== undefined &&
+    !busy;
   const close = () => {
     if (!busy) guard.ask(onClose);
   };
@@ -298,6 +492,11 @@ function CreateDrawer({
           onSubmit={async (event) => {
             event.preventDefault();
             if (!ready || sending.current || !client.createProjectNew) return;
+            const missing = missingSeat(options, draft);
+            if (missing) {
+              setError(`请选择${missing.label}`);
+              return;
+            }
             sending.current = true;
             setBusy(true);
             setError("");
@@ -308,6 +507,7 @@ function CreateDrawer({
                 ...(repo.trim() ? { repo_url: repo.trim() } : {}),
                 ...(code.trim() ? { code: code.trim() } : {}),
                 template: chosen,
+                staff: draft,
               });
               if (alive.current) onCreated(created.project);
             } catch (cause) {
@@ -366,19 +566,41 @@ function CreateDrawer({
                 retry={choices.reload}
                 pendingMessage="正在加载项目模板…"
               />
-              <RequestFeedback
-                interactive
-                pending={busy}
-                pendingMessage="正在开始新建…"
-                error={error}
-              />
-              <SettingsDialogActions>
-                <Button onClick={close}>取消</Button>
-                <Button type="submit" variant="emphasis" disabled={!ready}>
-                  创建
-                </Button>
-              </SettingsDialogActions>
             </fieldset>
+            {/* Outside the fieldset: the checklist keeps its own frame. */}
+            {options && draft && (
+              <StaffFields
+                options={options}
+                value={draft}
+                disabled={busy}
+                onChange={(next) =>
+                  setStaff({
+                    key: staffOptions.target,
+                    draft: next,
+                    touched: true,
+                  })
+                }
+              />
+            )}
+            <RequestFeedback
+              {...staffOptions}
+              retry={staffOptions.reload}
+              pendingMessage="正在加载员工…"
+            />
+            <RequestFeedback
+              interactive
+              pending={busy}
+              pendingMessage="正在开始新建…"
+              error={error}
+            />
+            <SettingsDialogActions>
+              <Button disabled={busy} onClick={close}>
+                取消
+              </Button>
+              <Button type="submit" variant="emphasis" disabled={!ready}>
+                创建
+              </Button>
+            </SettingsDialogActions>
           </SettingsDialogFields>
         </form>
         {guard.dialog}
@@ -423,14 +645,35 @@ function ProgressDrawer({
       onOpenProject?.(record.project);
     }
   }, [record, finished, onOpenProject]);
+  // Until step 8 chose for good, a retry may still change the staffing.
+  const choosing =
+    record !== undefined &&
+    record.finished_at === null &&
+    !record.running &&
+    !record.staff.recorded;
+  const staffOptions = useStaffOptions(
+    client,
+    choosing ? { project } : undefined,
+  );
+  const options = choosing ? staffOptions.data : undefined;
+  const [draft, setDraft] = useState<StaffDraft>();
+  useEffect(() => {
+    if (options && record)
+      setDraft((old) => old ?? staffDraft(options, record.staff));
+  }, [options, record]);
   const retry = async () => {
     if (sending.current || !client.retryProjectNew) return;
+    const missing = options && draft ? missingSeat(options, draft) : undefined;
+    if (missing) {
+      setError(`请选择${missing.label}`);
+      return;
+    }
     sending.current = true;
     setBusy(true);
     setError("");
     const run = client.retryProjectNew.bind(client);
     try {
-      await run(project);
+      await run(project, options && draft ? draft : undefined);
       if (alive.current) onChanged();
     } catch (cause) {
       if (alive.current) setError(describeWriteError(cause));
@@ -496,6 +739,25 @@ function ProgressDrawer({
               pendingMessage="正在重试…"
               error={error}
             />
+            {options && draft && (
+              <SettingsSection title="员工与常驻">
+                <SettingsDialogFields>
+                  <StaffFields
+                    options={options}
+                    value={draft}
+                    disabled={busy}
+                    onChange={setDraft}
+                  />
+                </SettingsDialogFields>
+              </SettingsSection>
+            )}
+            {choosing && (
+              <RequestFeedback
+                {...staffOptions}
+                retry={staffOptions.reload}
+                pendingMessage="正在加载员工…"
+              />
+            )}
             <SettingsSection title="步骤">
               <SettingsRows>
                 {record.steps.map((step) => {

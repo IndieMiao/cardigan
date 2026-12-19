@@ -29,6 +29,8 @@ const READS: readonly (readonly [string, string])[] = [
   ["/api/project-template-choices", "/api/project-template-choices"],
   ["/api/project-new", "/api/project-new"],
   ["/api/project-new/ID1", "/api/project-new/:project"],
+  ["/api/project-new/ID1/staff", "/api/project-new/:project/staff"],
+  ["/api/project-new-staff", "/api/project-new-staff"],
   ["/api/feishu-settings", "/api/feishu-settings"],
   ["/api/launch-settings", "/api/launch-settings"],
   ["/api/launch-settings/profiles", "/api/launch-settings/profiles"],

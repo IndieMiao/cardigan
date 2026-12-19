@@ -7,11 +7,18 @@ import {
   listProjectNewStates,
   nextProjectNewStep,
   PROJECT_NEW_STEPS,
+  type ProjectNewStaffChoice,
+  type ProjectNewStaffFacts,
   type ProjectNewState,
+  planProjectNewStaff,
   projectTemplateChoices,
+  projectTemplateVersion,
   readBootstrapState,
+  readProjectNewStaffFacts,
   readProjectNewState,
   redactBootstrapText,
+  STANDING_SEATS,
+  type StandingSeat,
 } from "@cardigan/host";
 import type { Store } from "@cardigan/store";
 import { z } from "zod";
@@ -115,6 +122,18 @@ export interface ProjectNewView {
   readonly error: string | null;
   /** While the App step waits: where the owner installs the GitHub App. */
   readonly install_url: string | null;
+  /**
+   * C-1045 staffing: what was asked for (`--employees`, `--pm-office`, …)
+   * and whether step 8 has recorded the choice; until then a retry may
+   * still change it.
+   */
+  readonly staff: {
+    readonly recorded: boolean;
+    readonly employees: readonly string[] | null;
+    readonly pm_office: string | null;
+    readonly pm_ops: string | null;
+    readonly host_ops: string | null;
+  };
   readonly steps: readonly {
     readonly key: string;
     readonly label: string;
@@ -136,14 +155,178 @@ function lastReason(output: string): string {
   return text.length > 300 ? `${text.slice(0, 300)}…` : text;
 }
 
+const ID = z.string().max(40);
+const staffInput = z
+  .object({
+    employees: z.array(ID).max(500),
+    pm_office: ID.nullable(),
+    pm_ops: ID.nullable(),
+    host_ops: ID.nullable(),
+  })
+  .strict();
+type StaffInput = z.infer<typeof staffInput>;
+
 const createInput = z
   .object({
     name: z.string(),
     repo_url: z.string().optional(),
     code: z.string().optional(),
     template: z.string().optional(),
+    staff: staffInput.optional(),
   })
   .strict();
+const retryInput = z.object({ staff: staffInput.optional() }).strict();
+
+/** C-1045 staffing as the page offers it: who may join, who may hold a seat. */
+export interface ProjectNewStaffOptions {
+  /** Active employees of the project's roles that the project would add. */
+  readonly employees: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly role_id: string;
+    /** Chosen by the default rule (the command's, C-1045). */
+    readonly selected: boolean;
+  }[];
+  readonly seats: readonly {
+    readonly key: StandingSeat;
+    readonly label: string;
+    readonly candidates: readonly {
+      readonly id: string;
+      readonly name: string;
+    }[];
+    /** The default rule's holder; null when it cannot choose. */
+    readonly selected: string | null;
+  }[];
+}
+
+/** Roles of a project still to be set up: from its template or source project. */
+function plannedRoles(
+  store: Store,
+  source: { readonly template?: string; readonly from?: string },
+): Set<string> {
+  if (source.from !== undefined)
+    return new Set(readProjectNewStaffFacts(store, source.from).roles);
+  const template = source.template ?? BUILTIN_PROJECT_TEMPLATE_ID;
+  try {
+    return new Set(
+      projectTemplateVersion(store, template).content.roles.map(
+        (role) => role.role_id,
+      ),
+    );
+  } catch {
+    invalid(`项目模板 ${template} 不存在或已停用`);
+  }
+}
+
+/**
+ * The planner's facts. Before step “角色和项目偏好” the project has no roles
+ * yet, so its template's (or source project's) roles stand in.
+ */
+function staffFacts(
+  store: Store,
+  project: string,
+  source: { readonly template?: string; readonly from?: string },
+  rolesReady: boolean,
+): ProjectNewStaffFacts {
+  const facts = readProjectNewStaffFacts(store, project);
+  return rolesReady ? facts : { ...facts, roles: plannedRoles(store, source) };
+}
+
+function defaultStaff(facts: ProjectNewStaffFacts) {
+  const planned = planProjectNewStaff(facts);
+  return planned.ok ? planned.plan : planned.partial;
+}
+
+function staffOptions(facts: ProjectNewStaffFacts): ProjectNewStaffOptions {
+  const plan = defaultStaff(facts);
+  const active = facts.employees
+    .filter((e) => e.status === "active")
+    .sort(
+      (a, b) =>
+        Number(a.id.slice(2)) - Number(b.id.slice(2)) ||
+        a.id.localeCompare(b.id),
+    );
+  const add = new Set(plan?.add ?? []);
+  return {
+    employees: active
+      .filter(
+        (e) =>
+          facts.roles.has(e.role_id) &&
+          (e.projects ?? []).length > 0 &&
+          !(e.projects ?? []).includes(facts.project),
+      )
+      .map((e) => ({
+        id: e.id,
+        name: e.name,
+        role_id: e.role_id,
+        selected: add.has(e.id),
+      })),
+    seats: STANDING_SEATS.map((spec) => ({
+      key: spec.key,
+      label: spec.label,
+      candidates: active
+        .filter((e) => e.role_id === spec.role && !facts.external.has(e.id))
+        .map((e) => ({ id: e.id, name: e.name })),
+      selected: plan?.seats[spec.key] ?? null,
+    })),
+  };
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id) => b.includes(id));
+
+/**
+ * The command's staffing flags for what the page chose. A value equal to
+ * the default rule's is left out, so the command decides it the same way a
+ * plain `cardigan project new` would (and records its reason); a value the
+ * record already carries is always passed, so a retry changes it on
+ * purpose. Wrong choices are refused here, before the command starts.
+ */
+function staffArgs(
+  facts: ProjectNewStaffFacts,
+  given: StaffInput | undefined,
+  recorded: ProjectNewStaffChoice = {},
+): string[] {
+  if (given === undefined) return [];
+  const args: string[] = [];
+  const effective: {
+    employees?: readonly string[];
+    pm_office?: string;
+    pm_ops?: string;
+    host_ops?: string;
+  } = { ...recorded };
+  const employees = [...new Set(given.employees)];
+  if (
+    !sameSet(employees, defaultStaff(facts)?.add ?? []) ||
+    recorded.employees !== undefined
+  ) {
+    // Nobody ticked: only the chosen seat holders join.
+    const list = employees.length
+      ? employees
+      : STANDING_SEATS.map((spec) => given[spec.key]).filter(
+          (id): id is string => typeof id === "string",
+        );
+    if (!list.length) invalid("至少选一名员工");
+    args.push("--employees", list.join(","));
+    effective.employees = list;
+  }
+  // Seat by seat, as the command decides them: PM Ops' default depends on
+  // the PM Office, and every default on who joins.
+  for (const spec of STANDING_SEATS) {
+    const chosen = given[spec.key] ?? undefined;
+    if (chosen === undefined) continue;
+    const planned = planProjectNewStaff(facts, effective);
+    const fallback = (planned.ok ? planned.plan : planned.partial)?.seats[
+      spec.key
+    ];
+    if (chosen === fallback && recorded[spec.key] === undefined) continue;
+    args.push(`--${spec.flag}`, chosen);
+    effective[spec.key] = chosen;
+  }
+  const checked = planProjectNewStaff(facts, effective);
+  if (!checked.ok) invalid(checked.problems.join("；"));
+  return args;
+}
 
 function invalid(message: string): never {
   throw new HttpRejection(400, "validation_failed", message);
@@ -173,6 +356,38 @@ export class ProjectNewRuns {
   async get(project: string): Promise<ProjectNewView> {
     const state = await this.read(project);
     return this.view(state);
+  }
+
+  /** Staffing choices for a project about to be created from `template`. */
+  createStaff(
+    store: Store,
+    template: string | undefined,
+  ): ProjectNewStaffOptions {
+    return staffOptions(
+      staffFacts(store, "", { ...(template ? { template } : {}) }, false),
+    );
+  }
+
+  /** Staffing choices for a stopped record whose step 8 has not chosen yet. */
+  async recordStaff(
+    store: Store,
+    project: string,
+  ): Promise<ProjectNewStaffOptions> {
+    const state = await this.read(project);
+    return staffOptions(this.recordFacts(store, state));
+  }
+
+  private recordFacts(store: Store, state: ProjectNewState) {
+    const { template, from } = state.input;
+    return staffFacts(
+      store,
+      state.project,
+      {
+        ...(template === undefined ? {} : { template }),
+        ...(from === undefined ? {} : { from }),
+      },
+      state.steps.setup?.status === "done",
+    );
   }
 
   private async read(project: string): Promise<ProjectNewState> {
@@ -212,6 +427,13 @@ export class ProjectNewRuns {
       updated_at: state.updated_at,
       error: running ? null : (this.errors.get(state.project) ?? null),
       install_url,
+      staff: {
+        recorded: state.outputs.staff !== undefined,
+        employees: state.input.employees ?? null,
+        pm_office: state.input.pm_office ?? null,
+        pm_ops: state.input.pm_ops ?? null,
+        host_ops: state.input.host_ops ?? null,
+      },
       steps: PROJECT_NEW_STEPS.map(({ key, label }) => {
         const recorded = state.steps[key];
         const status: ProjectNewStepStatus =
@@ -280,12 +502,17 @@ export class ProjectNewRuns {
         "illegal_transition",
         `项目名 ${name} 正在新建，稍后刷新`,
       );
+    const staff = staffArgs(
+      staffFacts(store, "", { ...(template ? { template } : {}) }, false),
+      parsed.data.staff,
+    );
     const args = [
       name,
       ...(repo === undefined ? [] : ["--repo", repo]),
       ...(code === undefined ? [] : ["--code", code]),
       "--template",
       template ?? BUILTIN_PROJECT_TEMPLATE_ID,
+      ...staff,
     ];
     this.opening.add(name);
     try {
@@ -323,8 +550,16 @@ export class ProjectNewRuns {
     }
   }
 
-  /** Run the command again for a stopped project: it continues at its step. */
-  async retry(project: string): Promise<{ readonly project: ProjectNewView }> {
+  /**
+   * Run the command again for a stopped project: it continues at its step,
+   * with the staffing recorded in its progress file. Until step 8 recorded
+   * one, `staff` may change it (C-1045 lets a rerun add the flags).
+   */
+  async retry(
+    store: Store,
+    project: string,
+    staff?: StaffInput,
+  ): Promise<{ readonly project: ProjectNewView }> {
     const state = await this.read(project);
     if (state.finished_at !== undefined)
       throw new HttpRejection(
@@ -338,11 +573,24 @@ export class ProjectNewRuns {
         "illegal_transition",
         `项目 ${project} 正在新建，没有重复启动`,
       );
+    if (staff !== undefined && state.outputs.staff !== undefined)
+      throw new HttpRejection(
+        409,
+        "illegal_transition",
+        `项目 ${project} 的员工和常驻已经定了，续做时不能改`,
+      );
+    const { employees, pm_office, pm_ops, host_ops } = state.input;
+    const flags = staffArgs(this.recordFacts(store, state), staff, {
+      ...(employees === undefined ? {} : { employees }),
+      ...(pm_office === undefined ? {} : { pm_office }),
+      ...(pm_ops === undefined ? {} : { pm_ops }),
+      ...(host_ops === undefined ? {} : { host_ops }),
+    });
     this.errors.delete(project);
     const started = Date.now();
     this.track(
       project,
-      this.launch(["--id", project, state.input.name], this.dataDir),
+      this.launch(["--id", project, state.input.name, ...flags], this.dataDir),
       started,
     );
     return { project: await this.view(state) };
@@ -384,8 +632,8 @@ const PROJECT = /^[a-z0-9][a-z0-9._-]*$/u;
 
 /**
  * `GET /api/project-new` (every record), `POST /api/project-new`
- * (`{name, repo_url?, code?, template?}`), `GET …/:project` and
- * `POST …/:project/retry`.
+ * (`{name, repo_url?, code?, template?, staff?}`), `GET …/:project`,
+ * `GET …/:project/staff` and `POST …/:project/retry` (`{staff?}`).
  */
 export async function serveProjectNew(c: ProjectNewContext): Promise<void> {
   const { req, res, rest, runs } = c;
@@ -401,7 +649,7 @@ export async function serveProjectNew(c: ProjectNewContext): Promise<void> {
     sendJson(res, 200, await runs.create(c.store, body));
     return;
   }
-  const match = /^\/([^/]+)(?:\/(retry))?$/u.exec(rest);
+  const match = /^\/([^/]+)(?:\/(retry|staff))?$/u.exec(rest);
   const project = decodeURIComponent(match?.[1] ?? "");
   if (match === null || !PROJECT.test(project))
     throw new HttpRejection(404, "not_found", "not found");
@@ -410,10 +658,32 @@ export async function serveProjectNew(c: ProjectNewContext): Promise<void> {
     sendJson(res, 200, { project: await runs.get(project) });
     return;
   }
+  if (match[2] === "staff") {
+    if (req.method !== "GET") methodNotAllowed(["GET"]);
+    sendJson(res, 200, await runs.recordStaff(c.store, project));
+    return;
+  }
   if (req.method !== "POST") methodNotAllowed(["POST"]);
-  const body = await readJsonBody(req);
-  if (body && typeof body === "object" && Object.keys(body).length > 0)
-    invalid("重试不需要参数");
+  const parsed = retryInput.safeParse(await readJsonBody(req));
+  if (!parsed.success) invalid("提交的内容不完整，请刷新页面后重试");
   c.authorize();
-  sendJson(res, 200, await runs.retry(project));
+  sendJson(res, 200, await runs.retry(c.store, project, parsed.data.staff));
+}
+
+/**
+ * `GET /api/project-new-staff?template=<id>`: the staffing a new project
+ * from that template gets by default, and who may be chosen instead.
+ */
+export function serveProjectNewStaff(
+  c: Omit<ProjectNewContext, "rest"> & { readonly url: URL },
+): void {
+  c.authorize();
+  if (c.req.method !== "GET") methodNotAllowed(["GET"]);
+  const template = c.url.searchParams.get("template")?.trim() || undefined;
+  if (
+    template !== undefined &&
+    !projectTemplateChoices(c.store).some((t) => t.id === template)
+  )
+    invalid(`项目模板 ${template} 不存在或已停用`);
+  sendJson(c.res, 200, c.runs.createStaff(c.store, template));
 }

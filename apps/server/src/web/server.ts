@@ -136,6 +136,7 @@ import {
   type ProjectNewLauncher,
   ProjectNewRuns,
   serveProjectNew,
+  serveProjectNewStaff,
 } from "./project-new.js";
 import {
   serveProjectTemplateChoices,
@@ -1098,6 +1099,17 @@ async function handleApi(context: RequestContext): Promise<void> {
       store: context.store,
       runs: context.projectNew,
       rest: path.slice("/api/project-new".length),
+      authorize: () => requireOwnerSession(context),
+    });
+  }
+  if (path === "/api/project-new-staff") {
+    requireOwnerSession(context);
+    return serveProjectNewStaff({
+      req,
+      res,
+      url,
+      store: context.store,
+      runs: context.projectNew,
       authorize: () => requireOwnerSession(context),
     });
   }

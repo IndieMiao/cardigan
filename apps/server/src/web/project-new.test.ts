@@ -386,6 +386,8 @@ test("only the administrator's session gets in", async () => {
   for (const [method, path] of [
     ["GET", "/api/project-new"],
     ["GET", "/api/project-new/demo"],
+    ["GET", "/api/project-new/demo/staff"],
+    ["GET", "/api/project-new-staff?template=general"],
   ] as const)
     expect(
       (await call(h.port, path, { method, cookie: member })).status,
@@ -409,6 +411,241 @@ test("only the administrator's session gets in", async () => {
     ).status,
   ).toBe(401);
   expect(launches).toHaveLength(0);
+});
+
+/**
+ * C-1045 staffing on the host: general staff on two projects, one employee
+ * of `other` only, two PMs (neither a standing PM anywhere yet) and one
+ * host operator.
+ */
+function seedStaff(h: WebHarness) {
+  h.store.createProject({ id: "other" as never, name: "Other" });
+  const at = new Date().toISOString();
+  const both = ["p-web", "other"];
+  const people: [string, string, string, string[]][] = [
+    ["E-1", "编码甲", "coder", both],
+    ["E-2", "编码乙·专", "coder", ["other"]],
+    ["E-4", "经理甲", "pm", both],
+    ["E-6", "经理乙", "pm", both],
+    ["E-7", "运维甲", "host_ops", both],
+    ["E-9", "全员", "coder", []],
+  ];
+  h.store.uow.run((tx) => {
+    for (const [id, name, role_id, projects] of people)
+      tx.employees.put({
+        id,
+        name,
+        title: role_id,
+        bio: "",
+        avatar: null,
+        role_id,
+        projects,
+        launch_profile_ref: null,
+        status: "active",
+        created_at: at,
+        updated_at: at,
+      } as never);
+  });
+}
+const staffOf = async (h: WebHarness, cookie: string, path: string) =>
+  (await call(h.port, path, { cookie })).json as {
+    employees: { id: string; selected: boolean }[];
+    seats: {
+      key: string;
+      candidates: { id: string }[];
+      selected: string | null;
+    }[];
+  };
+
+test("staffing: the command's defaults are offered; only changes become flags", async () => {
+  const { h, launches, on } = await start();
+  seedStaff(h);
+  const admin = await owner(h);
+  const offered = await staffOf(
+    h,
+    admin,
+    "/api/project-new-staff?template=general",
+  );
+  expect(offered.employees).toEqual([
+    { id: "E-1", name: "编码甲", role_id: "coder", selected: true },
+    { id: "E-2", name: "编码乙·专", role_id: "coder", selected: false },
+    { id: "E-4", name: "经理甲", role_id: "pm", selected: true },
+    { id: "E-6", name: "经理乙", role_id: "pm", selected: true },
+    { id: "E-7", name: "运维甲", role_id: "host_ops", selected: true },
+  ]);
+  expect(
+    offered.seats.map((s) => [
+      s.key,
+      s.candidates.map((c) => c.id),
+      s.selected,
+    ]),
+  ).toEqual([
+    ["pm_office", ["E-4", "E-6"], null],
+    ["pm_ops", ["E-4", "E-6"], null],
+    ["host_ops", ["E-7"], "E-7"],
+  ]);
+  expect(
+    (
+      await call(h.port, "/api/project-new-staff?template=missing", {
+        cookie: admin,
+      })
+    ).status,
+  ).toBe(400);
+
+  const base = { employees: ["E-1", "E-4", "E-6", "E-7"], host_ops: "E-7" };
+  // No PM Office: refused before the command starts.
+  const unchosen = await post(
+    h,
+    "/api/project-new",
+    { name: "Demo", staff: { ...base, pm_office: null, pm_ops: null } },
+    admin,
+  );
+  expect(unchosen.status).toBe(400);
+  expect(unchosen.body).toContain("PM Office选不出来");
+  const wrong = await post(
+    h,
+    "/api/project-new",
+    { name: "Demo", staff: { ...base, pm_office: "E-7", pm_ops: null } },
+    admin,
+  );
+  expect(wrong.status).toBe(400);
+  expect(wrong.body).toContain("PM Office要 pm 角色的员工");
+  expect(launches).toHaveLength(0);
+
+  on(async (launch) => {
+    const name = launch.args[0] as string;
+    await writeProjectNewState(
+      launch.dataDir,
+      opened(launch.dataDir, name.toLowerCase(), name),
+    );
+  });
+  // Roster and host operator as by default; PM Office chosen, PM Ops follows.
+  const created = await post(
+    h,
+    "/api/project-new",
+    { name: "Demo", staff: { ...base, pm_office: "E-6", pm_ops: null } },
+    admin,
+  );
+  expect(created.status).toBe(200);
+  expect(launches[0]?.args).toEqual([
+    "Demo",
+    "--template",
+    "general",
+    "--pm-office",
+    "E-6",
+  ]);
+  // A changed roster and both PMs chosen are all passed.
+  const shop = await post(
+    h,
+    "/api/project-new",
+    {
+      name: "Shop",
+      staff: {
+        employees: ["E-2"],
+        pm_office: "E-4",
+        pm_ops: "E-6",
+        host_ops: "E-7",
+      },
+    },
+    admin,
+  );
+  expect(shop.status).toBe(200);
+  expect(launches[1]?.args).toEqual([
+    "Shop",
+    "--template",
+    "general",
+    "--employees",
+    "E-2",
+    "--pm-office",
+    "E-4",
+    "--pm-ops",
+    "E-6",
+    "--host-ops",
+    "E-7",
+  ]);
+});
+
+test("staffing on 重试: changeable until step 8 records it, then kept", async () => {
+  const { h, launches, on } = await start();
+  seedStaff(h);
+  const admin = await owner(h);
+  let state: ProjectNewState | undefined;
+  on(async (launch) => {
+    if (launches.length > 1) return;
+    state = opened(launch.dataDir, "demo", "Demo");
+    state.input.pm_office = "E-4";
+    await writeProjectNewState(launch.dataDir, state);
+  });
+  await post(h, "/api/project-new", { name: "Demo" }, admin);
+  const current = state as ProjectNewState;
+  await record(h.dataDir, current, "project", "done", "项目 demo");
+  await record(h.dataDir, current, "setup", "failed", "launch.yaml 缺启动配置");
+  launches[0]?.end(1);
+  await until(async () => !(await get(h, admin, "demo")).running);
+  const stopped = await get(h, admin, "demo");
+  expect(stopped.staff).toEqual({
+    recorded: false,
+    employees: null,
+    pm_office: "E-4",
+    pm_ops: null,
+    host_ops: null,
+  });
+  const offered = await staffOf(h, admin, "/api/project-new/demo/staff");
+  expect(offered.seats.map((s) => s.selected)).toEqual([null, null, "E-7"]);
+
+  // The record's own choice is passed again; a new one replaces it.
+  const retried = await post(
+    h,
+    "/api/project-new/demo/retry",
+    {
+      staff: {
+        employees: ["E-1", "E-4", "E-6", "E-7"],
+        pm_office: "E-6",
+        pm_ops: null,
+        host_ops: "E-7",
+      },
+    },
+    admin,
+  );
+  expect(retried.status).toBe(200);
+  expect(launches[1]?.args).toEqual([
+    "--id",
+    "demo",
+    "Demo",
+    "--pm-office",
+    "E-6",
+  ]);
+  launches[1]?.end(1);
+  await until(async () => !(await get(h, admin, "demo")).running);
+
+  // Step 8 recorded the choice: a retry keeps it and refuses a change.
+  current.outputs.staff = { add: ["E-1"], pm_office: "E-6", reasons: {} };
+  await writeProjectNewState(h.dataDir, current);
+  expect((await get(h, admin, "demo")).staff.recorded).toBe(true);
+  const changed = await post(
+    h,
+    "/api/project-new/demo/retry",
+    {
+      staff: {
+        employees: ["E-1"],
+        pm_office: "E-4",
+        pm_ops: null,
+        host_ops: null,
+      },
+    },
+    admin,
+  );
+  expect(changed.status).toBe(409);
+  expect(changed.body).toContain("已经定了");
+  expect(launches).toHaveLength(2);
+  expect(
+    (await post(h, "/api/project-new/demo/retry", { extra: 1 }, admin)).status,
+  ).toBe(400);
+  expect((await post(h, "/api/project-new/demo/retry", {}, admin)).status).toBe(
+    200,
+  );
+  expect(launches[2]?.args).toEqual(["--id", "demo", "Demo"]);
+  launches[2]?.end(0);
 });
 
 test("the command is the CLI beside this server", () => {

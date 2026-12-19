@@ -18,7 +18,10 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { selectMenu } from "../testing/menu.js";
-import { projectNewApi } from "../testing/project-new.js";
+import {
+  projectNewApi,
+  projectNewStaffOptions,
+} from "../testing/project-new.js";
 import { openSettingsTab } from "../testing/settings-nav.js";
 import { PROJECT_NEW_POLL_MS } from "./ProjectNewSettings.js";
 import { SettingsPage } from "./SettingsPage.js";
@@ -74,13 +77,23 @@ const stepRow = (label: string) =>
     .getByText(label)
     .closest("[data-settings-row]") as HTMLElement | null;
 
-/** The template choices arrived (the default “通用” is selected). */
+/** Templates and staffing arrived (the default “通用” is selected). */
 const templatesLoaded = (form: HTMLElement) =>
-  waitFor(() =>
+  waitFor(() => {
     expect(
       within(form).getByRole("combobox", { name: "项目模板" }).textContent,
-    ).toContain("通用"),
-  );
+    ).toContain("通用");
+    expect(
+      within(form).getByRole("combobox", { name: "PM Office" }),
+    ).toBeTruthy();
+  });
+/** The command's defaults (C-1045) in the synthetic staffing. */
+const DEFAULT_STAFF = {
+  employees: ["E-1", "E-2", "E-3"],
+  pm_office: "E-4",
+  pm_ops: "E-6",
+  host_ops: "E-7",
+};
 
 async function create(fields: Record<string, string>) {
   fireEvent.click(await newButton());
@@ -98,7 +111,9 @@ test("a name alone creates with the default template and shows the steps", async
   const form = await create({ 项目名: "  Demo  " });
   expect(within(form).getByRole("combobox", { name: "项目模板" })).toBeTruthy();
   await screen.findByRole("heading", { name: "步骤" });
-  expect(api.calls.created).toEqual([{ name: "Demo", template: "general" }]);
+  expect(api.calls.created).toEqual([
+    { name: "Demo", template: "general", staff: DEFAULT_STAFF },
+  ]);
   expect(stepRow("建项目、登记代号")?.textContent).toContain("进行中");
   expect(stepRow("开工需求卡")?.textContent).toContain("未开始");
   expect(within(drawer()).getAllByText(/进行中/).length).toBeGreaterThan(0);
@@ -121,6 +136,14 @@ test("repository, code and template are sent as given", async () => {
     target: { value: "shp" },
   });
   await selectMenu(/项目模板/, "网页应用");
+  // Another template offers its own staffing; 创建 waits for it.
+  await waitFor(() =>
+    expect(
+      within(form)
+        .getByRole("button", { name: "创建" })
+        .hasAttribute("disabled"),
+    ).toBe(false),
+  );
   fireEvent.click(within(form).getByRole("button", { name: "创建" }));
   await screen.findByRole("heading", { name: "步骤" });
   expect(api.calls.created).toEqual([
@@ -129,8 +152,107 @@ test("repository, code and template are sent as given", async () => {
       repo_url: "git@github.com:acme/shop.git",
       code: "SHP",
       template: "web-app",
+      staff: DEFAULT_STAFF,
     },
   ]);
+  expect(api.calls.staffLoads).toEqual(["general", "web-app"]);
+});
+
+test("staffing: the command's defaults are preselected and changes are sent", async () => {
+  const { api } = setup();
+  fireEvent.click(await newButton());
+  const form = await screen.findByRole("form", { name: "新建项目" });
+  await templatesLoaded(form);
+  changeControl(within(form).getByLabelText("项目名"), {
+    target: { value: "Demo" },
+  });
+  const picker = within(form).getByRole("group", { name: "员工" });
+  expect(picker.textContent).toContain("已选 3/4");
+  // The one-project employee is left out by default.
+  const dedicated = within(picker)
+    .getByText("编码丁·专")
+    .closest("label") as HTMLElement;
+  expect(
+    within(dedicated).getByRole("checkbox").getAttribute("aria-checked"),
+  ).toBe("false");
+  fireEvent.click(within(dedicated).getByRole("checkbox"));
+  fireEvent.click(
+    within(
+      within(picker).getByText("审核乙").closest("label") as HTMLElement,
+    ).getByRole("checkbox"),
+  );
+  expect(
+    within(form).getByRole("combobox", { name: "主机运维" }).textContent,
+  ).toContain("运维甲");
+  await selectMenu(/PM Office/, "E-6 经理乙");
+  await selectMenu(/PM Ops/, "E-4 经理甲");
+  fireEvent.click(within(form).getByRole("button", { name: "创建" }));
+  await screen.findByRole("heading", { name: "步骤" });
+  expect(api.calls.created).toEqual([
+    {
+      name: "Demo",
+      template: "general",
+      staff: {
+        employees: ["E-1", "E-3", "E-30"],
+        pm_office: "E-6",
+        pm_ops: "E-4",
+        host_ops: "E-7",
+      },
+    },
+  ]);
+});
+
+test("staffing: a seat the rule cannot fill must be chosen first", async () => {
+  const api = projectNewApi();
+  api.setStaffOptions(projectNewStaffOptions(false));
+  setup(api);
+  const form = await create({ 项目名: "Demo" });
+  expect(
+    within(form).getByRole("combobox", { name: /^PM Office/ }).textContent,
+  ).toContain("请选择");
+  // The empty seat is pointed out and gets the focus.
+  const office = within(form).getByRole("combobox", { name: /^PM Office/ });
+  await waitFor(() => expect(office.getAttribute("aria-invalid")).toBe("true"));
+  expect(within(form).getByRole("alert").textContent).toBe("请选择一项。");
+  expect(document.activeElement).toBe(office);
+  expect(api.calls.created).toEqual([]);
+  await selectMenu(/PM Office/, "E-4 经理甲");
+  fireEvent.click(within(form).getByRole("button", { name: "创建" }));
+  await screen.findByRole("heading", { name: "步骤" });
+  expect(api.calls.created[0]?.staff?.pm_office).toBe("E-4");
+});
+
+test("staffing recorded by step 8: 重试 keeps it and offers no choice", async () => {
+  const api = projectNewApi([
+    {
+      project: "demo",
+      name: "Demo",
+      running: false,
+      staff: {
+        recorded: true,
+        employees: null,
+        pm_office: "E-4",
+        pm_ops: null,
+        host_ops: null,
+      },
+    },
+  ]);
+  api.fail("demo", "standing：herdr 没有启动");
+  setup(api);
+  fireEvent.click(
+    within(await screen.findByRole("table", { name: "新建记录" })).getByRole(
+      "button",
+      { name: "Demo" },
+    ),
+  );
+  await within(drawer()).findByRole("heading", { name: "步骤" });
+  expect(
+    within(drawer()).queryByRole("heading", { name: "员工与常驻" }),
+  ).toBeNull();
+  fireEvent.click(within(drawer()).getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(api.calls.retried).toEqual(["demo"]));
+  expect(api.calls.retriedStaff).toEqual([undefined]);
+  expect(api.calls.staffLoads).toEqual([]);
 });
 
 test("an unusable code is pointed out and nothing is sent", async () => {
@@ -171,8 +293,18 @@ test("a failed step shows why; 重试 continues at it", async () => {
   expect(stepRow("建项目、登记代号")?.textContent).toContain(
     "项目 demo，代号 DEMO",
   );
+  // The staffing is not recorded yet: it can still change, and goes along.
+  expect(
+    await within(drawer()).findByRole("heading", { name: "员工与常驻" }),
+  ).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      within(drawer()).getByRole("combobox", { name: "PM Office" }).textContent,
+    ).toContain("经理甲"),
+  );
   fireEvent.click(within(drawer()).getByRole("button", { name: "重试" }));
   await waitFor(() => expect(api.calls.retried).toEqual(["demo"]));
+  expect(api.calls.retriedStaff).toEqual([DEFAULT_STAFF]);
   await waitFor(() =>
     expect(within(drawer()).queryByRole("button", { name: "重试" })).toBeNull(),
   );

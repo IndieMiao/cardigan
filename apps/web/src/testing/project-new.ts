@@ -1,6 +1,8 @@
 import type {
   CardiganClient,
   ProjectNewInput,
+  ProjectNewStaffInput,
+  ProjectNewStaffOptions,
   ProjectNewStepStatus,
   ProjectNewView,
 } from "../api.js";
@@ -24,9 +26,51 @@ export const PROJECT_NEW_STEP_LABELS: readonly (readonly [string, string])[] = [
   ["employees", "员工加上本项目"],
   ["standing", "建常驻 PM Office、PM Ops、主机运维"],
   ["start", "启动常驻会话"],
-  ["doctor", "project doctor"],
   ["kickoff", "开工需求卡"],
+  ["doctor", "project doctor"],
 ];
+
+/**
+ * Synthetic staffing (C-1045 defaults): general staff preselected, a
+ * one-project employee left out; PM Office has no default (two PMs, neither
+ * holds it elsewhere) unless `seeded`.
+ */
+export function projectNewStaffOptions(seeded = true): ProjectNewStaffOptions {
+  return {
+    employees: [
+      { id: "E-1", name: "编码甲", role_id: "coder", selected: true },
+      { id: "E-2", name: "审核乙", role_id: "reviewer", selected: true },
+      { id: "E-3", name: "设计丙", role_id: "designer", selected: true },
+      { id: "E-30", name: "编码丁·专", role_id: "coder", selected: false },
+    ],
+    seats: [
+      {
+        key: "pm_office",
+        label: "PM Office",
+        candidates: [
+          { id: "E-4", name: "经理甲" },
+          { id: "E-6", name: "经理乙" },
+        ],
+        selected: seeded ? "E-4" : null,
+      },
+      {
+        key: "pm_ops",
+        label: "PM Ops",
+        candidates: [
+          { id: "E-4", name: "经理甲" },
+          { id: "E-6", name: "经理乙" },
+        ],
+        selected: "E-6",
+      },
+      {
+        key: "host_ops",
+        label: "主机运维",
+        candidates: [{ id: "E-7", name: "运维甲" }],
+        selected: "E-7",
+      },
+    ],
+  };
+}
 
 const AT = "2026-01-01T00:00:00.000Z";
 
@@ -45,6 +89,7 @@ interface Mutable {
   finished_at: string | null;
   error: string | null;
   install_url: string | null;
+  staff: ProjectNewView["staff"];
   steps: Step[];
 }
 
@@ -62,6 +107,7 @@ function freeze(record: Mutable): ProjectNewView {
     updated_at: AT,
     error: record.error,
     install_url: record.install_url,
+    staff: record.staff,
     steps: record.steps.map((step, i) => ({
       key: PROJECT_NEW_STEP_LABELS[i]?.[0] ?? String(i),
       label: PROJECT_NEW_STEP_LABELS[i]?.[1] ?? String(i),
@@ -81,7 +127,10 @@ export function projectNewApi(seed: readonly Partial<Mutable>[] = []) {
   const calls: {
     created: ProjectNewInput[];
     retried: string[];
-  } = { created: [], retried: [] };
+    retriedStaff: (ProjectNewStaffInput | undefined)[];
+    staffLoads: string[];
+  } = { created: [], retried: [], retriedStaff: [], staffLoads: [] };
+  let staffOptions = projectNewStaffOptions();
   const blank = (): Step[] =>
     PROJECT_NEW_STEP_LABELS.map(() => ({
       status: "pending",
@@ -97,6 +146,13 @@ export function projectNewApi(seed: readonly Partial<Mutable>[] = []) {
       finished_at: null,
       error: null,
       install_url: null,
+      staff: {
+        recorded: false,
+        employees: null,
+        pm_office: null,
+        pm_ops: null,
+        host_ops: null,
+      },
       steps: blank(),
       ...input,
     };
@@ -152,11 +208,29 @@ export function projectNewApi(seed: readonly Partial<Mutable>[] = []) {
         code: input.code ?? "DEMO",
         repo_url: input.repo_url ?? null,
         template: input.template ?? "general",
+        ...(input.staff
+          ? {
+              staff: {
+                recorded: false,
+                employees: input.staff.employees,
+                pm_office: input.staff.pm_office,
+                pm_ops: input.staff.pm_ops,
+                host_ops: input.staff.host_ops,
+              },
+            }
+          : {}),
       });
       return { project: freeze(record) };
     },
-    retryProjectNew: async (project) => {
+    projectNewStaff: async (target) => {
+      calls.staffLoads.push(
+        "project" in target ? `project:${target.project}` : target.template,
+      );
+      return staffOptions;
+    },
+    retryProjectNew: async (project, staff) => {
       calls.retried.push(project);
+      calls.retriedStaff.push(staff);
       const record = find(project);
       record.running = true;
       record.error = null;
@@ -168,6 +242,10 @@ export function projectNewApi(seed: readonly Partial<Mutable>[] = []) {
   return {
     client,
     calls,
+    /** What the staffing endpoint answers from now on. */
+    setStaffOptions(options: ProjectNewStaffOptions) {
+      staffOptions = options;
+    },
     /** The next create is refused with this reason. */
     refuseNext(reason: string) {
       refuse = reason;
@@ -208,6 +286,7 @@ export function projectNewApi(seed: readonly Partial<Mutable>[] = []) {
       record.install_url = null;
       record.running = false;
       record.finished_at = AT;
+      record.staff = { ...record.staff, recorded: true };
     },
   };
 }
