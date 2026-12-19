@@ -68,23 +68,35 @@ export function countProjectRows(
   });
 }
 
+const GUARD = "deleted_project_guard_";
+
 /**
  * One guard per project table: an insert naming a deleted project that is
  * not registered again is skipped (`RAISE(IGNORE)`). Installed by the first
- * deletion and again after later migrations, so new tables are covered too.
+ * deletion. With `rebuild` (after migrations) every guard is dropped and
+ * created again, so a new, renamed or rebuilt table gets a correct one.
  */
-export function installDeletedProjectGuards(db: DatabaseSync): number {
+export function installDeletedProjectGuards(
+  db: DatabaseSync,
+  options: { readonly rebuild?: boolean } = {},
+): number {
+  const existing = new Map(
+    db
+      .prepare(
+        `SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '${GUARD}%'`,
+      )
+      .all()
+      .map((row) => [String(row.name), String(row.tbl_name)] as const),
+  );
+  for (const [name, table] of existing)
+    if (options.rebuild || name !== `${GUARD}${table}`) {
+      db.exec(`DROP TRIGGER ${quote(name)}`);
+      existing.delete(name);
+    }
   let installed = 0;
   for (const { table, columns } of projectScopedTables(db)) {
-    const name = `deleted_project_guard_${table}`;
-    if (
-      db
-        .prepare(
-          "SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
-        )
-        .get(name)
-    )
-      continue;
+    const name = `${GUARD}${table}`;
+    if (existing.has(name)) continue;
     const deleted = columns
       .map(
         (column) =>
@@ -136,6 +148,7 @@ export function deleteProjectRows(
 ): ProjectRowsDeletion {
   if (!project) throw new Error("project id required");
   db.exec("PRAGMA defer_foreign_keys = ON");
+  const newestEvent = maxEventRowid(db);
   db.prepare("DELETE FROM projects WHERE id = ?").run(project);
   db.prepare("INSERT INTO deleted_projects (id, deleted_at) VALUES (?, ?)").run(
     project,
@@ -160,6 +173,7 @@ export function deleteProjectRows(
     }
     if (!changed) break;
   }
+  keepEventRowids(db, project, newestEvent, at);
   return {
     deleted: [...deleted]
       .map(([table, rows]) => ({ table, rows }))
@@ -167,6 +181,45 @@ export function deleteProjectRows(
     devices: forgetDeviceProject(db, project),
   };
 }
+
+const maxEventRowid = (db: DatabaseSync) =>
+  Number(
+    db.prepare("SELECT COALESCE(MAX(rowid), 0) AS n FROM events").get()?.n,
+  );
+
+/**
+ * `events` rowids must keep growing: every Store's event log and several
+ * watermarks (external messages, reconcile) read "rows after the last
+ * rowid seen". Without AUTOINCREMENT, deleting the newest rows would hand
+ * their rowids out again and those readers would skip other projects' new
+ * events. A marker row of no project (`''`) keeps the old maximum taken.
+ */
+function keepEventRowids(
+  db: DatabaseSync,
+  project: ProjectId,
+  newest: number,
+  at: string,
+) {
+  if (!newest || maxEventRowid(db) >= newest) return;
+  const id = `deleted-project-${newest}`;
+  db.prepare(
+    "INSERT INTO events (rowid, project_id, id, card_id, stream, seq, type, doc) VALUES (?, '', ?, NULL, '', ?, ?, ?)",
+  ).run(
+    newest,
+    id,
+    newest,
+    DELETED_PROJECT_MARKER,
+    JSON.stringify({
+      id,
+      seq: newest,
+      type: DELETED_PROJECT_MARKER,
+      actor: { kind: "system" },
+      payload: { project },
+      created_at: at,
+    }),
+  );
+}
+export const DELETED_PROJECT_MARKER = "deleted_project_rowid_marker";
 
 /**
  * Device registrations name their projects in a list (`machine_devices`).
@@ -192,17 +245,25 @@ function forgetDeviceProject(db: DatabaseSync, project: ProjectId): number {
     const projects = (JSON.parse(String(row.projects)) as string[]).filter(
       (id) => id !== project,
     );
-    const status =
-      !projects.length && row.status === "enabled"
+    // An initialization run for the deleted project never finishes.
+    const initializing =
+      row.init_project === project && row.status === "initializing";
+    const status = initializing
+      ? "failed"
+      : !projects.length && row.status === "enabled"
         ? "disabled"
         : String(row.status);
     db.prepare(
       `UPDATE machine_devices SET projects = ?, status = ?,
+        failure = CASE WHEN ? THEN '项目已删除' ELSE failure END,
+        init_started_at = CASE WHEN ? THEN NULL ELSE init_started_at END,
         init_project = CASE WHEN init_project = ? THEN NULL ELSE init_project END
         WHERE machine = ? AND type = ? AND device = ?`,
     ).run(
       JSON.stringify(projects),
       status,
+      initializing ? 1 : 0,
+      initializing ? 1 : 0,
       project,
       row.machine as string,
       row.type as string,

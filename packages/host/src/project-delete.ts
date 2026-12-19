@@ -1,5 +1,5 @@
-import { lstat, rm } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstat, realpath, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   agentProcessCommand,
   type ExecutionConfig,
@@ -174,6 +174,20 @@ export async function removeProjectPaths(input: {
     try {
       if (!(await present(path))) {
         removed.push(path);
+        continue;
+      }
+      // Below the Agent root the Agent account could swap a parent for a
+      // link out of it: only a parent that is really where it is named goes.
+      const root =
+        agentRoot !== undefined && inside(agentRoot, path)
+          ? agentRoot
+          : dataDir;
+      const parent = dirname(path);
+      if (
+        (await realpath(parent)) !==
+        resolve(await realpath(root), relative(root, parent))
+      ) {
+        left.push({ path, reason: "上级目录是链接，没有动" });
         continue;
       }
       // A link is removed itself; rm never follows it.

@@ -1191,6 +1191,7 @@ export async function startAssignmentCommand(
 ): Promise<number> {
   const { store, io, project_id, assignment_id, runtime } = options;
   rejectExternalTerminalAction(store, project_id, assignment_id);
+  rejectArchivedProject(store, project_id);
   const paths = cliLaunchPaths(io, options.dataDir);
   const dataDir = paths.dataDir;
   const execution =
@@ -1258,6 +1259,7 @@ export async function startAssignmentById(
     options.project_id,
     options.assignment_id,
   );
+  rejectArchivedProject(options.store, options.project_id);
   const dataDir = resolveDataDir(options.io, options.dataDir);
   const session =
     options.session ?? options.io.env.CARDIGAN_HC_SESSION ?? DEFAULT_HC_SESSION;
@@ -1339,6 +1341,15 @@ export async function stopAssignmentById(
     execution,
     hold: true,
   });
+}
+
+/** C-1046: an archived project runs nothing until it is restored. */
+function rejectArchivedProject(store: Store, project: ProjectId): void {
+  if (store.getProject(project)?.archived_at)
+    throw new CliError(
+      `项目 ${project} 已停用，不能启动会话；先 cardigan project restore ${project}`,
+      EXIT.usage,
+    );
 }
 
 function rejectExternalTerminalAction(

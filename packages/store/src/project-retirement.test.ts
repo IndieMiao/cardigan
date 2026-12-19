@@ -278,7 +278,7 @@ test("device registrations lose the project; one left with none is disabled", ()
     },
     {
       device: "d3",
-      status: "initializing",
+      status: "failed",
       projects: "[]",
       init_project: null,
     },
@@ -289,4 +289,67 @@ test("device registrations lose the project; one left with none is disabled", ()
       init_project: null,
     },
   ]);
+});
+
+test("other projects' new events stay visible when the deleted project held the newest rowids", () => {
+  const server = Store.open({ dataDir });
+  const list = () =>
+    server.uow.read((tx) =>
+      tx.events.listAfter(kept, "C-1" as CardId, 0).map((e) => e.seq),
+    );
+  try {
+    expect(list()).toEqual([1]);
+    // The doomed project writes last, so it owns the highest rowids.
+    store.uow.run((tx) => {
+      for (let i = 0; i < 5; i++) append(tx, doomed, "C-1" as CardId);
+    });
+    expect(list()).toEqual([1]);
+    remove(store, doomed);
+    store.uow.run((tx) => {
+      append(tx, kept, "C-1" as CardId);
+      append(tx, kept, "C-1" as CardId);
+    });
+    // The running server's log sees them, same as a fresh connection.
+    expect(list()).toEqual([1, 2, 3]);
+    const fresh = Store.open({ dataDir });
+    try {
+      expect(
+        fresh.uow.read((tx) =>
+          tx.events.listAfter(kept, "C-1" as CardId, 0).map((e) => e.seq),
+        ),
+      ).toEqual([1, 2, 3]);
+    } finally {
+      fresh.close();
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test("guards are rebuilt for a table rebuilt by a later migration", () => {
+  remove(store, doomed);
+  store.close();
+  const migrations = join(dataDir, "migrations");
+  mkdirSync(migrations);
+  for (const m of listMigrations(defaultMigrationsDir))
+    writeFileSync(
+      join(migrations, `${String(m.version).padStart(4, "0")}_${m.name}.sql`),
+      m.sql,
+    );
+  writeFileSync(
+    join(migrations, "1999999999999_rebuild_table.sql"),
+    [
+      "ALTER TABLE card_favorites RENAME TO card_favorites_old;",
+      "CREATE TABLE card_favorites AS SELECT * FROM card_favorites_old;",
+      "DROP TABLE card_favorites_old;",
+    ].join("\n"),
+  );
+  store = Store.open({ dataDir, migrationsDir: migrations });
+  expect(
+    store.database
+      .prepare(
+        "SELECT tbl_name FROM sqlite_master WHERE name = 'deleted_project_guard_card_favorites'",
+      )
+      .get()?.tbl_name,
+  ).toBe("card_favorites");
 });

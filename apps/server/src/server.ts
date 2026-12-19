@@ -1473,9 +1473,13 @@ async function assembleServer(
           loadMergeGateConfig({
             dataDir: config.dataDir,
             baseBranches: Object.fromEntries(
-              store.listProjects().map((p) => [p.id, p.base_branch ?? "main"]),
+              store
+                .listProjects({ includeArchived: true })
+                .map((p) => [p.id, p.base_branch ?? "main"]),
             ),
-            projectIds: store.listProjects().map((p) => p.id),
+            projectIds: store
+              .listProjects({ includeArchived: true })
+              .map((p) => p.id),
             env: { ...(options.env ?? process.env) },
           }),
         approval: () => readCheckApproval(config.dataDir),

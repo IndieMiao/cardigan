@@ -162,11 +162,12 @@ export function migrate(
     }
     newlyApplied.push({ version: migration.version, name: migration.name });
   }
-  // C-1046: a table added since a project was deleted gets its guard too.
+  // C-1046: tables added, renamed or rebuilt since a project was deleted
+  // get correct guards.
   if (newlyApplied.length && hasDeletedProjects(db)) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      installDeletedProjectGuards(db);
+      installDeletedProjectGuards(db, { rebuild: true });
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");

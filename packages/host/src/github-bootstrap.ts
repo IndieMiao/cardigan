@@ -1051,6 +1051,19 @@ export async function revokeDeployKey(input: {
   const [owner, name] = full.split("/");
   if (!owner || !name || !OWNER.test(owner) || !validRepoName(name))
     throw new GithubBootstrapError("deploy_key", "仓库须写成 owner/repo");
+  const remove = (id: number) =>
+    ghApi(run, "deploy_key", "DELETE", `repos/${full}/keys/${id}`);
+  // The recorded key first: the list below is only its first page.
+  if (state?.deploy_key_id !== undefined) {
+    const removed = await remove(state.deploy_key_id);
+    if (removed.status === 200 || removed.status === 204)
+      return { status: "revoked", repo: full, id: state.deploy_key_id };
+    if (removed.status !== 404)
+      throw new GithubBootstrapError(
+        "deploy_key",
+        `撤掉部署密钥失败（HTTP ${removed.status}）${apiMessage(removed.data)}`,
+      );
+  }
   const publicKey = await readFile(
     `${resolve(dataDir, bootstrapPaths(input.project).keyFile)}.pub`,
     "utf8",
@@ -1066,21 +1079,14 @@ export async function revokeDeployKey(input: {
     );
   const found = keys.data.find(
     (k) =>
-      (state?.deploy_key_id !== undefined &&
-        field(k, "id") === state.deploy_key_id) ||
-      (publicKey !== undefined &&
-        typeof field(k, "key") === "string" &&
-        (field(k, "key") as string).split(/\s+/u).slice(0, 2).join(" ") ===
-          publicKey),
+      publicKey !== undefined &&
+      typeof field(k, "key") === "string" &&
+      (field(k, "key") as string).split(/\s+/u).slice(0, 2).join(" ") ===
+        publicKey,
   );
   const id = field(found, "id");
   if (!Number.isSafeInteger(id)) return { status: "absent", repo: full };
-  const removed = await ghApi(
-    run,
-    "deploy_key",
-    "DELETE",
-    `repos/${full}/keys/${id as number}`,
-  );
+  const removed = await remove(id as number);
   if (removed.status === 404) return { status: "absent", repo: full };
   if (removed.status !== 200 && removed.status !== 204)
     throw new GithubBootstrapError(

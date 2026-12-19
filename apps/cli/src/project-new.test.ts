@@ -771,10 +771,7 @@ describe("project delete", () => {
     expect(gate.projects.alpha.executor).toBe("github-actions-alpha");
 
     // Deploy key revoked; the repository itself only linked.
-    expect(gh.calls).toEqual([
-      "GET repos/IndieMiao/my-game/keys",
-      "DELETE repos/IndieMiao/my-game/keys/5",
-    ]);
+    expect(gh.calls).toEqual(["DELETE repos/IndieMiao/my-game/keys/5"]);
     expect(text).toContain("https://github.com/IndieMiao/my-game/settings");
 
     // Directories and progress files on this host.
@@ -787,10 +784,27 @@ describe("project delete", () => {
     ])
       expect(existsSync(join(dataDir, path)), path).toBe(false);
     expect(existsSync(join(dataDir, "repos"))).toBe(true);
+    expect(existsSync(`${backup.slice(0, -3)}.merge-gate.yaml`)).toBe(true);
 
     // A rerun finds nothing left to do.
     await expect(remove([project, "--confirm", project])).rejects.toThrow(
       "项目 my-game 不存在",
+    );
+  });
+
+  test("a checkout another project also uses is left in place", async () => {
+    const project = await built();
+    const shared = join(dataDir, "repos", project);
+    await cli(["project", "set-repo", "--path", shared, "--project", "alpha"]);
+    expect(
+      await remove([project, "--confirm", project], {
+        stop: fakeStop().stop,
+        run: fakeGh().run,
+      }),
+    ).toBe(0);
+    expect(existsSync(shared)).toBe(true);
+    expect(existsSync(join(dataDir, "project-new", `${project}.json`))).toBe(
+      false,
     );
   });
 
@@ -817,11 +831,36 @@ describe("project delete", () => {
     const project = await built();
     const before = counts(project);
     const sessions = fakeStop();
-    io = { ...io, promptLine: async () => project };
+    // While the prompt waits, the server brings one more session up.
+    io = {
+      ...io,
+      promptLine: async () => {
+        const store = Store.open({ dataDir });
+        try {
+          store.uow.run((tx) => {
+            const a = tx.assignments.list(project)[0];
+            if (a)
+              tx.assignments.put(project, {
+                ...a,
+                id: tx.ids.next(project, "assignment"),
+                runtime_ref: {
+                  machine_id: "local",
+                  runtime_machine: "local",
+                  terminal_ref: "late",
+                  agent_name: a.id,
+                } as never,
+              });
+          });
+        } finally {
+          store.close();
+        }
+        return project;
+      },
+    };
     expect(await remove([project, "--archive"], { stop: sessions.stop })).toBe(
       0,
     );
-    expect(sessions.stopped.sort()).toEqual(["A-1", "A-2", "A-3"]);
+    expect(sessions.stopped.sort()).toEqual(["A-1", "A-2", "A-3", "A-4"]);
     const archived = counts(project);
     expect(archived.listed).toEqual(["alpha"]);
     expect(archived.project?.archived_at).toBeDefined();
@@ -838,6 +877,14 @@ describe("project delete", () => {
         ).includes(`${project}:`),
     ).toBe(true);
     expect(out.join("\n")).toContain(`cardigan project restore ${project}`);
+    // Nothing starts on an archived project until it is restored.
+    expect(
+      await main(["assignment", "start", "A-1", "--project", project], {
+        ...io,
+        env: { ...io.env, CARDIGAN_RUNTIME_MODE: "local" },
+      }),
+    ).toBe(2);
+    expect(err.join("\n")).toContain("已停用，不能启动会话");
 
     out = [];
     expect(await runProjectRestore([project], io)).toBe(0);

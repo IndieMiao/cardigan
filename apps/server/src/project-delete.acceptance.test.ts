@@ -49,8 +49,16 @@ function dispatcher(): Omit<ControlPlaneOptions, "store" | "git"> {
     snapshot: vi.fn(),
     startRun: vi.fn(),
     onError: vi.fn(),
+    // Every loop with its own cadence ticks many times within the test.
     intervalMs: 10,
     reconcileIntervalMs: 10,
+    hostOpsPatrolIntervalMs: 10,
+    mergeIntervalMs: 10,
+    cleanupIntervalMs: 10,
+    backupIntervalMs: 10,
+    centralMaintenanceIntervalMs: 10,
+    centralCruftIntervalMs: 10,
+    attachmentIntervalMs: 10,
   };
 }
 
@@ -117,8 +125,9 @@ test("a deleted project's rows stay at zero while the server runs on without a r
   expect(stopped).toContain(doomed.coder.id);
   expect(countProjectRows(store.database, project)).toEqual([]);
 
-  // The server keeps ticking (10 ms loops for two seconds stand in for the
-  // two-minute recheck); nothing of the project comes back.
+  // The server keeps ticking: its loops run every 10 ms for two seconds,
+  // more ticks than two minutes at their production cadence; nothing of the
+  // project comes back.
   for (let i = 0; i < 20; i++) {
     await sleep(100);
     expect(countProjectRows(store.database, project)).toEqual([]);

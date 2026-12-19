@@ -1,20 +1,26 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   type Assignment,
   deactivateEmployee,
   type Employee,
   type EmployeeCommandPorts,
+  type EmployeeEffect,
+  type GlobalIdAllocator,
   globalEventActor,
   type ProjectId,
   pausedByHuman,
+  type Result,
   updateEmployee,
 } from "@cardigan/domain";
 import {
   existingProjectPaths,
   GithubBootstrapError,
+  mergeGateConfigPath,
+  projectDataPaths,
   readBootstrapState,
   readProjectNewState,
+  readTrustedConfigFile,
   removeMergeGateProject,
   removeProjectPaths,
   revokeDeployKey,
@@ -126,6 +132,89 @@ function employeePlan(employees: readonly Employee[], project: ProjectId) {
   return { narrowed, deactivated };
 }
 
+/**
+ * The employee commands of the plan, applied in order to a running copy of
+ * the list so each one validates against the earlier ones.
+ */
+function employeeEffects(
+  employees: readonly Employee[],
+  project: ProjectId,
+  operator: ReturnType<typeof globalActorIn>,
+  ports: EmployeeCommandPorts,
+): EmployeeEffect[] {
+  let list = [...employees];
+  const plan = employeePlan(list, project);
+  const effects: EmployeeEffect[] = [];
+  const keep = (
+    operation: string,
+    id: string,
+    result: Result<EmployeeEffect>,
+  ) => {
+    if (!result.ok)
+      throw new CliError(
+        formatCommandError(operation, id, result.error),
+        EXIT.failure,
+        ["什么都没有删；修好这名员工的资料后重跑。"],
+      );
+    list = list.map((e) =>
+      e.id === result.value.data.id ? result.value.data : e,
+    );
+    effects.push(result.value);
+  };
+  for (const employee of plan.narrowed)
+    keep(
+      "更新员工",
+      employee.id,
+      updateEmployee(
+        list,
+        operator,
+        employee.id,
+        { projects: (employee.projects ?? []).filter((p) => p !== project) },
+        ports,
+      ),
+    );
+  for (const employee of plan.deactivated)
+    keep(
+      "停用员工",
+      employee.id,
+      deactivateEmployee(list, operator, employee.id, ports),
+    );
+  return effects;
+}
+
+/** Ids for checking the employee plan before anything changes; nothing is kept. */
+const DRY_IDS: GlobalIdAllocator = {
+  nextEmployeeId: () => "E-0" as never,
+  nextMemberId: () => "M-0" as never,
+  nextEventId: () => "dry-run" as never,
+  nextEventSequence: () => 0,
+};
+
+/**
+ * Paths another project still uses stay: a shared or parent `repo_path`,
+ * or anything holding another project's own directories.
+ */
+function unshared(
+  store: Store,
+  dataDir: string,
+  project: ProjectId,
+  paths: readonly string[],
+): string[] {
+  const others = store
+    .listProjects({ includeArchived: true })
+    .filter((p) => p.id !== project);
+  const used = others.flatMap((p) => [
+    ...(p.repo_path ? [resolve(p.repo_path)] : []),
+    ...projectDataPaths(p.id).map((path) => resolve(dataDir, path)),
+  ]);
+  return paths.filter(
+    (path) =>
+      !used.some(
+        (other) => other === path || inside(path, other) || inside(other, path),
+      ),
+  );
+}
+
 /** Assignments whose session is up: their terminals are stopped first. */
 function liveSessions(store: Store, project: ProjectId): Assignment[] {
   return store.uow
@@ -168,10 +257,15 @@ export async function runProjectDelete(
         : undefined;
     const paths = flags.archive
       ? []
-      : await existingProjectPaths(dataDir, project, {
-          execution,
-          ...(repoPath ? { extra: [repoPath] } : {}),
-        });
+      : unshared(
+          store,
+          dataDir,
+          project,
+          await existingProjectPaths(dataDir, project, {
+            execution,
+            ...(repoPath ? { extra: [repoPath] } : {}),
+          }),
+        );
     const gate = record
       ? await loadProjectMergeGate(store, project, io, dataDir)
       : undefined;
@@ -190,6 +284,14 @@ export async function runProjectDelete(
       store.uow.read((tx) => tx.employees.list()),
       project,
     );
+    // A record the domain rejects fails here, before anything changes.
+    if (record && !flags.archive)
+      store.uow.read((tx) =>
+        employeeEffects(tx.employees.list(), project, globalActorIn(tx), {
+          clock: systemClock,
+          ids: DRY_IDS,
+        }),
+      );
     io.stdout(
       record
         ? `${flags.archive ? "停用" : "删除"}项目 ${project}（${record.name}${record.code ? `，代号 ${record.code}` : ""}）${record.archived_at ? `，已于 ${record.archived_at} 停用` : ""}：`
@@ -238,28 +340,49 @@ export async function runProjectDelete(
           );
       }
       io.stdout("✓ 已停用：不再派工、合并");
+      // Listed again now that nothing new starts: one may have come up while
+      // the confirmation waited.
       const stop = deps.stop ?? stopAssignmentById;
-      for (const session of sessions) {
-        try {
-          await stop({
-            store,
-            io,
-            project_id: project,
-            assignment_id: session.id,
-            dataDir,
-          });
-        } catch (error) {
-          throw new CliError(
-            `停止 ${session.id} 失败：${error instanceof Error ? error.message : String(error)}`,
-            EXIT.failure,
-            [
-              `已停用的项目不会再派工；处理后重跑 cardigan project ${flags.archive ? "delete --archive" : "delete"} ${project}，从这一步接着做。`,
-            ],
-          );
+      const stopped: string[] = [];
+      for (let pass = 0; pass < 3; pass++) {
+        const live = liveSessions(store, project).filter(
+          (s) => !stopped.includes(s.id),
+        );
+        if (!live.length) break;
+        for (const session of live) {
+          try {
+            await stop({
+              store,
+              io,
+              project_id: project,
+              assignment_id: session.id,
+              dataDir,
+            });
+            stopped.push(session.id);
+          } catch (error) {
+            throw new CliError(
+              `停止 ${session.id} 失败：${error instanceof Error ? error.message : String(error)}`,
+              EXIT.failure,
+              [
+                `已停用的项目不会再派工；处理后重跑 cardigan project ${flags.archive ? "delete --archive" : "delete"} ${project}，从这一步接着做。`,
+              ],
+            );
+          }
         }
       }
+      const still = liveSessions(store, project).filter(
+        (s) => !stopped.includes(s.id),
+      );
+      if (still.length)
+        throw new CliError(
+          `还有会话在启动：${still.map((s) => s.id).join("、")}`,
+          EXIT.failure,
+          [
+            `等它们起来后重跑 cardigan project ${flags.archive ? "delete --archive" : "delete"} ${project}。`,
+          ],
+        );
       io.stdout(
-        `✓ 会话：${sessions.length ? `已暂停 ${sessions.map((s) => s.id).join("、")}` : "没有在运行的"}`,
+        `✓ 会话：${stopped.length ? `已暂停 ${stopped.join("、")}` : "没有在运行的"}`,
       );
       io.stdout(`✓ Token：撤销 ${store.revokeProjectTokens(project)} 个`);
       if (flags.archive) {
@@ -271,7 +394,7 @@ export async function runProjectDelete(
       }
 
       // 4. Backup before anything is deleted.
-      const backup = await backupDatabase(store, dataDir, project, now());
+      const backup = await backupDatabase(store, dataDir, project, now(), io);
       io.stdout(`✓ 数据库已备份：${backup}`);
 
       // 5. merge-gate.yaml section and executor.
@@ -310,37 +433,13 @@ export async function runProjectDelete(
           roleTransferFacts: tx.employees.roleTransferFacts,
         };
         const plan = employeePlan(tx.employees.list(), project);
-        for (const employee of plan.narrowed) {
-          const result = updateEmployee(
-            tx.employees.list(),
-            operator,
-            employee.id,
-            {
-              projects: (employee.projects ?? []).filter((p) => p !== project),
-            },
-            ports,
-          );
-          if (!result.ok)
-            throw new CliError(
-              formatCommandError("更新员工", employee.id, result.error),
-              EXIT.failure,
-            );
-          persistEmployeeEffect(tx, result.value);
-        }
-        for (const employee of plan.deactivated) {
-          const result = deactivateEmployee(
-            tx.employees.list(),
-            operator,
-            employee.id,
-            ports,
-          );
-          if (!result.ok)
-            throw new CliError(
-              formatCommandError("停用员工", employee.id, result.error),
-              EXIT.failure,
-            );
-          persistEmployeeEffect(tx, result.value);
-        }
+        for (const effect of employeeEffects(
+          tx.employees.list(),
+          project,
+          operator,
+          ports,
+        ))
+          persistEmployeeEffect(tx, effect);
         const at = now();
         const result = deleteProjectRows(store.database, project, at);
         tx.global_events.append({
@@ -495,19 +594,32 @@ async function deployKey(
   }
 }
 
-/** `VACUUM INTO` a 0600 copy below `<data>/backups/project-delete/`. */
+/**
+ * `VACUUM INTO` a 0600 copy below `<data>/backups/project-delete/`, with
+ * merge-gate.yaml beside it (the next step rewrites that file).
+ */
 async function backupDatabase(
   store: Store,
   dataDir: string,
   project: ProjectId,
   at: string,
+  io: CliIo,
 ): Promise<string> {
   const dir = join(resolve(dataDir), "backups", "project-delete");
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700);
-  const file = join(dir, `${project}-${at.replace(/[^0-9A-Za-z]/gu, "")}.db`);
+  const stem = join(dir, `${project}-${at.replace(/[^0-9A-Za-z]/gu, "")}`);
+  const file = `${stem}.db`;
   store.database.prepare("VACUUM INTO ?").run(file);
   await chmod(file, 0o600);
+  const gate = await readTrustedConfigFile(
+    mergeGateConfigPath({ env: io.env }),
+  ).catch(() => undefined);
+  if (gate !== undefined)
+    await writeFile(`${stem}.merge-gate.yaml`, gate, {
+      mode: 0o600,
+      flag: "wx",
+    });
   return file;
 }
 

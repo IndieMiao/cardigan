@@ -77,7 +77,7 @@ export class CheckHandoffController {
     this.facts = new CheckHandoffs(options.store, randomUUID());
     this.runningConfiguration = new Map(
       options.store
-        .listProjects()
+        .listProjects({ includeArchived: true })
         .map((project) => [
           project.id,
           structuredClone(options.configuration.forProject(project.id)),
@@ -134,10 +134,13 @@ export class CheckHandoffController {
             ? executorExecution(settings.executor, this.options.execution)
             : this.options.execution,
         ) === namespace(execution));
-    const projects = new Set([
-      ...this.runningConfiguration.keys(),
-      ...this.options.store.listProjects().map((p) => p.id),
-    ]);
+    // C-1046: a deleted project no longer produces checks; archived ones still
+    // count, as the live merge gate keeps their sections.
+    const projects = new Set(
+      this.options.store
+        .listProjects({ includeArchived: true })
+        .map((p) => p.id),
+    );
     for (const id of projects) {
       const running =
         this.runningConfiguration.get(id) ??
