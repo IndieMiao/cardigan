@@ -46,12 +46,18 @@ export function DecisionBrief({
   question = false,
   siblings = [],
   details,
+  folded = false,
   children,
 }: {
   readonly decision: DecisionView;
   readonly projectId: string;
   /** Show the question; off where the surrounding row already titles it. */
   readonly question?: boolean;
+  /**
+   * C-1036: the attachments and acceptance criteria move into 详细信息
+   * (closed), which names how many of each it holds.
+   */
+  readonly folded?: boolean;
   /** C-917: the card's other questions waiting on you. */
   readonly siblings?: readonly SameCardDecisionView[] | undefined;
   readonly details?: ReactNode;
@@ -64,18 +70,9 @@ export function DecisionBrief({
   const routed =
     !!decision.human_required_reason ||
     (decision.decider === "role:pm" && !!decision.delegation_authority);
-  return (
-    <DecisionBriefLayout aria-label={`拍板内容 ${decision.id}`}>
-      {question && (
-        <DecisionBriefQuestion>{decisionTitle(decision)}</DecisionBriefQuestion>
-      )}
-      {decision.possibly_stale && (
-        <DecisionBriefFlags>
-          <DecisionStaleTag />
-          <IdBadge id={decision.possibly_stale.decision_id} />
-        </DecisionBriefFlags>
-      )}
-      <SameCardDecisions items={siblings} />
+  const attachmentCount = (decision.attachments?.length ?? 0) + omitted;
+  const evidence = (
+    <>
       <DecisionAttachments
         attachments={decision.attachments}
         flow={false}
@@ -107,10 +104,35 @@ export function DecisionBrief({
           </DecisionBriefCriteria>
         </DecisionBriefPart>
       )}
+    </>
+  );
+  const foldedCounts = folded
+    ? [
+        attachmentCount > 0 && `附件 ${attachmentCount}`,
+        criteria.length > 0 && `验收标准 ${criteria.length}`,
+      ].filter(Boolean)
+    : [];
+  const fold = routed || details || context || foldedCounts.length > 0;
+  return (
+    <DecisionBriefLayout aria-label={`拍板内容 ${decision.id}`}>
+      {question && (
+        <DecisionBriefQuestion>{decisionTitle(decision)}</DecisionBriefQuestion>
+      )}
+      {decision.possibly_stale && (
+        <DecisionBriefFlags>
+          <DecisionStaleTag />
+          <IdBadge id={decision.possibly_stale.decision_id} />
+        </DecisionBriefFlags>
+      )}
+      <SameCardDecisions items={siblings} />
+      {!folded && evidence}
       <PlainSummary id={decision.id} summary={decision.plain_summary} />
       {children}
-      {(routed || details || context) && (
-        <DecisionBriefDetails summary={PLAIN_SUMMARY_COPY.details}>
+      {fold && (
+        <DecisionBriefDetails
+          summary={[PLAIN_SUMMARY_COPY.details, ...foldedCounts].join(" · ")}
+        >
+          {folded && evidence}
           {routed && <DecisionRouting decision={decision} />}
           {details}
           {context && <Markdown body={context} />}
@@ -163,7 +185,10 @@ function SameCardDecisions({
 }
 
 /** The detail line of an option: a fixed name's stored text, then the impact. */
-function optionDetail(q: Pick<DecisionView, "trigger" | "options">, o: Option) {
+export function optionDetail(
+  q: Pick<DecisionView, "trigger" | "options">,
+  o: Option,
+) {
   if (o.key === DECISION_OTHER_OPTION) return undefined;
   return (
     [decisionOptionNote(q, o.key), o.impact].filter(Boolean).join("；") ||

@@ -107,3 +107,21 @@ export function DecisionBriefDetails({
     </details>
   );
 }
+/**
+ * C-1036: an option in the “下一步” panel's ⋯ menu: its name (13/20) and,
+ * when it has one, its impact on a muted 13/20 line below.
+ */
+export function DecisionMenuOption({
+  label,
+  detail,
+}: {
+  readonly label: ReactNode;
+  readonly detail?: ReactNode;
+}) {
+  return (
+    <span className={styles.menuOption}>
+      <span>{label}</span>
+      {detail && <span className={styles.optionDetail}>{detail}</span>}
+    </span>
+  );
+}

@@ -84,6 +84,15 @@
     line-height: var(--ui-leading);
   }
 
+  /* C-1036: a menu option with its impact; the menu item keeps its padding. */
+  .menuOption {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding-block: var(--ui-space-1);
+    overflow-wrap: anywhere;
+  }
+
   /* 详细信息: routing, requester, affected cards and the original context. */
   .details > summary {
     width: fit-content;
