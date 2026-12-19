@@ -18,6 +18,7 @@ import { promptOfficePreMergeChecks } from "./office-pre-merge-prompt.js";
 import {
   currentPreMergeVersions,
   INDEPENDENT_REVIEW_CHECK_LABEL,
+  REVIEW_ISSUE_CHECK_LABEL,
   reservedPreMergeCheckLabels as reservedLabels,
   samePreMergeCheckVersions as sameVersions,
 } from "./pre-merge-check-view.js";
@@ -32,6 +33,7 @@ export {
   effectivePreMergeChecks,
   INDEPENDENT_REVIEW_CHECK_LABEL,
   openPreMergeChecks,
+  REVIEW_ISSUE_CHECK_LABEL,
 } from "./pre-merge-check-view.js";
 
 /** C-160: what a pre-merge check update carries through `update_card`. */
@@ -358,7 +360,7 @@ function writePreMergeCheck(
     `一张卡最多 ${MAX_PRE_MERGE_CHECKS} 个普通合并前核对项，${reserved.join("、")}另计`,
   );
   const versions =
-    input.status === "pending"
+    input.status === "pending" && label !== REVIEW_ISSUE_CHECK_LABEL
       ? undefined
       : currentPreMergeVersions(
           card,

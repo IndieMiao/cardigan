@@ -11,6 +11,7 @@ import {
 } from "./core.js";
 import { prepareMergePlan } from "./merge.js";
 import {
+  MAJOR_PASS_REASON,
   preMergeCheckBlockerReason,
   systemMergeBlockers,
 } from "./merge-blockers.js";
@@ -18,7 +19,10 @@ import {
   officePendingPreMergeChecks,
   promptOfficePreMergeChecks,
 } from "./office-pre-merge-prompt.js";
-import { effectivePreMergeChecks } from "./pre-merge-check-view.js";
+import {
+  effectivePreMergeChecks,
+  REVIEW_ISSUE_CHECK_LABEL,
+} from "./pre-merge-check-view.js";
 import { screenshotCheckEnforced } from "./screenshot-check.js";
 import {
   systemMergeAuthority,
@@ -212,7 +216,15 @@ export function recordAutomaticMergeWaits(
           !reason.includes("人授权"),
       );
       const waited = Date.parse(d.now) - Date.parse(started_at);
-      if (!pmReasons.length || !Number.isFinite(waited) || waited < threshold)
+      // C-1051: a passing review with a major problem needs PM's call now.
+      const major = pmReasons.some((reason) =>
+        reason.includes(MAJOR_PASS_REASON),
+      );
+      if (
+        !pmReasons.length ||
+        !Number.isFinite(waited) ||
+        (waited < threshold && !major)
+      )
         continue;
       if (
         state.events.some(
@@ -225,9 +237,11 @@ export function recordAutomaticMergeWaits(
         )
       )
         continue;
-      const action = pre_merge_checks.length
-        ? `请 PM 核查「${pre_merge_checks.join("、")}」的当前版本证据：普通核对项由有权记录结论的 PM Office 或人更新；独立复核及启用审核投影的截图核对由对应验证人提交审核。不能把待核直接视为通过。`
-        : "请 PM 核查涉及的工作项、当前审核及未处理问题，安排对应负责人补齐。";
+      const action = major
+        ? `请 PM 判断这些问题是否要在本卡修：要修就把合并前核对项「${REVIEW_ISSUE_CHECK_LABEL}」设为待完成或有问题并安排作者重新交付；可以先合并就由 PM Office 或人记为已通过。`
+        : pre_merge_checks.length
+          ? `请 PM 核查「${pre_merge_checks.join("、")}」的当前版本证据：普通核对项由有权记录结论的 PM Office 或人更新；独立复核及启用审核投影的截图核对由对应验证人提交审核。不能把待核直接视为通过。`
+          : "请 PM 核查涉及的工作项、当前审核及未处理问题，安排对应负责人补齐。";
       const body = `自动合并已等待 ${Math.floor(waited / 60_000)} 分钟：${pmReasons.join("；")}。${action}`;
       d.emit(
         "merge_blocked_reminded",
