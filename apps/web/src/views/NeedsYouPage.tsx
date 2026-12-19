@@ -10,6 +10,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -2198,6 +2199,10 @@ function NeedsContent({
   // anomalies, then what blocks work (blocking decisions, the owner's merge
   // confirmations and actions holding work), then the rest, then follow-ups
   // and completion notices; within a tier the longest wait first.
+  // Distillations carry no wait; age them once per read so rows keep their
+  // places while the minute timer re-renders.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: one sample per read.
+  const readAt = useMemo(() => Date.now(), [data]);
   const entries: UrgencyEntry[] = [];
   const add = (
     key: string,
@@ -2281,7 +2286,7 @@ function NeedsContent({
     add(
       `distillation/${item.card_id}#${item.number}`,
       Urgency.open,
-      Math.max(0, Date.now() - Date.parse(item.updated_at)) || 0,
+      Math.max(0, readAt - Date.parse(item.updated_at)) || 0,
       <Gate key={`${item.card_id}#${item.number}`} item={item}>
         <DistillationRow
           item={item}
