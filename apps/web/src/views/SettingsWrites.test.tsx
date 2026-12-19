@@ -46,6 +46,13 @@ afterEach(async () => {
 const on = (control: HTMLElement) =>
   control.getAttribute("aria-checked") === "true";
 const settle = () => act(async () => {});
+/** C-1035: authorization is a checklist; ticks are sent by one “保存”. */
+const saveAuthorization = () =>
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+const checkAndSave = (box: HTMLElement) => {
+  fireEvent.click(box);
+  saveAuthorization();
+};
 const enter = (input: HTMLElement, value: string) => {
   fireEvent.change(input, { target: { value } });
   fireEvent.blur(input);
@@ -218,15 +225,18 @@ test("a lost delegation response confirmed by a read retires its key before the 
   });
   const { rerender } = render(<SettingsPage client={client} projectId="p-1" />);
   openSettingsTab("授权");
-  fireEvent.click(await screen.findByRole("switch", { name: "花钱 由人拍板" }));
+  checkAndSave(await screen.findByRole("checkbox", { name: "花钱 由人拍板" }));
   await screen.findByRole("alert");
   rerender(<SettingsPage client={client} projectId="p-1" revision={1} />);
-  const granted = await screen.findByRole("switch", {
+  const granted = await screen.findByRole("checkbox", {
     name: "花钱 由 PM 代拍",
   });
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  fireEvent.click(granted);
-  await screen.findByRole("switch", { name: "花钱 由人拍板" });
+  await waitFor(() =>
+    expect(granted.getAttribute("aria-disabled")).not.toBe("true"),
+  );
+  checkAndSave(granted);
+  await screen.findByRole("checkbox", { name: "花钱 由人拍板" });
   expect(keys).toHaveLength(2);
   expect(keys[1]).not.toBe(keys[0]);
   expect(state).toBe(false);
@@ -241,10 +251,14 @@ test("a failed delegation write retried without a read reuses its key", async ()
     <SettingsPage projectId="p-1" client={fakeClient({ setDelegation })} />,
   );
   openSettingsTab("授权");
-  const toggle = await screen.findByRole("switch", { name: "花钱 由人拍板" });
-  fireEvent.click(toggle);
+  const toggle = await screen.findByRole("checkbox", { name: "花钱 由人拍板" });
+  checkAndSave(toggle);
   await screen.findByRole("alert");
-  fireEvent.click(toggle);
+  // The failed tick stays; “保存” sends it again once the read is back.
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  const save = screen.getByRole("button", { name: "保存" });
+  await waitFor(() => expect(save.getAttribute("aria-disabled")).toBeNull());
+  fireEvent.click(save);
   await waitFor(() => expect(setDelegation).toHaveBeenCalledTimes(2));
   expect(setDelegation.mock.calls[1]?.[3]).toBe(
     setDelegation.mock.calls[0]?.[3],
@@ -289,7 +303,7 @@ test("a numeric value saved through a lost response gets a new key when chosen a
   expect(input.value).toBe("8");
 });
 
-test("PM merge confirmation reports success and stays focusable while saving", async () => {
+test("PM merge confirmation is sent by 保存, reports success and stays focusable while saving", async () => {
   const done = Promise.withResolvers<void>();
   const setPmMergeConfirmation = vi.fn(() => done.promise);
   render(
@@ -299,18 +313,31 @@ test("PM merge confirmation reports success and stays focusable while saving", a
     />,
   );
   openSettingsTab("授权");
-  const toggle = await screen.findByRole("switch", {
+  const toggle = await screen.findByRole("checkbox", {
     name: /合并由 PM 代确认/,
   });
   toggle.focus();
   fireEvent.click(toggle);
+  // Unticking alone sends nothing.
+  expect(setPmMergeConfirmation).not.toHaveBeenCalled();
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  const save = screen.getByRole("button", { name: "保存" });
+  fireEvent.click(save);
+  expect(setPmMergeConfirmation).toHaveBeenCalledTimes(1);
+  expect(setPmMergeConfirmation.mock.calls[0]?.slice(0, 2)).toEqual([
+    "p-1",
+    false,
+  ]);
   expect(toggle.getAttribute("aria-disabled")).toBe("true");
   expect((toggle as HTMLButtonElement).disabled).toBe(false);
-  expect(document.activeElement).toBe(toggle);
+  expect(save.getAttribute("aria-disabled")).toBe("true");
   fireEvent.click(toggle);
+  fireEvent.click(save);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(setPmMergeConfirmation).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("保存授权中…")).toBeTruthy();
   await act(async () => done.resolve());
-  expect(await screen.findByText("已关闭 PM 代确认")).toBeTruthy();
+  expect(await screen.findByText("授权已保存")).toBeTruthy();
 });
 
 test("owner messaging is opt-in and saves only this project switch", async () => {
@@ -754,9 +781,9 @@ async function revocationApp() {
       })}
     />,
   );
-  const control = await screen.findByRole("switch", { name: /^对外发布/ });
+  const control = await screen.findByRole("checkbox", { name: /^对外发布/ });
   expect(on(control)).toBe(true);
-  fireEvent.click(control);
+  checkAndSave(control);
   expect(setDelegation).toHaveBeenCalledOnce();
   return { write, publish: () => publish };
 }
@@ -789,7 +816,7 @@ test("a revocation that fails after leaving is reported once, and leads back to 
   );
   expect(f.publish()).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "回到设置" }));
-  const control = await screen.findByRole("switch", { name: /^对外发布/ });
+  const control = await screen.findByRole("checkbox", { name: /^对外发布/ });
   expect(on(control)).toBe(true);
   expect(location.hash).toBe(h("settings", "?tab=authorization"));
   expect(alerts()).not.toContain("请回到设置重试");
@@ -1083,7 +1110,7 @@ describe("save failure notice lifecycle", () => {
       .queryAllByRole("alert")
       .map((el) => el.textContent)
       .join(" ");
-  const row = () => screen.findByRole("switch", { name: /^对外发布/ });
+  const row = () => screen.findByRole("checkbox", { name: /^对外发布/ });
   const tab = settingsTab;
   async function leave() {
     fireEvent.click(screen.getByRole("link", { name: "帮助", exact: true }));
@@ -1148,14 +1175,14 @@ describe("save failure notice lifecycle", () => {
   for (const sameTurn of [true, false])
     test(`quick return to authorization receives the detached failure (${sameTurn ? "read and failure together" : "control: read first"})`, async () => {
       const f = setup();
-      fireEvent.click(await row());
+      checkAndSave(await row());
       expect(f.setDelegation).toHaveBeenCalledTimes(1);
       await leave();
       f.hold();
       history.back();
       await waitFor(() => expect(f.preferences).toHaveBeenCalled());
       expect(location.hash).toBe(settings);
-      expect(screen.queryByRole("switch", { name: /^对外发布/ })).toBeNull();
+      expect(screen.queryByRole("checkbox", { name: /^对外发布/ })).toBeNull();
       if (!sameTurn) {
         await act(async () => f.read.resolve());
         await row();
@@ -1170,7 +1197,7 @@ describe("save failure notice lifecycle", () => {
 
   test("a read confirming revocation must not be followed by an old failure on Help", async () => {
     const f = setup(true);
-    fireEvent.click(await row());
+    checkAndSave(await row());
     expect(f.setDelegation).toHaveBeenCalledTimes(1);
     fireEvent.click(tab("偏好"));
     await act(async () => f.write.reject(new TypeError("reply lost")));
@@ -1182,7 +1209,7 @@ describe("save failure notice lifecycle", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("switch", { name: /^对外发布/ })
+          .getByRole("checkbox", { name: /^对外发布/ })
           .getAttribute("aria-checked"),
       ).toBe("false"),
     );
@@ -1199,13 +1226,15 @@ describe("save failure notice lifecycle", () => {
 
   test("a failure seen on the page is not reported again on a later leave", async () => {
     const f = setup();
-    fireEvent.click(await row());
+    checkAndSave(await row());
     await act(async () => f.write.reject(new Error("撤销未保存")));
     expect(alerts()).toContain("撤销未保存");
     await act(async () => {
       await new Promise((r) => setTimeout(r, 550));
     });
+    // C-1035: the failed tick is still unsaved, so switching panels asks.
     fireEvent.click(tab("偏好"));
+    fireEvent.click(await screen.findByRole("button", { name: "放弃修改" }));
     await leave();
     expect(alerts()).not.toContain(failed);
   });
@@ -1248,10 +1277,10 @@ describe("requests across views", () => {
       },
     });
     render(<App client={client} />);
-    await screen.findByRole("switch", { name: /^对外发布/ });
+    await screen.findByRole("checkbox", { name: /^对外发布/ });
     return { stored, writes, reads };
   }
-  const sw = (name: RegExp) => screen.getByRole("switch", { name });
+  const sw = (name: RegExp) => screen.getByRole("checkbox", { name });
   const alerts = () =>
     screen
       .queryAllByRole("alert")
@@ -1268,20 +1297,21 @@ describe("requests across views", () => {
   async function back() {
     fireEvent.click(screen.getByRole("link", { name: "设置", exact: true }));
     fireEvent.click(await findSettingsTab("授权"));
-    await screen.findByRole("switch", { name: /^花钱/ });
+    await screen.findByRole("checkbox", { name: /^花钱/ });
   }
   for (const remount of [false, true])
     test(`same project and same setting have at most one outstanding grant (leave and return: ${remount})`, async () => {
       const f = await start();
-      fireEvent.click(sw(/^花钱/));
+      checkAndSave(sw(/^花钱/));
       expect(f.writes).toHaveLength(1);
       if (remount) {
         await leave();
         await back();
       }
-      // Both reads legitimately returned false: the first write has not finished yet.
-      expect(sw(/^花钱/).getAttribute("aria-checked")).toBe("false");
-      fireEvent.click(sw(/^花钱/));
+      // The same view shows the tick being saved; a view shown again shows
+      // its read (false: the first write has not finished yet).
+      expect(sw(/^花钱/).getAttribute("aria-checked")).toBe(String(!remount));
+      checkAndSave(sw(/^花钱/));
       const accepted = f.writes.map((w) => [w.p, w.c, w.next]);
       await act(async () => {
         f.writes[0]?.req.resolve();
@@ -1299,7 +1329,11 @@ describe("requests across views", () => {
       const f = await start();
       fireEvent.click(sw(/^对外发布/));
       if (both) fireEvent.click(sw(/^花钱/));
-      expect(f.writes[0]?.c).toBe("publish");
+      saveAuthorization();
+      // One “保存” sends every changed line, in list order.
+      expect(f.writes.map((w) => w.c)).toEqual(
+        both ? ["spending", "publish"] : ["publish"],
+      );
       await leave();
       // Record every failure actually rendered; a future UI can combine, stack, or
       // show notices separately. Only writes which really left the App are counted.
@@ -1331,7 +1365,7 @@ describe("requests across views", () => {
 
   test("a view shown again waits for the first request, then shows its outcome", async () => {
     const f = await start();
-    fireEvent.click(sw(/^花钱/));
+    checkAndSave(sw(/^花钱/));
     await leave();
     await back();
     expect(sw(/^花钱/).getAttribute("aria-disabled")).toBe("true");
@@ -1347,6 +1381,7 @@ describe("requests across views", () => {
     const f = await start();
     fireEvent.click(sw(/^对外发布/));
     fireEvent.click(sw(/^花钱/));
+    saveAuthorization();
     await leave();
     await act(async () => {
       for (const w of f.writes) w.req.reject(Error(`${w.c} refused`));
@@ -1356,7 +1391,7 @@ describe("requests across views", () => {
     expect(alerts()).toContain("未能撤销“对外发布”授权");
     expect(alerts()).toContain("未能开启“花钱”授权");
     fireEvent.click(buttons[0] as HTMLElement);
-    await screen.findByRole("switch", { name: /^花钱/ });
+    await screen.findByRole("checkbox", { name: /^花钱/ });
     // Back in view, both rows take their failures over; no reminders remain.
     await waitFor(() => expect(alerts()).not.toContain("请回到设置重试"));
     expect(alerts()).toContain("publish refused");
@@ -1379,7 +1414,7 @@ describe("results ordered by when reads and writes happened", () => {
       .queryAllByRole("alert")
       .map((el) => el.textContent)
       .join(" ");
-  const row = () => screen.findByRole("switch", { name: /^对外发布/ });
+  const row = () => screen.findByRole("checkbox", { name: /^对外发布/ });
   const _tab = (s: string) =>
     screen.getByRole("button", { name: s, exact: true });
   async function leave() {
@@ -1440,16 +1475,16 @@ describe("results ordered by when reads and writes happened", () => {
       const f = setup(applied);
       const sw = await row();
       expect(sw.getAttribute("aria-checked")).toBe("true");
-      fireEvent.click(sw);
+      checkAndSave(sw);
       expect(f.setDelegation).toHaveBeenCalledTimes(1);
       f.preferences.mockClear();
       act(() => f.refresh());
       await waitFor(() => expect(f.preferences).toHaveBeenCalled());
       const readBack = await f.preferences.mock.results.at(-1)?.value;
       expect(readBack.decision_delegation.publish).toBe(!applied);
-      await waitFor(() =>
-        expect(sw.getAttribute("aria-checked")).toBe(String(!applied)),
-      );
+      // C-1035: the read does not replace the tick being saved.
+      expect(sw.getAttribute("aria-checked")).toBe("false");
+      expect(sw.getAttribute("aria-disabled")).toBe("true");
       expect(alerts().trim()).toBe("");
       await leave();
       await act(async () => f.write.reject(new TypeError("reply lost")));
@@ -1490,7 +1525,7 @@ describe("results ordered by when reads and writes happened", () => {
       render(<App client={fakeClient({ preferences, setDelegation })} />);
       const original = await row();
       expect(original.getAttribute("aria-checked")).toBe("true");
-      fireEvent.click(original);
+      checkAndSave(original);
       await leave();
       returning = true;
       history.back();
@@ -1507,7 +1542,7 @@ describe("results ordered by when reads and writes happened", () => {
       await waitFor(() =>
         expect(
           screen
-            .getByRole("switch", { name: /^对外发布/ })
+            .getByRole("checkbox", { name: /^对外发布/ })
             .getAttribute("aria-checked"),
           `return read snapshots: ${JSON.stringify(returnedReads)}, server: ${publish}`,
         ).toBe(String(publish)),
@@ -1526,7 +1561,7 @@ describe("ordering and identifiable failures after a quick return", () => {
     await new Promise((r) => setTimeout(r, 40));
   });
   const sw = (n: string) =>
-    screen.findByRole("switch", { name: new RegExp(`^${n}`) });
+    screen.findByRole("checkbox", { name: new RegExp(`^${n}`) });
   const alerts = () =>
     screen.queryAllByRole("alert").map((el) => el.textContent || "");
   async function leave() {
@@ -1596,7 +1631,7 @@ describe("ordering and identifiable failures after a quick return", () => {
   for (const readFirst of [true, false])
     test(`return GET samples before commit, arrives ${readFirst ? "before" : "after"} write completion`, async () => {
       const f = setup();
-      fireEvent.click(await sw("花钱"));
+      checkAndSave(await sw("花钱"));
       expect(f.writes).toHaveLength(1);
       await leave();
       f.hold();
@@ -1627,9 +1662,10 @@ describe("ordering and identifiable failures after a quick return", () => {
       const f = setup();
       fireEvent.click(await sw("对外发布"));
       fireEvent.click(await sw("花钱"));
+      saveAuthorization();
       expect(f.writes.map((w) => [w.c, w.next])).toEqual([
-        ["publish", false],
         ["spending", true],
+        ["publish", false],
       ]);
       await leave();
       if (returnFirst) {
@@ -1660,14 +1696,17 @@ describe("ordering and identifiable failures after a quick return", () => {
   for (const applied of [false, true])
     test(`late response loss after a fresh ${applied ? "confirming" : "nonconfirming"} read and navigation`, async () => {
       const f = setup();
-      fireEvent.click(await sw("对外发布"));
+      checkAndSave(await sw("对外发布"));
       if (applied) f.state.publish = false;
       act(() => f.refresh());
       await waitFor(() => expect(f.reads.length).toBeGreaterThanOrEqual(2));
       const row = await sw("对外发布");
+      // C-1035: a read older than the write ends cannot replace the tick
+      // being saved; the row stays locked until it is known.
       await waitFor(() =>
-        expect(row.getAttribute("aria-checked")).toBe(String(!applied)),
+        expect(row.getAttribute("aria-disabled")).toBe("true"),
       );
+      expect(row.getAttribute("aria-checked")).toBe("false");
       await leave();
       await act(async () => f.writes[0]?.q.reject(network()));
       expect(f.writes).toHaveLength(1);
