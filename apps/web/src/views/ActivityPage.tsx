@@ -163,7 +163,8 @@ function ActivityRow({
     return event.type === "human_action_cancelled" &&
       event.actor.kind === "system" &&
       (p?.source === "supervisor_rechecked" ||
-        p?.source === "storage_rechecked") &&
+        p?.source === "storage_rechecked" ||
+        p?.source === "github_app_rechecked") &&
       typeof p.reason === "string"
       ? [p.reason]
       : [];

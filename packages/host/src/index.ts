@@ -47,6 +47,8 @@ export * from "./ext-message-config.js";
 export * from "./ext-message-feishu.js";
 export * from "./feishu-app.js";
 export * from "./feishu-inbox.js";
+export * from "./github-app-coverage.js";
+export * from "./github-bootstrap.js";
 export * from "./github-branch-cleaner.js";
 export * from "./github-budget-journal.js";
 export * from "./github-check-executor.js";

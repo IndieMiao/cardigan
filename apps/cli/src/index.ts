@@ -87,6 +87,7 @@ const TOP_LEVEL_USAGE = [
   "  project create   创建项目（--code 必填，--from <现有项目> 同时复制角色和偏好）；project code 查看或登记项目代号",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
   "  project doctor   逐项检查新项目接入清单，列出缺失项（只读）",
+  "  project github-bootstrap  建私有 GitHub 仓库或接入已有仓库：部署密钥、检查工作流、App 覆盖（--repo、--app-executor、--wait）",
   "  role             列出、查看、创建、复制、修改、停用、恢复和回退角色；upgrade --from-default 按默认包追加新版本",
   "  pm create        建常驻 PM Assignment 并签发 Token（--office / --ops）",
   "  pm start         一键启动 PM Office 与 PM Ops（已在运行就跳过）",

@@ -39,6 +39,7 @@ export const CLI_TOOLS = {
   "project code": null,
   "project copy-setup": null,
   "project doctor": null,
+  "project github-bootstrap": null,
   "role apply": null,
   "role export": null,
   "role list": null,

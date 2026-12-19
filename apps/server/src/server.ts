@@ -15,6 +15,7 @@ import {
   defaultExtMessagePath,
   enqueueOwnerMessage,
   executorExecution,
+  GITHUB_APP_RECHECK_INTERVAL_MS,
   HostOpsService,
   holdLongOperation,
   LiveExtMessageSender,
@@ -26,6 +27,7 @@ import {
   McpTunnels,
   machineRunCapacity,
   RuntimeTargets,
+  recheckGithubApps,
   recordRevokedTokenSighting,
   redactFailureLine,
   runtimeWorkerMcpHosts,
@@ -1051,6 +1053,7 @@ async function assembleServer(
   let extLoop: TimerLoop | undefined;
   let probeLoop: TimerLoop | undefined;
   let macosLoop: TimerLoop | undefined;
+  let githubAppLoop: TimerLoop | undefined;
   let dbOptimizeLoop: TimerLoop | undefined;
   let tunnelLoop: TimerLoop | undefined;
   let tunnels: McpTunnels | undefined;
@@ -1097,6 +1100,24 @@ async function assembleServer(
         slowTickMs: 120000,
         tick: () => macosChecks.tick(),
         onError: () => warnLine("macOS 检查执行或清理未完成，将重试"),
+      });
+      // C-1041: a GitHub bootstrap waiting on the App continues once it is installed.
+      const githubAppClock = options.dispatcher.clock ?? wallClock;
+      githubAppLoop = startTimerLoop({
+        name: "github-app-coverage",
+        startup: startup.promise,
+        initialDelayMs: 10_000,
+        intervalMs: GITHUB_APP_RECHECK_INTERVAL_MS,
+        slowTickMs: 60_000,
+        tick: () =>
+          recheckGithubApps({
+            store,
+            dataDir: config.dataDir,
+            clock: githubAppClock,
+            onError: (project) =>
+              warnLine(`项目 ${project} 的 GitHub App 覆盖复检未完成，将重试`),
+          }),
+        onError: () => warnLine("GitHub App 覆盖复检未完成，将重试"),
       });
       dbOptimizeLoop = startDbOptimizeLoop({
         store,
@@ -1370,6 +1391,7 @@ async function assembleServer(
         extLoop?.stop(),
         probeLoop?.stop(),
         macosLoop?.stop(),
+        githubAppLoop?.stop(),
         dbOptimizeLoop?.stop(),
         stopTunnels(),
         offsiteLoop?.stop(),
@@ -1439,6 +1461,7 @@ async function assembleServer(
       extLoop?.stop(),
       probeLoop?.stop(),
       macosLoop?.stop(),
+      githubAppLoop?.stop(),
       dbOptimizeLoop?.stop(),
       stopTunnels(),
       offsiteLoop?.stop(),
@@ -1503,6 +1526,7 @@ async function assembleServer(
         extLoop?.stop(),
         probeLoop?.stop(),
         macosLoop?.stop(),
+        githubAppLoop?.stop(),
         dbOptimizeLoop?.stop(),
         stopTunnels(),
         (offsiteSync?.stop(), offsiteLoop?.stop()),
