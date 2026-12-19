@@ -339,6 +339,7 @@ try {
       await page(`panel-${tag}`);
       await pair(`pair-${tag}`, `cards-${tag}`, `panel-${tag}`);
       if (before) continue;
+      await open(`#/p/p-1/settings?tab=${panel}`, settingsReady);
       await drawer(`failed-${tag}`, "Alpha 商城");
       await open(`#/p/p-1/settings?tab=${panel}`, settingsReady);
       await drawer(`waiting-${tag}`, "Beta 看板");
