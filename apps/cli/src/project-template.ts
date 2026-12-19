@@ -11,13 +11,14 @@ import {
   applyProjectTemplate,
   createProjectTemplate,
   listProjectTemplates,
+  type ProjectMergeGate,
   type ProjectTemplateApplication,
   ProjectTemplateError,
   type ProjectTemplateSource,
   type ProjectTemplateVersion,
   type ProjectTemplateVersionOrigin,
   projectTemplateDetail,
-  readCheckCommands,
+  projectTemplateSourceFromProject,
   setProjectTemplateStatus,
   updateProjectTemplate,
 } from "@cardigan/host";
@@ -244,35 +245,20 @@ async function templateSource(
     };
   const project = flags["from-project"];
   if (project === undefined) return { source: { kind: "blank" }, notes: [] };
-  const record = store.getProject(project);
-  if (!record) throw new CliError(`项目 ${project} 不存在`, EXIT.usage);
-  let workflow = ".github/workflows/cardigan-check.yml";
+  if (!store.getProject(project))
+    throw new CliError(`项目 ${project} 不存在`, EXIT.usage);
+  let gate: ProjectMergeGate | undefined;
   try {
-    const gate = await loadProjectMergeGate(store, project, io, dataDir);
-    const executor = gate.status === "enabled" ? gate.executor : undefined;
-    if (executor?.type === "github") workflow = executor.workflow;
+    gate = await loadProjectMergeGate(store, project, io, dataDir);
   } catch {
     // Without a readable merge-gate.yaml, the template's default path.
   }
-  const read = record.repo_path
-    ? await readCheckCommands({
-        repository: record.repo_path,
-        branch: record.base_branch ?? "main",
-        workflow,
-      })
-    : { commands: {}, missing: PROJECT_TEMPLATE_CHECK_STEPS };
-  return {
-    source: {
-      kind: "project",
-      project_id: project,
-      check_commands: read.commands,
-    },
-    notes: read.missing.length
-      ? [
-          `基线的 ${workflow} 里没读到这几步，沿用通用命令：${read.missing.join("、")}`,
-        ]
-      : [],
-  };
+  const { source, notes } = await projectTemplateSourceFromProject(
+    store,
+    project,
+    gate,
+  );
+  return { source, notes: [...notes] };
 }
 
 function formatList(store: Store): string {

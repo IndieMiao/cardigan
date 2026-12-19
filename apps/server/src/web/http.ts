@@ -140,6 +140,11 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   "/api/members",
   "/api/members/invitations",
   "/api/members/:id/(role|grants|deactivate|activate)",
+  // C-1044: the project templates page.
+  "/api/project-templates",
+  "/api/project-templates/:id",
+  "/api/project-templates/:id/(update|activate|deactivate)",
+  "/api/project-template-choices",
   "/api/feishu-settings",
   "/api/feishu-settings/(preview|confirm)",
   "/api/feishu-settings/test/(lark|lark_app)",
