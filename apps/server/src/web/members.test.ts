@@ -160,6 +160,26 @@ test("the administrator invites, changes the role and grants, deactivates and re
   expect(restored.json).toMatchObject({ status: "active", role: "observer" });
 });
 
+test("C-1052: the project list for grants leaves out archived projects until they are restored", async () => {
+  const h = await start();
+  const admin = await owner(h);
+  const listed = async () =>
+    (
+      (await call(h.port, "/api/members", { cookie: admin })).json as {
+        projects: { id: string }[];
+      }
+    ).projects.map((p) => p.id);
+  expect(await listed()).toEqual(expect.arrayContaining([project_id, OTHER]));
+  expect(h.store.setProjectArchived(OTHER, new Date().toISOString()).ok).toBe(
+    true,
+  );
+  const archived = await listed();
+  expect(archived).toContain(project_id);
+  expect(archived).not.toContain(OTHER);
+  expect(h.store.setProjectArchived(OTHER, null).ok).toBe(true);
+  expect(await listed()).toEqual(expect.arrayContaining([project_id, OTHER]));
+});
+
 test("the member commands keep their rules: errors come back with the reason", async () => {
   const h = await start();
   const admin = await owner(h);

@@ -1,8 +1,14 @@
-import { issueInstruction, queueRun, type Run } from "@cardigan/domain";
+import {
+  issueInstruction,
+  type ProjectId,
+  queueRun,
+  type Run,
+} from "@cardigan/domain";
 import {
   DEFAULT_DONE_SESSION_RELEASE_MS,
   DEFAULT_SCARCE_SESSION_RELEASE_MS,
   scarceSessionReleaseMs,
+  scarceWaiters,
   tryHostOpsLock,
 } from "@cardigan/host";
 
@@ -309,4 +315,64 @@ test("C-910: another Assignment's Run waiting for godot on the same machine take
   await f.pass();
   expect(f.runtime.release).toHaveBeenCalledOnce();
   expect(f.events("session_replaced")).toHaveLength(1);
+});
+
+test("C-1052: a Run queued in an archived project waits for nothing and never takes another project's idle session", async () => {
+  const f = scarce();
+  const ref = f.owner().runtime_ref;
+  const archived = "p-archived" as ProjectId;
+  expect(f.store.createProject({ id: archived, name: "Archived" }).ok).toBe(
+    true,
+  );
+  // Another Assignment's Run waiting for godot on the same machine, moved
+  // into the other project: there it is the only waiter.
+  const other = f.create();
+  requireGodot(f, other.item.id);
+  f.advance(60_000);
+  const waiting = queue(f, other.assignment.id);
+  f.store.uow.run((tx) => {
+    const a = tx.assignments.get(f.project, other.assignment.id)!;
+    tx.roles.put(archived, tx.roles.get(f.project, a)!);
+    tx.cards.put(archived, tx.cards.get(f.project, other.card.id)!);
+    tx.work_items.put(archived, tx.work_items.get(f.project, other.item.id)!);
+    tx.assignments.put(archived, a);
+    const run = tx.runs.get(f.project, waiting.id)!;
+    tx.runs.put(archived, run);
+    tx.runs.put(f.project, {
+      ...run,
+      status: "cancelled",
+      finished_at: f.clock.now(),
+    });
+  });
+  expect(f.store.setProjectArchived(archived, f.clock.now()).ok).toBe(true);
+  const waiters = () =>
+    f.store.uow.read((tx) => scarceWaiters(f.store, tx, ["godot"]));
+  expect(waiters()).toEqual([]);
+  f.advance(60_000);
+  await f.pass();
+  f.advance(31_000);
+  await f.pass();
+  expect(f.runtime.release).not.toHaveBeenCalled();
+  expect(f.events("session_replaced")).toEqual([]);
+  expect(f.owner().runtime_ref).toEqual(ref);
+  // Restored, the same Run waits again and takes the idle session's place.
+  expect(f.store.setProjectArchived(archived, null).ok).toBe(true);
+  expect(waiters()).toMatchObject([
+    { project_id: archived, run_id: waiting.id, resources: ["godot"] },
+  ]);
+  f.advance(31_000);
+  await f.service.tick();
+  await vi.waitFor(() =>
+    expect(f.events("session_replaced")).toMatchObject([
+      {
+        payload: {
+          assignment_id: f.owner().id,
+          trigger: "scarce_wait",
+          waiting_run_id: waiting.id,
+          waiting_project_id: archived,
+          old_runtime_ref: ref,
+        },
+      },
+    ]),
+  );
 });
