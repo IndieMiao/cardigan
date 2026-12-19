@@ -81,6 +81,7 @@ const TOP_LEVEL_USAGE = [
   "  self-deploy watch|roles|check-upgrade  主机自举部署监督器；只部署中心 main，配置仅来自主机",
   "  deploy adopt|pin|unpin  人工认领 main 区间、固定版本或解除固定；必填 --reason",
   "  config check     一次校验 merge-gate.yaml、run-capacity.yaml、runtime-workers.yaml（仅人类）",
+  "  config merge-gate add  按模板给新项目写合并闸门段和执行器，不用重启（仅人类）",
   "  capacity show|resource|quota  资源名额和项目上限的数据库覆盖值，改后立即生效（仅人类）",
   "  maintenance begin|run|status|continue|end|abandon  人专用停服维护：暂停派活和自动部署，等在跑工作结束后停服，结束时核对并恢复",
   "  mode get|set normal|slow|rest [--until <时间>] [--patrol-interval <分钟>]  全局运行模式：正常、调慢巡检或休息（不派新 Run），到点自动回到正常（仅人类）",

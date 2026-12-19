@@ -13,12 +13,15 @@ import {
   CpuProfileController,
   configureMachinePlacement,
   defaultExtMessagePath,
+  describeConfigReload,
   enqueueOwnerMessage,
   executorExecution,
   GITHUB_APP_RECHECK_INTERVAL_MS,
   HostOpsService,
   holdLongOperation,
   LiveExtMessageSender,
+  liveMergeGateConfig,
+  liveRunCapacityConfig,
   loadMachineCapabilityCatalog,
   loadMergeGateConfig,
   loadRunCapacityConfig,
@@ -26,10 +29,12 @@ import {
   MachineLeases,
   McpTunnels,
   machineRunCapacity,
+  mergeGateConfigPath,
   RuntimeTargets,
   recheckGithubApps,
   recordRevokedTokenSighting,
   redactFailureLine,
+  runCapacityConfigPath,
   runtimeWorkerMcpHosts,
   runtimeWorkersPath,
   scrubRunCredentials,
@@ -435,21 +440,31 @@ async function assembleServer(
         );
       }
     }
-  const mergeGate = await loadMergeGateConfig({
-    dataDir: config.dataDir,
-    baseBranches: Object.fromEntries(
-      store.listProjects().map((p) => [p.id, p.base_branch ?? "main"]),
-    ),
-    projectIds: store.listProjects().map((project) => project.id),
-    env: { ...(options.env ?? process.env) },
+  // C-1040: both files are re-read while running; only new projects, machines
+  // and project quotas take effect, and a file with a new error is rejected.
+  const hostEnv = { ...(options.env ?? process.env) };
+  const mergeGate = await liveMergeGateConfig({
+    file: mergeGateConfigPath({ env: hostEnv }),
+    projects: () =>
+      store
+        .listProjects()
+        .map((p) => ({ id: p.id, base_branch: p.base_branch ?? "main" })),
+    load: (projects) =>
+      loadMergeGateConfig({
+        dataDir: config.dataDir,
+        baseBranches: Object.fromEntries(
+          projects.map((p) => [p.id, p.base_branch]),
+        ),
+        projectIds: projects.map((project) => project.id),
+        env: hostEnv,
+      }),
+  });
+  const liveCapacity = await liveRunCapacityConfig({
+    file: runCapacityConfigPath({ env: hostEnv }),
+    load: () => loadRunCapacityConfig({ env: hostEnv }),
   });
   // C-792: resource slots and project ceilings also have live database overrides.
-  const runCapacity = withCapacityOverrides(
-    await loadRunCapacityConfig({
-      env: { ...(options.env ?? process.env) },
-    }),
-    store.database,
-  );
+  const runCapacity = withCapacityOverrides(liveCapacity, store.database);
   const targets = options.dispatcher?.runtime;
   const leases = new MachineLeases(
     store,
@@ -1049,6 +1064,22 @@ async function assembleServer(
   let offsiteSync: OffsiteSync | undefined;
   let offsiteLoop: TimerLoop | undefined;
   const startup = Promise.withResolvers<boolean>();
+  // C-1040: pick up merge gate sections and capacity entries added meanwhile.
+  const hostConfigLoop = startTimerLoop({
+    name: "host-config-reload",
+    startup: startup.promise,
+    intervalMs: config.hostConfigReloadIntervalMs ?? 5000,
+    initialDelayMs: config.hostConfigReloadIntervalMs ?? 5000,
+    tick: async () => {
+      for (const [file, live] of [
+        ["merge-gate.yaml", mergeGate],
+        ["run-capacity.yaml", liveCapacity],
+      ] as const)
+        for (const line of describeConfigReload(file, await live.refresh()))
+          warnLine(line);
+    },
+    onError: () => warnLine("主机配置重新读取未完成，将重试"),
+  });
   let plane: ControlPlane | undefined;
   let extLoop: TimerLoop | undefined;
   let probeLoop: TimerLoop | undefined;
@@ -1387,6 +1418,7 @@ async function assembleServer(
       startup.resolve(false);
       offsiteSync?.stop();
       await Promise.allSettled([
+        hostConfigLoop.stop(),
         extSender?.stop(),
         extLoop?.stop(),
         probeLoop?.stop(),
@@ -1457,6 +1489,7 @@ async function assembleServer(
     await web?.close();
     offsiteSync?.stop();
     await Promise.allSettled([
+      hostConfigLoop.stop(),
       extSender?.stop(),
       extLoop?.stop(),
       probeLoop?.stop(),
@@ -1522,6 +1555,7 @@ async function assembleServer(
         checkControl?.close(),
         web?.close(),
         plane?.stop(),
+        hostConfigLoop.stop(),
         extSender?.stop(),
         extLoop?.stop(),
         probeLoop?.stop(),

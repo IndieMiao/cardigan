@@ -346,8 +346,7 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
           : gate.status === "invalid"
             ? `配置无效：${gate.reason}`
             : `执行器 ${describeExecutor(executor)}，检查 ${gate.checks.map((c) => c.name).join("/")}${executor?.type === "github" && !gate.push?.length ? "；没有推送路线，GitHub 上的基线不会自动同步" : ""}`,
-    fix: "在 merge-gate.yaml 加 projects 段和本项目专用的执行器（一个执行器只服务一个项目）；项目须在 server 启动前已建好",
-    restart: true,
+    fix: `cardigan config merge-gate add ${project} --repo <owner/repo>，按模板写项目段和本项目专用的执行器；运行中的 server 自动读取（已生效的项目段改动仍要重启）`,
   });
   if (executor?.type === "github") {
     items.push({
@@ -588,12 +587,11 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
     title: "run-capacity.yaml 项目上限和资源名额",
     status: capacity.errors.length ? "missing" : quotas.length ? "ok" : "skip",
     detail: capacity.errors.length
-      ? `文件无效，重启后所有机器停止自动派发：${capacity.errors.join("；")}`
+      ? `文件无效，运行中的 server 继续用原配置，重启后所有机器停止自动派发：${capacity.errors.join("；")}`
       : quotas.length
         ? `项目上限：${quotas.join("、")}`
         : "未设（可选），共用机器名额",
-    fix: "修正 run-capacity.yaml",
-    restart: true,
+    fix: `修正 run-capacity.yaml；项目上限也可用 cardigan capacity quota <机器> ${project} 即时设置`,
   });
   return items;
 }
