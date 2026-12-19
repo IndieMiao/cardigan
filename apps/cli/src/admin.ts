@@ -1,7 +1,7 @@
 import { suggestProjectCode } from "@cardigan/domain";
 import { projectCodeSource, Store } from "@cardigan/store";
 import { CliError, EXIT, formatCommandError } from "./errors.js";
-import { announceDataDir, resolveProject } from "./host.js";
+import { announceDataDir, humanActor, resolveProject } from "./host.js";
 import type { CliIo } from "./io.js";
 import {
   copyProjectSetup,
@@ -9,12 +9,16 @@ import {
   runProjectCopySetup,
 } from "./project-copy.js";
 import { runProjectDoctor } from "./project-doctor.js";
+import {
+  applyTemplateToProject,
+  formatTemplateApplication,
+} from "./project-template.js";
 import { runRoleCommand } from "./role.js";
 
 const ADMIN_USAGE = [
   "用法：",
   "  cardigan init [--data-dir <目录>]",
-  "  cardigan project create <project_id> --code <代号> [--name <名字>] [--from <现有项目>] [--data-dir <目录>]",
+  "  cardigan project create <project_id> --code <代号> [--name <名字>] [--template <项目模板> | --from <现有项目>] [--data-dir <目录>]",
   "  cardigan project copy-setup --from <现有项目> [--project <p>]",
   "  cardigan project doctor [--project <p>]",
   "  cardigan project code [--set <代号>] [--project <p>]",
@@ -91,7 +95,8 @@ export function parseAdminArgs(args: readonly string[]): ParsedAdminArgs {
         token === "--project" ||
         token === "--code" ||
         token === "--set" ||
-        token === "--from"
+        token === "--from" ||
+        token === "--template"
       ) {
         flags[token.slice(2)] = value;
       } else {
@@ -235,6 +240,11 @@ async function createProject(
   try {
     const code = options.flags.code;
     const from = options.flags.from;
+    const template = options.flags.template;
+    if (from !== undefined && template !== undefined)
+      throw new CliError("--template 和 --from 只能选一个", EXIT.usage, [
+        ADMIN_USAGE,
+      ]);
     if (from !== undefined && !store.getProject(from))
       throw new CliError(`来源项目 ${from} 不存在`, EXIT.usage);
     if (code === undefined) {
@@ -284,6 +294,26 @@ async function createProject(
         ]);
       }
       io.stdout(formatProjectSetupCopy(from, projectId, copied));
+    }
+    // C-1039: the same for a project template; one transaction, so a failure
+    // leaves the new project without any of it.
+    if (template !== undefined) {
+      let applied: Awaited<ReturnType<typeof applyTemplateToProject>>;
+      try {
+        applied = await applyTemplateToProject(store, io, {
+          project: projectId,
+          template,
+          actor: humanActor(projectId, store),
+          dataDir,
+        });
+      } catch (error) {
+        if (!(error instanceof CliError)) throw error;
+        throw new CliError(error.message, error.exitCode, [
+          ...error.details,
+          `项目 ${projectId} 已创建、未套用项目模板；处理后运行 cardigan project-template apply ${template} --project ${projectId}`,
+        ]);
+      }
+      io.stdout(formatTemplateApplication(projectId, applied));
     }
     return EXIT.ok;
   } finally {
