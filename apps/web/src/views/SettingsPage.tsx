@@ -34,6 +34,7 @@ import { FeishuSettings } from "./FeishuSettings.js";
 import { MachinesSettings } from "./MachinesSettings.js";
 import { MembersSettings } from "./MembersSettings.js";
 import { ModelsSettings } from "./ModelsSettings.js";
+import { ProjectNewSettings } from "./ProjectNewSettings.js";
 import { ProjectTemplateSettings } from "./ProjectTemplateSettings.js";
 import { RolesSettings } from "./RolesSettings.js";
 import { SystemRulesSettings } from "./SystemRulesSettings.js";
@@ -55,6 +56,7 @@ type SettingsTab =
   | "roles"
   | "templates"
   | "project-templates"
+  | "project-new"
   | "employees"
   | "machines"
   | "models";
@@ -66,6 +68,7 @@ const advancedTabs: readonly SettingsTab[] = [
   "roles",
   "templates",
   "project-templates",
+  "project-new",
   "members",
   "feishu",
 ];
@@ -78,6 +81,7 @@ const settingsTabs: readonly SettingsTab[] = [
   "roles",
   "templates",
   "project-templates",
+  "project-new",
   "employees",
   "machines",
   "models",
@@ -95,10 +99,13 @@ export function SettingsPage({
   revision = 0,
   machineRevision = revision,
   admin = true,
+  onOpenProject,
 }: {
   client: CardiganClient;
   projectId: string;
   revision?: number;
+  /** C-1043: open a new project's board once the project list has it. */
+  onOpenProject?: (project: string) => void;
   /** C-990: false for a member or observer (Feishu binding and appearance). */
   admin?: boolean;
   /**
@@ -270,6 +277,12 @@ export function SettingsPage({
                 项目模板
               </SettingsNavItem>
               <SettingsNavItem
+                current={tab === "project-new"}
+                onClick={() => setTab("project-new")}
+              >
+                新建项目
+              </SettingsNavItem>
+              <SettingsNavItem
                 current={tab === "members"}
                 onClick={() => setTab("members")}
               >
@@ -367,6 +380,15 @@ export function SettingsPage({
           client={client}
           projectId={projectId}
           revision={revision}
+        />
+      )}
+      {tab === "project-new" && (
+        <ProjectNewSettings
+          key={projectId}
+          client={client}
+          projectId={projectId}
+          revision={revision}
+          onOpenProject={onOpenProject}
         />
       )}
       {(tab === "preferences" || tab === "authorization") && (

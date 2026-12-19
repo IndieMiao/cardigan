@@ -84,7 +84,17 @@ export interface ProjectNewStaffPlan {
 
 export type ProjectNewStaffResult =
   | { readonly ok: true; readonly plan: ProjectNewStaffPlan }
-  | { readonly ok: false; readonly problems: readonly string[] };
+  | {
+      readonly ok: false;
+      readonly problems: readonly string[];
+      /**
+       * When only some seats had no default (no candidate among the
+       * roster): the roster and the seats that were decided, the rest
+       * undefined; the Workbench page (C-1043) preselects these and asks
+       * for the rest.
+       */
+      readonly partial?: ProjectNewStaffPlan;
+    };
 
 const number = (id: string) => Number(id.replace(/^E-/u, "")) || 0;
 const byNumber = (a: { id: string }, b: { id: string }) =>
@@ -319,16 +329,14 @@ export function planProjectNewStaff(
         `${spec.label}没有候选：在职的 ${spec.role} 员工 ${anywhere.map((e) => `${describeEmployee(e)}（${others(e).join("、") || "所有项目"}）`).join("、")} 都不在新项目的员工里；用 --${spec.flag} <E-n> 指定，或用 --employees 把他们列进来`,
       );
   }
-  if (problems.length) return { ok: false, problems };
-  return {
-    ok: true,
-    plan: {
-      add: [...joining.values()].sort(byNumber).map((e) => e.id),
-      dedicated,
-      seats,
-      reasons,
-    },
+  const plan: ProjectNewStaffPlan = {
+    add: [...joining.values()].sort(byNumber).map((e) => e.id),
+    dedicated,
+    seats,
+    reasons,
   };
+  if (problems.length) return { ok: false, problems, partial: plan };
+  return { ok: true, plan };
 }
 
 /** Read the planner's facts for `project` from the store, in one read. */

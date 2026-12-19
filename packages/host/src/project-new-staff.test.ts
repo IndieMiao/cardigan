@@ -235,9 +235,16 @@ describe("project new staffing (C-1045)", () => {
       "--employees：E-9 离职的 不是在职员工",
     ]);
     // A roster without any PM lists where the PMs are.
-    const none = planProjectNewStaff(host(), { employees: ["E-1"] });
+    const none = planProjectNewStaff(host(), { employees: ["E-1", "E-7"] });
     expect(none.ok).toBe(false);
     if (none.ok) return;
+    // C-1043: the roster and the decided seats still come back for the page.
+    expect(none.partial?.add).toEqual(["E-1", "E-7"]);
+    expect(none.partial?.seats).toEqual({
+      pm_office: undefined,
+      pm_ops: undefined,
+      host_ops: "E-7",
+    });
     expect(none.problems[0]).toContain(
       "PM Office没有候选：在职的 pm 员工 E-4 张良（cardigan、sensen）、E-6 萧何（cardigan、sensen）、E-30 萧何·森（sensen） 都不在新项目的员工里",
     );

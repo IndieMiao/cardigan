@@ -51,6 +51,7 @@ export interface HarnessOptions {
   /** C-703: serve an existing store (left open on close) instead of a new one. */
   readonly store?: Store;
   readonly mergeGate?: WebServerOptions["mergeGate"];
+  readonly projectNewLauncher?: WebServerOptions["projectNewLauncher"];
   readonly clock?: WebServerOptions["clock"];
   readonly contextUsage?: WebServerOptions["contextUsage"];
   readonly processRole?: WebServerOptions["processRole"];
@@ -108,6 +109,9 @@ export async function webHarness(
     dataDir,
     ...(options.allowMembers ? { allowMembers: true } : {}),
     ...(options.mergeGate ? { mergeGate: options.mergeGate } : {}),
+    ...(options.projectNewLauncher
+      ? { projectNewLauncher: options.projectNewLauncher }
+      : {}),
     ...(options.clock ? { clock: options.clock } : {}),
     ...(options.workbenchReads && options.diskStore
       ? {

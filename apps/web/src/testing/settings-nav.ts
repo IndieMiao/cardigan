@@ -1,7 +1,15 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 
 /** C-1034: panels folded under “高级” in the administrator's settings nav. */
-const ADVANCED = ["偏好", "角色", "卡片模板", "项目模板", "成员", "飞书绑定"];
+const ADVANCED = [
+  "偏好",
+  "角色",
+  "卡片模板",
+  "项目模板",
+  "新建项目",
+  "成员",
+  "飞书绑定",
+];
 
 /**
  * The settings nav entry of a panel. “员工” and “模型” share “员工与模型”;
