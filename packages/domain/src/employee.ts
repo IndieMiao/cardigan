@@ -18,11 +18,20 @@ export interface Employee {
   readonly role_id: RoleId;
   /** Empty (or absent in old snapshots) keeps legacy all-project eligibility. */
   readonly projects?: readonly ProjectId[];
+  /**
+   * C-1047: whether `project new` adds this employee to new projects.
+   * Absent or null: inferred (serving the host's first project means general).
+   */
+  readonly staffing?: EmployeeStaffing | null;
   readonly launch_profile_ref: string | null;
   readonly status: EmployeeStatus;
   readonly created_at: Timestamp;
   readonly updated_at: Timestamp;
 }
+
+/** C-1047: general staff join new projects by default; dedicated never do. */
+export const EMPLOYEE_STAFFING = ["general", "dedicated"] as const;
+export type EmployeeStaffing = (typeof EMPLOYEE_STAFFING)[number];
 
 export function employeeInProject(
   employee: Employee,

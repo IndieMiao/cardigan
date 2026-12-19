@@ -33,11 +33,11 @@ import { cliLaunchPaths, type LaunchPaths } from "./paths.js";
 
 const USAGE = [
   "用法：cardigan employee <命令>（全局员工，无需选择项目）",
-  "  add --name <名字> --title <职位> --role <角色> [--bio <简介>] [--avatar library:<人物 id> | --avatar-file <路径>] [--launch-profile <名字>] [--projects <项目1,项目2>]",
+  "  add --name <名字> --title <职位> --role <角色> [--bio <简介>] [--avatar library:<人物 id> | --avatar-file <路径>] [--launch-profile <名字>] [--projects <项目1,项目2>] [--staffing general|dedicated]",
   "  list [--role <角色>] [--all]",
-  "  update <E-n> [--role <角色>] [--name <名字>] [--title <职位>] [--bio <简介>] [--avatar library:<人物 id> | --avatar-file <路径>] [--launch-profile <名字>] [--projects <项目1,项目2>]",
+  "  update <E-n> [--role <角色>] [--name <名字>] [--title <职位>] [--bio <简介>] [--avatar library:<人物 id> | --avatar-file <路径>] [--launch-profile <名字>] [--projects <项目1,项目2>] [--staffing general|dedicated|auto]",
   "  deactivate <E-n> / activate <E-n>",
-  "可用 --data-dir <目录> 指定数据库；update 的简介、头像、启动配置传空字符串可清空；--projects 传空字符串表示不限项目。",
+  "可用 --data-dir <目录> 指定数据库；update 的简介、头像、启动配置传空字符串可清空；--projects 传空字符串表示不限项目；--staffing 标记新建项目时是否默认加入：general 通用、dedicated 专属、auto 按规则推断（见 docs/project-onboarding.md）。",
 ].join("\n");
 const editableFlags = [
   "role",
@@ -48,7 +48,17 @@ const editableFlags = [
   "avatar-file",
   "launch-profile",
   "projects",
+  "staffing",
 ];
+const STAFFING: Record<string, Employee["staffing"]> = {
+  general: "general",
+  通用: "general",
+  dedicated: "dedicated",
+  专属: "dedicated",
+  auto: null,
+  自动: null,
+};
+const STAFFING_LABEL = { general: "通用", dedicated: "专属" } as const;
 
 function parse(args: readonly string[]) {
   const [command, ...rest] = args;
@@ -120,6 +130,15 @@ function parse(args: readonly string[]) {
     throw new CliError("至少指定一个员工修改字段", EXIT.usage);
   if (flags.avatar !== undefined && flags["avatar-file"] !== undefined)
     throw new CliError("--avatar 和 --avatar-file 不能同时使用", EXIT.usage);
+  if (
+    flags.staffing !== undefined &&
+    (!Object.hasOwn(STAFFING, flags.staffing) ||
+      (command === "add" && STAFFING[flags.staffing] === null))
+  )
+    throw new CliError(
+      `--staffing 只能是 general（通用）、dedicated（专属）${command === "update" ? "或 auto（自动）" : ""}`,
+      EXIT.usage,
+    );
   validateLibraryAvatar(flags.avatar);
   return { command, flags, id: positionals[0] as EmployeeId };
 }
@@ -186,7 +205,7 @@ export async function runEmployeeCommand(
           : employees
               .map(
                 (employee) =>
-                  `${employee.id}  ${employee.name}  ${employee.title}  角色：${employee.role_id}  ${employee.status === "active" ? "在职" : "已停用"}  项目：${employee.projects?.join(", ") || "不限"}`,
+                  `${employee.id}  ${employee.name}  ${employee.title}  角色：${employee.role_id}  ${employee.status === "active" ? "在职" : "已停用"}  项目：${employee.projects?.join(", ") || "不限"}${employee.staffing ? `  新项目：${STAFFING_LABEL[employee.staffing]}` : ""}`,
               )
               .join("\n"),
       );
@@ -215,6 +234,9 @@ export async function runEmployeeCommand(
                   ? []
                   : flags.projects.split(",").map((id) => id.trim()),
             }),
+        ...(flags.staffing === undefined
+          ? {}
+          : { staffing: STAFFING[flags.staffing] ?? null }),
         ...(flags.role === undefined ? {} : { role_id: flags.role }),
         ...(flags.name === undefined ? {} : { name: flags.name }),
         ...(flags.title === undefined ? {} : { title: flags.title }),

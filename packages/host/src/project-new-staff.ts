@@ -6,25 +6,27 @@ import {
 import { listRoleVersions, type Store } from "@cardigan/store";
 
 /**
- * C-1045: who `cardigan project new` adds to the new project (step
+ * C-1045 / C-1047: who `cardigan project new` adds to the new project (step
  * employees) and who holds its standing seats (step standing). One pure
  * planner shared by the command and the Workbench page (C-1043), so both
  * offer the same defaults.
  *
  * Default roster: active employees whose role the new project has and who
- * are *general* — serving two or more projects. An employee serving exactly
- * one project is that project's own (e.g. sensen's “·森” staff) and is left
- * out; only when no employee serves two projects yet and every one-project
- * employee serves the same project (a host with one project) do those count
- * as general. Employees with an empty project list already serve every
- * project and need no change. `employees` replaces the default roster.
+ * are *general*. An explicit mark on the employee (`staffing`: general or
+ * dedicated) decides; without one, serving the host's primary project (the
+ * first one created, cardigan on the original host) means general and
+ * anything else — e.g. sensen's “·森” staff, however many projects they
+ * serve — means dedicated. Employees with an empty project list already
+ * serve every project and need no change. `employees` replaces the default
+ * roster.
  *
  * Default seat holder, per seat: among active, non-external employees of the
  * seat's role who will serve the new project, the one holding the same seat
- * in the most other projects (ties: lower employee number); with nobody
- * holding it elsewhere, the only candidate; otherwise no choice and the
- * candidates are listed. PM Ops avoids the PM Office's employee while
- * another candidate exists. Explicit seats are always used (and added).
+ * in the primary project, then the one holding it in the most other projects
+ * (ties: lower employee number); with nobody holding it elsewhere, the only
+ * candidate; otherwise no choice and the candidates are listed. PM Ops
+ * avoids the PM Office's employee while another candidate exists. Explicit
+ * seats are always used (and added).
  */
 
 export const STANDING_SEATS = [
@@ -51,6 +53,11 @@ export interface ProjectNewStaffFacts {
    * Omitted: every listed membership counts.
    */
   readonly projects?: ReadonlySet<string>;
+  /**
+   * C-1047: the host's primary project, the first created besides the new
+   * one. Omitted (no other project): unmarked employees count as general.
+   */
+  readonly primary?: string;
   readonly employees: readonly Employee[];
   /** Employees bound to an external standing assignment anywhere. */
   readonly external: ReadonlySet<string>;
@@ -65,7 +72,7 @@ export interface ProjectNewStaffFacts {
 export interface ProjectNewStaffPlan {
   /** Employee IDs to add the project to, by employee number. */
   readonly add: readonly string[];
-  /** One-project employees left out by the default rule. */
+  /** Employees of the project's roles left out as dedicated. */
   readonly dedicated: readonly string[];
   readonly seats: Readonly<Record<StandingSeat, string | undefined>>;
   /** Why each seat got its holder, for the command output. */
@@ -141,6 +148,22 @@ export function checkSeatEmployee(
   return { ok: true, employee };
 }
 
+/**
+ * C-1047: the employee's mark, or inferred from serving the primary project.
+ * Only meaningful for employees not yet serving the new project.
+ */
+export function isGeneral(
+  facts: Pick<ProjectNewStaffFacts, "primary">,
+  employee: Employee,
+): boolean {
+  if (employee.staffing === "general") return true;
+  if (employee.staffing === "dedicated") return false;
+  return (
+    facts.primary === undefined ||
+    (employee.projects ?? []).includes(facts.primary as never)
+  );
+}
+
 export function planProjectNewStaff(
   facts: ProjectNewStaffFacts,
   choice: ProjectNewStaffChoice = {},
@@ -174,14 +197,8 @@ export function planProjectNewStaff(
     }
   } else {
     const pool = active.filter((e) => roles.has(e.role_id) && !serving(e));
-    const multi = active.some((e) => others(e).length >= 2);
-    const homes = new Set(
-      active.filter((e) => others(e).length === 1).map((e) => others(e)[0]),
-    );
-    const onlyHome = !multi && homes.size <= 1;
     for (const employee of pool) {
-      if (others(employee).length >= 2 || onlyHome)
-        joining.set(employee.id, employee);
+      if (isGeneral(facts, employee)) joining.set(employee.id, employee);
       else dedicated.push(employee.id);
     }
   }
@@ -236,14 +253,29 @@ export function planProjectNewStaff(
           )
           .map((h) => h.project_id),
       ).size;
+    const inPrimary = (e: Employee) =>
+      facts.primary !== undefined &&
+      facts.holdings.some(
+        (h) =>
+          h.employee_id === e.id &&
+          h.seat === spec.key &&
+          h.project_id === facts.primary,
+      );
     const ranked = candidates
-      .map((e) => ({ e, count: held(e) }))
+      .map((e) => ({ e, count: held(e), primary: inPrimary(e) }))
       .filter((r) => r.count > 0)
-      .sort((a, b) => b.count - a.count || byNumber(a.e, b.e));
+      .sort(
+        (a, b) =>
+          Number(b.primary) - Number(a.primary) ||
+          b.count - a.count ||
+          byNumber(a.e, b.e),
+      );
     const top = ranked[0];
     if (top) {
       seats[spec.key] = top.e.id;
-      reasons[spec.key] = `已在 ${top.count} 个项目当${spec.label}`;
+      reasons[spec.key] = top.primary
+        ? `在主项目 ${facts.primary} 当${spec.label}`
+        : `已在 ${top.count} 个项目当${spec.label}`;
       continue;
     }
     if (candidates.length === 1) {
@@ -302,7 +334,9 @@ export function readProjectNewStaffFacts(
         .filter((a) => a.has_external_standing_assignment)
         .map((a) => a.employee_id),
     );
+    // Ordered by creation: the first other project is the primary one.
     const projects = store.listProjects().map((p) => p.id as string);
+    const primary = projects.find((id) => id !== project);
     for (const id of projects) {
       for (const a of tx.assignments.list(id)) {
         if (a.scope !== "standing" || !a.employee_id) continue;
@@ -324,6 +358,7 @@ export function readProjectNewStaffFacts(
       project,
       roles,
       projects: new Set(projects),
+      ...(primary === undefined ? {} : { primary }),
       employees: tx.employees.list(),
       external,
       holdings,
