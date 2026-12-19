@@ -276,6 +276,25 @@ function Workbench({
     }
   }, [projects, route, selected, navigate, invalidHash]);
 
+  // C-1043: a project made on 新建项目 opens on its board once the project
+  // list (reread here) has it.
+  const reloadProjects = projectResource.reload;
+  const opening = useRef<string | undefined>(undefined);
+  const openProject = useCallback(
+    (id: string) => {
+      opening.current = id;
+      reloadProjects();
+    },
+    [reloadProjects],
+  );
+  useEffect(() => {
+    const id = opening.current;
+    if (id === undefined || projects.kind !== "ready") return;
+    if (!projects.projects.some((p) => p.id === id)) return;
+    opening.current = undefined;
+    navigate({ kind: "cards", projectId: id });
+  }, [projects, navigate]);
+
   // Old board/list URLs are bookmarks: move them to the merged cards route and
   // keep every filter (the old view becomes ?view=list|board).
   useEffect(() => {
@@ -532,6 +551,7 @@ function Workbench({
                         projectId={selected.id}
                         revision={live.revision}
                         machineRevision={live.revision + live.capacityRevision}
+                        onOpenProject={openProject}
                       />
                     )}
                     {selected && route?.kind === "activity" && (

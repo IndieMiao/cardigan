@@ -133,6 +133,12 @@ import {
   webViewer,
 } from "./project-access.js";
 import {
+  type ProjectNewLauncher,
+  ProjectNewRuns,
+  serveProjectNew,
+  serveProjectNewStaff,
+} from "./project-new.js";
+import {
   serveProjectTemplateChoices,
   serveProjectTemplates,
 } from "./project-templates.js";
@@ -259,6 +265,11 @@ export interface WebServerOptions {
   /** C-638: this process on the health page; "web" also shows the background one. */
   readonly processRole?: ProcessRole;
   readonly mergeGate?: MergeGateConfiguration;
+  /**
+   * C-1043: how “新建项目” starts `cardigan project new`; tests stub it,
+   * production runs the CLI beside this server.
+   */
+  readonly projectNewLauncher?: ProjectNewLauncher;
   /** C-153: the host_ops patrol cadence Needs You quotes to the human. */
   readonly hostOpsPatrolIntervalMs?: number;
   /** C-153: the hc session registered in runtime.json, for operator commands. */
@@ -343,6 +354,7 @@ interface RequestContext {
   readonly dataDir: string;
   readonly processRole: ProcessRole;
   readonly mergeGate: MergeGateConfiguration | undefined;
+  readonly projectNew: ProjectNewRuns;
   readonly hostOpsPatrolIntervalMs: number | undefined;
   readonly hcSession: string | undefined;
   readonly runtimeUnknownGraceMs: number | undefined;
@@ -396,6 +408,8 @@ export async function startWebServer(
     ...process.env,
     CARDIGAN_DATA_DIR: options.dataDir ?? process.env.CARDIGAN_DATA_DIR,
   });
+  // C-1043: one record of the background `project new` runs per server.
+  const projectNew = new ProjectNewRuns(dataDir, options.projectNewLauncher);
   const feishuSettings = options.feishuSettingsPath
     ? new FeishuSettings(store, options.feishuSettingsPath)
     : undefined;
@@ -763,6 +777,7 @@ export async function startWebServer(
         dataDir,
         processRole: options.processRole ?? "server",
         mergeGate: options.mergeGate,
+        projectNew,
         hostOpsPatrolIntervalMs: options.hostOpsPatrolIntervalMs,
         hcSession: options.hcSession,
         runtimeUnknownGraceMs: options.runtimeUnknownGraceMs,
@@ -1072,6 +1087,29 @@ async function handleApi(context: RequestContext): Promise<void> {
       clock: context.clock,
       rest: path.slice("/api/project-templates".length),
       mergeGate: (project) => context.mergeGate?.forProject(project),
+      authorize: () => requireOwnerSession(context),
+    });
+  }
+  // C-1043: 新建项目 runs `cardigan project new`; the administrator's only.
+  if (path === "/api/project-new" || path.startsWith("/api/project-new/")) {
+    requireOwnerSession(context);
+    return serveProjectNew({
+      req,
+      res,
+      store: context.store,
+      runs: context.projectNew,
+      rest: path.slice("/api/project-new".length),
+      authorize: () => requireOwnerSession(context),
+    });
+  }
+  if (path === "/api/project-new-staff") {
+    requireOwnerSession(context);
+    return serveProjectNewStaff({
+      req,
+      res,
+      url,
+      store: context.store,
+      runs: context.projectNew,
       authorize: () => requireOwnerSession(context),
     });
   }

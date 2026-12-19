@@ -2238,6 +2238,79 @@ export interface TemplateValidation {
   reason: string | null;
 }
 
+/** C-1043: one step of `cardigan project new` as the page shows it. */
+export type ProjectNewStepStatus =
+  | "done"
+  | "failed"
+  | "waiting"
+  | "running"
+  | "pending";
+/** C-1043: one new-project record (the command's progress file). */
+export interface ProjectNewView {
+  readonly project: string;
+  readonly name: string;
+  readonly code: string;
+  readonly repo_url: string | null;
+  readonly template: string | null;
+  readonly from: string | null;
+  readonly running: boolean;
+  readonly finished_at: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  /** Why the last run stopped before any step (redacted). */
+  readonly error: string | null;
+  /** While the App step waits: where to install the GitHub App. */
+  readonly install_url: string | null;
+  /** C-1045 staffing asked for; `recorded` once step 8 chose for good. */
+  readonly staff: {
+    readonly recorded: boolean;
+    readonly employees: readonly string[] | null;
+    readonly pm_office: string | null;
+    readonly pm_ops: string | null;
+    readonly host_ops: string | null;
+  };
+  readonly steps: readonly {
+    readonly key: string;
+    readonly label: string;
+    readonly status: ProjectNewStepStatus;
+    readonly message: string | null;
+    readonly at: string | null;
+  }[];
+}
+export type ProjectNewSeat = "pm_office" | "pm_ops" | "host_ops";
+/** C-1045 staffing the page sends: who joins and who holds each seat. */
+export interface ProjectNewStaffInput {
+  readonly employees: readonly string[];
+  readonly pm_office: string | null;
+  readonly pm_ops: string | null;
+  readonly host_ops: string | null;
+}
+/** Who may join and hold a seat, with the command's default choice. */
+export interface ProjectNewStaffOptions {
+  readonly employees: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly role_id: string;
+    readonly selected: boolean;
+  }[];
+  readonly seats: readonly {
+    readonly key: ProjectNewSeat;
+    readonly label: string;
+    readonly candidates: readonly {
+      readonly id: string;
+      readonly name: string;
+    }[];
+    readonly selected: string | null;
+  }[];
+}
+export interface ProjectNewInput {
+  readonly name: string;
+  readonly repo_url?: string;
+  readonly code?: string;
+  readonly template?: string;
+  readonly staff?: ProjectNewStaffInput;
+}
+
 /** C-1044: project templates (global; the administrator's). */
 export type ProjectTemplateContent =
   import("@cardigan/domain").ProjectTemplateContent;
@@ -3022,6 +3095,21 @@ export interface CardiganClient {
     readonly name?: string;
     readonly source: ProjectTemplateSourceInput;
   }): Promise<ProjectTemplateCreated>;
+  /** C-1043: the new-project records; the administrator only. */
+  projectNewList?(): Promise<{ projects: readonly ProjectNewView[] }>;
+  /** Starts `cardigan project new`; answers once its record is open. */
+  createProjectNew?(
+    input: ProjectNewInput,
+  ): Promise<{ project: ProjectNewView }>;
+  /** Runs the command again for a stopped project; it continues at its step. */
+  retryProjectNew?(
+    project: string,
+    staff?: ProjectNewStaffInput,
+  ): Promise<{ project: ProjectNewView }>;
+  /** Staffing choices for a new project from `template`, or for a record. */
+  projectNewStaff?(
+    target: { readonly template: string } | { readonly project: string },
+  ): Promise<ProjectNewStaffOptions>;
   /** Saves the next version; refused when someone saved after `expected`. */
   updateProjectTemplate?(
     id: string,
@@ -4643,6 +4731,37 @@ export class HttpCardiganClient implements CardiganClient {
         method: "POST",
         body: JSON.stringify({ content, expected_version: expected }),
       },
+    );
+  }
+  projectNewList(): Promise<{ projects: readonly ProjectNewView[] }> {
+    return this.request("/api/project-new");
+  }
+  /** A second create with the same name is refused, so it is not resent. */
+  createProjectNew(
+    input: ProjectNewInput,
+  ): Promise<{ project: ProjectNewView }> {
+    return this.request("/api/project-new", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  }
+  /** A retry while one runs is refused, so it is not resent. */
+  retryProjectNew(
+    project: string,
+    staff?: ProjectNewStaffInput,
+  ): Promise<{ project: ProjectNewView }> {
+    return this.request(
+      `/api/project-new/${encodeURIComponent(project)}/retry`,
+      { method: "POST", body: JSON.stringify(staff ? { staff } : {}) },
+    );
+  }
+  projectNewStaff(
+    target: { readonly template: string } | { readonly project: string },
+  ): Promise<ProjectNewStaffOptions> {
+    return this.request(
+      "project" in target
+        ? `/api/project-new/${encodeURIComponent(target.project)}/staff`
+        : `/api/project-new-staff?template=${encodeURIComponent(target.template)}`,
     );
   }
   /** These set a state, so sending one twice changes nothing more. */
