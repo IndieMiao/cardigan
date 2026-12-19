@@ -91,6 +91,11 @@ import {
   projectsHoldingId,
 } from "./project-codes.js";
 import {
+  countProjectRows,
+  deletedProjectsAfter,
+  type ProjectRowCount,
+} from "./project-retirement.js";
+import {
   findingKey,
   listFindings,
   openFinding,
@@ -240,6 +245,7 @@ interface ProjectRow {
   repo_path: string | null;
   base_branch: string | null;
   code?: string | null;
+  archived_at?: string | null;
 }
 
 function projectRecord(row: ProjectRow): ProjectRecord {
@@ -250,6 +256,7 @@ function projectRecord(row: ProjectRow): ProjectRecord {
     repo_path: row.repo_path,
     base_branch: row.base_branch,
     code: row.code ?? null,
+    ...(row.archived_at ? { archived_at: row.archived_at } : {}),
   };
 }
 
@@ -337,6 +344,13 @@ export interface ProjectRecord {
    * not registered one yet.
    */
   readonly code: string | null;
+  /**
+   * C-1046: set while the project is archived (`cardigan project delete
+   * --archive`): its data stays, but `activeProjects` leaves it out, so no
+   * session is dispatched and nothing is merged for it until `cardigan
+   * project restore`.
+   */
+  readonly archived_at?: string;
 }
 
 export interface ProjectCreateInput {
@@ -621,6 +635,31 @@ export class Store {
       .get()
       ? new CommandSnapshots(this.#db)
       : undefined;
+    this.#deletedProjectsTable =
+      this.#db
+        .prepare("SELECT 1 FROM sqlite_master WHERE name = 'deleted_projects'")
+        .get() !== undefined;
+  }
+
+  #deletedProjectsTable = false;
+  /** C-1046: the newest `deleted_projects` row this Store has handled. */
+  #deletedProjectsSeen = 0;
+  /**
+   * C-1046: first thing in every transaction. A project deleted meanwhile (by
+   * `cardigan project delete` in another process) leaves the command-state
+   * and event caches before anything reads them, so a running server never
+   * acts on its old rows.
+   */
+  #forgetDeletedProjects(): void {
+    if (!this.#deletedProjectsTable) return;
+    for (const { seq, id } of deletedProjectsAfter(
+      this.#db,
+      this.#deletedProjectsSeen,
+    )) {
+      this.#snapshots?.forget(id);
+      this.#commandEvents.forget(id);
+      this.#deletedProjectsSeen = seq;
+    }
   }
 
   /** Latest applied migration version, `0` for an empty database. */
@@ -722,6 +761,7 @@ export class Store {
     const cache = snapshots.transaction();
     try {
       // The first read pins the snapshot the plan and its version share.
+      this.#forgetDeletedProjects();
       const version = snapshots.version(project);
       const trust = this.#testReviewTrust;
       const ids = createBufferedIdAllocator(db);
@@ -900,6 +940,7 @@ export class Store {
     const events = this.#commandEvents.transaction(this.#db);
     const snapshots = this.#snapshots?.transaction();
     try {
+      this.#forgetDeletedProjects();
       const repositories = createRepositories(this.#db, snapshots);
       const reader = this.#placement;
       const tx: StoreTransactionContext = {
@@ -986,6 +1027,7 @@ export class Store {
     const events = this.#commandEvents.transaction(this.#db);
     const snapshots = this.#snapshots?.transaction();
     try {
+      this.#forgetDeletedProjects();
       const repositories = createReadRepositories(this.#db, snapshots);
       const result = operation({
         ...repositories,
@@ -1028,6 +1070,7 @@ export class Store {
     this.#inTransaction = true;
     const events = this.#commandEvents.transaction(this.#db);
     try {
+      this.#forgetDeletedProjects();
       const done = events.warm(project, rows);
       this.#db.exec("COMMIT");
       events.commit();
@@ -1417,8 +1460,20 @@ export class Store {
     return this.#projectCodeColumn;
   }
 
+  #projectArchiveColumn = false;
+  #hasProjectArchive(): boolean {
+    if (this.#projectArchiveColumn) return true;
+    this.#projectArchiveColumn =
+      this.#db
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('projects') WHERE name = 'archived_at'",
+        )
+        .get() !== undefined;
+    return this.#projectArchiveColumn;
+  }
+
   #projectColumns(): string {
-    return `id, name, created_at, repo_path, base_branch${this.#hasProjectCodes() ? ", code" : ""}`;
+    return `id, name, created_at, repo_path, base_branch${this.#hasProjectCodes() ? ", code" : ""}${this.#hasProjectArchive() ? ", archived_at" : ""}`;
   }
 
   /**
@@ -1473,6 +1528,7 @@ export class Store {
     return Number(row?.mark ?? 0);
   }
 
+  /** Every registered project, archived ones included, oldest first. */
   listProjects(): ProjectRecord[] {
     return this.#db
       .prepare(
@@ -1480,6 +1536,62 @@ export class Store {
       )
       .all()
       .map((row) => projectRecord(row as unknown as ProjectRow));
+  }
+
+  /**
+   * C-1046: the projects that are not archived. Dispatch, merging and the
+   * project lists people pick from use these; everything that keeps, checks
+   * or cleans up data still sees archived projects through `listProjects`.
+   */
+  activeProjects(): ProjectRecord[] {
+    return this.listProjects().filter((p) => p.archived_at === undefined);
+  }
+
+  /**
+   * C-1046: archive (`at`) or restore (`null`) a project. Archiving keeps all
+   * of its data; only `activeProjects` stops returning it.
+   */
+  setProjectArchived(
+    project_id: ProjectId,
+    at: string | null,
+  ): Result<ProjectRecord> {
+    if (!this.#hasProjectArchive())
+      return {
+        ok: false,
+        error: {
+          code: "validation_failed",
+          message: "this database cannot archive projects yet",
+        },
+      };
+    const changed = this.#db
+      .prepare("UPDATE projects SET archived_at = ? WHERE id = ?")
+      .run(at, project_id);
+    const project = this.getProject(project_id);
+    if (Number(changed.changes) === 0 || project === undefined)
+      return {
+        ok: false,
+        error: {
+          code: "not_found",
+          message: `project ${project_id} not found`,
+        },
+      };
+    return { ok: true, value: project };
+  }
+
+  /** C-1046: revoke every live Token of the project; returns how many. */
+  revokeProjectTokens(project_id: ProjectId): number {
+    return Number(
+      this.#db
+        .prepare(
+          "UPDATE tokens SET revoked_at = ? WHERE project_id = ? AND revoked_at IS NULL",
+        )
+        .run(this.#clock.now(), project_id).changes,
+    );
+  }
+
+  /** C-1046: the project's rows per table, non-empty tables only. */
+  projectRowCounts(project_id: ProjectId): ProjectRowCount[] {
+    return this.uow.read(() => countProjectRows(this.#db, project_id));
   }
 
   /**

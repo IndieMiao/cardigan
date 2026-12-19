@@ -59,6 +59,11 @@ async function mergeGate(initial: unknown, registered: string[]) {
     load,
     save,
     register: (id: string) => projects.push({ id, base_branch: "main" }),
+    unregister: (id: string) =>
+      projects.splice(
+        projects.findIndex((p) => p.id === id),
+        1,
+      ),
   };
 }
 
@@ -202,6 +207,31 @@ test("edits to a running project's section wait for a restart and are reported",
   await g.save({ projects: {} });
   expect(await g.live.refresh()).toMatchObject({ pending: ["old"] });
   expect(g.live.forProject("old")).toMatchObject({ status: "enabled" });
+});
+
+test("a deleted project leaves the running configuration without a restart", async () => {
+  const g = await mergeGate(
+    {
+      projects: {
+        old: { checks: checks("old") },
+        gone: { checks: checks("gone") },
+      },
+    },
+    ["old", "gone"],
+  );
+  const before = g.live.forProject("old");
+  expect(g.live.forProject("gone")).toMatchObject({ status: "enabled" });
+  // project delete removes the section first, then the project.
+  await g.save({ projects: { old: { checks: checks("old") } } });
+  expect(await g.live.refresh()).toMatchObject({ pending: ["gone"] });
+  g.unregister("gone");
+  expect(await g.live.refresh()).toEqual({
+    status: "applied",
+    added: [],
+    pending: [],
+  });
+  expect(g.live.forProject("gone")).toEqual({ status: "disabled" });
+  expect(g.live.forProject("old")).toBe(before);
 });
 
 test("a file that was broken at startup applies in full once repaired", async () => {

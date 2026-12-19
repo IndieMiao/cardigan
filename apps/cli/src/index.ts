@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline/promises";
 import { LaunchConfigError } from "@cardigan/roles";
 import { runAdminCommand } from "./admin.js";
 import { runAssignmentCommand } from "./assignment.js";
@@ -62,6 +63,11 @@ export type {
 export { parseLaunchArgs, runLaunchCommand } from "./launch.js";
 export { runMergeCommand } from "./merge.js";
 export { type LaunchPaths, resolveLaunchPaths } from "./paths.js";
+export {
+  type ProjectDeleteDeps,
+  runProjectDelete,
+  runProjectRestore,
+} from "./project-delete.js";
 export { runWebCommand } from "./web.js";
 export { type CliHooks, runWorkflowCommand } from "./workflow.js";
 export { runWorktreeCommand } from "./worktree.js";
@@ -87,6 +93,7 @@ const TOP_LEVEL_USAGE = [
   "  mode get|set normal|slow|rest [--until <时间>] [--patrol-interval <分钟>]  全局运行模式：正常、调慢巡检或休息（不派新 Run），到点自动回到正常（仅人类）",
   "  hc upgrade --version <版本>  人专用 hc 升级：核 SHA-256、分版本目录预置，经维护入口切换、冒烟，失败自动回退",
   "  project new      一条龙新建项目：项目名（可选 --repo 仓库地址）→ 仓库、配置、合并闸门、常驻 PM、开工需求卡；中断后重跑同一条命令接着做（仅人类）",
+  "  project delete   删除项目：列出要删的内容、输入项目编号确认，自动备份数据库；--archive 只停用、可用 project restore 恢复（仅人类）",
   "  project create   创建项目（--code 必填，--template <项目模板> 按模板设置，或 --from <现有项目> 复制角色和偏好）；project code 查看或登记项目代号",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
   "  project doctor   逐项检查新项目接入清单，列出缺失项（只读）",
@@ -185,6 +192,17 @@ export function createProcessIo(): CliIo {
       });
     },
     promptSecret: (question) => promptSecret(question),
+    promptLine: async (question) => {
+      const prompt = createInterface({
+        input: process.stdin,
+        output: process.stderr,
+      });
+      try {
+        return await prompt.question(question);
+      } finally {
+        prompt.close();
+      }
+    },
   };
 }
 

@@ -1191,6 +1191,7 @@ export async function startAssignmentCommand(
 ): Promise<number> {
   const { store, io, project_id, assignment_id, runtime } = options;
   rejectExternalTerminalAction(store, project_id, assignment_id);
+  rejectArchivedProject(store, project_id);
   const paths = cliLaunchPaths(io, options.dataDir);
   const dataDir = paths.dataDir;
   const execution =
@@ -1258,6 +1259,7 @@ export async function startAssignmentById(
     options.project_id,
     options.assignment_id,
   );
+  rejectArchivedProject(options.store, options.project_id);
   const dataDir = resolveDataDir(options.io, options.dataDir);
   const session =
     options.session ?? options.io.env.CARDIGAN_HC_SESSION ?? DEFAULT_HC_SESSION;
@@ -1282,6 +1284,72 @@ export async function startAssignmentById(
     dataDir,
     execution,
   });
+}
+
+export interface StopByIdOptions {
+  readonly store: Store;
+  readonly io: CliIo;
+  readonly project_id: ProjectId;
+  readonly assignment_id: Assignment["id"];
+  readonly dataDir?: string;
+}
+export type StopById = (
+  options: StopByIdOptions,
+) => ReturnType<typeof stopAssignment>;
+
+/**
+ * C-1046: `cardigan assignment stop --hold` for one Assignment, with the
+ * runtime its terminal was recorded on (used by `project delete`).
+ */
+export async function stopAssignmentById(
+  options: StopByIdOptions,
+): ReturnType<typeof stopAssignment> {
+  const { store, io, project_id, assignment_id } = options;
+  rejectExternalTerminalAction(store, project_id, assignment_id, "stop");
+  const dataDir = resolveDataDir(io, options.dataDir);
+  const ref =
+    store.uow.read((tx) => tx.assignments.get(project_id, assignment_id))
+      ?.runtime_ref ?? null;
+  const { execution, session } = await terminalExecution(
+    io,
+    dataDir,
+    ref,
+    assignment_id,
+    undefined,
+    { store, project: project_id },
+  );
+  await secureDataDirectory(execution);
+  const created = await RuntimeTargets.create({
+    session,
+    execution,
+    env: io.env,
+    store,
+    project: project_id,
+  });
+  if (!created.ok)
+    throw new CliError(
+      formatCommandError("连接运行时", "Herdr", created.error),
+      EXIT.failure,
+    );
+  if (ref) created.value.executionForRef(ref, project_id);
+  return stopAssignment({
+    actor: resolveActor(io, project_id, store),
+    store,
+    project_id,
+    assignment_id,
+    runtime: created.value,
+    execution,
+    hold: true,
+  });
+}
+
+/** C-1046: an archived project runs nothing until it is restored. */
+function rejectArchivedProject(store: Store, project: ProjectId): void {
+  if (store.getProject(project)?.archived_at)
+    throw new CliError(
+      `项目 ${project} 已停用，不能启动会话；先 cardigan project restore ${project}`,
+      EXIT.usage,
+    );
 }
 
 function rejectExternalTerminalAction(

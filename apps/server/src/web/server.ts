@@ -1160,8 +1160,9 @@ async function handleApi(context: RequestContext): Promise<void> {
     if (req.method !== "GET") methodNotAllowed(["GET"]);
     sendJson(res, 200, {
       // C-988 (ADR 0013 §6.2): only the projects this person was granted.
+      // C-1046: archived projects leave the list until restored.
       projects: context.store
-        .listProjects()
+        .activeProjects()
         .filter((project) => viewerSees(viewer, project.id))
         .map((project) => ({
           id: project.id,

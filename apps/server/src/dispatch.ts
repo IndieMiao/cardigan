@@ -690,9 +690,10 @@ export class Dispatcher {
         if (this.options.roleUpgradePass === "beside") this.startRoleUpgrades();
         // Route every project before choosing any winner. Project enumeration is
         // not a scheduling priority, even when a caller requests a project tick.
+        // C-1046: an archived project gets no Runs.
         const candidates: Candidate[] = [];
         await profileSpan("route", async () => {
-          for (const project of this.options.store.listProjects())
+          for (const project of this.options.store.activeProjects())
             candidates.push(
               ...(await profileProject(project.id, () =>
                 this.project(project.id),
@@ -800,7 +801,7 @@ export class Dispatcher {
     if (this.roleUpgrade || this.closing) return;
     const now = Date.parse(this.clock.now());
     const due = this.options.store
-      .listProjects()
+      .activeProjects()
       .map((p) => p.id)
       .filter((p) => now >= (this.nextRoleUpgrade.get(p) ?? 0));
     if (!due.length) return;

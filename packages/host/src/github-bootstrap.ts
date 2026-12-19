@@ -280,7 +280,7 @@ interface ApiResponse {
 async function ghApi(
   run: ToolRunner,
   step: GithubBootstrapStep,
-  method: "GET" | "POST" | "PATCH",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
 ): Promise<ApiResponse> {
@@ -1025,6 +1025,75 @@ export async function bootstrapGithubRepo(
     app,
     state,
   };
+}
+
+/**
+ * C-1046: take a deleted project's deploy key off its repository, found by
+ * the id the bootstrap recorded or else by the public half on disk. The
+ * repository itself stays: the host `gh` has no delete_repo scope, and
+ * deleting it is the owner's call.
+ */
+export async function revokeDeployKey(input: {
+  readonly project: string;
+  readonly dataDir: string;
+  /** `owner/name`; defaults to the repository the bootstrap recorded. */
+  readonly repo?: string;
+  readonly run?: ToolRunner;
+}): Promise<
+  | { readonly status: "revoked"; readonly repo: string; readonly id: number }
+  | { readonly status: "absent"; readonly repo?: string }
+> {
+  const run = input.run ?? runTool;
+  const dataDir = resolve(input.dataDir);
+  const state = await readBootstrapState(dataDir, input.project);
+  const full = input.repo ?? state?.repo;
+  if (full === undefined) return { status: "absent" };
+  const [owner, name] = full.split("/");
+  if (!owner || !name || !OWNER.test(owner) || !validRepoName(name))
+    throw new GithubBootstrapError("deploy_key", "仓库须写成 owner/repo");
+  const remove = (id: number) =>
+    ghApi(run, "deploy_key", "DELETE", `repos/${full}/keys/${id}`);
+  // The recorded key first: the list below is only its first page.
+  if (state?.deploy_key_id !== undefined) {
+    const removed = await remove(state.deploy_key_id);
+    if (removed.status === 200 || removed.status === 204)
+      return { status: "revoked", repo: full, id: state.deploy_key_id };
+    if (removed.status !== 404)
+      throw new GithubBootstrapError(
+        "deploy_key",
+        `撤掉部署密钥失败（HTTP ${removed.status}）${apiMessage(removed.data)}`,
+      );
+  }
+  const publicKey = await readFile(
+    `${resolve(dataDir, bootstrapPaths(input.project).keyFile)}.pub`,
+    "utf8",
+  )
+    .then((text) => text.trim().split(/\s+/u).slice(0, 2).join(" "))
+    .catch(() => undefined);
+  const keys = await ghApi(run, "deploy_key", "GET", `repos/${full}/keys`);
+  if (keys.status === 404) return { status: "absent", repo: full };
+  if (keys.status !== 200 || !Array.isArray(keys.data))
+    throw new GithubBootstrapError(
+      "deploy_key",
+      `读取部署密钥失败（HTTP ${keys.status}）${apiMessage(keys.data)}`,
+    );
+  const found = keys.data.find(
+    (k) =>
+      publicKey !== undefined &&
+      typeof field(k, "key") === "string" &&
+      (field(k, "key") as string).split(/\s+/u).slice(0, 2).join(" ") ===
+        publicKey,
+  );
+  const id = field(found, "id");
+  if (!Number.isSafeInteger(id)) return { status: "absent", repo: full };
+  const removed = await remove(id as number);
+  if (removed.status === 404) return { status: "absent", repo: full };
+  if (removed.status !== 200 && removed.status !== 204)
+    throw new GithubBootstrapError(
+      "deploy_key",
+      `撤掉部署密钥失败（HTTP ${removed.status}）${apiMessage(removed.data)}`,
+    );
+  return { status: "revoked", repo: full, id: id as number };
 }
 
 /**

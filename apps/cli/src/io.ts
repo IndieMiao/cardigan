@@ -67,4 +67,10 @@ export interface CliIo {
    * rather than reading a password from argv.
    */
   promptSecret?(question: string): Promise<string>;
+  /**
+   * C-1046: read one typed line, echoed (`project delete` asks for the
+   * project number). Optional like `promptSecret`; without it the command
+   * needs its confirmation flag.
+   */
+  promptLine?(question: string): Promise<string>;
 }

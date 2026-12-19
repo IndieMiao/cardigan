@@ -57,6 +57,21 @@ export class CommandSnapshots {
   private readonly committed = new Map<string, Cached<unknown>>();
   constructor(private readonly db: DatabaseSync) {}
 
+  /**
+   * C-1046: drop everything cached for a deleted project. Its revisions are
+   * gone with it and would restart from zero, so a cached revision could
+   * match again and serve the old rows.
+   */
+  forget(project: ProjectId): void {
+    for (const key of [...this.committed.keys()])
+      if (
+        key === `state:${project}` ||
+        key.startsWith("global:") ||
+        (key.startsWith("rows:") && key.endsWith(`:${project}`))
+      )
+        this.committed.delete(key);
+  }
+
   version(project: ProjectId): string {
     // The empty project contains global identities and employee activity only.
     // Active assignment load spans projects, so assignment revisions also invalidate it.

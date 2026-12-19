@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import {
   BLANK_CHECK_COMMANDS,
   bootstrapPaths,
   CHECK_WORKFLOW_PATH,
+  checkHostConfig,
   type GithubBootstrapInput,
   type GithubBootstrapResult,
   type GithubBootstrapState,
@@ -22,19 +24,25 @@ import {
   readProjectNewState,
   recordProjectNewStep,
   renderCheckWorkflow,
+  type ToolRunner,
   writeBootstrapState,
   writeProjectNewState,
 } from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
 import { DEFAULT_ROLE_KINDS } from "@cardigan/roles";
-import { listRoleVersions, Store } from "@cardigan/store";
+import { countProjectRows, listRoleVersions, Store } from "@cardigan/store";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { roleConfig } from "../../../test-support/launch-fixture.js";
-import type { StartById } from "./assignment.js";
+import type { StartById, StopById } from "./assignment.js";
 import { CLI_TOOLS } from "./command-access.js";
 import { main } from "./index.js";
 import type { CliIo } from "./io.js";
+import {
+  type ProjectDeleteDeps,
+  runProjectDelete,
+  runProjectRestore,
+} from "./project-delete.js";
 import { projectDoctor } from "./project-doctor.js";
 import { type ProjectNewDeps, runProjectNew } from "./project-new.js";
 
@@ -872,3 +880,347 @@ describe("project new", () => {
     ).rejects.toThrow("仅限人类");
   });
 });
+
+/** Stand-in for `assignment stop --hold`: the session's terminal is gone. */
+function fakeStop() {
+  const stopped: string[] = [];
+  const stop: StopById = async ({ store, project_id, assignment_id }) => {
+    stopped.push(assignment_id);
+    store.uow.run((tx) => {
+      const a = tx.assignments.get(project_id, assignment_id);
+      if (a)
+        tx.assignments.put(project_id, {
+          ...a,
+          runtime_ref: null,
+          runtime_state: "released",
+        });
+    });
+    return { released: true, aborted: false, held: true };
+  };
+  return { stopped, stop };
+}
+
+/** `gh` for the deploy key: lists one key and deletes it. */
+function fakeGh() {
+  const calls: string[] = [];
+  const run: ToolRunner = async (_file, args) => {
+    const method = args[args.indexOf("--method") + 1];
+    const path = args.find((a) => a.startsWith("repos/")) as string;
+    calls.push(`${method} ${path}`);
+    if (method === "GET")
+      return {
+        code: 0,
+        stdout: JSON.stringify([
+          { id: 5, key: "ssh-ed25519 AAAA", read_only: false },
+        ]),
+        stderr: "",
+      };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return { calls, run };
+}
+
+describe("project delete", () => {
+  async function built(name = "My Game") {
+    const code = await run([name], {
+      bootstrap: fakeGithub().bootstrap,
+      start: fakeStart().start,
+    });
+    expect(code, [...out, ...err].join("\n")).toBe(0);
+    const project = name === "My Game" ? "my-game" : name;
+    // Live sessions, a deploy key id, staff only this project has.
+    const store = Store.open({ dataDir });
+    try {
+      store.uow.run((tx) => {
+        for (const a of tx.assignments.list(project))
+          tx.assignments.put(project, {
+            ...a,
+            runtime_ref: {
+              machine_id: "local",
+              runtime_machine: "local",
+              terminal_ref: `t-${a.id}`,
+              agent_name: a.id,
+            } as never,
+          });
+      });
+    } finally {
+      store.close();
+    }
+    const state = JSON.parse(
+      readFileSync(join(dataDir, bootstrapPaths(project).state), "utf8"),
+    );
+    await writeBootstrapState(dataDir, { ...state, deploy_key_id: 5 });
+    await cli([
+      "employee",
+      "add",
+      "--name",
+      "只做新项目",
+      "--title",
+      "开发",
+      "--role",
+      "coder",
+      "--projects",
+      project,
+    ]);
+    return project;
+  }
+
+  function counts(project: string) {
+    const store = Store.open({ dataDir });
+    try {
+      return {
+        rows: countProjectRows(store.database, project as never),
+        project: store.getProject(project as never),
+        listed: store.activeProjects().map((p) => p.id),
+        employees: store.uow.read((tx) => tx.employees.list()),
+        global: store.database
+          .prepare("SELECT id FROM global_events ORDER BY seq")
+          .all()
+          .map((r) => String(r.id)),
+        liveTokens: Number(
+          store.database
+            .prepare(
+              "SELECT COUNT(*) AS n FROM tokens WHERE project_id = ? AND revoked_at IS NULL",
+            )
+            .get(project)?.n,
+        ),
+      };
+    } finally {
+      store.close();
+    }
+  }
+
+  const remove = (args: string[], deps: ProjectDeleteDeps = {}) => {
+    out = [];
+    err = [];
+    return runProjectDelete(args, io, {
+      execution: { mode: "local", dataDir },
+      ...deps,
+    });
+  };
+
+  test("a project built by project new leaves no row behind; other projects, audit and staff lists stay sound", async () => {
+    const project = await built();
+    const before = counts(project);
+    const alpha = counts("alpha");
+    expect(before.rows.length).toBeGreaterThan(10);
+    const sessions = fakeStop();
+    const gh = fakeGh();
+
+    const code = await remove([project, "--confirm", project], {
+      stop: sessions.stop,
+      run: gh.run,
+    });
+    const text = out.join("\n");
+    expect(code, [...out, ...err].join("\n")).toBe(0);
+
+    // The preview came first and named what goes.
+    expect(text).toMatch(/删除项目 my-game（My Game，代号 MYG）/u);
+    expect(text).toContain("员工只服务本项目，停用");
+    expect(sessions.stopped.sort()).toEqual(["A-1", "A-2", "A-3"]);
+
+    // Backup first, path printed, private.
+    const backup = /数据库已备份：(\S+)/u.exec(text)?.[1] as string;
+    expect(backup).toMatch(/backups\/project-delete\/my-game-\d+.*\.db$/u);
+    expect(statMode(backup)).toBe(0o600);
+    const copy = Store.open({ dbPath: backup, migrate: false });
+    expect(copy.getProject(project as never)?.name).toBe("My Game");
+    copy.close();
+
+    const after = counts(project);
+    expect(after.rows).toEqual([]);
+    expect(after.project).toBeUndefined();
+    expect(counts("alpha").rows).toEqual(alpha.rows);
+    // Global audit: every earlier record is still there, plus the deletion.
+    expect(after.global).toEqual(expect.arrayContaining(before.global));
+    const gone = Store.open({ dataDir });
+    expect(
+      gone.database
+        .prepare("SELECT doc FROM global_events WHERE type = 'project_deleted'")
+        .all()
+        .map((r) => JSON.parse(String(r.doc)).payload),
+    ).toEqual([expect.objectContaining({ project, code: "MYG", backup })]);
+    gone.close();
+
+    // Staff: the project leaves every list; no list becomes empty ("all").
+    for (const employee of after.employees) {
+      const earlier = before.employees.find((e) => e.id === employee.id);
+      expect(employee.projects).not.toEqual([]);
+      if (earlier?.projects?.includes(project) && earlier.projects.length > 1)
+        expect(employee.projects).toEqual(
+          earlier.projects.filter((p) => p !== project),
+        );
+    }
+    const only = after.employees.find((e) => e.name === "只做新项目");
+    expect(only).toMatchObject({ status: "inactive", projects: [project] });
+
+    // merge-gate section and executor gone, alpha untouched.
+    const gate = parseYaml(
+      readFileSync(
+        join(io.env.CARDIGAN_CONFIG_DIR as string, "merge-gate.yaml"),
+        "utf8",
+      ),
+    );
+    expect(gate.projects[project]).toBeUndefined();
+    expect(gate.executors["github-actions-my-game"]).toBeUndefined();
+    expect(gate.projects.alpha.executor).toBe("github-actions-alpha");
+
+    // Deploy key revoked; the repository itself only linked.
+    expect(gh.calls).toEqual(["DELETE repos/IndieMiao/my-game/keys/5"]);
+    expect(text).toContain("https://github.com/IndieMiao/my-game/settings");
+
+    // Directories and progress files on this host.
+    for (const path of [
+      join("repos", project),
+      join("project-new", `${project}.json`),
+      bootstrapPaths(project).state,
+      bootstrapPaths(project).keyFile,
+      bootstrapPaths(project).knownHostsFile,
+    ])
+      expect(existsSync(join(dataDir, path)), path).toBe(false);
+    expect(existsSync(join(dataDir, "repos"))).toBe(true);
+    expect(existsSync(`${backup.slice(0, -3)}.merge-gate.yaml`)).toBe(true);
+
+    // A rerun finds nothing left to do.
+    await expect(remove([project, "--confirm", project])).rejects.toThrow(
+      "项目 my-game 不存在",
+    );
+  });
+
+  test("a checkout another project also uses is left in place", async () => {
+    const project = await built();
+    const shared = join(dataDir, "repos", project);
+    await cli(["project", "set-repo", "--path", shared, "--project", "alpha"]);
+    expect(
+      await remove([project, "--confirm", project], {
+        stop: fakeStop().stop,
+        run: fakeGh().run,
+      }),
+    ).toBe(0);
+    expect(existsSync(shared)).toBe(true);
+    expect(existsSync(join(dataDir, "project-new", `${project}.json`))).toBe(
+      false,
+    );
+  });
+
+  test("without the typed project number nothing changes", async () => {
+    const project = await built();
+    const before = counts(project);
+    await expect(
+      remove([project, "--confirm", "alpha"], { stop: fakeStop().stop }),
+    ).rejects.toThrow("什么都没有改");
+    await expect(remove([project], { stop: fakeStop().stop })).rejects.toThrow(
+      "加 --confirm",
+    );
+    io = { ...io, promptLine: async () => "my-gam" };
+    await expect(remove([project], { stop: fakeStop().stop })).rejects.toThrow(
+      "什么都没有改",
+    );
+    const after = counts(project);
+    expect(after.rows).toEqual(before.rows);
+    expect(after.project?.archived_at).toBeUndefined();
+    expect(after.liveTokens).toBe(before.liveTokens);
+  });
+
+  test("--archive only takes it out of lists and dispatch; restore brings it back with its data", async () => {
+    const project = await built();
+    const before = counts(project);
+    const sessions = fakeStop();
+    // While the prompt waits, the server brings one more session up.
+    io = {
+      ...io,
+      promptLine: async () => {
+        const store = Store.open({ dataDir });
+        try {
+          store.uow.run((tx) => {
+            const a = tx.assignments.list(project)[0];
+            if (a)
+              tx.assignments.put(project, {
+                ...a,
+                id: tx.ids.next(project, "assignment"),
+                runtime_ref: {
+                  machine_id: "local",
+                  runtime_machine: "local",
+                  terminal_ref: "late",
+                  agent_name: a.id,
+                } as never,
+              });
+          });
+        } finally {
+          store.close();
+        }
+        return project;
+      },
+    };
+    expect(await remove([project, "--archive"], { stop: sessions.stop })).toBe(
+      0,
+    );
+    expect(sessions.stopped.sort()).toEqual(["A-1", "A-2", "A-3", "A-4"]);
+    const archived = counts(project);
+    expect(archived.listed).toEqual(["alpha"]);
+    expect(archived.project?.archived_at).toBeDefined();
+    expect(archived.liveTokens).toBe(0);
+    expect(archived.rows.map((r) => r.table)).toEqual(
+      before.rows.map((r) => r.table),
+    );
+    expect(archived.employees).toEqual(before.employees);
+    expect(
+      existsSync(join(dataDir, "repos", project)) &&
+        readFileSync(
+          join(io.env.CARDIGAN_CONFIG_DIR as string, "merge-gate.yaml"),
+          "utf8",
+        ).includes(`${project}:`),
+    ).toBe(true);
+    expect(out.join("\n")).toContain(`cardigan project restore ${project}`);
+    // The kept merge-gate section stays valid, so host self-deploys go on.
+    const check = await (() => {
+      const store = Store.open({ dataDir });
+      try {
+        return checkHostConfig({
+          configDir: io.env.CARDIGAN_CONFIG_DIR as string,
+          dataDir,
+          projects: store
+            .listProjects()
+            .map((p) => ({ id: p.id, base_branch: p.base_branch ?? "main" })),
+        });
+      } finally {
+        store.close();
+      }
+    })();
+    expect(
+      check.files.find((f) => f.file === "merge-gate.yaml"),
+    ).not.toMatchObject({ status: "invalid" });
+    // Nothing starts on an archived project until it is restored.
+    expect(
+      await main(["assignment", "start", "A-1", "--project", project], {
+        ...io,
+        env: { ...io.env, CARDIGAN_RUNTIME_MODE: "local" },
+      }),
+    ).toBe(2);
+    expect(err.join("\n")).toContain("已停用，不能启动会话");
+
+    out = [];
+    expect(await runProjectRestore([project], io)).toBe(0);
+    expect(out.join("\n")).toContain(`项目 ${project} 已恢复`);
+    const restored = counts(project);
+    expect(restored.listed).toEqual(["alpha", project]);
+    expect(restored.project?.archived_at).toBeUndefined();
+  });
+
+  test("human-only: Token mode is refused", async () => {
+    expect(CLI_TOOLS["project delete"]).toBeNull();
+    expect(CLI_TOOLS["project restore"]).toBeNull();
+    for (const command of ["delete", "restore"])
+      expect(
+        await main(["project", command, "alpha"], {
+          ...io,
+          env: { ...io.env, CARDIGAN_TOKEN: "x" },
+        }),
+      ).toBe(2);
+    expect(err.join("\n")).toContain("仅限人类");
+  });
+});
+
+function statMode(path: string) {
+  return statSync(path).mode & 0o777;
+}

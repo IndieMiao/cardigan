@@ -1465,8 +1465,9 @@ export class MergeChecks {
       (intent) => intent.executor === target.name,
     ).length;
     const waiting = new Map<string, Task>();
+    // C-1046: an archived project queues no new checks.
     for (const task of this.tasks(
-      this.options.store.listProjects().map((p) => p.id),
+      this.options.store.activeProjects().map((p) => p.id),
     )) {
       if (
         (task.settings.executor?.name ?? LOCAL_EXECUTOR) !== target.name ||

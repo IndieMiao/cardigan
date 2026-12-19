@@ -154,7 +154,8 @@ export class MergeExecutor {
       this.serial.then(async () => {
         const projects = project_id
           ? [project_id]
-          : this.options.store.listProjects().map((project) => project.id);
+          : // C-1046: nothing is merged for an archived project.
+            this.options.store.activeProjects().map((project) => project.id);
         const direct: Promise<void>[] = [];
         for (const id of projects) {
           if (this.stopped) break;

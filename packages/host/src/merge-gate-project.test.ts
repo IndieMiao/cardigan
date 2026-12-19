@@ -8,6 +8,7 @@ import {
   addMergeGateProject,
   defaultGithubExecutorName,
   githubProjectTemplate,
+  removeMergeGateProject,
 } from "./merge-gate-project.js";
 
 const roots: string[] = [];
@@ -68,7 +69,9 @@ async function fixture(source: string | null = EXISTING) {
       dataDir,
       projectIds: projects.map((p) => p.id),
     });
-  return { file, dataDir, add, load };
+  const remove = (project: string) =>
+    removeMergeGateProject({ project, dataDir, configDir, projects });
+  return { file, dataDir, add, load, remove };
 }
 
 test("the generated section follows docs/templates/merge-gate-github-executor.yaml", async () => {
@@ -231,4 +234,64 @@ test("with several App identities in use the caller must pick one", async () => 
   expect((await f.load()).forProject("new")).toMatchObject({
     executor: { appId: 99 },
   });
+});
+
+test("removing a project takes its section and own executor out and lists its push credentials", async () => {
+  const f = await fixture();
+  await f.add({
+    push: {
+      keyFile: "github/deploy.key",
+      knownHostsFile: "github/known_hosts",
+    },
+  });
+  const result = await f.remove("new");
+  expect(result).toEqual({
+    status: "removed",
+    file: f.file,
+    executor: "github-actions-new",
+    credentials: [
+      "github/deploy.key",
+      "github/deploy.key.pub",
+      "github/known_hosts",
+    ],
+  });
+  const text = await readFile(f.file, "utf8");
+  expect(text).toBe(EXISTING);
+  const config = await f.load();
+  expect(config.errors).toEqual([]);
+  expect(config.forProject("new")).toEqual({ status: "disabled" });
+  expect(config.forProject("old")).toMatchObject({ status: "enabled" });
+  expect(await f.remove("new")).toEqual({ status: "absent" });
+});
+
+test("an executor or credential another project still uses stays", async () => {
+  const f = await fixture(
+    `${EXISTING.replace(
+      "    executor: github-old\n",
+      "    executor: github-old\n    push:\n      remote: git@github.com:owner/old.git\n      key_file: github/deploy.key\n      known_hosts_file: github/known_hosts\n",
+    )}`,
+  );
+  expect(await f.remove("old")).toEqual({
+    status: "removed",
+    file: f.file,
+    executor: "github-old",
+    credentials: [
+      "github/deploy.key",
+      "github/deploy.key.pub",
+      "github/known_hosts",
+    ],
+  });
+  const shared = await fixture(
+    EXISTING.replace(
+      "executors:",
+      "  new:\n    executor: github-old\n    checks:\n      - name: test\n        run: 'true'\nexecutors:",
+    ),
+  );
+  const result = await shared.remove("new");
+  expect(result).toEqual({
+    status: "removed",
+    file: shared.file,
+    credentials: [],
+  });
+  expect(await readFile(shared.file, "utf8")).toContain("github-old:");
 });

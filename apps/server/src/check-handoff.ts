@@ -134,10 +134,10 @@ export class CheckHandoffController {
             ? executorExecution(settings.executor, this.options.execution)
             : this.options.execution,
         ) === namespace(execution));
-    const projects = new Set([
-      ...this.runningConfiguration.keys(),
-      ...this.options.store.listProjects().map((p) => p.id),
-    ]);
+    // C-1046: a deleted project no longer produces checks.
+    const projects = new Set(
+      this.options.store.listProjects().map((p) => p.id),
+    );
     for (const id of projects) {
       const running =
         this.runningConfiguration.get(id) ??

@@ -276,7 +276,8 @@ export function resolveProject(
     return project.id;
   }
 
-  const projects = store.listProjects();
+  // C-1046: an archived project is only reached by naming it.
+  const projects = store.activeProjects();
   const only = projects[0];
   if (projects.length === 1 && only !== undefined) {
     return only.id;

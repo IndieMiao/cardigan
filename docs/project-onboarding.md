@@ -40,6 +40,29 @@ cardigan project new <项目名> --repo git@github.com:<账号>/<仓库>.git   #
 
 `project new` 需要：主机 `gh` 已用所有者账号登录（有 repo 权限）；`merge-gate.yaml` 里已有至少一个 GitHub 执行器（新项目沿用它的 App 身份）；`launch.yaml` 里有模板角色用的启动配置。
 
+## 删除或停用项目
+
+```sh
+cardigan project delete <项目编号>             # 删除：先列出要删的内容，输入项目编号确认
+cardigan project delete <项目编号> --archive   # 只停用，数据全部保留
+cardigan project restore <项目编号>            # 恢复停用的项目
+```
+
+仅人类可用；`--confirm <项目编号>` 代替交互输入。删除依次做：
+
+| 步骤 | 做什么 |
+|---|---|
+| 停用 | 项目从项目列表、派工和合并里消失（`--archive` 到这一步和下面两步为止） |
+| 暂停会话 | 有终端的指派和常驻会话按 `assignment stop --hold` 停下 |
+| 撤销 Token | 本项目全部 Token 失效 |
+| 备份数据库 | `VACUUM INTO` 到 `<数据目录>/backups/project-delete/<项目编号>-<时间>.db`（0600），输出里给出路径 |
+| 合并闸门 | 删 `merge-gate.yaml` 里本项目段，和只有它用的执行器；它的推送凭据文件随后删掉。App 私钥别的执行器在用，不删 |
+| GitHub | 撤掉仓库上的部署密钥；仓库本身不删（主机 gh 没有 delete_repo 权限），输出里给出仓库设置页，由所有者决定。gh 用不了时加 `--skip-github`，按输出手工撤 |
+| 数据库 | 一个事务里：删掉所有 `project_id` 或 `project` 等于本项目的行和项目本身；员工项目列表去掉本项目，只服务本项目的员工改为离职（列表保留原样，不会变空成“不限项目”）；设备登记去掉本项目；全局审计记一条 `project_deleted`。别的项目里提到它的记录和全局审计不动 |
+| 目录和文件 | 数据目录下的 `repos/`、`central/`、`runs/`、`agent/*/`、`merge-gate/logs/`、`cleanup/` 里本项目的目录，进度文件、部署密钥和锁文件；agent-ssh 模式下 Agent 根目录（如 `/srv/cardigan-agent`）里的 `runs`、`repos`、`worktrees`、`builds`、`inputs`、`checks` 下本项目的目录。删不掉的列出来，退出码 1 |
+
+运行中的 server **不用重启**：它在下一个事务里丢掉该项目的缓存；数据库对已删项目的写入一律忽略（直到再建同编号的项目），所以不会有行被写回。某一步失败时处理好后重跑同一条命令，从没做完的地方接着做。远程机器上的目录不在这里删。
+
 ## 附录：分步接入
 
 `project new` 内部就是下面这些步骤；排查问题或要细调时可以分步执行。每做完几步跑一次：
