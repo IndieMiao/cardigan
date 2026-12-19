@@ -31,8 +31,9 @@ export const PROJECT_NEW_STEPS = [
   { key: "employees", label: "员工加上本项目" },
   { key: "standing", label: "建常驻 PM Office、PM Ops、主机运维" },
   { key: "start", label: "启动常驻会话" },
-  { key: "doctor", label: "project doctor" },
+  // C-1045: kickoff before doctor, so doctor sees step 11 done.
   { key: "kickoff", label: "开工需求卡" },
+  { key: "doctor", label: "project doctor" },
 ] as const;
 export type ProjectNewStep = (typeof PROJECT_NEW_STEPS)[number]["key"];
 
@@ -56,6 +57,15 @@ export interface ProjectNewState {
     readonly app_from?: string;
     readonly path: string;
     readonly base_branch: string;
+    /**
+     * C-1045 staffing flags (`--employees`, `--pm-office`, `--pm-ops`,
+     * `--host-ops`). They may still be added on a rerun until the staffing
+     * is recorded in `outputs.staff`.
+     */
+    employees?: readonly string[];
+    pm_office?: string;
+    pm_ops?: string;
+    host_ops?: string;
   };
   /** What earlier steps produced and later ones use. */
   outputs: {
@@ -69,6 +79,17 @@ export interface ProjectNewState {
     installation_id?: number;
     merge_gate_executor?: string;
     employees?: readonly string[];
+    /**
+     * C-1045: the staffing chosen once (who joins, who holds each standing
+     * seat and why); every rerun uses it unchanged.
+     */
+    staff?: {
+      readonly add: readonly string[];
+      readonly pm_office?: string;
+      readonly pm_ops?: string;
+      readonly host_ops?: string;
+      readonly reasons: Readonly<Record<string, string>>;
+    };
     pm_office?: string;
     pm_ops?: string;
     host_ops?: string;
