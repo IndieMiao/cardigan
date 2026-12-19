@@ -1,7 +1,8 @@
 # 与 cardigan-check.yml 模板配套的 merge-gate.yaml 片段（C-794）。
-# 把 <…> 换成本项目的值，合并进主机 ~/.config/cardigan/merge-gate.yaml
-# 已有的 projects 和 executors 下，改后重启 server。一个执行器只服务一个
-# 项目；凭据文件放在数据目录内、只写相对路径，不要把内容贴进来。
+# `cardigan config merge-gate add <项目> --repo <owner/repo>` 按本模板生成并
+# 写进主机 ~/.config/cardigan/merge-gate.yaml，运行中的 server 不用重启
+# （C-1040；改本模板要同步 packages/host/src/merge-gate-project.ts，有测试对照）。
+# 一个执行器只服务一个项目；凭据文件放在数据目录内、只写相对路径，不要把内容贴进来。
 projects:
   <project_id>:
     executor: github-actions-<project_id>

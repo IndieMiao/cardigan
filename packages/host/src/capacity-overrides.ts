@@ -13,7 +13,6 @@ export function withCapacityOverrides(
   config: RunCapacityConfiguration,
   database: DatabaseSync,
 ): RunCapacityConfiguration {
-  if (config.errors.length) return config;
   const parsed = new Map<
     string,
     {
@@ -50,14 +49,38 @@ export function withCapacityOverrides(
     parsed.set(machine, next);
     return next;
   };
-  return {
-    ...config,
-    resourcesForMachine: (machine) =>
-      read(machine)?.resources ?? config.resourcesForMachine(machine),
-    projectQuota: (machine, project) =>
-      read(machine)?.projects.get(project) ??
-      config.projectQuota(machine, project),
-  };
+  // C-1040: `config` may be live (re-read by a running server), so every
+  // field is read through on access instead of being copied here.
+  const view = Object.defineProperties(
+    {},
+    Object.fromEntries(
+      Object.keys(config).map((field) => [
+        field,
+        {
+          enumerable: true,
+          configurable: true,
+          get: () => config[field as keyof RunCapacityConfiguration],
+        },
+      ]),
+    ),
+  ) as RunCapacityConfiguration;
+  // Invalid YAML still fails closed: overrides apply only while it is valid.
+  return Object.defineProperties(view, {
+    resourcesForMachine: {
+      enumerable: true,
+      value: (machine: string) =>
+        (config.errors.length ? undefined : read(machine)?.resources) ??
+        config.resourcesForMachine(machine),
+    },
+    projectQuota: {
+      enumerable: true,
+      value: (machine: string, project: string) =>
+        (config.errors.length
+          ? undefined
+          : read(machine)?.projects.get(project)) ??
+        config.projectQuota(machine, project),
+    },
+  });
 }
 
 /** C-792: the YAML view an override of `machine` is validated against. */

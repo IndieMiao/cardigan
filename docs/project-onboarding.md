@@ -8,7 +8,7 @@ cardigan project doctor --project <p>
 
 它只读数据库和主机私有配置，不读凭据、不联网、不连 worker，按下表逐项列出 `✓` 已完成、`✗` 缺失（附怎么做）、`!` 提醒、`?` 需人工核对、`-` 不适用；有缺失时退出码为 1。
 
-**要重启 server 的只有三处**：第 3 步改基线分支、第 7 步 `merge-gate.yaml`、第 19 步 `run-capacity.yaml`。三处都改完再一起重启一次。`merge-gate.yaml` 里的项目必须在 server 启动前已经建好，否则启动时判“项目未登记”。
+**要重启 server 的只剩第 3 步改基线分支。** 第 7 步的 `merge-gate.yaml` 和第 19 步的 `run-capacity.yaml` 由运行中的 server 每 5 秒重新读取（`CARDIGAN_HOST_CONFIG_RELOAD_INTERVAL_MS` 可调），新项目、新机器和新的项目名额不用重启就生效；文件里先写了段落、项目后建，也会在项目建好后自动生效。重新读取只做**新增**：已经生效的项目段、机器和名额的改动仍要重启才生效，server 日志会提示。新文件只要带来一条新错误就**整份不生效**，旧配置照旧运行，日志里给出加载器的错误原文；`cardigan config check` 也能看到。
 
 ## 步骤
 
@@ -20,7 +20,7 @@ cardigan project doctor --project <p>
 | 4 | 角色 | 第 2 步带了 `--from` 就已完成；否则 `cardigan project copy-setup --from <src> --project <p>`。角色引用的启动配置必须在 `launch.yaml` 里 | 否 |
 | 5 | 员工 | 员工是全局的：给现有员工加上本项目 `cardigan employee update <E-n> --projects <原项目>,<p>`（整表替换），或 `employee add`。常驻 PM 和主机运维各至少一名 | 否 |
 | 6 | 项目偏好 | 同第 4 步一起复制，但**授权和门禁类不复制**（见下），保持新项目默认，由人按需 `cardigan preference set … --project <p>` | 否 |
-| 7 | `merge-gate.yaml` 项目段和执行器 | 手改。用 GitHub 检查时照 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 加项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目） | **要** |
+| 7 | `merge-gate.yaml` 项目段和执行器 | `cardigan config merge-gate add <p> --repo <owner/repo> [--push-key-file <相对路径> --known-hosts-file <相对路径>]`：按 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 写项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目）。GitHub App 身份沿用文件里唯一的一套；有多套时加 `--app-from <执行器>` 或显式给 `--app-id`、`--installation-id`、`--private-key-file`、`--bot-login`。写之前用 server 的加载器校验，有新错误就不写并列出原因。项目要先在第 2 步建好 | 否 |
 | 8 | GitHub App、部署密钥 | 所有者在 GitHub 上把 App 装到仓库、加可写的部署密钥 | 否 |
 | 9 | 每条基线加检查工作流 | 复制 [`templates/cardigan-check.yml`](templates/cardigan-check.yml) 到每条基线的 `.github/workflows/cardigan-check.yml`，只换六步的命令；第 7 步的 `step_contract` 要与它一致 | 否（合同在第 7 步） |
 | 10 | 常驻 PM Office、PM Ops、主机运维 | `cardigan pm create --office`、`pm create --ops`、`host-ops create`、`pm start`、`host-ops start`（都带 `--project <p>`） | 否 |
@@ -29,7 +29,7 @@ cardigan project doctor --project <p>
 | 16 | `runtime-workers.yaml` 的 path、env | Workbench 向导开启远程派发时已写入；CLI 接入才手改。改动会换绑定指纹，第 17 步要重新登记 | 否 |
 | 17 | `worktree-preparation.yaml` 准备证据 | 第 16 步定稿后，用 `--machine <机器>` 跑通一张小卡，按该 Run 的目标指纹登记 `<p>/<机器>`（键为 `target_fingerprint`、`os`、`arch`、`verified_at`、`expires_at`、`evidence_ref`）。没有它自动选机不会选这台 | 否 |
 | 18 | helper 自动升级登记 | `sh deploy/enroll-helper-controller.sh prepare <p> <机器> --project-config`，再以 `activate` 运行一次，设备上 `sudo sh deploy/enroll-helper-worker.sh --project <p>` | 否 |
-| 19 | `run-capacity.yaml` 项目上限、资源名额 | 可选，手改 `machines.<机器>.projects.<p>`；写错一处会让所有机器停止自动派发 | **要** |
+| 19 | 项目上限、资源名额 | 可选。优先用 `cardigan capacity quota <机器> <p> …`（写数据库，立即生效）；也可在 `run-capacity.yaml` 的 `machines.<机器>.projects.<p>` 新增，运行中自动读取，写错时整份不生效、原配置照旧 | 否 |
 
 只用本机（`local`）的项目跳过 12–18。
 
@@ -48,7 +48,7 @@ cardigan project doctor --project <p>
 
 ## 仍需手工的部分
 
-- 主机：第 1 步克隆；第 6 步设置授权和门禁类偏好；第 7、19 步改 YAML 并重启；第 17 步登记证据（每台远程机器一条）。
+- 主机：第 1 步克隆；第 6 步设置授权和门禁类偏好；第 7 步跑 `config merge-gate add`；第 17 步登记证据（每台远程机器一条）。
 - 所有者：第 8 步 GitHub 设置。
 - 目标仓库：第 9 步提交工作流。工作流增删、改名或调整步骤时，同时改第 7 步执行器的 `step_contract`。
 - 设备：第 12–15、18 步里要 sudo 的部分。

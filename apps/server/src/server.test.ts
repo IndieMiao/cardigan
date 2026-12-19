@@ -17,7 +17,7 @@ import { RuntimeTargets, runtimeWorkersPath } from "@cardigan/host";
 import { Store } from "@cardigan/store";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { requestCheckControl } from "./check-handoff-control.js";
 import { installShutdownHandlers } from "./lifecycle.js";
 import { type CardiganServer, startCardiganServer } from "./server.js";
@@ -327,6 +327,45 @@ test("server startup reports invalid merge gate settings in Chinese without expo
   });
   expect(warnings.join("\n")).toContain("所有项目暂停合并");
   expect(warnings.join("\n")).not.toContain("secret-fixture-value");
+});
+
+test("C-1040: a running server adds a new project's merge gate section and rejects a broken file whole", async () => {
+  await server.close();
+  const file = join(dataDir, "merge-gate.yaml");
+  const section = (id: string) =>
+    `  ${id}:\n    checks:\n      - name: test\n        run: 'true'\n`;
+  writeFileSync(file, `projects:\n${section("p-old")}`, { mode: 0o600 });
+  store.createProject({ id: "p-old", name: "Existing" });
+  warnings = [];
+  server = await startCardiganServer({
+    config: {
+      dataDir,
+      host: "127.0.0.1",
+      port: 0,
+      hostConfigReloadIntervalMs: 20,
+    },
+    store,
+    env: { CARDIGAN_CONFIG_DIR: dataDir },
+    warn: (message) => warnings.push(message),
+  });
+  expect(warnings.join("\n")).not.toContain("merge-gate.yaml");
+  store.createProject({ id: "p-new", name: "Created while running" });
+  writeFileSync(
+    file,
+    `projects:\n${section("p-old")}${section("p-new")}  p-bad:\n    checks: []\n`,
+    { mode: 0o600 },
+  );
+  await vi.waitFor(() =>
+    expect(warnings.join("\n")).toContain(
+      "merge-gate.yaml 的新内容有错误，整份未生效，继续使用原配置：项目 p-bad 的合并闸门无效",
+    ),
+  );
+  writeFileSync(file, `projects:\n${section("p-old")}${section("p-new")}`, {
+    mode: 0o600,
+  });
+  await vi.waitFor(() =>
+    expect(warnings).toContain("merge-gate.yaml 已重新读取，新增生效：p-new"),
+  );
 });
 
 test.skipIf(process.platform !== "linux")(
