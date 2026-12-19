@@ -11,6 +11,7 @@ import {
   updateEmployee,
 } from "@cardigan/domain";
 import {
+  acquireProjectNewLock,
   addMergeGateProject,
   BUILTIN_PROJECT_TEMPLATE_ID,
   bootstrapGithubRepo,
@@ -125,6 +126,8 @@ interface Context {
   readonly project: ProjectId;
   readonly wait: boolean;
   readonly deps: ProjectNewDeps;
+  /** Steps whose last failure was cleared to run them again (C-1049). */
+  readonly retried: Set<ProjectNewStep>;
 }
 type StepOutcome = { readonly message: string; readonly waiting?: true };
 
@@ -176,8 +179,11 @@ export async function runProjectNew(
 
   const dataDir = announceDataDir(io, flags["data-dir"]);
   const store = Store.open({ dataDir });
+  let release: (() => Promise<void>) | undefined;
   try {
-    const state = await openState(store, io, dataDir, name, flags);
+    const opened = await openState(store, io, dataDir, name, flags);
+    release = opened.release;
+    const { state } = opened;
     const context: Context = {
       store,
       io,
@@ -186,6 +192,7 @@ export async function runProjectNew(
       project: state.project as ProjectId,
       wait,
       deps,
+      retried: new Set(),
     };
     io.stdout(
       `新建项目 ${state.input.name}：编号 ${state.project}，代号 ${state.input.code}`,
@@ -195,6 +202,13 @@ export async function runProjectNew(
       if (recorded?.status === "done") {
         io.stdout(`${MARK.done} ${step.label}：${recorded.message}（已完成）`);
         continue;
+      }
+      if (recorded?.status === "failed") {
+        // C-1049: the step runs again; its last failure no longer applies.
+        delete state.steps[step.key];
+        context.retried.add(step.key);
+        state.updated_at = now(deps);
+        await writeProjectNewState(dataDir, state);
       }
       let outcome: StepOutcome;
       try {
@@ -233,6 +247,7 @@ export async function runProjectNew(
     );
     return EXIT.ok;
   } finally {
+    await release?.();
     store.close();
   }
 }
@@ -251,9 +266,25 @@ function failureReason(error: unknown): string {
 }
 
 /**
- * The progress record to continue, or a new one. A rerun finds it by the
- * project number, or by the name when no number is given; flags given again
- * must match what the first run used.
+ * C-1049: hold the project's lock for the rest of the run, or stop: another
+ * `project new` (a terminal, or the page) is already running it.
+ */
+async function lockProject(
+  dataDir: string,
+  project: string,
+): Promise<() => Promise<void>> {
+  const lock = await acquireProjectNewLock(dataDir, project);
+  if (lock.ok) return lock.release;
+  throw new CliError(
+    `项目 ${project} 正在由另一个 cardigan project new（进程 ${lock.holder.pid}，${lock.holder.since} 开始）新建，这次没有执行任何步骤；等它结束后再重跑。确认那个进程已经不在时，删掉 ${lock.file} 再重跑`,
+    EXIT.failure,
+  );
+}
+
+/**
+ * The progress record to continue, or a new one, with the project's lock
+ * held. A rerun finds it by the project number, or by the name when no
+ * number is given; flags given again must match what the first run used.
  */
 async function openState(
   store: Store,
@@ -261,42 +292,77 @@ async function openState(
   dataDir: string,
   name: string,
   flags: Partial<Record<Flag, string>>,
-): Promise<ProjectNewState> {
-  const existing =
+): Promise<{
+  readonly state: ProjectNewState;
+  readonly release: () => Promise<void>;
+}> {
+  const found =
     flags.id !== undefined
       ? await readProjectNewState(dataDir, flags.id)
       : (await listProjectNewStates(dataDir))
           .filter((s) => s.input.name === name)
           .at(-1);
-  if (existing) {
-    const recorded: Partial<Record<Flag, string | undefined>> = {
-      repo: existing.input.repo_url,
-      code: existing.input.code,
-      template: existing.input.template,
-      from: existing.input.from,
-      "app-from": existing.input.app_from,
-      path: existing.input.path,
-      "base-branch": existing.input.base_branch,
-    };
-    for (const [flag, value] of Object.entries(recorded)) {
-      const given = flags[flag as Flag];
-      const comparable =
-        flag === "path" && given !== undefined ? resolve(io.cwd, given) : given;
-      if (comparable !== undefined && comparable !== value)
-        throw new CliError(
-          `项目 ${existing.project} 上次用的 --${flag} 是 ${value ?? "（未给）"}，续做时不能改；保持一致，或换一个项目名重新开始`,
-          EXIT.usage,
-        );
+  if (found) {
+    const release = await lockProject(dataDir, found.project);
+    try {
+      // Read again under the lock: an earlier run may have gone on meanwhile.
+      const existing =
+        (await readProjectNewState(dataDir, found.project)) ?? found;
+      checkResume(store, io, existing, name, flags);
+      return { state: existing, release };
+    } catch (error) {
+      await release();
+      throw error;
     }
-    if (existing.input.name !== name)
+  }
+  return createState(store, io, dataDir, name, flags);
+}
+
+/** A rerun's flags against the record it continues. */
+function checkResume(
+  store: Store,
+  io: CliIo,
+  existing: ProjectNewState,
+  name: string,
+  flags: Partial<Record<Flag, string>>,
+): void {
+  const recorded: Partial<Record<Flag, string | undefined>> = {
+    repo: existing.input.repo_url,
+    code: existing.input.code,
+    template: existing.input.template,
+    from: existing.input.from,
+    "app-from": existing.input.app_from,
+    path: existing.input.path,
+    "base-branch": existing.input.base_branch,
+  };
+  for (const [flag, value] of Object.entries(recorded)) {
+    const given = flags[flag as Flag];
+    const comparable =
+      flag === "path" && given !== undefined ? resolve(io.cwd, given) : given;
+    if (comparable !== undefined && comparable !== value)
       throw new CliError(
-        `项目 ${existing.project} 上次的项目名是 ${existing.input.name}，续做时不能改`,
+        `项目 ${existing.project} 上次用的 --${flag} 是 ${value ?? "（未给）"}，续做时不能改；保持一致，或换一个项目名重新开始`,
         EXIT.usage,
       );
-    resumeStaffFlags(store, existing, flags);
-    return existing;
   }
+  if (existing.input.name !== name)
+    throw new CliError(
+      `项目 ${existing.project} 上次的项目名是 ${existing.input.name}，续做时不能改`,
+      EXIT.usage,
+    );
+  resumeStaffFlags(store, existing, flags);
+}
 
+async function createState(
+  store: Store,
+  io: CliIo,
+  dataDir: string,
+  name: string,
+  flags: Partial<Record<Flag, string>>,
+): Promise<{
+  readonly state: ProjectNewState;
+  readonly release: () => Promise<void>;
+}> {
   const taken = store.listProjects();
   const codes = taken.flatMap((p) => (p.code ? [p.code] : []));
   let project = flags.id ?? projectIdFromName(name);
@@ -348,8 +414,21 @@ async function openState(
     created_at: at,
     updated_at: at,
   };
-  await writeProjectNewState(dataDir, state);
-  return state;
+  const release = await lockProject(dataDir, project);
+  try {
+    // Another run of this number, started and ended since the lookup above.
+    const raced = await readProjectNewState(dataDir, project);
+    if (raced)
+      throw new CliError(
+        `项目编号 ${project} 已有新建记录（项目名 ${raced.input.name}）；重跑 cardigan project new ${quote(raced.input.name)} 续做，或用 --id <项目编号> 换一个`,
+        EXIT.usage,
+      );
+    await writeProjectNewState(dataDir, state);
+    return { state, release };
+  } catch (error) {
+    await release();
+    throw error;
+  }
 }
 
 type StaffInput = Pick<
@@ -504,13 +583,16 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
     };
   },
 
-  app: async ({ store, io, dataDir, state, project, wait, deps }) => {
+  app: async ({ store, io, dataDir, state, project, wait, deps, retried }) => {
     const repo = state.outputs.repo as string;
     const clock = { now: () => now(deps) };
     let recorded = (await readBootstrapState(dataDir, project))?.app;
     if (!recorded)
       throw new CliError("GitHub 引导没有记下 App 检查结果", EXIT.failure);
-    if (recorded.status === "missing" && state.steps.app !== undefined) {
+    if (
+      recorded.status === "missing" &&
+      (state.steps.app !== undefined || retried.has("app"))
+    ) {
       // A rerun: maybe installed meanwhile and the patrol has not seen it yet.
       const rechecked = await (deps.recheck ?? recheckBootstrapApp)({
         dataDir,
