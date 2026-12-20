@@ -82,6 +82,7 @@ import { loadOptionalConfigSync } from "./config.js";
 import { runContentCommand } from "./content.js";
 import { CliError, EXIT, formatCommandError } from "./errors.js";
 import { runFlowUpgrade } from "./flow-version.js";
+import { machineHarnessFailure } from "./harness-check.js";
 import {
   announceDataDir,
   hasToken,
@@ -1454,6 +1455,23 @@ async function machineCommand(
         io.stdout(JSON.stringify(observations, null, 2));
         if (!observations.health?.available)
           throw new CliError("机器检查未通过", EXIT.failure);
+        // C-1061: dispatch needs the profile's harness on a remote worker.
+        const harnesses =
+          machine.id === "local"
+            ? undefined
+            : machineHarnessFailure(
+                io,
+                store,
+                resolveDataDir(io, optional(parsed.flags, "data-dir")),
+                project_id,
+                machine.id,
+              );
+        if (harnesses)
+          throw new CliError(
+            "机器检查未通过：缺本项目启动配置要用的 harness",
+            EXIT.failure,
+            [harnesses],
+          );
       }
       return EXIT.ok;
     }

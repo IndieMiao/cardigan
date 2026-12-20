@@ -476,7 +476,7 @@ cardigan worker check --project example --machine worker-a
 
 `add` 复用机器登记入口，新机器为 offline。它不会覆盖既有状态、容量、标签或运行时身份；登记冲突直接停止。每步打印 `passed` 或 `blocked`、固定原因码及下一操作。`resume` 和重复 `add` 都会重新核验所有事实，不凭旧 passed 跳过；成功的登记不会重复创建。
 
-`check` 不登记机器、不创建配置草案、不改变启用状态，只做探测并更新接入记录。`status` 只读最后记录及其时间，不联网；记录中的 passed 不是实时健康状态。默认每个探测最多 15 秒，整个向导按步骤串行执行。
+`check` 不登记机器、不创建配置草案、不改变启用状态，只做探测并更新接入记录。各步通过、能力刷新后，`add`、`resume`、`check` 和 `machine check` 还会核对本项目员工启动配置（员工自己的启动配置，没有时用角色的；常驻角色和机器缺所需标签的角色不算）要用的 harness 是否已在该账号验证，缺了判为不通过（`worker_harness_missing`），launch.yaml 读不了时只提示、不判失败。`status` 只读最后记录及其时间，不联网；记录中的 passed 不是实时健康状态。默认每个探测最多 15 秒，整个向导按步骤串行执行。
 
 私有目录结构：
 
@@ -523,6 +523,7 @@ machine.binding 只保存物理目标的身份/端点摘要，在登记前持久
 | `worker_config_changed` | 输入与 journal 摘要不同；恢复原输入续跑。确需更换配置时，由人确认无活跃 Run、将该机器目录移至向导目录以外的私有归档目录，再重新 add；旧 Assignment 不改绑 |
 | `worker_operation_failed` / `worker_journal_invalid` | 核对文件权限、链接及 journal 完整性；保留原记录供检查 |
 | `worker_<步骤>_blocked` | 按该步骤的下一操作修复，再 resume；不会自动执行特权安装或降低检查要求 |
+| `worker_harness_missing` | 本项目员工的启动配置要用的 harness（`claude`、`codex`、`pi`）在该 worker 账号上读不到版本。输出写明缺哪个、哪个启动配置和角色要用；把它装进该账号 PATH 里的目录，或照同机已有账号在 `~/.local/bin` 放 root 持有的链接（已配对机器重跑设备命令即可），再重跑同一条命令。项目不用的 harness 缺失不影响通过 |
 
 现场账号、SSH、TLS、hc/Run 与 CI 共存尚未验证时，应明确保留“未现场验证”；合成测试通过不能替代这些事实。
 

@@ -51,6 +51,14 @@ vi.mock("@cardigan/host", async (importOriginal) => {
         { ...options, probe: capabilityProbe },
         create,
       ),
+    // `machine check` reaches the observation inside the host package.
+    checkRegisteredMachine: (
+      ...[options, ...rest]: Parameters<typeof host.checkRegisteredMachine>
+    ) =>
+      host.checkRegisteredMachine(
+        { ...options, probe: capabilityProbe },
+        ...rest,
+      ),
     refreshWorkerObservations: (
       ...args: Parameters<typeof host.refreshWorkerObservations>
     ) =>
@@ -996,4 +1004,175 @@ test("C-1059: a paired add that never passes gives up after --wait without touch
   await expect(
     runWorkerCommand(["add", ...kestrel, "--wait", "x"], io, probe),
   ).rejects.toThrow();
+});
+
+// C-1061: the project's launch profiles decide which harnesses must run.
+async function harnessFixture() {
+  await pairedFixture();
+  writeFileSync(
+    join(configRoot, "launch.yaml"),
+    stringify({
+      profiles: {
+        "c1061-codex": { harness: "codex" },
+        "c1061-claude": { harness: "claude-code" },
+        // Nobody in kestrel launches with pi.
+        "c1061-pi": { harness: "pi" },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const store = Store.open({ dataDir: join(root, "data") });
+  try {
+    store.uow.run((tx) => {
+      for (const [role_id, kind, ref] of [
+        ["builder", "produce", "c1061-codex"],
+        ["checker", "verify", "c1061-claude"],
+      ] as const)
+        tx.roles.put("kestrel", {
+          role_id,
+          version: 1,
+          role_version: 1,
+          display_name: role_id,
+          kind,
+          core_prompt: "Fixture",
+          harness: "codex",
+          launch_profile_ref: ref,
+          allowed_tools: ["whoami"],
+          capabilities: [],
+          abilities: [],
+          worktree: "write",
+          required_machine_tags: [],
+        });
+    });
+  } finally {
+    store.close();
+  }
+}
+function harnessProbe(installed: Set<string>) {
+  capabilityProbe.mockImplementation(async (_execution, _os, command) => {
+    const binary = Array.isArray(command) ? command[0] : undefined;
+    return binary && installed.has(binary)
+      ? { ok: true, output: `${binary} 1.2.3\n` }
+      : { ok: false, output: "" };
+  });
+}
+
+test("C-1061: worker add and check fail on a harness the project's launch profiles use, naming it and the fix", async () => {
+  await harnessFixture();
+  const before = readFileSync(join(configRoot, "runtime-workers.yaml"), "utf8");
+  const installed = new Set(["codex"]);
+  harnessProbe(installed);
+  expect(
+    await runWorkerCommand(
+      ["add", ...kestrel, "--wait", "0"],
+      io,
+      async () => true,
+      {
+        queryIds,
+        ...clock(),
+      },
+    ),
+  ).toBe(1);
+  let output = lines.join("\n");
+  expect(output).toContain("harnesses: blocked (worker_harness_missing)");
+  expect(output).toContain(
+    "缺 claude-code（命令 claude）：启动配置 c1061-claude（角色 checker）要用它，worker 账号 cg_kestrel 上 claude --version 没有读到版本。",
+  );
+  expect(output).toMatch(
+    /修复：在 worker 上把 claude 装进该账号 PATH（\/home\/cg_kestrel\/\.local\/bin:[^）]*）里的目录/u,
+  );
+  expect(output).toContain(
+    "重跑 cardigan worker add --project kestrel --machine worker-a",
+  );
+  // Codex is there and pi is not used: neither is reported.
+  expect(output).not.toMatch(/缺 (codex|pi)/u);
+  // The setup line can carry the sibling's harness link; nothing is appended.
+  expect(output).toContain("设备命令");
+  expect(readFileSync(join(configRoot, "runtime-workers.yaml"), "utf8")).toBe(
+    before,
+  );
+
+  // With claude available the same add passes and appends the binding.
+  installed.add("claude");
+  lines = [];
+  const machine = vi
+    .spyOn(RuntimeTargets.prototype, "check")
+    .mockResolvedValue({
+      ok: true,
+      value: { machine_id: "worker-a", blockers: [], launch_enabled: false },
+    });
+  try {
+    expect(
+      await runWorkerCommand(["add", ...kestrel], io, async () => true, {
+        queryIds,
+        ...clock(),
+      }),
+    ).toBe(0);
+    expect(lines.join("\n")).not.toContain("harnesses:");
+    expect(lines.join("\n")).toContain("已追加到 runtime-workers.yaml");
+
+    // Gone again: worker check and machine check both fail and say so.
+    installed.delete("claude");
+    lines = [];
+    expect(
+      await runWorkerCommand(["check", ...kestrel], io, async () => true),
+    ).toBe(1);
+    output = lines.join("\n");
+    expect(output).toContain("harnesses: blocked (worker_harness_missing)");
+    expect(output).toContain(
+      "重跑 cardigan worker check --project kestrel --machine worker-a",
+    );
+    lines = [];
+    expect(
+      await main(["machine", "check", "worker-a", "--project", "kestrel"], io),
+    ).toBe(1);
+    output = lines.join("\n");
+    expect(output).toContain("机器检查未通过：缺本项目启动配置要用的 harness");
+    expect(output).toContain(
+      "缺 claude-code（命令 claude）：启动配置 c1061-claude（角色 checker）要用它，worker 账号 cg_kestrel 上",
+    );
+    expect(output).toContain(
+      "重跑 cardigan machine check worker-a --project kestrel",
+    );
+
+    // An unused harness missing (pi) never fails either check.
+    installed.add("claude");
+    lines = [];
+    expect(
+      await runWorkerCommand(["check", ...kestrel], io, async () => true),
+    ).toBe(0);
+    expect(
+      await main(["machine", "check", "worker-a", "--project", "kestrel"], io),
+    ).toBe(0);
+    expect(lines.join("\n")).not.toMatch(/harnesses:|缺 /u);
+  } finally {
+    machine.mockRestore();
+  }
+});
+
+test("C-1061: an unreadable launch.yaml is noted, not treated as a missing harness", async () => {
+  await harnessFixture();
+  writeFileSync(join(configRoot, "launch.yaml"), "profiles: [", {
+    mode: 0o600,
+  });
+  harnessProbe(new Set());
+  const machine = vi
+    .spyOn(RuntimeTargets.prototype, "check")
+    .mockResolvedValue({
+      ok: true,
+      value: { machine_id: "worker-a", blockers: [], launch_enabled: false },
+    });
+  try {
+    expect(
+      await runWorkerCommand(["add", ...kestrel], io, async () => true, {
+        queryIds,
+        ...clock(),
+      }),
+    ).toBe(0);
+  } finally {
+    machine.mockRestore();
+  }
+  expect(lines.join("\n")).toContain(
+    "harnesses: skipped (launch_config_unreadable)",
+  );
 });
