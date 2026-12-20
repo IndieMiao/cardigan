@@ -822,7 +822,7 @@ test("C-1062: a sibling's TasksMax that is only systemd's default is not copied;
     "# cardigan worker add: limits of cg_sensen, documented TasksMax\n[Slice]\nCPUQuota=600%\nMemoryMax=10737418240\nTasksMax=256\n",
   );
   expect(same.out).toContain(
-    "TasksMax=256（照同机账号 cg_sensen；它的 TasksMax 是 systemd 默认值，任务数用文档默认值）",
+    "TasksMax=256（照同机账号 cg_sensen；它的 TasksMax 没有配置过（同 systemd 默认值或无法比对），任务数用文档默认值）",
   );
   // The default cannot be read: nothing shows the sibling's value was configured.
   const unread = await run({});

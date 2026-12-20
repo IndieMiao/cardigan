@@ -190,7 +190,7 @@ def actions(plan):
         '按控制主机当前发行版安装 %s/libexec 下的 worker-files.py、worker-git.py 和 agent-tools（root:%s 0750）'
         % (plan['work'], a),
         ('按同机账号 %s 的 user slice 设置 CPU、内存、任务数上限（都没有时用 CPUQuota=100%%、MemoryMax=4G、TasksMax=256；'
-         '它的 TasksMax 只是 systemd 默认值时任务数用 TasksMax=256）'
+         '它的 TasksMax 没有配置过时任务数用 TasksMax=256）'
          % '、'.join(plan['siblings']) if plan['siblings'] else
          '设置 user slice 上限 CPUQuota=100%、MemoryMax=4G、TasksMax=256') if plan['os'] == 'linux'
         else 'macOS 没有 cgroup，资源上限由控制主机的机器名额管理',
@@ -776,7 +776,7 @@ def apply_limits(plan, created):
             source = name
             break
     limits = dict(limits or DEFAULT_LIMITS)
-    note, own_tasks = 'limits of ' + source if source else 'documented defaults', False
+    note, documented_tasks = 'limits of ' + source if source else 'documented defaults', False
     if source:
         # systemd gives every user slice the same TasksMax unless one is configured
         # (user-.slice.d/10-defaults.conf: 33%); the new, still unconfigured slice shows it.
@@ -784,7 +784,7 @@ def apply_limits(plan, created):
         unconfigured = slice_tasks(plan['uid'])
         if unconfigured is None or limits['tasks'] == unconfigured:
             limits['tasks'] = DEFAULT_LIMITS['tasks']
-            note, own_tasks = note + ', documented TasksMax', True
+            note, documented_tasks = note + ', documented TasksMax', True
     directory = '%s/user-%d.slice.d' % (LIMITS_DIR, plan['uid'])
     if not os.path.isdir(at(LIMITS_DIR)):
         raise Failed('%s 不存在，无法设置资源上限' % LIMITS_DIR)
@@ -819,7 +819,7 @@ def apply_limits(plan, created):
         os.fchmod(out.fileno(), 0o644)
         out.write(text.encode('ascii'))
     run([tool('systemctl') or '/usr/bin/systemctl', 'daemon-reload'])
-    return source or 'default', limits, own_tasks
+    return source or 'default', limits, documented_tasks
 
 
 def link_tools(plan):
@@ -955,10 +955,10 @@ def paired_steps(plan, files, created, report):
         if limits is None:
             report.append('user-%d.slice 已有资源上限，未改动' % plan['uid'])
         else:
-            source, values, own_tasks = limits
+            source, values, documented_tasks = limits
             report.append('已设置 user-%d.slice：CPUQuota=%d%%、MemoryMax=%d、TasksMax=%d（%s）' % (
                 plan['uid'], values['cpu_percent'], values['memory_bytes'], values['tasks'],
-                ('照同机账号 ' + source + ('；它的 TasksMax 是 systemd 默认值，任务数用文档默认值' if own_tasks else ''))
+                ('照同机账号 ' + source + ('；它的 TasksMax 没有配置过（同 systemd 默认值或无法比对），任务数用文档默认值' if documented_tasks else ''))
                 if source != 'default' else '没有同机账号的上限，用文档默认值'))
     sibling, linked = link_tools(plan)
     if linked:
