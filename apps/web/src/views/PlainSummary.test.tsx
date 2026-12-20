@@ -180,6 +180,21 @@ test("C-202: a merge confirmation shows the completion's plain summary on top, c
   ).toBe(true);
 });
 
+test.each(["无", "无。"])(
+  "C-1070: a merge confirmation whose risk is %j shows no 请留意 flag",
+  async (risk) => {
+    renderNeeds([merge({ plain_summary: plain({ risk }) })]);
+    const box = within(
+      await screen.findByRole("region", {
+        name: `Q-3 ${PLAIN_SUMMARY_COPY.region}`,
+      }),
+    );
+    expect(box.getByText(risk)).toBeTruthy();
+    expect(box.queryByRole("note")).toBe(null);
+    expect(box.queryByText(PLAIN_SUMMARY_COPY.riskFlag)).toBe(null);
+  },
+);
+
 test("C-202: card details show the plain summary on the merge confirmation and in the decision list", async () => {
   const detail = cardDetail();
   const q = merge({ plain_summary: plain() });

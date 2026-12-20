@@ -109,9 +109,13 @@ export function buildPlainSummary(
   return out as unknown as PlainSummary;
 }
 
+/** True when a risk text says there is none ("无"), so the UI need not flag it. */
+export const noRiskText = (risk: string): boolean =>
+  /^无[。.！!]?$/u.test(risk.trim());
+
 /** True when `risk` says there is none ("无"), so the UI need not flag it. */
 export function plainSummaryNoRisk(summary: PlainSummary): boolean {
-  return /^无[。.！!]?$/u.test(summary.risk.trim());
+  return noRiskText(summary.risk);
 }
 
 export const samePlainSummary = (a?: PlainSummary, b?: PlainSummary) =>

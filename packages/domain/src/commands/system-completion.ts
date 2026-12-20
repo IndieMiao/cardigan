@@ -21,7 +21,7 @@ import { deferDesignCompletion } from "./design-review.js";
 import { refreshFastPatch } from "./fast-patch.js";
 import { independentReviewRechecks } from "./independent-review-recheck.js";
 import { latestMergeCheck } from "./merge-check-view.js";
-import { PLAIN_SUMMARY_LIMITS } from "./plain-summary.js";
+import { noRiskText, PLAIN_SUMMARY_LIMITS } from "./plain-summary.js";
 import { screenshotCheckEnforced } from "./screenshot-check.js";
 import {
   invalidateCompletion,
@@ -243,13 +243,24 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
       d.work(v.work_item_id).template_key === template.primary_work_item_key,
   );
   if (!primary) return null;
+  // C-1070: combine only the notes authors wrote; the fallback is for none.
   const plain_summary = Object.fromEntries(
     (Object.keys(PLAIN_SUMMARY_LIMITS) as (keyof PlainSummary)[]).map((key) => {
-      const values = products.map(
-        (v) =>
-          v.plain_summary?.[key] ?? "作者未提供此项说明，请查看产出交付详情",
+      const written = products.flatMap((v) =>
+        v.plain_summary ? [v.plain_summary[key]] : [],
       );
-      const combined = [...new Set(values)].join("；");
+      // A "无" risk adds nothing next to a real one; all "无" reads as one.
+      const risks = written.filter((v) => !noRiskText(v));
+      const values =
+        key !== "risk" || written.length === 0
+          ? written
+          : risks.length > 0
+            ? risks
+            : ["无"];
+      const combined =
+        values.length > 0
+          ? [...new Set(values)].join("；")
+          : "作者未提供此项说明，请查看产出交付详情";
       const limit = PLAIN_SUMMARY_LIMITS[key];
       return [
         key,
