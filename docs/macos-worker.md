@@ -132,7 +132,7 @@ macOS 上另有两点：
 设备命令运行的设置脚本是第 4 步初始化脚本的扩展版，除了建账号、目录、`authorized_keys`（走回连隧道时只多一个 `permitlisten="127.0.0.1:<端口>"`）、认领标记、安装配置和 `listpw=never` 以外，还会：
 
 - 按**控制主机当前发行版**安装 `worker-files.py`、`worker-git.py` 和 `libexec/agent-tools` 下的两个附件工具（root:项目组 0750），不读设备上可能过期的 `/opt/cardigan/deploy`；`worker-primitives.py` 与随附版本不同时先替换；
-- 把同机已有账号 `~/.local/bin` 里 root 持有的工具（`hc`、`herdr-core` 等链接）照样放进新账号的 `~/.local/bin`；指向旧账号 HOME 的链接和账号自己写的文件不带过去。
+- 把同机已有账号 `~/.local/bin` 里 root 持有的工具（`hc`、`herdr-core`，以及 `claude`、`codex`、`pi` 这些 Agent harness 的链接）照样放进新账号的 `~/.local/bin`；指向旧账号 HOME 的链接和账号自己写的文件不带过去。
 
 设置脚本可以重复执行：账号、认领标记和安装配置都已存在且与计划完全一致时，跳过创建，只把被改成账号自己持有的 HOME、`.ssh`、`.local`、`.local/bin` 改回 root、换掉过期的 helper、补上缺的附件工具和 `listpw` 设置。账号或文件与计划有任何不一致时列出冲突后停下，不做任何改动。检查停在工具（例如设备上根本没装 Node）、MCP（tailnet 访问规则）等设置脚本管不到的步骤时，按该步打印的下一操作处理，命令会在等待期间自动接着复查。
 

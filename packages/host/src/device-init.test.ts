@@ -671,6 +671,11 @@ function sibling(root: string, base = "/home") {
   mkdirSync(join(root, bin), { recursive: true });
   symlinkSync("/opt/node/bin/node", join(root, bin, "node"));
   symlinkSync("/opt/node/bin/pnpm", join(root, bin, "pnpm"));
+  // C-1059#3: the agent harness the sibling runs, outside its HOME.
+  symlinkSync(
+    "/home/cardigan-tools/claude/claude-2.1.318",
+    join(root, bin, "claude"),
+  );
   // Inside the sibling's own HOME: never linked into another account.
   symlinkSync(`${base}/cg_sensen/.local/share/x`, join(root, bin, "own"));
   writeFileSync(join(root, bin, "hc"), "hc-binary", { mode: 0o750 });
@@ -768,6 +773,10 @@ test("C-1059: a paired Linux run installs current helpers and agent tools, copie
   const bin = "/home/cg_demo/.local/bin";
   expect(o.tree[`${bin}/node`]?.link).toBe("/opt/node/bin/node");
   expect(o.tree[`${bin}/pnpm`]?.link).toBe("/opt/node/bin/pnpm");
+  expect(o.tree[`${bin}/claude`]?.link).toBe(
+    "/home/cardigan-tools/claude/claude-2.1.318",
+  );
+  expect(o.out).toContain("已从 cg_sensen 链接工具：claude、hc、node、pnpm");
   expect(o.tree[`${bin}/hc`]).toEqual({
     mode: "0o750",
     owner: [0, 2000],
