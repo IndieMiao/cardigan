@@ -229,8 +229,17 @@ export async function loadProjectMergeGate(
   io: CliIo,
   dataDir?: string,
 ) {
+  return (await loadHostMergeGate(store, io, dataDir)).forProject(project_id);
+}
+
+/** The whole merge-gate.yaml as the server reads it (C-1067: incl. `github`). */
+export async function loadHostMergeGate(
+  store: Store,
+  io: CliIo,
+  dataDir?: string,
+) {
   const projects = store.listProjects();
-  const config = await loadMergeGateConfig({
+  return loadMergeGateConfig({
     dataDir: resolveDataDir(io, dataDir),
     baseBranches: Object.fromEntries(
       projects.map((p) => [p.id, p.base_branch ?? "main"]),
@@ -238,7 +247,6 @@ export async function loadProjectMergeGate(
     projectIds: projects.map((p) => p.id),
     env: io.env,
   });
-  return config.forProject(project_id);
 }
 
 export function resolveDataDir(io: CliIo, override?: string): string {

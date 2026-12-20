@@ -426,6 +426,14 @@ export {
   classifyCandidatePushFailure,
 } from "./candidate-push.js";
 export {
+  githubProxyEndpoint,
+  isGithubSshRemote,
+  parseGithubProxy,
+  SSH_PROXY_HELPER,
+  sshProxyCommand,
+  sshRemoteHost,
+} from "./github-proxy.js";
+export {
   classifyPushFailure,
   mergePushCommand,
   type PushFailure,

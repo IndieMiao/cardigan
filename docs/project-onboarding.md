@@ -40,6 +40,27 @@ cardigan project new <项目名> --repo git@github.com:<账号>/<仓库>.git   #
 
 `project new` 需要：主机 `gh` 已用所有者账号登录（有 repo 权限）；`merge-gate.yaml` 里已有至少一个 GitHub 执行器（新项目沿用它的 App 身份）；`launch.yaml` 里有模板角色用的启动配置。
 
+### 主机访问 GitHub 要走代理时
+
+控制主机直连 GitHub 不稳定时，在 `merge-gate.yaml` **顶层**配一次，所有项目共用，不用逐个仓库写 git 配置：
+
+```yaml
+github:
+  proxy: http://127.0.0.1:7890   # 只支持 HTTP CONNECT 代理，必须写端口，不带账号密码
+projects:
+  ...
+executors:
+  ...
+```
+
+- 经代理的：候选推送和候选分支清理（GitHub HTTPS）、推到 `github.com` / `ssh.github.com` 的合并推送和推送前读远程分支（SSH 经代理的 CONNECT 隧道，由主机自带的 Node 小程序转发，不需要 nc）、GitHub 执行器的全部 API 请求（App 令牌、派发、查运行、下载日志）。推到其它主机的推送路线照旧直连；server 的其它网络请求不受影响。
+- 之后用 `project new` 或 `config merge-gate add` 加的项目自动生效，第一次候选推送就走代理。
+- 没有 `github` 段时行为和以前完全一样。值写错（不是 `http://<主机>:<端口>`、带账号密码、`github` 下有别的键）时整份文件无效，所有项目暂停合并，`cardigan config check` 能看到原因。
+- 加上或改了代理要**重启 server**（已生效的项目段不在运行中重读）。
+- 中心仓库里以前手工加的 `http.https://github.com/.proxy` 会被主机配置覆盖，可以删掉：`git -C <数据目录>/central/<p>.git config --local --unset http.https://github.com/.proxy`。比它更具体的键（例如带仓库路径的 `http.https://github.com/<owner>/<repo>.git.proxy`）会盖过主机代理，必须删掉。
+- `project doctor` 第 7a 项核对本项目是否被主机代理覆盖，并列出中心仓库里遗留或会盖过主机代理的手工配置。
+- `project new` 自己建仓库时的 `gh` 调用和部署密钥推送不读这项配置；那一步要走代理时，在运行命令的终端里设置 `HTTPS_PROXY`（`gh` 认它），失败后重跑同一条命令即可续做。
+
 ## 删除或停用项目
 
 ```sh
@@ -73,7 +94,7 @@ cardigan project doctor --project <p>
 
 下文 `<p>` 是新项目编号，`<src>` 是作为模板的现有项目。doctor 只读数据库和主机私有配置，不读凭据、不联网、不连 worker，按下表逐项列出 `✓` 已完成、`✗` 缺失（附怎么做）、`!` 提醒、`?` 需人工核对、`-` 不适用；有缺失时退出码为 1。
 
-**要重启 server 的只剩第 3 步改基线分支。** 第 7 步的 `merge-gate.yaml` 和第 19 步的 `run-capacity.yaml` 由运行中的 server 每 5 秒重新读取（`CARDIGAN_HOST_CONFIG_RELOAD_INTERVAL_MS` 可调），新项目、新机器和新的项目名额不用重启就生效；文件里先写了段落、项目后建，也会在项目建好后自动生效。重新读取只做**新增**：已经生效的项目段、机器和名额的改动仍要重启才生效，server 日志会提示。新文件只要带来一条新错误就**整份不生效**，旧配置照旧运行，日志里给出加载器的错误原文；`cardigan config check` 也能看到。
+**要重启 server 的只剩第 3 步改基线分支和第 7a 步加改 GitHub 代理。** 第 7 步的 `merge-gate.yaml` 和第 19 步的 `run-capacity.yaml` 由运行中的 server 每 5 秒重新读取（`CARDIGAN_HOST_CONFIG_RELOAD_INTERVAL_MS` 可调），新项目、新机器和新的项目名额不用重启就生效；文件里先写了段落、项目后建，也会在项目建好后自动生效。重新读取只做**新增**：已经生效的项目段、机器和名额的改动仍要重启才生效，server 日志会提示。新文件只要带来一条新错误就**整份不生效**，旧配置照旧运行，日志里给出加载器的错误原文；`cardigan config check` 也能看到。
 
 ### 步骤
 
@@ -86,6 +107,7 @@ cardigan project doctor --project <p>
 | 5 | 员工 | 员工是全局的：给现有员工加上本项目 `cardigan employee update <E-n> --projects <原项目>,<p>`（整表替换），或 `employee add`。常驻 PM 和主机运维各至少一名 | 否 |
 | 6 | 项目偏好 | 同第 4 步一起设置。按项目模板时带上模板里的流程版本、高危路径和安全路径，**授权类不进模板**；用 `--from` 复制时**授权和门禁类都不复制**（见下）。不带的保持新项目默认，由人按需 `cardigan preference set … --project <p>` | 否 |
 | 7 | `merge-gate.yaml` 项目段和执行器 | `cardigan config merge-gate add <p> --repo <owner/repo> [--push-key-file <相对路径> --known-hosts-file <相对路径>]`：按 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 写项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目）。GitHub App 身份沿用文件里唯一的一套；有多套时加 `--app-from <执行器>` 或显式给 `--app-id`、`--installation-id`、`--private-key-file`、`--bot-login`。推送路线用第 8 步生成的 `merge-gate/<p>.deploy-key` 和 `merge-gate/<p>.known_hosts`，所以要带推送路线时先做第 8 步。写之前用 server 的加载器校验，有新错误就不写并列出原因。项目要先在第 2 步建好 | 否 |
+| 7a | GitHub 代理（可选） | 主机直连 GitHub 不稳定时，在 `merge-gate.yaml` 顶层写 `github: { proxy: http://<主机>:<端口> }`，所有项目共用，见上文“主机访问 GitHub 要走代理时” | 要 |
 | 8 | GitHub 仓库、部署密钥、App | `cardigan project github-bootstrap --app-executor <执行器> [--repo <地址>] --project <p>`：没给地址就在 gh 登录的账号下建同名私有仓库；加可写部署密钥（`merge-gate/<p>.deploy-key`）；App 没覆盖仓库时在 Needs You 放安装链接，所有者装好后系统自动结项。同时完成第 9 步的主基线 | 否 |
 | 9 | 每条基线加检查工作流 | 第 8 步已给 `--base-branch` 那条基线提交（已有不覆盖）；其它基线复制 [`templates/cardigan-check.yml`](templates/cardigan-check.yml) 到 `.github/workflows/cardigan-check.yml`，只换六步的命令；第 7 步的 `step_contract` 要与它一致 | 否（合同在第 7 步） |
 | 10 | 常驻 PM Office、PM Ops、主机运维 | `cardigan pm create --office`、`pm create --ops`、`host-ops create`、`pm start`、`host-ops start`（都带 `--project <p>`） | 否 |

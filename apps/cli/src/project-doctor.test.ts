@@ -542,6 +542,88 @@ describe("project doctor", () => {
     expect(text).not.toContain("（改后重启 server）");
   });
 
+  test("C-1067: 7a reports whether the host GitHub proxy covers the project", async () => {
+    const repo = join(dataDir, "repos", "beta");
+    gitRepo(repo, { ".github/workflows/cardigan-check.yml": template });
+    const credentials = join(dataDir, "credentials");
+    mkdirSync(credentials, { mode: 0o700 });
+    for (const file of ["app.pem", "deploy-key", "known_hosts"])
+      writeFileSync(join(credentials, file), "fixture", { mode: 0o600 });
+    for (const argv of [
+      ["project", "create", "beta", "--code", "BET"],
+      ["project", "set-repo", "--path", repo, "--project", "beta"],
+    ])
+      expect(await run(argv), err.join("\n")).toBe(0);
+    const gate = executorSnippet
+      .replaceAll("<project_id>", "beta")
+      .replaceAll("<owner>/<repo>", "acme/beta")
+      .replace("<GitHub App 编号>", "1")
+      .replace("<安装编号>", "2")
+      .replace("<App 私钥，相对数据目录的路径>", "credentials/app.pem")
+      .replace("<App 名>[bot]", "beta-checks[bot]")
+      .replace("<部署私钥，相对数据目录的路径>", "credentials/deploy-key")
+      .replace("<known_hosts，相对数据目录的路径>", "credentials/known_hosts");
+    const writeGate = (top: string) =>
+      writeFileSync(
+        join(io.env.CARDIGAN_CONFIG_DIR as string, "merge-gate.yaml"),
+        `${top}${gate}`,
+        { mode: 0o600 },
+      );
+    const central = join(dataDir, "central", "beta.git");
+    mkdirSync(central, { recursive: true });
+    spawnSync("git", ["init", "-q", "--bare", central]);
+    const setManual = (key: string, value: string) =>
+      spawnSync("git", ["-C", central, "config", "--local", key, value]);
+    const line = async () => {
+      await run(["project", "doctor", "--project", "beta"]);
+      return out
+        .join("\n")
+        .split("\n")
+        .find((l) => l.includes(" 7a "));
+    };
+
+    writeGate("");
+    expect(await line()).toBe(
+      "- 7a GitHub 代理：主机没配 GitHub 代理，直连 GitHub",
+    );
+    setManual("http.https://github.com/.proxy", "http://127.0.0.1:7890");
+    expect(await line()).toBe(
+      "! 7a GitHub 代理：主机没配 GitHub 代理；中心仓库手工配了 http.https://github.com/.proxy=http://127.0.0.1:7890，只对候选推送生效，合并推送和 GitHub API 仍直连",
+    );
+    writeGate("github:\n  proxy: http://127.0.0.1:7890\n");
+    expect(await line()).toBe(
+      "! 7a GitHub 代理：主机代理 http://127.0.0.1:7890：候选推送和 GitHub API、1 条 GitHub 推送路线经代理；中心仓库遗留手工配置 http.https://github.com/.proxy=http://127.0.0.1:7890，已被主机代理覆盖，可删掉",
+    );
+    setManual(
+      "http.https://github.com/acme/beta.git.proxy",
+      "http://u:pw@10.0.0.1:1",
+    );
+    const overridden = await line();
+    expect(overridden).toMatch(
+      /^✗ 7a GitHub 代理：中心仓库的 http\.https:\/\/github\.com\/acme\/beta\.git\.proxy=http:\/\/\*\*\*@10\.0\.0\.1:1 比主机代理更具体，候选推送仍走它/u,
+    );
+    expect(out.join("\n")).not.toContain("pw@");
+    spawnSync("git", [
+      "-C",
+      central,
+      "config",
+      "--local",
+      "--remove-section",
+      "http.https://github.com/acme/beta.git",
+    ]);
+    spawnSync("git", [
+      "-C",
+      central,
+      "config",
+      "--local",
+      "--remove-section",
+      "http.https://github.com/",
+    ]);
+    expect(await line()).toBe(
+      "✓ 7a GitHub 代理：主机代理 http://127.0.0.1:7890：候选推送和 GitHub API、1 条 GitHub 推送路线经代理",
+    );
+  });
+
   test("simulated onboarding of a new project from an existing one", async () => {
     await sourceProject();
     // Hand edits counted here: one merge-gate.yaml section, one workflow file.

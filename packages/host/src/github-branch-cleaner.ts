@@ -175,7 +175,13 @@ export class GithubBranchCleaner {
         try {
           const candidate = intent.candidate;
           if (!candidate) continue;
-          const request = { ...candidate, token: await this.options.token() };
+          const request = {
+            ...candidate,
+            token: await this.options.token(),
+            ...(this.options.config.proxy
+              ? { proxy: this.options.config.proxy }
+              : {}),
+          };
           // Validate before fencing. No secret-bearing errors escape this boundary.
           candidateDeleteCommand("/unused", request);
           if (

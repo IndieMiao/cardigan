@@ -1,3 +1,4 @@
+import { parseGithubProxy, sshProxyCommand } from "./github-proxy.js";
 import { gitSafetyArguments } from "./hardening.js";
 
 export type PushFailure = "rejected" | "network" | "auth" | "other";
@@ -15,6 +16,11 @@ export interface PushRequest {
   readonly branch: string;
   readonly keyFile?: string;
   readonly knownHostsFile?: string;
+  /**
+   * C-1067: the host's GitHub proxy (`http://host:port`); the SSH connection
+   * is tunnelled through it with HTTP CONNECT. Set only for GitHub remotes.
+   */
+  readonly proxy?: string;
   readonly signal?: AbortSignal;
 }
 export type RemoteHeadResult =
@@ -120,6 +126,13 @@ function pushTransport(repository: string, input: Omit<PushRequest, "sha">) {
   if (!file) {
     if (!input.keyFile || !input.knownHostsFile)
       throw new Error("Missing push credentials");
+    let proxy: string | undefined;
+    try {
+      proxy =
+        input.proxy === undefined ? undefined : parseGithubProxy(input.proxy);
+    } catch {
+      throw new Error("Invalid push transport");
+    }
     env.GIT_SSH_COMMAND = [
       "ssh",
       "-F",
@@ -148,6 +161,7 @@ function pushTransport(repository: string, input: Omit<PushRequest, "sha">) {
       "ClearAllForwardings=yes",
       "-o",
       "AddKeysToAgent=no",
+      ...(proxy ? ["-o", `ProxyCommand=${sshProxyCommand(proxy)}`] : []),
     ]
       .map(quote)
       .join(" ");

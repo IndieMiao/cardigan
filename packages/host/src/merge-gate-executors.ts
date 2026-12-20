@@ -63,6 +63,12 @@ export interface GithubMergeGateExecutor {
   readonly privateKeyFile: string;
   readonly botLogin: string;
   readonly maxConcurrent: number;
+  /**
+   * C-1067: the host's GitHub proxy from merge-gate.yaml `github.proxy`, set on
+   * every GitHub executor at load. API requests and candidate pushes use it;
+   * absent means direct connections. Not part of the executor fingerprint.
+   */
+  readonly proxy?: string;
 }
 export type MergeGateExecutor = SshMergeGateExecutor | GithubMergeGateExecutor;
 export const validGithubRepo = (value: unknown): value is string =>

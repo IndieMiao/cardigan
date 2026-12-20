@@ -6,6 +6,7 @@ import {
   projectFlowVersion,
   validBranchName,
 } from "@cardigan/domain";
+import { isGithubSshRemote } from "@cardigan/git-transport";
 import {
   CASE_WORKFLOW_STEPS,
   compareGithubStepContract,
@@ -20,6 +21,7 @@ import {
   type MergeGateExecutor,
   type ObservedPreparation,
   observedWorktreePreparation,
+  type ProjectMergeGate,
   type RuntimeWorker,
   readProjectNewState,
   readWorktreePreparation,
@@ -33,11 +35,7 @@ import { DEFAULT_DB_FILE, listRoleVersions, Store } from "@cardigan/store";
 import { parse as parseYaml } from "yaml";
 import { loadOptionalConfigSync } from "./config.js";
 import { CliError, EXIT } from "./errors.js";
-import {
-  announceDataDir,
-  loadProjectMergeGate,
-  resolveProject,
-} from "./host.js";
+import { announceDataDir, loadHostMergeGate, resolveProject } from "./host.js";
 import type { CliIo } from "./io.js";
 import { cliLaunchPaths } from "./paths.js";
 import { GATE_PREFERENCES } from "./project-copy.js";
@@ -327,10 +325,12 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
   });
 
   // 7–9: merge gate, GitHub and the baseline workflow.
-  let gate: Awaited<ReturnType<typeof loadProjectMergeGate>> | undefined;
+  let host: Awaited<ReturnType<typeof loadHostMergeGate>> | undefined;
+  let gate: ProjectMergeGate | undefined;
   let gateError: string | undefined;
   try {
-    gate = await loadProjectMergeGate(store, project, io, input.dataDir);
+    host = await loadHostMergeGate(store, io, input.dataDir);
+    gate = host.forProject(project);
   } catch (error) {
     gateError = error instanceof Error ? error.message : String(error);
   }
@@ -350,6 +350,14 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
             : `执行器 ${describeExecutor(executor)}，检查 ${gate.checks.map((c) => c.name).join("/")}${executor?.type === "github" && !gate.push?.length ? "；没有推送路线，GitHub 上的基线不会自动同步" : ""}`,
     fix: `cardigan config merge-gate add ${project} --repo <owner/repo>，按模板写项目段和本项目专用的执行器；运行中的 server 自动读取（已生效的项目段改动仍要重启）`,
   });
+  items.push(
+    await githubProxyItem(
+      io,
+      gate,
+      host?.githubProxy,
+      join(input.dataDir, "central", `${project}.git`),
+    ),
+  );
   if (executor?.type === "github") {
     items.push({
       step: "8",
@@ -634,6 +642,125 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
   });
   return items;
 }
+
+/**
+ * C-1067: the host's GitHub proxy (merge-gate.yaml `github.proxy`) covers the
+ * project's candidate pushes, GitHub merge pushes and API requests. A proxy
+ * set by hand in the central repository's git config only ever covered
+ * candidate pushes, and a more specific one there overrides the host's.
+ */
+async function githubProxyItem(
+  io: CliIo,
+  gate: ProjectMergeGate | undefined,
+  proxy: string | undefined,
+  central: string,
+): Promise<DoctorItem> {
+  const base = { step: "7a", title: "GitHub 代理" } as const;
+  const fix =
+    "在 merge-gate.yaml 顶层写 github: { proxy: http://<主机>:<端口> }（所有项目共用，只支持 HTTP CONNECT 代理），重启 server；再删掉中心仓库里手工加的 http.*.proxy";
+  if (gate?.status !== "enabled")
+    return {
+      ...base,
+      status: "skip",
+      detail: "合并闸门未启用，不推送也不调 GitHub",
+    };
+  const githubRoutes = (gate.push ?? []).filter((route) =>
+    isGithubSshRemote(route.remote),
+  );
+  const otherRoutes = (gate.push ?? []).length - githubRoutes.length;
+  const github = gate.executor?.type === "github";
+  if (!github && !githubRoutes.length)
+    return { ...base, status: "skip", detail: "执行器和推送路线都不连 GitHub" };
+  // Keys are canonical (`http.<url>.proxy`); values never hold credentials we wrote.
+  const manual = existsSync(central)
+    ? (
+        (await git(io, central, [
+          "config",
+          "--local",
+          "--get-regexp",
+          "^http\\..*proxy$",
+        ])) || ""
+      )
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const [key = "", ...value] = line.split(" ");
+          return { key, value: value.join(" ") };
+        })
+    : [];
+  const shown = (entries: typeof manual) =>
+    entries.map((e) => `${e.key}=${redactProxy(e.value)}`).join("、");
+  if (proxy === undefined)
+    return manual.length
+      ? {
+          ...base,
+          status: "warn",
+          detail: `主机没配 GitHub 代理；中心仓库手工配了 ${shown(manual)}，只对候选推送生效，合并推送和 GitHub API 仍直连`,
+          fix,
+          restart: true,
+        }
+      : {
+          ...base,
+          status: "skip",
+          detail: "主机没配 GitHub 代理，直连 GitHub",
+        };
+  const problems: string[] = [];
+  if (
+    github &&
+    gate.executor?.type === "github" &&
+    gate.executor.proxy !== proxy
+  )
+    problems.push(`执行器 ${gate.executor.name} 没带主机代理`);
+  for (const route of githubRoutes)
+    if (route.proxy !== proxy)
+      problems.push(`推送路线 ${route.remote} 没带主机代理`);
+  // The host proxy is passed for https://github.com/; a longer URL key wins.
+  const overriding = manual.filter((entry) => {
+    const url = /^http\.(.+)\.proxy$/u.exec(entry.key)?.[1];
+    if (!url) return false;
+    try {
+      const parsed = new URL(url);
+      return (
+        parsed.hostname === "github.com" &&
+        (parsed.pathname.replace(/\/+$/u, "") !== "" || parsed.username !== "")
+      );
+    } catch {
+      return false;
+    }
+  });
+  for (const entry of overriding)
+    problems.push(
+      `中心仓库的 ${entry.key}=${redactProxy(entry.value)} 比主机代理更具体，候选推送仍走它`,
+    );
+  const leftover = manual.filter((entry) => !overriding.includes(entry));
+  const detail = [
+    `主机代理 ${proxy}：${github ? "候选推送和 GitHub API、" : ""}${githubRoutes.length} 条 GitHub 推送路线经代理`,
+    ...(otherRoutes ? [`${otherRoutes} 条非 GitHub 推送路线直连`] : []),
+    ...(leftover.length
+      ? [`中心仓库遗留手工配置 ${shown(leftover)}，已被主机代理覆盖，可删掉`]
+      : []),
+  ].join("；");
+  return problems.length
+    ? {
+        ...base,
+        status: "missing",
+        detail: `${problems.join("；")}（${detail}）`,
+        ...(overriding.length
+          ? {
+              fix: `git -C ${central} config --local --unset <上面列出的键>；主机代理已对所有项目生效`,
+            }
+          : { fix, restart: true as const }),
+      }
+    : {
+        ...base,
+        status: leftover.length ? "warn" : "ok",
+        detail,
+        fix: `git -C ${central} config --local --unset <上面列出的键>`,
+      };
+}
+/** A proxy URL as configured, without any userinfo. */
+const redactProxy = (value: string) =>
+  value.replace(/\/\/[^/@\s]*@/u, "//***@");
 
 function describeExecutor(executor: MergeGateExecutor | undefined): string {
   if (!executor) return "local（本机）";

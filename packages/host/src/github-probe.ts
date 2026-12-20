@@ -326,6 +326,7 @@ export class GithubProbe implements ProbeAdapter {
       !(await this.options.remove(job.project_id, {
         ...candidate,
         token: await client.token(),
+        ...(config.proxy ? { proxy: config.proxy } : {}),
       }))
     )
       return { ...job, cleanup: "held" };

@@ -281,6 +281,22 @@ test("hold during candidate publication remains a suspension through diagnostic 
   ).resolves.toMatchObject({ status: "passed" });
   expect(f.client.dispatch).toHaveBeenCalledOnce();
 });
+test("C-1067: with a host GitHub proxy the candidate push carries it, and the journal does not", async () => {
+  const f = setup();
+  const proxied = new GithubCheckExecutor({
+    ...f.options,
+    config: { ...config, proxy: "http://127.0.0.1:7890" },
+  });
+  await proxied.dispatch(f.request);
+  expect(f.push).toHaveBeenCalledWith({
+    repo: config.repo,
+    sha: inputs.sha,
+    ref: `refs/heads/ci/${card.id}/D-1/attempt-1`,
+    token: syntheticToken,
+    proxy: "http://127.0.0.1:7890",
+  });
+  expect(JSON.stringify(f.journal.all())).not.toContain("7890");
+});
 test("D3: dispatch pushes only the candidate, binds the trusted baseline run before readiness, and delegates D4 lifecycle", async () => {
   const f = setup();
   const handle = await f.executor.dispatch(f.request);
