@@ -1862,6 +1862,48 @@ function routeHumanActionCompleted(input: RouteInput, draft: Draft): void {
 }
 
 /**
+ * A recovery successor continues already-started work: nothing else wakes it,
+ * so only its own assignment event may (C-562 same machine, C-1058 any).
+ */
+function recoverySuccessorWake(
+  input: RouteInput,
+  item: WorkItem,
+  assignment: Assignment,
+): boolean {
+  const actor = input.event.actor;
+  const recovery = assignment.recovery;
+  const p = payloadObject(input.event.payload);
+  if (
+    item.status !== "in_progress" ||
+    item.reported_blocker ||
+    !recovery ||
+    assignment.id !== payloadString(input.event.payload, "assignment_id") ||
+    !item.depends_on.every((id) =>
+      input.snapshot.work_items.some((w) => w.id === id && succeeded(w)),
+    )
+  )
+    return false;
+  if (recovery.same_machine_confirmed_by)
+    return (
+      actor.kind === "assignment" &&
+      recovery.same_machine_confirmed_by === `assignment:${actor.assignment_id}`
+    );
+  if (actor.kind === "assignment") return p.queue_migration === undefined;
+  // A moved queue keeps its other bells; only a moved first Run has none.
+  const moved = payloadString(p.queue_migration ?? null, "run_id");
+  return (
+    actor.kind === "system" &&
+    moved !== undefined &&
+    input.snapshot.runs.some(
+      (r) =>
+        r.id === moved &&
+        r.kind === "initial" &&
+        r.assignment_id === recovery.previous_assignment_id,
+    )
+  );
+}
+
+/**
  * Appendix A step 2 / M5.S S6: an Assignment created through MCP gets its first
  * Run from the host, so the new Assignment is woken right away and the
  * Dispatcher opens the terminal with the same `launchRun` the CLI uses.
@@ -1886,21 +1928,10 @@ function routeAssignment(input: RouteInput, draft: Draft): void {
   // exists. Dispatcher checks the fresh delivery state before queuing a Run.
   if (
     item.kind === "produce" &&
-    !canStartWork({ item, work_items: input.snapshot.work_items })
-  ) {
-    // A same-machine successor continues already-started work. Only its own assignment event may wake it.
-    const resume =
-      item.status === "in_progress" &&
-      !item.reported_blocker &&
-      assignment.id === payloadString(input.event.payload, "assignment_id") &&
-      input.event.actor.kind === "assignment" &&
-      assignment.recovery?.same_machine_confirmed_by ===
-        `assignment:${input.event.actor.assignment_id}` &&
-      item.depends_on.every((id) =>
-        input.snapshot.work_items.some((w) => w.id === id && succeeded(w)),
-      );
-    if (!resume) return;
-  }
+    !canStartWork({ item, work_items: input.snapshot.work_items }) &&
+    !recoverySuccessorWake(input, item, assignment)
+  )
+    return;
   note(
     input,
     draft,
