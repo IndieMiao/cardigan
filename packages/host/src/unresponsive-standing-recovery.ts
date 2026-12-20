@@ -105,6 +105,25 @@ export class UnresponsiveStandingRecovery {
     private exit: StandingExitPolicy = standingExitPolicy(),
   ) {}
 
+  /**
+   * Synchronous pass: settles open attempts and reports whether any standing
+   * PM is a candidate. The patrol awaits `tick` only then, so an idle pass
+   * adds no await (other recoveries' timing stays as it was).
+   */
+  due(project: ProjectId) {
+    const state = this.store.uow.read((tx) => loadCommandState(tx, project));
+    this.settle(project, state);
+    const now = this.clock.now();
+    const candidates = state.assignments.filter((a) =>
+      planUnresponsiveStandingRestart(state, a, now, this.policy.threshold_ms),
+    );
+    if (!candidates.length)
+      for (const key of this.idleSince.keys())
+        if (key.startsWith(`[${JSON.stringify(project)},`))
+          this.idleSince.delete(key);
+    return candidates.length > 0;
+  }
+
   async tick(
     project: ProjectId,
     snapshot: (
@@ -113,7 +132,6 @@ export class UnresponsiveStandingRecovery {
     ) => Promise<NonNullable<HostOpsExecution["snapshot"]>>,
   ) {
     const state = this.store.uow.read((tx) => loadCommandState(tx, project));
-    this.settle(project, state);
     const now = this.clock.now();
     const due = new Set<string>();
     for (const a of state.assignments) {

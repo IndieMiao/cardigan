@@ -1376,7 +1376,9 @@ export class StallPatrol {
       await this.recoverTurn(state, stall, snapshot);
     }
     if (!this.signal.aborted) await this.standingPm.tick(project, snapshot);
-    if (!this.signal.aborted) await this.unresponsive.tick(project, snapshot);
+    // No extra await on a pass with no candidate.
+    if (!this.signal.aborted && this.unresponsive.due(project))
+      await this.unresponsive.tick(project, snapshot);
     // C-923: no extra await on a pass with nothing to settle.
     if (!this.signal.aborted && openRevokedTokenUses(state).length)
       await this.revokedTokens.tick(project, snapshot);
