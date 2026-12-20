@@ -27,6 +27,7 @@ import {
   runtimeWorkersPath,
   SHARDED_WORKFLOW_STEPS,
   TEST_SHARD_STEPS,
+  workerPreparationFailures,
 } from "@cardigan/host";
 import { DEFAULT_DB_FILE, listRoleVersions, Store } from "@cardigan/store";
 import { parse as parseYaml } from "yaml";
@@ -564,18 +565,34 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
       fix: "补齐绑定后运行 cardigan worker apply-config 或 machine check",
     });
     const proof = preparation(worker);
+    // C-1060: placement gives a never-proven worker one first launch unless
+    // a worker-side preparation already failed on this binding.
+    let firstFailed = false;
+    try {
+      firstFailed =
+        proof === "missing" &&
+        workerPreparationFailures(store, project, machine.id, fingerprint) > 0;
+    } catch {
+      firstFailed = false;
+    }
+    const firstLaunch = proof === "missing" && !firstFailed;
     items.push({
       step: `17 ${machine.id}`,
       title: "worktree-preparation.yaml 准备证据",
-      status: proof === "verified" ? "ok" : "missing",
-      detail: {
-        verified: "有效",
-        expired: "已过期",
-        stale: `改过 path/env，当前指纹 ${fingerprint.slice(0, 12)} 尚未重新准备`,
-        invalid: `与当前绑定不符（当前指纹 ${fingerprint.slice(0, 12)}；改过 path/env 后要重新登记）`,
-        missing: "没有登记，自动选机不会选这台",
-      }[proof],
-      fix: `指定 --machine ${machine.id} 跑通一张小卡后，按其 Run 的目标指纹登记 ${project}/${machine.id}`,
+      status: proof === "verified" ? "ok" : firstLaunch ? "warn" : "missing",
+      detail: firstFailed
+        ? "没有登记：首发启动准备失败过，自动选机不再选它首发"
+        : {
+            verified: "有效",
+            expired: "已过期",
+            stale: `改过 path/env，当前指纹 ${fingerprint.slice(0, 12)} 尚未重新准备`,
+            invalid: `与当前绑定不符（当前指纹 ${fingerprint.slice(0, 12)}；改过 path/env 后要重新登记）`,
+            missing:
+              "还没有登记：machine check 通过后自动选机会让一张卡在这台首发，成功后自动登记",
+          }[proof],
+      fix: firstFailed
+        ? `修复远程环境后用 --machine ${machine.id} 显式指派一张小卡，成功后自动登记`
+        : `指定 --machine ${machine.id} 跑通一张小卡（成功后自动登记），或按其 Run 的目标指纹在文件里登记 ${project}/${machine.id}`,
     });
     let enrolled: string | undefined;
     let conflict = false;

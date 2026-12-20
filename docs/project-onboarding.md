@@ -91,8 +91,8 @@ cardigan project doctor --project <p>
 | 10 | 常驻 PM Office、PM Ops、主机运维 | `cardigan pm create --office`、`pm create --ops`、`host-ops create`、`pm start`、`host-ops start`（都带 `--project <p>`） | 否 |
 | 11 | 给常驻 PM 发开工指令 | 先建一张需求卡，在卡上评论点名 PM | 否 |
 | 12–15 | 每台远程机器：配对向导、建账号、装 helper、开启远程派发、上线 | 按 [Linux](linux-worker.md)、[macOS](macos-worker.md) 手册；设备上建账号和装 helper 要 sudo。向导最后一步开启远程派发，再 `cardigan machine update <机器> --project <p> --status online` | 否 |
-| 16 | `runtime-workers.yaml` 的 path、env | Workbench 向导开启远程派发时已写入；CLI 接入才手改。改动会换绑定指纹，第 17 步要重新登记 | 否 |
-| 17 | `worktree-preparation.yaml` 准备证据 | 第 16 步定稿后，用 `--machine <机器>` 跑通一张小卡，按该 Run 的目标指纹登记 `<p>/<机器>`（键为 `target_fingerprint`、`os`、`arch`、`verified_at`、`expires_at`、`evidence_ref`）。没有它自动选机不会选这台 | 否 |
+| 16 | `runtime-workers.yaml` 的 path、env | Workbench 向导开启远程派发时已写入；CLI 接入才手改。改动会换绑定指纹，第 17 步的证据要重新验证 | 否 |
+| 17 | 工作树准备证据 | 不用手工做。第 16 步定稿、machine check 通过后，自动选机会让本项目的一张卡在这台机器首发（同一时间只有一张），这次启动真实准备工作树成功后，主机自动登记并续期证据。首发在远程准备阶段失败时不登记，主机运维收到写明原因的待办，自动选机不再选它首发、照常选其它机器；修好后用 `--machine <机器>` 显式指派一张小卡，成功后恢复。也可以在 `worktree-preparation.yaml` 里按某次 Run 的目标指纹手工登记 `<p>/<机器>`（键为 `target_fingerprint`、`os`、`arch`、`verified_at`、`expires_at`、`evidence_ref`）。`project doctor` 第 17 步显示当前状态 | 否 |
 | 18 | helper 自动升级登记 | `sh deploy/enroll-helper-controller.sh prepare <p> <机器> --project-config`，再以 `activate` 运行一次，设备上 `sudo sh deploy/enroll-helper-worker.sh --project <p>` | 否 |
 | 19 | 项目上限、资源名额 | 可选。优先用 `cardigan capacity quota <机器> <p> …`（写数据库，立即生效）；也可在 `run-capacity.yaml` 的 `machines.<机器>.projects.<p>` 新增，运行中自动读取，写错时整份不生效、原配置照旧 | 否 |
 
@@ -135,7 +135,7 @@ cardigan project create <p> --code <代号> --template <t>
 
 ### 仍需手工的部分
 
-- 主机：`project new` 已完成第 1–11 步；第 6 步的授权类偏好由人设置；第 17 步登记证据（每台远程机器一条）。
+- 主机：`project new` 已完成第 1–11 步；第 6 步的授权类偏好由人设置；第 17 步的证据由首发自动登记，只有首发失败时才要修复后显式指派一次。
 - 所有者：第 8 步 App 没覆盖仓库时点一次 Needs You 里的安装链接。
 - 目标仓库：主基线以外的基线提交工作流（第 9 步）。工作流增删、改名或调整步骤时，同时改第 7 步执行器的 `step_contract`。
 - 设备：第 12–15、18 步里要 sudo 的部分。

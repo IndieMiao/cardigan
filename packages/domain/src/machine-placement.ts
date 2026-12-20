@@ -27,6 +27,8 @@ export type WorktreePreparation =
   | "stale"
   | "verified";
 
+export type FirstPreparation = "available" | "in_flight" | "failed";
+
 /** Transaction-local host evidence. Contains neither worker configuration nor other projects' identities. */
 export interface MachinePlacement {
   /** Does this observation cover the current remote worker binding, OS and architecture? */
@@ -36,6 +38,13 @@ export interface MachinePlacement {
   readonly preparation_cooldown_until?: string;
   /** Host-attested server dispatch on this exact binding, independent of ordinary health. */
   readonly worktree_preparation?: WorktreePreparation;
+  /**
+   * C-1060: only with `missing` preparation. `available` admits one controlled
+   * first launch whose real preparation records the evidence; `in_flight` means
+   * this project already has an active Assignment here; `failed` means a
+   * worker-side preparation failed on this binding and nothing succeeded since.
+   */
+  readonly first_preparation?: FirstPreparation;
   readonly health: {
     readonly blockers?: readonly string[];
     readonly status: string;

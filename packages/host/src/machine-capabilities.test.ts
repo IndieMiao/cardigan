@@ -1056,9 +1056,19 @@ test("only consecutive preparations on one binding cool it down; expiry or succe
     expect(cooldown()).toEqual({
       preparation_cooldown_until: new Date(ms + 1800000).toISOString(),
     });
-    expect(store.uow.read((tx) => tx.human_actions.list("a"))).toMatchObject([
+    const tasks = () => store.uow.read((tx) => tx.human_actions.list("a"));
+    expect(
+      tasks().filter((t) => t.instructions.includes("连续")),
+    ).toMatchObject([
       { triage: "host", instructions: expect.stringContaining("连续 3 次") },
     ]);
+    // C-1060: without evidence, the first failure of each binding is
+    // explained once; a repeat after a success while it is open is not.
+    expect(
+      tasks()
+        .filter((t) => t.instructions.includes("首次启动准备失败"))
+        .map((t) => t.status),
+    ).toEqual(["open", "open"]);
     ms += 1800000;
     expect(cooldown()).toEqual({});
     outcome("failed");

@@ -224,6 +224,7 @@ export function selectMachine(
       reasons.push("上次首发未完成，重新指派需要另一台机器");
     const ruledOut = options.exclude?.get(machine_id);
     if (ruledOut) reasons.push(ruledOut);
+    let firstLaunch = false;
     if (machine_id !== "local") {
       if (f?.preparation_cooldown_until && f.preparation_cooldown_until > d.now)
         reasons.push(
@@ -248,7 +249,12 @@ export function selectMachine(
       }
       if (worktree === "write" || worktree === "readonly") {
         const proof = f?.worktree_preparation;
-        if (proof !== "verified") {
+        // C-1060: a never-proven worker that passed its machine check gets one
+        // controlled first launch; its real preparation records the evidence.
+        if (proof === "missing" && f?.first_preparation === "available")
+          firstLaunch = true;
+        else if (proof !== "verified") {
+          const first = proof === "missing" ? f?.first_preparation : undefined;
           const reason =
             proof === "expired"
               ? "证据已过期"
@@ -256,7 +262,11 @@ export function selectMachine(
                 ? "证据无效"
                 : proof === "stale"
                   ? "证据待重新验证（PATH 或 env 已变更，下次真实准备成功后自动续期）"
-                  : "尚未验证";
+                  : first === "in_flight"
+                    ? "尚未验证（本项目已有指派在这台机器首发，成功后自动登记）"
+                    : first === "failed"
+                      ? "尚未验证（首发启动准备失败，未登记证据；修复后用 --machine 显式指派一次）"
+                      : "尚未验证";
           reasons.push(
             `服务端远程 Git 工作树准备${reason}（角色工作树策略：${worktree}）`,
           );
@@ -343,6 +353,7 @@ export function selectMachine(
           )
         : null,
       ...(reserved.length ? { reserved } : {}),
+      ...(firstLaunch ? { first_preparation: true } : {}),
       ...(free_option !== undefined ? { free_option } : {}),
       ...(resources.length ? { resources } : {}),
       ...(project_resources.length ? { project_resources } : {}),

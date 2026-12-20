@@ -41,6 +41,7 @@ import {
   parseRuntimeWorkers,
   runtimeWorkerMcpHosts,
 } from "./runtime-workers-config.js";
+import { workerPreparationOutcome } from "./worker-maintenance.js";
 
 export const workerConfig = () => ({
   version: 1,
@@ -940,7 +941,85 @@ test("placement reads current project opt-in and unexpired observations in the c
         });
       });
     setPolicy("write");
-    expect(select(["fixture-only"]).data).toMatchObject({ deferred: true });
+    // C-1060: a passing machine check without any evidence admits one first
+    // launch; its real preparation is what records the evidence.
+    const fingerprint = runtime.value.resolve(project, "worker-a").execution
+      .target?.fingerprint;
+    if (!fingerprint) throw new Error("Missing fixture binding");
+    expect(read()).toMatchObject({
+      worktree_preparation: "missing",
+      first_preparation: "available",
+    });
+    const first = select(["fixture-only"]);
+    expect(first.data).toMatchObject({ machine_id: "worker-a" });
+    expect(first.events.at(-1)).toMatchObject({
+      type: "machine_selected",
+      payload: {
+        candidates: [{ machine_id: "worker-a", first_preparation: true }],
+      },
+    });
+    // Only one at a time: while one of this project's Assignments is placed
+    // there, nothing else follows it (the other project's one never counts).
+    const placed = { ...assignment(9), machine_id: "worker-a" };
+    store.uow.run((tx) => tx.assignments.put(project, placed));
+    expect(read()?.first_preparation).toBe("in_flight");
+    store.uow.run((tx) =>
+      tx.assignments.put(project, { ...placed, status: "released" }),
+    );
+    expect(read()?.first_preparation).toBe("available");
+    // A worker-side failure on this binding keeps it out until a success.
+    const outcome = (failure: string | null, target = fingerprint) =>
+      store.uow.run((tx) =>
+        workerPreparationOutcome(
+          store,
+          tx,
+          project,
+          "worker-a",
+          target,
+          { now: () => now },
+          failure,
+        ),
+      );
+    outcome("SSH connection refused", "another-binding");
+    expect(read()?.first_preparation).toBe("available");
+    outcome("SSH connection refused");
+    expect(read()?.first_preparation).toBe("failed");
+    expect(select(["fixture-only"]).data).toMatchObject({
+      deferred: true,
+      reason: expect.stringContaining("首发启动准备失败"),
+    });
+    expect(
+      store.uow
+        .read((tx) => tx.human_actions.list(project))
+        .filter((t) => t.instructions.includes("首次启动准备失败")),
+    ).toMatchObject(
+      // One per binding that failed its first launch.
+      ["another-binding", fingerprint].map(() => ({
+        triage: "host",
+        instructions: expect.stringContaining("SSH connection refused"),
+      })),
+    );
+    outcome(null);
+    expect(read()?.first_preparation).toBe("available");
+    // A binding that cannot record evidence never gets a first launch.
+    store.database
+      .prepare(
+        "INSERT INTO worktree_preparation_evidence VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        project,
+        "worker-a",
+        fingerprint,
+        "other",
+        "darwin",
+        "arm64",
+        now,
+        "2026-01-01T01:00:00.000Z",
+        "A-1/R-1",
+      );
+    expect(read()).toMatchObject({ worktree_preparation: "verified" });
+    expect(read()).not.toHaveProperty("first_preparation");
+    store.database.prepare("DELETE FROM worktree_preparation_evidence").run();
     const proof = {
       target_fingerprint: runtime.value.resolve(project, "worker-a").execution
         .target?.fingerprint,
