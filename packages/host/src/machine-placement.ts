@@ -1,9 +1,12 @@
 import {
+  type Assignment,
   capabilityAlternatives,
+  type FirstPreparation,
   isDeviceKey,
   type MachinePlacement,
   type MachineResources,
   unresolvedAlternatives,
+  type WorktreePreparation,
 } from "@cardigan/domain";
 import type { Harness, LaunchConfig } from "@cardigan/roles";
 import {
@@ -24,7 +27,10 @@ import {
   type RuntimeWorker,
   runtimeWorkersPath,
 } from "./runtime-workers-config.js";
-import { workerCooldown } from "./worker-maintenance.js";
+import {
+  workerCooldown,
+  workerPreparationFailures,
+} from "./worker-maintenance.js";
 import { upgradeHeld, upgradeHold } from "./worker-upgrade-gate.js";
 import {
   observedWorktreePreparation,
@@ -202,8 +208,14 @@ export function configureMachinePlacement(
                     },
                   }
                 : {}),
-              ...(worker && id !== "local" && preparation
-                ? { worktree_preparation: preparation(worker) }
+              ...(worker && binding && preparation
+                ? preparationFacts(
+                    store,
+                    worker,
+                    binding,
+                    preparation(worker),
+                    draft?.assignments ?? tx.assignments.list(project),
+                  )
                 : {}),
               remote_binding: !worker
                 ? "disabled"
@@ -249,6 +261,42 @@ export function configureMachinePlacement(
       ),
     };
   });
+}
+
+/**
+ * C-1060: a worker without any preparation evidence may take one automatic
+ * first launch once its machine check passed (checked by the selection), as
+ * long as the binding can record evidence, nothing of this project is already
+ * placed there, and no worker-side preparation failed on this binding since.
+ */
+function preparationFacts(
+  store: Store,
+  worker: RuntimeWorker,
+  binding: string,
+  proof: WorktreePreparation,
+  assignments: readonly Assignment[],
+): Pick<MachinePlacement, "worktree_preparation" | "first_preparation"> {
+  const { project_id, machine_id, execution } = worker;
+  if (
+    proof !== "missing" ||
+    !execution.gitHelper ||
+    !execution.fileHelper ||
+    !execution.publication
+  )
+    return { worktree_preparation: proof };
+  const first: FirstPreparation =
+    workerPreparationFailures(store, project_id, machine_id, binding) > 0
+      ? "failed"
+      : assignments.some(
+            (a) =>
+              a.scope === "work_item" &&
+              !a.external &&
+              a.status === "active" &&
+              a.machine_id === machine_id,
+          )
+        ? "in_flight"
+        : "available";
+  return { worktree_preparation: proof, first_preparation: first };
 }
 
 /** C-826: physical slot use plus the predicted claims of owners still waiting to start. */

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
   abortDispatch,
   assign,
@@ -535,6 +535,117 @@ test.each(
     );
   },
 );
+
+// C-1060: a never-proven worker that passed its machine check takes one
+// controlled first launch; the launch's real preparation records evidence.
+describe("first launch on a worker without preparation evidence", () => {
+  const firstLaunch = (
+    patch: Partial<MachinePlacement>,
+    worktree: "write" | "readonly" = "write",
+    first: MachinePlacement["first_preparation"] | null = "available",
+  ): CommandState => {
+    const base = preferRemote();
+    return {
+      ...withoutRepo(base, worktree),
+      roles: base.roles.map((r) => ({ ...r, worktree })),
+      read_machine_placement: () =>
+        placement([
+          ["local", { ...healthy, occupied: 3 }],
+          [
+            remote.id,
+            {
+              ...healthy,
+              worktree_preparation: "missing",
+              ...(first ? { first_preparation: first } : {}),
+              ...patch,
+            },
+          ],
+        ]),
+    };
+  };
+
+  test.each(["write", "readonly"] as const)(
+    "an available first launch is selected under policy %s and audited",
+    (worktree) => {
+      const selected = value(select(firstLaunch({}, worktree)));
+      expect(selected.data.machine_id).toBe(remote.id);
+      expect(selected.events.at(-1)).toMatchObject({
+        type: "machine_selected",
+        payload: {
+          candidates: [
+            { machine_id: remote.id, first_preparation: true },
+            { machine_id: "local" },
+          ],
+          excluded: [],
+        },
+      });
+      const payload = selected.events.at(-1)?.payload as
+        | { candidates: Record<string, unknown>[] }
+        | undefined;
+      expect(payload?.candidates[1]).not.toHaveProperty("first_preparation");
+    },
+  );
+
+  test.each([
+    ["in_flight", "本项目已有指派在这台机器首发"],
+    ["failed", "首发启动准备失败，未登记证据；修复后用 --machine 显式指派一次"],
+    [undefined, "尚未验证（角色工作树策略：write）"],
+  ] as const)(
+    "a first launch that is %s falls back to another machine",
+    (first, reason) => {
+      const s = firstLaunch({}, "write", first ?? null);
+      const selected = value(select(s));
+      expect(selected.data.machine_id).toBe("local");
+      expect(selected.events.at(-1)?.payload).toMatchObject({
+        excluded: [
+          {
+            machine_id: remote.id,
+            reasons: [expect.stringContaining(reason)],
+          },
+        ],
+      });
+      expect(value(select(s, { machine_id: remote.id })).data.machine_id).toBe(
+        remote.id,
+      );
+    },
+  );
+
+  test.each(["invalid", "expired", "stale"] as const)(
+    "only missing evidence is eligible, never %s evidence",
+    (proof) => {
+      const selected = value(
+        select(firstLaunch({ worktree_preparation: proof })),
+      );
+      expect(selected.data.machine_id).toBe("local");
+      expect(selected.events.at(-1)?.payload).toMatchObject({
+        excluded: [{ machine_id: remote.id }],
+      });
+    },
+  );
+
+  test.each([
+    [{ health: null }, "缺少健康快照"],
+    [{ health: { status: "failed", available: false } }, "健康检查未通过"],
+    [{ capabilities: [] }, "harness.codex：未验证"],
+    [{ observation_target_matches: false }, "请重新检查"],
+    [{ remote_binding: "disabled" }, "allow_remote_launch 未开启"],
+    [{ preparation_cooldown_until: "2999-01-01T00:00:00.000Z" }, "冷却至"],
+  ] as const)(
+    "a first launch still requires a passing machine check (%j)",
+    (patch, reason) => {
+      const selected = value(select(firstLaunch(patch)));
+      expect(selected.data.machine_id).toBe("local");
+      expect(selected.events.at(-1)?.payload).toMatchObject({
+        excluded: [
+          {
+            machine_id: remote.id,
+            reasons: expect.arrayContaining([expect.stringContaining(reason)]),
+          },
+        ],
+      });
+    },
+  );
+});
 
 test("repeated assignments stay fixed even after health changes; release cannot reassign", () => {
   const effect = value(select({ ...state(), machines: [remote] }));

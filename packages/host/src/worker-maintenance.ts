@@ -136,6 +136,21 @@ export function workerPreparationOutcome(
     .prepare(`INSERT INTO worker_preparation_health VALUES (?,?,?,?,?)
     ON CONFLICT(project_id,machine_id,target) DO UPDATE SET failures=excluded.failures, cooldown_until=excluded.cooldown_until`)
     .run(project, machine, target, count, until);
+  // C-1060: no evidence yet means this was a first launch; placement now
+  // skips the worker (`first_preparation: failed`), so say why and how to
+  // resume. A cooldown notice opened by the same failure already covers it.
+  if (
+    count === 1 &&
+    count !== policy.failures &&
+    !hasObservedPreparation(store, project, machine)
+  )
+    notifyWorkerMaintenance(
+      tx,
+      project,
+      clock,
+      firstPreparationKey(machine, target),
+      `机器 ${machine} 首次启动准备失败，本项目在这台机器上还没有工作树准备证据，本次未登记。自动选机不再选它首发，照常选其它机器。原因：${failure}。请主机运维修复远程环境后用 --machine ${machine} 显式指派一张小卡，成功后自动登记证据并恢复自动选机。`,
+    );
   if (count === policy.failures)
     notifyWorkerMaintenance(
       tx,
@@ -145,6 +160,36 @@ export function workerPreparationOutcome(
       `机器 ${machine} 连续 ${count} 次启动准备失败，自动选机冷却至 ${until}。最近原因：${failure}。请主机运维检查远程环境，修复后核对启动。`,
     );
 }
+const firstPreparationKey = (machine: string, target: string) =>
+  `worker-first-preparation:${machine}:${target}`;
+
+function hasObservedPreparation(
+  store: Store,
+  project: string,
+  machine: string,
+): boolean {
+  return !!store.database
+    .prepare(
+      "SELECT 1 FROM worktree_preparation_evidence WHERE project_id=? AND machine_id=?",
+    )
+    .get(project, machine);
+}
+
+/** C-1060: worker-side preparation failures on this exact binding since its last success. */
+export function workerPreparationFailures(
+  store: Store,
+  project: string,
+  machine: string,
+  target: string,
+): number {
+  const row = store.database
+    .prepare(
+      "SELECT failures FROM worker_preparation_health WHERE project_id=? AND machine_id=? AND target=?",
+    )
+    .get(project, machine, target);
+  return row ? Number(row.failures) : 0;
+}
+
 export function workerCooldown(
   store: Store,
   project: string,

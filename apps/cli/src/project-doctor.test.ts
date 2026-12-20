@@ -13,7 +13,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCard, projectPreferences } from "@cardigan/domain";
-import { loadMergeGateConfig } from "@cardigan/host";
+import {
+  loadMergeGateConfig,
+  loadRuntimeWorkers,
+  runtimeTargetBinding,
+  runtimeWorkersPath,
+} from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
 import { listRoleVersions, Store } from "@cardigan/store";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -78,6 +83,10 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(dataDir, { recursive: true, force: true });
 });
+
+function fail(): never {
+  throw new Error("Missing fixture worker");
+}
 
 async function run(argv: string[]): Promise<number> {
   out = [];
@@ -677,6 +686,95 @@ describe("project doctor", () => {
     );
     expect(text).toContain(
       "cardigan machine update mini --project beta --status online",
+    );
+  });
+
+  // C-1060: a bound worker without evidence is no longer a dead end.
+  test("step 17 reports the automatic first launch, then its failure", async () => {
+    expect(await run(["project", "create", "beta", "--code", "BET"])).toBe(0);
+    expect(
+      await run([
+        "machine",
+        "register",
+        "mini",
+        "--label",
+        "Mini",
+        "--os",
+        "darwin",
+        "--arch",
+        "arm64",
+        "--status",
+        "online",
+        "--project",
+        "beta",
+      ]),
+    ).toBe(0);
+    writeFileSync(
+      join(io.env.CARDIGAN_CONFIG_DIR as string, "runtime-workers.yaml"),
+      JSON.stringify({
+        version: 1,
+        machines: [
+          {
+            id: "mini",
+            os: "darwin",
+            arch: "arm64",
+            host: "mini.invalid",
+            port: 22,
+            identity_file: "/private/identity",
+            known_hosts_file: "/private/known_hosts",
+            host_key_alias: "mini",
+            projects: [
+              {
+                project_id: "beta",
+                user: "beta",
+                gid: 2001,
+                alias: "beta-mini",
+                session: "beta-mini",
+                root: "/workers/beta",
+                path: "/usr/bin:/bin",
+                generation: "one",
+                mcp_url: "https://control.example-tailnet.ts.net/mcp",
+                allow_remote_launch: true,
+                publication: {
+                  header_max_bytes: 4096,
+                  file_max_bytes: 2048,
+                  batch_max_bytes: 8192,
+                  timeout_ms: 2000,
+                },
+                python: "/usr/bin/python3",
+                git_helper: "/opt/worker/worker-git.py",
+                file_helper: "/opt/worker/worker-files.py",
+              },
+            ],
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    await run(["project", "doctor", "--project", "beta"]);
+    expect(out.join("\n")).toContain(
+      "! 17 mini worktree-preparation.yaml 准备证据：还没有登记：machine check 通过后自动选机会让一张卡在这台首发，成功后自动登记",
+    );
+    const store = Store.open({ dataDir });
+    try {
+      const binding = runtimeTargetBinding(
+        loadRuntimeWorkers(dataDir, runtimeWorkersPath(io.env)).find(
+          (w) => w.project_id === "beta",
+        ) ?? fail(),
+      ).fingerprint;
+      store.database
+        .prepare("INSERT INTO worker_preparation_health VALUES (?,?,?,?,?)")
+        .run("beta", "mini", binding, 1, null);
+    } finally {
+      store.close();
+    }
+    expect(await run(["project", "doctor", "--project", "beta"])).toBe(1);
+    const text = out.join("\n");
+    expect(text).toContain(
+      "✗ 17 mini worktree-preparation.yaml 准备证据：没有登记：首发启动准备失败过，自动选机不再选它首发",
+    );
+    expect(text).toContain(
+      "修复远程环境后用 --machine mini 显式指派一张小卡，成功后自动登记",
     );
   });
 });
