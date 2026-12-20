@@ -216,6 +216,7 @@ export * from "./owner-required.js";
 export * from "./package-arch.js";
 export * from "./pm-merge-stall-attention.js";
 export * from "./pm-notification.js";
+export * from "./pm-stop-decision.js";
 export * from "./ports.js";
 export * from "./precheck.js";
 export * from "./preferences.js";

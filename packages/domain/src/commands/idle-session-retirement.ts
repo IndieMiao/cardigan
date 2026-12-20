@@ -1,6 +1,10 @@
 import type { Actor, Assignment, Run, RuntimeRef } from "../entities.js";
 import { hostOpsPending } from "../host-ops.js";
-import type { AssignmentId, CardId, RunId } from "../ids.js";
+import type { AssignmentId, CardId, RunId, TimelineEntryId } from "../ids.js";
+import {
+  type PmStopDecisionBlocker,
+  pmStopDecisionBlocker,
+} from "../pm-stop-decision.js";
 import {
   canonicalSessionFacts,
   retirementWaitReceipt,
@@ -244,6 +248,13 @@ export type UnresponsiveRelease =
        * it. The terminal is closed and the exit proven like any release.
        */
       readonly silent_ms?: number;
+      /**
+       * C-1063 (stop or cancel only): the card entry in which a PM (or the
+       * administrator) decided to stop this session (`pmStopDecisionBlocker`).
+       * The session is stopped although its Agent is alive or a Run on it is
+       * unfinished; the terminal is still closed and the exit proven.
+       */
+      readonly pm_decision_entry_id?: TimelineEntryId;
     }
   /**
    * C-759: the last turn of this session ended, its CLI reports `done`, and
@@ -377,6 +388,7 @@ export function unresponsiveReleaseBlocker(
   | "withdrawal_streak"
   | "run_not_silent"
   | "no_longer_waiting"
+  | PmStopDecisionBlocker
   | undefined {
   if (a.scope !== "work_item" || a.external || a.status !== "active")
     return "not_managed";
@@ -402,6 +414,10 @@ export function unresponsiveReleaseBlocker(
       !runs.some((r) => r.id === p.run_id && unfinishedRun(r.status))
     )
       return "run_changed";
+    // C-1063: the PM decided to stop this session; its Agent or Run being
+    // busy no longer keeps it (the exit is still proven before settling).
+    if (p.pm_decision_entry_id !== undefined)
+      return pmStopDecisionBlocker(state, a, p.pm_decision_entry_id);
     // C-759: a stop only ends a session whose previous turn already ended.
     // C-874: unless the host proved that session already exited.
     if (
@@ -542,9 +558,18 @@ export function releaseUnresponsiveSession(
     else {
       text(p.reason, "reason");
       ensure(
+        p.pm_decision_entry_id === undefined ||
+          (p.tool !== "host_ops_restart_assignment" &&
+            p.silent_ms === undefined &&
+            /^C-[1-9][0-9]*#[1-9][0-9]*$/u.test(p.pm_decision_entry_id)),
+        "validation_failed",
+        "Invalid PM stop decision",
+      );
+      ensure(
         p.exit_basis === undefined ||
           (p.exit_basis === "terminal_gone" &&
-            p.tool === "host_ops_stop_assignment"),
+            (p.tool === "host_ops_stop_assignment" ||
+              p.pm_decision_entry_id !== undefined)),
         "validation_failed",
         "Invalid exit basis",
       );
@@ -636,37 +661,42 @@ export function releaseUnresponsiveSession(
         ? `${a.id}（${a.machine_id}）上一轮已结束、会话空闲（${p.idle_basis === "bound_idle_prompt" ? "停在空输入框" : "done"}），占着稀缺资源 ${p.resource}；${waiter}在等 ${p.resource}，已等 ${Math.round(p.waited_ms / 1000)} 秒，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统不等空闲阈值，已立即受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，之后有待办时按受管入口新起会话。`
         : p.trigger === "turn_done"
           ? `${a.id}（${a.machine_id}）上一轮已结束、会话空闲（${p.idle_basis === "bound_idle_prompt" ? "停在空输入框" : "done"}），排队的 ${p.queued_run_id} ${Math.round(p.waited_ms / 60_000)} 分钟仍未开始，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-          : p.trigger === "host_ops" && p.exit_basis === "terminal_gone"
-            ? `主机运维 ${p.requested_by} 请求停止会话：${a.id}（${a.machine_id}）的终端在运行时中已不存在，该指派登记的进程也已不在，系统确认旧会话已退出并结案回收${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-            : p.trigger === "host_ops" && p.tool === "host_ops_stop_assignment"
-              ? `主机运维 ${p.requested_by} 请求停止空闲会话：${a.id}（${a.machine_id}）上一轮已结束、会话空闲，已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-              : p.trigger === "retirement_withdrawn"
-                ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
-                : p.trigger === "system_turn" && p.resource !== undefined
-                  ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧会话仍在，占着稀缺资源 ${p.resource}；本指派排队的 ${p.queued_run_id}在等 ${p.resource}（资源机器每个 Run 都要新会话），已等 ${Math.round(p.waited_ms / 1000)} 秒，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统不等 3 分钟阈值，已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-                  : p.trigger === "system_turn"
-                    ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
-                    : p.trigger === "host_ops" && p.silent_ms !== undefined
-                      ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Run 已报失活并静默 ${Math.floor(p.silent_ms / 60_000)} 分钟，会话观测无法判断其状态；已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
-                      : p.trigger === "host_ops"
-                        ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
-                        : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
+          : p.trigger === "host_ops" && p.pm_decision_entry_id !== undefined
+            ? `主机运维 ${p.requested_by} 按 PM 的决定（${p.pm_decision_entry_id}）${p.tool === "host_ops_cancel_run" ? `取消 ${p.run_id ?? "Run"} 并` : ""}停止会话：${a.id}（${a.machine_id}）${p.exit_basis === "terminal_gone" ? "的终端已不存在，该指派登记的进程也已不在，已确认旧会话退出" : "已关闭终端并确认会话退出"}${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+            : p.trigger === "host_ops" && p.exit_basis === "terminal_gone"
+              ? `主机运维 ${p.requested_by} 请求停止会话：${a.id}（${a.machine_id}）的终端在运行时中已不存在，该指派登记的进程也已不在，系统确认旧会话已退出并结案回收${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+              : p.trigger === "host_ops" &&
+                  p.tool === "host_ops_stop_assignment"
+                ? `主机运维 ${p.requested_by} 请求停止空闲会话：${a.id}（${a.machine_id}）上一轮已结束、会话空闲，已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+                : p.trigger === "retirement_withdrawn"
+                  ? `${a.id}（${a.machine_id}）有待办 ${Math.round(p.waited_ms / 60_000)} 分钟仍派不出新 Run，空闲回收已 ${p.withdrawals} 次被撤回，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，待办在新会话中派发。`
+                  : p.trigger === "system_turn" && p.resource !== undefined
+                    ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧会话仍在，占着稀缺资源 ${p.resource}；本指派排队的 ${p.queued_run_id}在等 ${p.resource}（资源机器每个 Run 都要新会话），已等 ${Math.round(p.waited_ms / 1000)} 秒，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统不等 3 分钟阈值，已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+                    : p.trigger === "system_turn"
+                      ? `系统代为结束 ${p.system_finished_run_id} 后，${a.id}（${a.machine_id}）的旧回合 ${Math.round(p.waited_ms / 60_000)} 分钟仍确认不了是否结束，${p.workspace === "clean" ? "工作区干净" : "没有工作区"}。系统已受管释放旧会话并确认退出${runsNote}；保留身份、工作区和分支，排队的工作在新会话中派发。`
+                      : p.trigger === "host_ops" && p.silent_ms !== undefined
+                        ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Run 已报失活并静默 ${Math.floor(p.silent_ms / 60_000)} 分钟，会话观测无法判断其状态；已关闭终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                        : p.trigger === "host_ops"
+                          ? `主机运维 ${p.requested_by} 请求${p.tool === "host_ops_cancel_run" ? "取消 Run" : "重启"}：${a.id}（${a.machine_id}）的 Agent 进程未见存活，已关闭残留终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`
+                          : `${a.id}（${a.machine_id}）的 Agent 进程已不在、终端仍残留：空闲回收连续 ${streak} 次未取得有效进程身份。系统已关闭该终端并确认会话退出${runsNote}；保留身份、工作区和分支，有待办时按受管入口新起会话。`;
     const replaced = d.emit(
       "session_replaced",
       card,
       {
         assignment_id: a.id,
         reason:
-          p.trigger === "system_turn"
-            ? "system_turn_unconfirmed"
-            : p.trigger === "retirement_withdrawn"
-              ? "retirement_withdrawn"
-              : p.trigger === "turn_done" ||
-                  p.trigger === "scarce_wait" ||
-                  (p.trigger === "host_ops" &&
-                    p.tool === "host_ops_stop_assignment")
-                ? "idle_session_stopped"
-                : "agent_unresponsive",
+          p.trigger === "host_ops" && p.pm_decision_entry_id !== undefined
+            ? "pm_decided_stop"
+            : p.trigger === "system_turn"
+              ? "system_turn_unconfirmed"
+              : p.trigger === "retirement_withdrawn"
+                ? "retirement_withdrawn"
+                : p.trigger === "turn_done" ||
+                    p.trigger === "scarce_wait" ||
+                    (p.trigger === "host_ops" &&
+                      p.tool === "host_ops_stop_assignment")
+                  ? "idle_session_stopped"
+                  : "agent_unresponsive",
         trigger: p.trigger,
         ...(p.trigger === "system_turn"
           ? {
@@ -713,6 +743,9 @@ export function releaseUnresponsiveSession(
               ...(p.run_id ? { run_id: p.run_id } : {}),
               ...(p.exit_basis ? { exit_basis: p.exit_basis } : {}),
               ...(p.silent_ms !== undefined ? { silent_ms: p.silent_ms } : {}),
+              ...(p.pm_decision_entry_id !== undefined
+                ? { pm_decision_entry_id: p.pm_decision_entry_id }
+                : {}),
             }
           : {}),
         probe_invalid: streak,
@@ -751,7 +784,11 @@ function rotationSignal(p: UnresponsiveRelease): RotationSignal | undefined {
     case "probe_invalid":
       return "retirement_failed";
     case "host_ops":
-      return p.tool === "host_ops_stop_assignment" ? "idle_scarce" : undefined;
+      // C-1063: work the PM decided to stop is not rerun on its own.
+      return p.tool === "host_ops_stop_assignment" &&
+        p.pm_decision_entry_id === undefined
+        ? "idle_scarce"
+        : undefined;
   }
 }
 

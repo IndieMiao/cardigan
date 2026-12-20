@@ -1,5 +1,6 @@
 import type { Assignment, Run, Runtime } from "@cardigan/domain";
 import {
+  acknowledgeRun,
   dispatchRun,
   hostOpsPending,
   postComment,
@@ -957,3 +958,263 @@ test("C-874: a missing terminal whose process is not proven gone, or an unreadab
   expect(g.owner().runtime_ref).toEqual(g.ref);
   for (const x of [f, g]) expect(x.runtime.release).not.toHaveBeenCalled();
 });
+
+// C-1063 (FEY-H-10, friends-eye A-45 on cardigan-ci): the claude process
+// stayed alive, R-213 had started and the session was silent for 37 minutes.
+// PM decided to stop it, but Host Ops' cancel was refused as agent_alive and
+// its stop as run_busy, each pointing elsewhere; the human CLI pointed back at
+// Host Ops. Only killing the remote process by hand was left.
+test("C-1063 FEY-H-10: after PM decides, Host Ops stops a live remote session with a started Run; without the decision both tools refuse with that next step", async () => {
+  const f = remote(true);
+  const worktree = {
+    worktree_path: "/srv/worktrees/fixture/A-45",
+    branch: "agent/C-28/W-45",
+    base_sha: "b".repeat(40),
+  };
+  const before = f.owner();
+  f.store.uow.run((tx) =>
+    tx.assignments.put(f.project, { ...before, ...worktree }),
+  );
+  const a = f.owner();
+  const ref = a.runtime_ref!;
+  const run = queue(f);
+  f.apply((s, actor, p) =>
+    dispatchRun(s, actor, { run_id: run.id, runtime_ref: ref }, p),
+  );
+  f.apply(
+    (s, actor, p) => acknowledgeRun(s, actor, { run_id: run.id }, p),
+    f.actorFor(a),
+  );
+  f.advance(37 * 60_000);
+  const stop = (pm_decision_entry_id?: string, reason = "PM 决定停止") =>
+    f.service.tools.execute(f.context, "host_ops_stop_assignment", {
+      target_id: a.id,
+      reason,
+      idempotency_key: `stop:${a.id}:${pm_decision_entry_id ?? "none"}`,
+      ...(pm_decision_entry_id ? { pm_decision_entry_id } : {}),
+    });
+  const refusal = (p: Promise<unknown>) =>
+    p.then(
+      () => undefined,
+      (e: { code: string; message: string }) => e,
+    );
+  // Without a decision the guards hold, and each refusal names the step
+  // that works instead of the other tool or the host CLI.
+  const cancelled = await refusal(f.execute("host_ops_cancel_run", run.id));
+  expect(cancelled).toMatchObject({ code: "illegal_transition" });
+  expect(cancelled?.message).toContain("worker 显示 Agent 进程仍在运行");
+  expect(cancelled?.message).toContain("当前已静默 37 分钟");
+  expect(cancelled?.message).toContain("pm_decision_entry_id");
+  const stopped = await refusal(stop());
+  expect(stopped?.message).toContain("上一轮没有结束");
+  expect(stopped?.message).toContain("pm_decision_entry_id");
+  for (const message of [cancelled?.message, stopped?.message])
+    expect(message).not.toContain("cardigan assignment stop");
+  expect(f.runtime.release).not.toHaveBeenCalled();
+  // Host Ops cannot write the decision itself.
+  const own = f.apply(
+    (s, actor, p) =>
+      postComment(
+        s,
+        actor,
+        { card_id: f.target.card.id, body: `停止 ${a.id}` },
+        p,
+      ),
+    f.actorFor(f.ops),
+  );
+  expect(await refusal(stop(own.id))).toMatchObject({
+    message: expect.stringContaining("不是 PM 或管理员写的"),
+    details: { reason: "pm_decision_not_pm" },
+  });
+  expect(f.runtime.release).not.toHaveBeenCalled();
+  // The decision is written on the card (here by the administrator).
+  const decision = f.apply((s, actor, p) =>
+    postComment(
+      s,
+      actor,
+      {
+        card_id: f.target.card.id,
+        body: `${a.id} 的 ${run.id} 已失活，决定停止 ${a.id}`,
+      },
+      p,
+    ),
+  );
+  const result = await stop(decision.id);
+  expect(result).toMatchObject({
+    assignment_id: a.id,
+    result: "session_stopped",
+    basis: "pm_decision",
+  });
+  // Closed first and the exit proven; the started Run is cancelled; the
+  // Assignment, worktree and branch stay.
+  expect(f.runtime.release).toHaveBeenCalledExactlyOnceWith(ref, {
+    force: true,
+  });
+  expect(f.owner()).toMatchObject({
+    status: "active",
+    runtime_ref: null,
+    ...worktree,
+  });
+  expect(f.state().runs.find((r) => r.id === run.id)?.status).toBe("cancelled");
+  expect(
+    f
+      .state()
+      .events.filter((e) => e.type === "session_replaced")
+      .map((e) => e.payload),
+  ).toMatchObject([
+    {
+      reason: "pm_decided_stop",
+      trigger: "host_ops",
+      tool: "host_ops_stop_assignment",
+      requested_by: f.ops.id,
+      pm_decision_entry_id: decision.id,
+      cancelled_run_ids: [run.id],
+      old_runtime_ref: ref,
+    },
+  ]);
+  // Idempotent replay, no second close.
+  expect(await stop(decision.id)).toEqual(result);
+  expect(f.runtime.release).toHaveBeenCalledOnce();
+});
+
+test("C-1063: on a PM decision Host Ops cancels a started remote Run with its live session, only once the terminal is closed", async () => {
+  const f = remote(true);
+  const a = f.owner();
+  const ref = a.runtime_ref!;
+  const run = queue(f);
+  f.apply((s, actor, p) =>
+    dispatchRun(s, actor, { run_id: run.id, runtime_ref: ref }, p),
+  );
+  const decision = f.apply((s, actor, p) =>
+    postComment(
+      s,
+      actor,
+      { card_id: f.target.card.id, body: `决定停止 ${a.id}` },
+      p,
+    ),
+  );
+  const cancel = (key: string) =>
+    f.service.tools.execute(f.context, "host_ops_cancel_run", {
+      target_id: run.id,
+      reason: "PM 决定停止",
+      pm_decision_entry_id: decision.id,
+      idempotency_key: `cancel:${run.id}:${key}`,
+    });
+  // The terminal could not be closed: nothing is settled.
+  const close = vi.mocked(f.runtime.release).getMockImplementation()!;
+  vi.mocked(f.runtime.release).mockImplementationOnce(async () => ({
+    ok: false,
+    error: { code: "runtime_unavailable", message: "worker unreachable" },
+  }));
+  await expect(cancel("first")).rejects.toMatchObject({
+    code: "illegal_transition",
+    message: expect.stringContaining("关闭终端失败"),
+  });
+  expect(f.owner().runtime_ref).toEqual(ref);
+  expect(f.state().runs.find((r) => r.id === run.id)?.status).toBe(
+    "dispatched",
+  );
+  vi.mocked(f.runtime.release).mockImplementation(close);
+  expect(await cancel("second")).toMatchObject({
+    assignment_id: a.id,
+    run_id: run.id,
+    result: "session_stopped",
+    basis: "pm_decision",
+  });
+  expect(f.owner().runtime_ref).toBeNull();
+  expect(f.state().runs.find((r) => r.id === run.id)?.status).toBe("cancelled");
+  expect(
+    f
+      .state()
+      .events.filter((e) => e.type === "session_replaced")
+      .map((e) => e.payload),
+  ).toMatchObject([
+    {
+      reason: "pm_decided_stop",
+      tool: "host_ops_cancel_run",
+      run_id: run.id,
+      pm_decision_entry_id: decision.id,
+    },
+  ]);
+});
+
+// C-1063 (FEY-H-10): the managed stop behind `cardigan assignment stop` (and
+// the Workbench) on a worker session whose Agent is alive and whose Run has
+// started: Run cancelled, terminal closed, exit confirmed, worktree kept.
+test.each(["linux", "darwin"] as const)(
+  "C-1063 FEY-H-10 (%s worker): the human's managed stop ends a live remote session with a started Run and keeps the worktree",
+  async (os) => {
+    const f = dispatchFixture("worker", "none", os);
+    fixtures.push(f);
+    const target = f.create();
+    const run = f.session(target.assignment, false);
+    const owner = () =>
+      f.state().assignments.find((a) => a.id === target.assignment.id)!;
+    const worktree = {
+      worktree_path: "/srv/worktrees/fixture/A-45",
+      branch: "agent/C-28/W-45",
+      base_sha: "b".repeat(40),
+    };
+    const before = owner();
+    f.store.uow.run((tx) =>
+      tx.assignments.put(f.project, { ...before, ...worktree }),
+    );
+    const ref = owner().runtime_ref!;
+    expect(ref.machine_id).toBe("worker");
+    expect(f.state().runs.find((r) => r.id === run.id)?.status).not.toBe(
+      "completed",
+    );
+    f.advance(37 * 60_000);
+    let closed = false;
+    const result = <T>(value: T) => ({ ok: true as const, value });
+    const runtime: Runtime = {
+      status: vi.fn(async () =>
+        result({
+          process: closed ? ("exited" as const) : ("alive" as const),
+          agent: "unknown" as const,
+          observed_seq: 1,
+        }),
+      ),
+      // The worker sees this exact session's claude process alive.
+      observe_retirement: vi.fn(async () =>
+        result(closed ? ("exited" as const) : ("alive" as const)),
+      ),
+      release: vi.fn(async () => {
+        closed = true;
+        return result(undefined);
+      }),
+      wake: vi.fn(),
+      provision: vi.fn(),
+      interrupt: vi.fn(),
+      resume_or_replace: vi.fn(),
+      human_entry: vi.fn(),
+    };
+    const stopped = await host.stopWorkItemSession({
+      store: f.store,
+      project_id: f.project,
+      assignment_id: target.assignment.id,
+      runtime,
+      reason: "stopped by human",
+      apply: (reduce) => f.apply(reduce),
+    });
+    expect(stopped).toMatchObject({
+      released: true,
+      aborted: true,
+      held: false,
+    });
+    expect(runtime.release).toHaveBeenCalledExactlyOnceWith(ref, {
+      force: true,
+    });
+    expect(f.state().runs.find((r) => r.id === run.id)?.status).toBe(
+      "cancelled",
+    );
+    expect(owner()).toMatchObject({
+      status: "active",
+      runtime_ref: null,
+      ...worktree,
+    });
+    const types = f.state().events.map((e) => e.type);
+    expect(types).toContain("assignment_stop_exit_confirmed");
+    expect(types).toContain("assignment_stop_released");
+  },
+);

@@ -34,6 +34,7 @@ export interface HostOpsToolOptions {
         dispatch_stall_id?: string;
         machine_id?: string;
         ios_simulator_udids?: readonly string[];
+        pm_decision_entry_id?: string;
       },
     ): Promise<unknown> | unknown;
   };
@@ -48,6 +49,14 @@ export function hostOpsTools(options: HostOpsToolOptions = {}) {
     return options.hostOps;
   };
   const reason = z.string().trim().min(1);
+  // C-1063: the card entry (comment or instruction) in which a PM decided to
+  // stop the session; the host verifies its author, target and time.
+  const pm_decision_entry_id = z
+    .string()
+    .regex(/^C-[1-9][0-9]*#[1-9][0-9]*$/u)
+    .optional();
+  const decision = (id: string | undefined) =>
+    id === undefined ? {} : { pm_decision_entry_id: id };
   return [
     defineTool({
       name: "host_ops_inspect_worker",
@@ -96,28 +105,36 @@ export function hostOpsTools(options: HostOpsToolOptions = {}) {
     defineTool({
       name: "host_ops_cancel_run",
       description:
-        "Cancel a numbered Run. A queued Run that never started is cancelled at once without touching any terminal or live session; a started Run is cancelled after the host confirms terminal exit.",
-      input: z.object({ run_id: id("run"), reason, idempotency_key }),
+        "Cancel a numbered Run. A queued Run that never started is cancelled at once without touching any terminal or live session; a started Run is cancelled after the host confirms terminal exit. With pm_decision_entry_id (a comment or instruction in which a PM or the administrator decided to stop this Assignment, naming its A-n, written after its current session was launched) the session is stopped with it although its Agent is alive: terminal closed, exit confirmed, worktree and branch kept.",
+      input: z.object({
+        run_id: id("run"),
+        reason,
+        pm_decision_entry_id,
+        idempotency_key,
+      }),
       handler: (p, c) =>
         host().execute(c, "host_ops_cancel_run", {
           target_id: p.run_id,
           reason: p.reason,
+          ...decision(p.pm_decision_entry_id),
           idempotency_key: p.idempotency_key,
         }),
     }),
     defineTool({
       name: "host_ops_stop_assignment",
       description:
-        "Managed stop of a work-item session whose previous turn ended and that is idle (CLI reports done; for Claude Code or Codex, which report no activity, the CLI shows its empty editor; or its Agent CLI is gone), like `cardigan assignment stop`: closes the terminal, confirms the exit and keeps the worktree, branch and queued work. When the terminal is already gone from the runtime (not found), it closes nothing and settles the session only after proving that no process of this launch is left on the worker; a reference whose exit cannot be proven is kept. Never queues a Run.",
+        "Managed stop of a work-item session whose previous turn ended and that is idle (CLI reports done; for Claude Code or Codex, which report no activity, the CLI shows its empty editor; or its Agent CLI is gone), like `cardigan assignment stop`: closes the terminal, confirms the exit and keeps the worktree, branch and queued work. When the terminal is already gone from the runtime (not found), it closes nothing and settles the session only after proving that no process of this launch is left on the worker; a reference whose exit cannot be proven is kept. Never queues a Run. With pm_decision_entry_id (a comment or instruction in which a PM or the administrator decided to stop this Assignment, naming its A-n, written after its current session was launched) a busy session is stopped too: its unfinished Runs are cancelled, the terminal is closed and the exit confirmed; a human stop, pending host operation or role upgrade still keeps it.",
       input: z.object({
         assignment_id: id("assignment"),
         reason,
+        pm_decision_entry_id,
         idempotency_key,
       }),
       handler: (p, c) =>
         host().execute(c, "host_ops_stop_assignment", {
           target_id: p.assignment_id,
           reason: p.reason,
+          ...decision(p.pm_decision_entry_id),
           idempotency_key: p.idempotency_key,
         }),
     }),
