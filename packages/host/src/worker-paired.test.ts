@@ -18,6 +18,7 @@ import {
   pairedAccount,
   pairedSetupCommand,
   parsePairedIds,
+  reservePairedDraft,
   writePairedDraft,
   writePairedSetupScript,
 } from "./worker-paired.js";
@@ -530,4 +531,49 @@ test("a writer outside the lock is never overwritten; a held lock gives up after
   ).rejects.toThrow("worker_busy");
   release();
   expect(await holder).toBe("appended");
+});
+
+test("drafts for one machine are reserved under the configuration lock and see each other", async () => {
+  live([machine("deck", [binding("sensen", 2201)])]);
+  const reserve = (project: string, extra = {}) =>
+    reservePairedDraft({
+      configRoot: root,
+      dataDir,
+      project,
+      machine: "deck",
+      device: device(),
+      ...extra,
+    });
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered: () => void = () => {};
+  const inside = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  // Another writer (a runtime-workers.yaml append) holds the lock.
+  const holder = appendWorkerBinding(
+    root,
+    dataDir,
+    pairedConfig("other", "deck", 2290),
+    {
+      holding: async () => {
+        entered();
+        await held;
+      },
+    },
+  );
+  await inside;
+  await expect(reserve("kestrel", { attempts: 1, retryMs: 1 })).rejects.toThrow(
+    "worker_busy",
+  );
+  const waiting = reserve("kestrel", { retryMs: 5 });
+  release();
+  await holder;
+  const [first, second] = [await waiting, await reserve("friends-eye")];
+  expect(second.raw.uid).toBeGreaterThan(first.raw.uid);
+  expect(readFileSync(join(root, "worker-deck-kestrel.yaml"), "utf8")).toBe(
+    stringify(first.raw),
+  );
 });
