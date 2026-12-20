@@ -921,7 +921,7 @@ test("C-1059: add on a paired machine derives the draft, prints one setup line, 
   expect(output).toContain("account: blocked");
   expect(output).toContain("在控制主机执行上面那一行设备命令");
   expect(output).toMatch(
-    /^scp .* 'admin@worker\.invalid:cardigan-setup-kestrel\.py' && ssh -t .* sudo \/usr\/bin\/python3 -IB cardigan-setup-kestrel\.py$/mu,
+    /^scp .* 'admin@worker\.invalid:cardigan-setup-kestrel\.py' && ssh -t .* sudo '\/usr\/bin\/python3' -IB 'cardigan-setup-kestrel\.py'$/mu,
   );
   expect(output).toContain("已追加到 runtime-workers.yaml");
   expect(queryIds).toHaveBeenCalledTimes(1);

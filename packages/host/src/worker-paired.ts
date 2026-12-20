@@ -389,7 +389,7 @@ export function pairedSetupCommand(
   const scpHost = isIP(host) === 6 ? `[${host}]` : host;
   return [
     `scp ${options} -P ${e.port ?? 22} ${quote(file)} ${quote(`${user}@${scpHost}:${remote}`)}`,
-    `ssh -t ${options} -p ${e.port ?? 22} ${quote(`${user}@${host}`)} sudo ${python} -IB ${remote}`,
+    `ssh -t ${options} -p ${e.port ?? 22} ${quote(`${user}@${host}`)} sudo ${quote(python)} -IB ${quote(remote)}`,
   ].join(" && ");
 }
 

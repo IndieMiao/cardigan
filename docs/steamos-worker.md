@@ -249,6 +249,14 @@ Python 3 是系统自带的 `/usr/bin/python3`。Git 以体检报告和“工具
 - 内存与显存共用：模拟器、Godot 和构建一起跑时内存最紧，`MemoryMax` 不要按整机内存填。
 - Deck 的 AMD 核显不会登记成 GPU 能力；模拟器工作项靠 `android.emulator` 选机，不受影响。
 
+## 已配对机器加项目
+
+Deck 已经服务过别的项目时，照 [Linux 手册“已配对机器加项目”](linux-worker.md#已配对机器加项目)在控制主机跑 `cardigan worker add --project <新项目> --machine <机器> --admin deck`，再执行它打印的一行设备命令。与 Linux 的差别只在位置：
+
+- 工作根沿用同机布局 `/home/cardigan-workers/<项目>`，不落到只读的 `/srv`；
+- 第 3 节里按账号手工建的 Node、pnpm、hc 链接，设置脚本会照同机已有账号的 `~/.local/bin` 给新账号建好，不用再逐个 `ln -s`；
+- `user-<UID>.slice` 的上限照同机已有账号（例如 6 核、10G、4096 个任务）写在 `/etc/systemd/system`，系统更新后保留；不会用 1 核、4G、256 的示例值，除非同机账号都没设。
+
 ## 已知限制（实验支持）
 
 - 后台自动升级 helper（Linux 手册“一次接入，之后由后台升级 helper”）要往 `/opt` 安装入口，SteamOS 上不可用；helper 升级按 Linux 手册的人工步骤，把 `/opt/cardigan` 换成 `/home/cardigan-release`。

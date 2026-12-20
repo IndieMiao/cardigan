@@ -236,7 +236,7 @@ test("through a relay each new binding gets the next free tunnel port, counting 
 });
 
 test("an unpaired machine, a taken account, an existing binding or a bad device answer are refused", () => {
-  live([machine("deck", [binding("sensen", 2201)])]);
+  live([machine("deck", [binding("sensen", 2201), binding("alpha", 2202)])]);
   const derive = (project: string, m = "deck", d = device()) =>
     derivePairedDraft({
       configRoot: root,
@@ -301,7 +301,7 @@ test("the setup command keeps both host keys pinned and names only the operator'
     "'admin@mini-2.example.ts.net:cardigan-setup-kestrel.py'",
   );
   expect(line).toMatch(
-    /&& ssh -t .* 'admin@mini-2\.example\.ts\.net' sudo \/usr\/bin\/python3 -IB cardigan-setup-kestrel\.py$/u,
+    /&& ssh -t .* 'admin@mini-2\.example\.ts\.net' sudo '\/usr\/bin\/python3' -IB 'cardigan-setup-kestrel\.py'$/u,
   );
   // The operator's own key and agent on the worker leg, never Cardigan's worker key.
   expect(line).not.toContain(`'-i' '${join(root, "worker-key")}'`);
