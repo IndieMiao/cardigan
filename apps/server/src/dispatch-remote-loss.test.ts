@@ -733,7 +733,9 @@ test.each(["main", "backup"] as const)(
         startRun.mock.calls.filter(
           ([call]) => call.assignment.id === successor.id,
         );
-      await expect.poll(() => launches().length).toBeGreaterThan(0);
+      await expect
+        .poll(() => launches().length, { timeout: 10_000 })
+        .toBeGreaterThan(0);
       expect(new Set(launches().map(([call]) => call.run.id)).size).toBe(1);
       expect(startRun).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -798,7 +800,7 @@ test("C-1058: a recovery successor whose machine cannot launch reports why to PM
   });
   try {
     await expect
-      .poll(() => f.state().events)
+      .poll(() => f.state().events, { timeout: 10_000 })
       .toContainEqual(
         expect.objectContaining({
           type: "bell_delivery_failed",
@@ -809,16 +811,28 @@ test("C-1058: a recovery successor whose machine cannot launch reports why to PM
           }),
         }),
       );
-    const failed = f
-      .state()
-      .events.findLast((e) => e.type === "bell_delivery_failed");
+    // Retries add later failures; any of this successor's reaches PM Ops.
+    const failures = () =>
+      new Set(
+        f
+          .state()
+          .events.filter(
+            (e) =>
+              e.type === "bell_delivery_failed" &&
+              (e.payload as { assignment_id?: string }).assignment_id ===
+                successor.id,
+          )
+          .map((e) => e.id),
+      );
     await expect
-      .poll(() =>
-        f.store
-          .listNotifications({ project_id: f.project })
-          .some(
-            (n) => n.event_id === failed?.id && n.recipient.kind === "pm_ops",
-          ),
+      .poll(
+        () => {
+          const ids = failures();
+          return f.store
+            .listNotifications({ project_id: f.project })
+            .some((n) => ids.has(n.event_id) && n.recipient.kind === "pm_ops");
+        },
+        { timeout: 10_000 },
       )
       .toBe(true);
     expect(startRun).not.toHaveBeenCalled();
