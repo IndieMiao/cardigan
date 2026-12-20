@@ -158,6 +158,11 @@ def sleep(seconds):
 mod.sleep = sleep
 mod.now = lambda: ticks[0]
 mod.sibling_uid = lambda name: scenario.get('sibling_uids', {}).get(name)
+acl = {os.lstat(root + p).st_ino for p in scenario.get('acl', [])}
+mod.acl_safe = lambda fd: os.fstat(fd).st_ino not in acl
+mod.entry_owner = lambda d, name: tuple(owners.get(os.stat(name, dir_fd=d, follow_symlinks=False).st_ino, [4242, 4242]))
+mod.group_gid = lambda name: scenario.get('group_gid', 2000)
+mod.group_list = lambda name, gid: scenario.get('groups', [gid])
 def slice_limits(uid):
     log.append(['slice_limits', uid])
     return scenario.get('limits', {}).get(str(uid))
@@ -177,7 +182,8 @@ mod.mount_of = lambda system, path: scenario.get('mount', '/')
 listing = list(scenario.get('listing', ['denied']))
 def sudo_listing(account):
     log.append(['sudo_listing', account])
-    return listing.pop(0)
+    # The last answer repeats once the scripted ones are used up.
+    return listing.pop(0) if len(listing) > 1 else listing[0]
 mod.sudo_listing = sudo_listing
 def install_layout(system, project, files):
     log.append(['install_layout', system, project, sorted(files)])
@@ -875,7 +881,8 @@ test("C-1059: a rerun repairs HOME drift, stale helpers and the sudo listing, an
       layout: true,
       seed,
       taken: { names: ["cg_demo"], ids: [2000] },
-      listing: ["password", "denied"],
+      // The rerun asks once before any change, then again to set the listing.
+      listing: ["password", "password", "denied"],
       limits: { "2000": SIX_CORES },
     },
     root,
@@ -965,7 +972,7 @@ test("C-1059: a rerun on anything but the exact planned account changes nothing"
   expect(tunnel.code).toBe(3);
   expect(tunnel.err).toContain("authorized_keys 与计划不符");
   for (const o of [other, forged, tunnel]) {
-    expect(o.log).toEqual([]);
+    expect(o.log.filter((l) => l[0] !== "sudo_listing")).toEqual([]);
     expect(o.err).toContain("未做任何改动");
   }
   // HOME owned by a third account is refused, not taken over.
@@ -1026,4 +1033,124 @@ test("C-1059: version 2 plans name only other dedicated accounts and a valid tun
     expect(o.code, JSON.stringify(bad)).toBe(2);
     expect(o.log).toEqual([]);
   }
+});
+
+test("C-1059: HOME drift is repaired only when nothing was planted while the account owned it", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const first = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true },
+    root,
+  );
+  expect(first.code, first.err).toBe(0);
+  const taken = { names: ["cg_demo"], ids: [2000] };
+  const drift = { ...owners(first), "/home/cg_demo": [2000, 2000] };
+  const rerun = (extra: Record<string, unknown>) =>
+    scenario(
+      deviceInitScript(paired({ siblings: [] })),
+      {
+        layout: true,
+        taken,
+        ...extra,
+        seed: { ...drift, ...(extra.seed as object) },
+      },
+      root,
+    );
+  const unchanged = (o: Outcome, message: string) => {
+    expect(o.code).not.toBe(0);
+    expect(o.err).toContain(message);
+    expect(o.log.filter((l) => l[0] !== "sudo_listing")).toEqual([]);
+  };
+  // An authorized_keys the account wrote itself, with the right line.
+  unchanged(
+    await rerun({
+      seed: { "/home/cg_demo/.ssh/authorized_keys": [2000, 2000] },
+    }),
+    "authorized_keys 与计划不符",
+  );
+  // An ACL left on a directory it owned.
+  unchanged(await rerun({ acl: ["/home/cg_demo"] }), "/home/cg_demo 带有 ACL");
+  unchanged(
+    await rerun({ acl: ["/home/cg_demo/.local/bin"] }),
+    "/home/cg_demo/.local/bin 带有 ACL",
+  );
+  // A tool the account put into its bin while it owned .local/bin.
+  writeFileSync(join(root, "home/cg_demo/.local/bin/node"), "fake", {
+    mode: 0o750,
+  });
+  unchanged(
+    await rerun({ seed: { "/home/cg_demo/.local/bin": [2000, 2000] } }),
+    ".local/bin/node 不是 root 持有的工具",
+  );
+  rmSync(join(root, "home/cg_demo/.local/bin/node"));
+  // Nothing planted: repaired.
+  const fixed = await rerun({});
+  expect(fixed.code, fixed.err).toBe(0);
+  expect(fixed.tree["/home/cg_demo"]).toMatchObject({ owner: [0, 2000] });
+});
+
+test("C-1059: a rerun stops before any change when the account gained a group or sudo", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const first = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true },
+    root,
+  );
+  expect(first.code, first.err).toBe(0);
+  const base = {
+    layout: true,
+    taken: { names: ["cg_demo"], ids: [2000] },
+    seed: { ...owners(first), "/home/cg_demo": [2000, 2000] },
+  };
+  for (const [extra, message] of [
+    [{ groups: [2000, 27] }, "加入了其它组（27）"],
+    [{ group_gid: 2001 }, "组 cg_demo 不存在或 GID 与计划不符"],
+    [{ listing: ["other"] }, "没有得到明确拒绝"],
+  ] as const) {
+    const o = await scenario(
+      deviceInitScript(paired({ siblings: [] })),
+      { ...base, ...extra },
+      root,
+    );
+    expect(o.code).toBe(3);
+    expect(o.err).toContain(message);
+    expect(o.err).toContain("未做任何改动");
+    // HOME stays as it was found.
+    expect(o.tree["/home/cg_demo"]?.owner).toEqual([2000, 2000]);
+  }
+  // macOS adds built-in groups to every account; only wheel and admin count.
+  const mac = paired({
+    os: "darwin",
+    home: "/Users/cg_demo",
+    work: "/Users/cardigan-workers/demo",
+    siblings: [],
+  });
+  const macRoot = mkdtempSync(join(dir, "fs-"));
+  const created = await scenario(
+    deviceInitScript(mac),
+    { os: "darwin", layout: true },
+    macRoot,
+  );
+  expect(created.code, created.err).toBe(0);
+  const macBase = {
+    os: "darwin",
+    layout: true,
+    taken: { names: ["cg_demo"], ids: [2000] },
+    seed: owners(created),
+  };
+  const implicit = await scenario(
+    deviceInitScript(mac),
+    { ...macBase, groups: [2000, 12, 61, 701] },
+    macRoot,
+  );
+  expect(implicit.code, implicit.err).toBe(0);
+  const admin = await scenario(
+    deviceInitScript(mac),
+    { ...macBase, groups: [2000, 12, 80] },
+    macRoot,
+  );
+  expect(admin.code).toBe(3);
+  expect(admin.err).toContain("加入了其它组（80）");
 });

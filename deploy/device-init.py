@@ -503,6 +503,21 @@ def owner(fd):
     return info.st_uid, info.st_gid
 
 
+# wheel and admin on macOS; any other group on Linux.
+ADMIN_GROUPS = {0, 80}
+
+
+def group_gid(name):
+    try:
+        return grp.getgrnam(name).gr_gid
+    except KeyError:
+        return None
+
+
+def group_list(name, gid):
+    return os.getgrouplist(name, gid)
+
+
 def sibling_uid(name):
     try:
         return pwd.getpwnam(name).pw_uid
@@ -543,31 +558,80 @@ def open_chain(base, parts):
 
 
 ROOT_HELD = ('', '.ssh', '.local', '.local/bin')
+NATIVE = {}
+
+
+def load_native(data):
+    """The embedded worker-primitives.py, for its ACL check; never a copy on the device."""
+    if not NATIVE:
+        exec(compile(data, 'worker-primitives.py', 'exec'), NATIVE)
+    return NATIVE
+
+
+def acl_safe(fd):
+    return NATIVE['acl_safe'](fd)
+
+
+def entry_owner(directory, name):
+    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    return info.st_uid, info.st_gid
+
+
+def check_keys(plan, ssh):
+    """authorized_keys exactly as this script writes it: root:<group> 0640, one link, the planned line."""
+    try:
+        fd = os.open('authorized_keys', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=ssh)
+    except OSError:
+        raise Failed('%s/.ssh/authorized_keys 不存在或不是普通文件' % plan['home'])
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or owner(fd) != (0, plan['gid'])
+                or stat.S_IMODE(info.st_mode) != 0o640 or not acl_safe(fd)
+                or read_all(fd, 4096) != (key_line(plan) + '\n').encode('ascii')):
+            raise Failed('%s/.ssh/authorized_keys 与计划不符；不覆盖' % plan['home'])
+    finally:
+        os.close(fd)
 
 
 def repin(plan):
     """Give HOME and its root-held directories back to root when the system handed them to the account.
 
-    Only a directory owned by root or by the account itself is changed; a link,
-    a non-directory or another owner stops the script."""
-    fixed = []
-    for rel in ROOT_HELD:
-        path = plan['home'] + ('/' + rel if rel else '')
-        try:
-            fd = open_chain(HOME_PARENT[plan['os']], [plan['account']] + (rel.split('/') if rel else []))
-        except OSError:
-            raise Failed('%s 不是目录或无法打开（不跟随符号链接）' % path)
-        try:
-            uid, _ = owner(fd)
+    Everything is checked before the first change. While the account owned a
+    directory it could have planted contents or an ACL, so only a plain owner
+    change is repaired: a link, a non-directory, another owner, an ACL, a
+    changed authorized_keys or an account-written tool stops the script."""
+    opened, drifted = [], []
+    try:
+        for rel in ROOT_HELD:
+            path = plan['home'] + ('/' + rel if rel else '')
+            try:
+                fd = open_chain(HOME_PARENT[plan['os']], [plan['account']] + (rel.split('/') if rel else []))
+            except OSError:
+                raise Failed('%s 不是目录或无法打开（不跟随符号链接）' % path)
+            opened.append(fd)
+            uid, gid = owner(fd)
             if uid not in (0, plan['uid']):
                 raise Failed('%s 属于其它账号；请核对' % path)
-            if (uid, owner(fd)[1], stat.S_IMODE(os.fstat(fd).st_mode)) != (0, plan['gid'], 0o750):
-                chown(fd, 0, plan['gid'])
-                os.fchmod(fd, 0o750)
-                fixed.append(path)
-        finally:
+            if not acl_safe(fd):
+                raise Failed('%s 带有 ACL；请核对，不自动修复' % path)
+            if (uid, gid, stat.S_IMODE(os.fstat(fd).st_mode)) != (0, plan['gid'], 0o750):
+                drifted.append((path, fd))
+        if not drifted:
+            return []
+        check_keys(plan, opened[1])
+        bin_fd = opened[3]
+        for name in os.listdir(bin_fd):
+            info = os.stat(name, dir_fd=bin_fd, follow_symlinks=False)
+            if (entry_owner(bin_fd, name)[0] != 0 or not (stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode))
+                    or (stat.S_ISREG(info.st_mode) and info.st_mode & 0o022)):
+                raise Failed('%s/.local/bin/%s 不是 root 持有的工具；请核对，不自动修复' % (plan['home'], name))
+        for path, fd in drifted:
+            chown(fd, 0, plan['gid'])
+            os.fchmod(fd, 0o750)
+        return [path for path, _ in drifted]
+    finally:
+        for fd in opened:
             os.close(fd)
-    return fixed
 
 
 def install_file(directory, name, data, gid, mode=0o750):
@@ -587,7 +651,8 @@ def install_file(directory, name, data, gid, mode=0o750):
                 return False
         finally:
             os.close(fd)
-    staged = '.%s.cardigan-new' % name
+    # A unique name: a leftover from an interrupted run never blocks the next one.
+    staged = '.%s.%s.cardigan-new' % (name, os.urandom(6).hex())
     fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
     try:
         with os.fdopen(fd, 'wb') as out:
@@ -707,7 +772,17 @@ def apply_limits(plan, created):
             os.close(fd)
     target = directory + '/50-cardigan-worker.conf'
     if os.path.lexists(at(target)):
-        raise Failed('%s 已存在但上限未生效；请核对，不覆盖' % target)
+        # Written by an earlier run whose reload did not happen: reload, never rewrite.
+        fd = os.open(at(target), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            ours = (stat.S_ISREG(os.fstat(fd).st_mode) and owner(fd)[0] == 0
+                    and read_all(fd, 4096).startswith(b'# cardigan worker add: '))
+        finally:
+            os.close(fd)
+        if not ours:
+            raise Failed('%s 已存在但上限未生效；请核对，不覆盖' % target)
+        run([tool('systemctl') or '/usr/bin/systemctl', 'daemon-reload'])
+        return None
     text = ('# cardigan worker add: %s\n[Slice]\nCPUQuota=%d%%\nMemoryMax=%d\nTasksMax=%d\n'
             % ('limits of ' + source if source else 'documented defaults', limits['cpu_percent'], limits['memory_bytes'],
                limits['tasks']))
@@ -805,6 +880,15 @@ def converge_preflight(plan):
         record = None
     if record != (plan['uid'], plan['gid'], plan['home']):
         return ['账号 %s 已存在，但 UID、GID 或 HOME 与计划不符；不接管已有账号' % a]
+    if group_gid(a) != plan['gid']:
+        problems.append('组 %s 不存在或 GID 与计划不符' % a)
+    extra = set(group_list(a, plan['gid'])) - {plan['gid']}
+    if plan['os'] == 'darwin':
+        extra &= ADMIN_GROUPS  # macOS adds its implicit built-in groups to every account
+    if extra:
+        problems.append('账号 %s 加入了其它组（%s）；请核对' % (a, '、'.join(str(g) for g in sorted(extra))))
+    if sudo_listing(a) == 'other':
+        problems.append('%s 执行 sudo -n -l 没有得到明确拒绝；请核对 sudo 策略' % a)
     expected = (
         (p['project_marker'], 0o644, {'project': plan['project'], 'uid': plan['uid']}),
         (p['worker_marker'], 0o600, {'project': plan['project'], 'uid': plan['uid'], 'home': plan['home']}),
@@ -823,15 +907,16 @@ def converge_preflight(plan):
             a, plan['uid'], plan['project'], plan['work']]:
         problems.append('%s 与计划不符或不存在；请核对' % p['binding'])
     try:
-        fd = os.open(at(p['keys']), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            same = os.read(fd, 4097) == (key_line(plan) + '\n').encode('ascii')
-        finally:
-            os.close(fd)
-        if not same:
-            problems.append('%s 与计划不符；不覆盖' % p['keys'])
+        ssh = open_chain(HOME_PARENT[plan['os']], [a, '.ssh'])
     except OSError:
-        problems.append('%s 不存在或无法读取' % p['keys'])
+        problems.append('%s/.ssh 不是目录或无法打开' % plan['home'])
+    else:
+        try:
+            check_keys(plan, ssh)
+        except Failed as error:
+            problems.append(str(error))
+        finally:
+            os.close(ssh)
     return problems
 
 
@@ -887,6 +972,8 @@ def main(argv):
     if not is_root():
         print('需要用 sudo 运行。', file=sys.stderr)
         return 2
+    if plan['version'] == 2:
+        load_native(files['worker-primitives.py'])
     rerun = plan['version'] == 2 and user_taken(name=plan['account'])
     try:
         problems = converge_preflight(plan) if rerun else preflight(plan)
