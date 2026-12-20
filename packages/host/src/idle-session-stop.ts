@@ -4,6 +4,7 @@ import {
   type Clock,
   type ProjectId,
   releaseUnresponsiveSession,
+  type TimelineEntryId,
   type UnresponsiveRelease,
   unresponsiveReleaseBlocker,
 } from "@cardigan/domain";
@@ -28,7 +29,15 @@ import {
 export type IdleSessionStopRequest = Extract<
   UnresponsiveRelease,
   { trigger: "host_ops" }
-> & { readonly tool: "host_ops_stop_assignment" };
+> &
+  (
+    | { readonly tool: "host_ops_stop_assignment" }
+    /** C-1063: a cancel stops the session only on a PM's stop decision. */
+    | {
+        readonly tool: "host_ops_cancel_run";
+        readonly pm_decision_entry_id: TimelineEntryId;
+      }
+  );
 
 /**
  * Which positive evidence showed the session idle. C-874 `session_gone`: the
@@ -39,7 +48,9 @@ export type IdleStopBasis =
   | "agent_done"
   | "agent_exited"
   | "bound_idle_prompt"
-  | "session_gone";
+  | "session_gone"
+  /** C-1063: a PM decided to stop it; busy or not, its exit is proven. */
+  | "pm_decision";
 
 export type IdleSessionStop =
   | { readonly outcome: "settled"; readonly basis: IdleStopBasis }
@@ -79,6 +90,11 @@ const refused = (reason: string): IdleSessionStop => ({
  * even if a Run was left unfinished on it. A terminal still listed alive, a
  * process still present, an unreachable worker or an unregistered launch
  * keeps the reference (`exit_unconfirmed:*`).
+ *
+ * C-1063: with a PM's stop decision (`pm_decision_entry_id`, re-checked by
+ * the domain guard) the session is stopped although its Agent works or a Run
+ * on it is unfinished: those Runs are cancelled, and the terminal is closed
+ * and the exit proven exactly as above. Every other guard still applies.
  */
 export async function stopIdleSession(
   store: Store,
@@ -132,14 +148,17 @@ export async function stopIdleSession(
       if ("reason" in before) return refused(before.reason);
       let basis: IdleStopBasis;
       const prompt =
-        status.agent === "unknown" && !status.kept
+        request.pm_decision_entry_id === undefined &&
+        status.agent === "unknown" &&
+        !status.kept
           ? idlePromptBinding(
               project,
               before.owner,
               sessionHarness(before.state, before.owner),
             )
           : undefined;
-      if (status.agent === "done" && !status.kept) basis = "agent_done";
+      if (request.pm_decision_entry_id !== undefined) basis = "pm_decision";
+      else if (status.agent === "done" && !status.kept) basis = "agent_done";
       else if (prompt && (await boundIdlePrompt(runtime, ref, prompt)))
         basis = "bound_idle_prompt";
       else {

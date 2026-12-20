@@ -1,5 +1,5 @@
 import type { RuntimeRef } from "@cardigan/domain";
-import { RuntimeTargets } from "@cardigan/host";
+import { RuntimeTargets, runtimeWorkersPath } from "@cardigan/host";
 import {
   DEFAULT_HC_SESSION,
   describeRuntime,
@@ -151,6 +151,10 @@ export async function terminalExecution(
       throw new CliError(
         "终端的受信目标绑定不匹配，已保留旧引用供核对。",
         EXIT.failure,
+        [
+          `当前 shell 读到的 worker 登记（${runtimeWorkersFile(io)}）里没有与 ${id} 的终端 ${ref.terminal_ref}（机器 ${ref.machine_id}）一致的 worker；请在 server 的账号下用 deploy/install-cli.sh 安装的 cardigan 命令重试。`,
+          pmStopHint(id),
+        ],
       );
     return { execution: base, session };
   }
@@ -164,8 +168,26 @@ export async function terminalExecution(
     EXIT.failure,
     server === undefined && base.mode === "local"
       ? [`当前 shell 没有加载运行环境，server 也还没有登记运行时；${LOAD_HINT}`]
-      : [
-          "终端所在的运行时没有接入当前 server；如需重启，请让主机运维走 host_ops 重启，按 Needs You 中的步骤确认旧终端已退出。",
-        ],
+      : ref.machine_id !== "local"
+        ? [
+            // C-1063 (FEY-H-10): a worker terminal is reached only through
+            // its recorded worker binding; this record has none.
+            `该终端在 worker 机器 ${ref.machine_id} 上，但记录里没有 worker 目标绑定（旧版 cardigan 启动的会话），CLI 和 server 都不会按地址接入或关闭它。`,
+            `请先确认用的是 deploy/install-cli.sh 安装的当前版本 cardigan 命令（旧版命令读不到 worker 绑定）；仍报此错时把 ${id} 交给 PM，由 PM 交人在该 worker 上核实，不要手工结束进程或改数据库。`,
+          ]
+        : [
+            "终端所在的运行时没有接入当前 server；如需重启，请让主机运维走 host_ops 重启，按 Needs You 中的步骤确认旧终端已退出。",
+          ],
   );
+}
+
+/** C-1063: where `RuntimeTargets` reads the worker registrations from. */
+const runtimeWorkersFile = (io: CliIo) => runtimeWorkersPath(io.env);
+
+/**
+ * C-1063: the supported stop of a session on a worker this shell cannot
+ * reach: the server reaches it through its own worker registration.
+ */
+function pmStopHint(id: string) {
+  return `需要停止且 server 能连上该 worker 时：PM 在卡上写明停止 ${id} 的决定后，主机运维用 host_ops_stop_assignment 并带上那条评论的编号（pm_decision_entry_id）停止；系统取消未完成的 Run、关闭终端并确认退出，保留工作区和分支。`;
 }

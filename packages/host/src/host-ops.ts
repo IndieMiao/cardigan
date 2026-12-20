@@ -39,6 +39,7 @@ import {
   observedLocalExitCause,
   type ProjectId,
   pendingHostOpsActions,
+  pmStopDecisionBlocker,
   prepareHostOpsAction,
   type RetirementStop,
   type Run,
@@ -58,6 +59,7 @@ import {
   silentRun,
   silentRunSince,
   systemTurnOwner,
+  type TimelineEntryId,
   type UpstreamDiagnosis,
   type UpstreamHoldDetail,
   type WorkerInspectionRequest,
@@ -706,6 +708,7 @@ export class HostOpsService {
       dispatch_stall_id?: string;
       machine_id?: string;
       ios_simulator_udids?: readonly string[];
+      pm_decision_entry_id?: string;
     },
   ) {
     const { store } = this.options,
@@ -788,6 +791,17 @@ export class HostOpsService {
     if (tool === "host_ops_cancel_run") {
       const direct = await this.cancelQueued(context, project, p, invocation);
       if (direct) return direct;
+      // C-1063: a PM decided to stop this session; the Run is cancelled with
+      // it although its Agent is alive (terminal closed, exit proven).
+      if (p.pm_decision_entry_id !== undefined) {
+        const stopped = await this.stopIdle(
+          context,
+          project,
+          p,
+          "host_ops_cancel_run",
+        );
+        return unwrap(store.runIdempotent(invocation, () => stopped)).value;
+      }
     }
     // C-672: a worker terminal still live after its Agent CLI exited has
     // nothing left to stop. Close it and settle the session through the same
@@ -899,6 +913,13 @@ export class HostOpsService {
                       remote.assignment_id,
                     ),
                   )
+                : ""
+            }${
+              // C-1063: a live or working Agent is never a dead end.
+              ["agent_alive", "agent_active", "run_not_silent"].includes(
+                remote.refusal,
+              )
+                ? `。下一步：${pmStopNextStep(remote.assignment_id)}`
                 : ""
             }`,
             { reason: remote.refusal },
@@ -1308,15 +1329,19 @@ export class HostOpsService {
   private async stopIdle(
     context: ToolContext,
     project: ProjectId,
-    p: { target_id: string; reason?: string },
+    p: { target_id: string; reason?: string; pm_decision_entry_id?: string },
+    tool:
+      | "host_ops_stop_assignment"
+      | "host_ops_cancel_run" = "host_ops_stop_assignment",
   ) {
     const { store } = this.options;
     const actor = context.identity.actor;
     const reason = p.reason?.trim();
     if (!reason) throw new ToolError("validation_failed", "reason is required");
-    const a = store.uow.read((tx) => {
+    const decision = p.pm_decision_entry_id as TimelineEntryId | undefined;
+    const { a, run } = store.uow.read((tx) => {
       const state = loadCommandState(tx, project);
-      unwrap(checkHostOpsAccess(state, actor, "host_ops_stop_assignment"));
+      unwrap(checkHostOpsAccess(state, actor, tool));
       if (
         actor.kind === "assignment" &&
         hostOpsPending(state.events, actor.assignment_id)
@@ -1325,10 +1350,38 @@ export class HostOpsService {
           "illegal_transition",
           "The operator has a pending session operation",
         );
-      return state.assignments.find((v) => v.id === p.target_id);
+      const run =
+        tool === "host_ops_cancel_run"
+          ? state.runs.find((r) => r.id === p.target_id)
+          : undefined;
+      const a = state.assignments.find(
+        (v) => v.id === (run?.assignment_id ?? p.target_id),
+      );
+      // C-1063: say what is wrong with the decision before touching anything;
+      // the domain guard checks it again right before and while settling.
+      const invalid =
+        a && decision !== undefined
+          ? pmStopDecisionBlocker(state, a, decision)
+          : undefined;
+      if (invalid)
+        throw new ToolError(
+          "illegal_transition",
+          `会话未停止：${idleStopRefusalText(invalid, a?.id)}`,
+          { reason: invalid },
+        );
+      return { a, run };
     });
-    if (!a || actor.kind !== "assignment")
-      throw new ToolError("not_found", "Assignment not found");
+    if (
+      !a ||
+      actor.kind !== "assignment" ||
+      (tool !== "host_ops_stop_assignment" && !run)
+    )
+      throw new ToolError(
+        "not_found",
+        tool === "host_ops_cancel_run"
+          ? "Run not found"
+          : "Assignment not found",
+      );
     if (a.scope !== "work_item" || a.external)
       throw new ToolError(
         "illegal_transition",
@@ -1336,18 +1389,26 @@ export class HostOpsService {
         { reason: "not_managed" },
       );
     const ref = a.runtime_ref;
+    const base = {
+      trigger: "host_ops" as const,
+      requested_by: actor.assignment_id,
+      reason,
+    };
     const outcome = await stopIdleSession(
       store,
       project,
       a,
       this.options.runtime,
       this.clock,
-      {
-        trigger: "host_ops",
-        requested_by: actor.assignment_id,
-        tool: "host_ops_stop_assignment",
-        reason,
-      },
+      tool === "host_ops_cancel_run" && run && decision !== undefined
+        ? { ...base, tool, run_id: run.id, pm_decision_entry_id: decision }
+        : {
+            ...base,
+            tool: "host_ops_stop_assignment",
+            ...(decision !== undefined
+              ? { pm_decision_entry_id: decision }
+              : {}),
+          },
       {
         execution: this.stallExecution(project, a.machine_id),
         proof: this.options.unresponsiveProof,
@@ -1356,7 +1417,7 @@ export class HostOpsService {
     if (outcome.outcome === "refused")
       throw new ToolError(
         "illegal_transition",
-        `会话未停止：${idleStopRefusalText(outcome.reason)}`,
+        `会话未停止：${idleStopRefusalText(outcome.reason, a.id)}`,
         { reason: outcome.reason },
       );
     context.revalidateToken?.();
@@ -1366,12 +1427,15 @@ export class HostOpsService {
         .catch(() => undefined);
     return {
       assignment_id: a.id,
+      ...(run ? { run_id: run.id } : {}),
       result: "session_stopped" as const,
       basis: outcome.basis,
       message:
         outcome.basis === "session_gone"
           ? "原终端已不存在，该指派登记的进程也已不在：已确认旧会话退出并结案回收；工作区、分支和排队的工作保留，系统按受管入口新起会话。"
-          : "已停止上一轮已结束的空闲会话：关闭终端、确认退出并结算；工作区、分支和排队的工作保留，系统按受管入口新起会话。",
+          : outcome.basis === "pm_decision"
+            ? `已按 PM 的决定（${decision}）停止会话：取消该会话上未完成的 Run、关闭终端并确认退出；工作区、分支和从未开始的排队工作保留，有新工作时系统按受管入口新起会话。`
+            : "已停止上一轮已结束的空闲会话：关闭终端、确认退出并结算；工作区、分支和排队的工作保留，系统按受管入口新起会话。",
     };
   }
   /**
@@ -3241,8 +3305,30 @@ const AGENT_UNKNOWN_REFUSAL =
 const AGENT_UNKNOWN_NEXT_STEPS =
   "下一步：1. 过几分钟重试本工具，会话回到空输入框后即可停止；排队 Run 等这个会话时，停滞巡检在会话停在空输入框满阈值（默认 10 分钟）后也会自动释放。2. 用 host_ops_read_diagnostics 看该指派的 Run 和最后活动时间，有已开始的 Run 说明上一轮没结束，等它结束。3. 长时间仍不回到空输入框，请 PM 在卡上点名该指派，让它结束这一轮或处理确认框。";
 
+/**
+ * C-1063 (FEY-H-10): the supported next step once a PM decided to stop a
+ * session that is not idle. Never points back at a path that refuses it.
+ */
+export function pmStopNextStep(id = "该指派") {
+  return `PM 已决定停止 ${id} 时：请 PM 在卡上写一条评论，写明停止 ${id} 的决定（正文含指派编号 ${id}，在当前会话启动之后写），再带上这条评论的编号调用 host_ops_stop_assignment（pm_decision_entry_id，如 C-28#15）；系统会取消该会话上未完成的 Run、关闭终端并确认退出，保留工作区和分支。`;
+}
+
+/** C-1063: why a card entry does not authorize the stop, and what does. */
+const PM_DECISION_REFUSALS: Record<string, string> = {
+  pm_decision_missing:
+    "找不到这条 PM 停止决定：条目不存在、已撤回，或不是评论或指令",
+  pm_decision_not_pm: "这条条目不是 PM 或管理员写的，不能作为停止决定",
+  pm_decision_unrelated: "这条条目没有写明要停止的指派编号",
+  pm_decision_stale:
+    "这条条目写于当前会话启动之前，针对的是更早的会话，不能停止现在这个会话",
+};
+
 /** C-759: why a managed stop of an idle session did not apply. */
-export function idleStopRefusalText(reason: string) {
+export function idleStopRefusalText(reason: string, id?: string) {
+  if (PM_DECISION_REFUSALS[reason])
+    return `${PM_DECISION_REFUSALS[reason]}。下一步：${pmStopNextStep(id)}`;
+  if (reason === "run_busy")
+    return `该会话上还有已开始或正在启动的 Run，上一轮没有结束。下一步：等这一轮结束后重试本工具；${pmStopNextStep(id)}`;
   const fixed: Record<string, string> = {
     no_session: "该指派没有在运行的终端",
     not_managed: "只能停止受管工作项指派的会话",
@@ -3251,7 +3337,6 @@ export function idleStopRefusalText(reason: string) {
     locked: "该指派正在启动、交接或执行其它主机操作，稍后再试",
     session_changed: "会话已更换，请重新读取诊断",
     delivery_in_progress: "正在向该会话投递通知",
-    run_busy: "该会话上还有已开始或正在启动的 Run，上一轮没有结束",
     stopped_by_human: "人已停止该指派，只能由人启动",
     operation_pending: "该指派有主机操作、Run 停止或启动在途",
     upgrade_pending: "该指派有待完成的角色升级",
@@ -3262,9 +3347,9 @@ export function idleStopRefusalText(reason: string) {
   };
   if (fixed[reason]) return fixed[reason];
   if (reason === "agent_unknown")
-    return `${AGENT_UNKNOWN_REFUSAL}${AGENT_UNKNOWN_NEXT_STEPS}`;
+    return `${AGENT_UNKNOWN_REFUSAL}${AGENT_UNKNOWN_NEXT_STEPS}4. ${pmStopNextStep(id)}`;
   if (reason.startsWith("agent_"))
-    return `Agent 不是空闲状态（${reason.slice(6)}），不关闭终端。下一步：等这一轮结束后重试本工具；会话停在确认框或输入框有草稿时，请 PM 在卡上点名该指派处理。`;
+    return `Agent 不是空闲状态（${reason.slice(6)}），不关闭终端。下一步：等这一轮结束后重试本工具；会话停在确认框或输入框有草稿时，请 PM 在卡上点名该指派处理；${pmStopNextStep(id)}`;
   if (reason.startsWith("exit_unconfirmed")) {
     // C-874: say which half of the exit proof is missing.
     const why = (

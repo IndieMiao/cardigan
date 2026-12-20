@@ -796,6 +796,36 @@ describe("C-152: server-registered runtime", () => {
     expect(result.output).not.toContain("启动配置不合法");
     expect(calls()).toEqual([]);
   });
+
+  // C-1063 (FEY-H-10): the stop of a worker terminal pointed the human at
+  // host_ops, whose tools refused it in turn.
+  test("stop of a worker terminal without a worker binding names the cause and never points back at host_ops", async () => {
+    registerAgentSsh();
+    updateAssignment({
+      runtime_ref: {
+        machine_id: "cardigan-ci",
+        runtime_machine: "friends-eye-cardigan-ci",
+        terminal_ref: "friends-eye-cardigan-ci/t2",
+        agent_name: "fixture",
+      },
+    });
+    const result = await cli([
+      "assignment",
+      "stop",
+      "A-1",
+      "--project",
+      "fixture",
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "终端 friends-eye-cardigan-ci/t2 记录在运行时机器 friends-eye-cardigan-ci",
+    );
+    expect(result.output).toContain(
+      "该终端在 worker 机器 cardigan-ci 上，但记录里没有 worker 目标绑定",
+    );
+    expect(result.output).not.toContain("host_ops 重启");
+    expect(calls()).toEqual([]);
+  });
 });
 
 test.skipIf(process.platform !== "linux")(
