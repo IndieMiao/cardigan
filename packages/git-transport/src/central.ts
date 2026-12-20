@@ -53,6 +53,9 @@ import {
   mergePushCommand,
   type PushRequest,
   type PushResult,
+  parseRemoteHead,
+  type RemoteHeadResult,
+  remoteHeadCommand,
 } from "./merge-push.js";
 import {
   type GitTimeoutOptions,
@@ -302,6 +305,66 @@ export class CentralGitTransport
         },
       );
       return outcome;
+    } catch {
+      return { status: "failed", reason: "other" };
+    }
+  }
+  /**
+   * C-1057: the push route's remote branch head, read with the route's own key.
+   * Failures are classified like a push; raw output never leaves.
+   */
+  async readPushRemoteHead(
+    repository: string,
+    input: Omit<PushRequest, "sha">,
+  ): Promise<RemoteHeadResult> {
+    try {
+      if (dirname(repository) !== this.root)
+        throw new Error("Unexpected center");
+      await this.privateDirectory(this.root);
+      await this.privateDirectory(repository);
+      const command = remoteHeadCommand(repository, input);
+      return await withGitTimeout(
+        "ls-remote",
+        this.options,
+        async (timeout) => {
+          let stdout: string;
+          try {
+            ({ stdout } = await exec("git", command.args, {
+              env: command.env,
+              timeout,
+              killSignal: "SIGKILL",
+              maxBuffer: 1024 * 1024,
+              ...(input.signal ? { signal: input.signal } : {}),
+            }));
+          } catch (error) {
+            const e = error as {
+              code?: unknown;
+              stdout?: string;
+              stderr?: string;
+              killed?: boolean;
+              name?: string;
+            };
+            const reason = classifyPushFailure(
+              `${e.stdout ?? ""}\n${e.stderr ?? ""}`,
+              e.killed || e.name === "AbortError",
+            );
+            return {
+              status: "failed",
+              // Reading cannot be refused as a non-fast-forward.
+              reason: reason === "rejected" ? "other" : reason,
+              ...(typeof e.code === "number" &&
+              Number.isSafeInteger(e.code) &&
+              e.code >= 0
+                ? { exit_code: e.code }
+                : {}),
+            } as const;
+          }
+          return {
+            status: "read",
+            sha: parseRemoteHead(stdout, input.branch),
+          } as const;
+        },
+      );
     } catch {
       return { status: "failed", reason: "other" };
     }

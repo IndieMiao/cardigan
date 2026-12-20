@@ -89,7 +89,11 @@ function harness() {
   const raw = (
     attempt: MergePushAttempt,
     chain: MergePushCommit[],
-    extra: { head?: string; truncated?: boolean } = {},
+    extra: {
+      head?: string;
+      truncated?: boolean;
+      remote_head?: string | null;
+    } = {},
   ) =>
     checkMergePushRange(
       state(),
@@ -100,6 +104,9 @@ function harness() {
         head: extra.head ?? chain[0]?.sha ?? required(attempt.base_sha),
         chain,
         ...(extra.truncated ? { truncated: true } : {}),
+        ...(extra.remote_head === undefined
+          ? {}
+          : { remote_head: extra.remote_head }),
       },
       io(),
     );
@@ -121,6 +128,7 @@ function harness() {
   const failed = (
     attempt: MergePushAttempt,
     reason: MergePushFailure = "auth",
+    remote_read = false,
   ) =>
     required(f).commit(
       recordMergePushResult(
@@ -132,6 +140,7 @@ function harness() {
           status: "failed",
           reason,
           exit_code: 128,
+          ...(remote_read ? { remote_read } : {}),
         },
         io(),
       ),
@@ -531,4 +540,205 @@ test("the range check is system-only and must start at the reported head", async
       h.io(),
     ).ok,
   ).toBe(false);
+});
+
+// C-1057: project new pushes the initial commit itself; a first push whose
+// boundary the remote already holds needs no human confirmation.
+const verified = (h: ReturnType<typeof harness>) =>
+  h.events("merge_push_boundary_verified");
+
+test("FEY-H-3 replay: remote main is the boundary, so the first push is clear and the basis is recorded", async () => {
+  const h = harness();
+  await h.merge(A, B);
+  const first = required(h.begin("first"));
+  expect(first).toMatchObject({ base_sha: A, base_trusted: false });
+  expect(h.check(first, link(A, B), { remote_head: A })).toEqual({
+    status: "clear",
+  });
+  // A replayed check (restart before the push) records the basis once.
+  expect(h.check(first, link(A, B), { remote_head: A })).toEqual({
+    status: "clear",
+  });
+  expect(verified(h)).toHaveLength(1);
+  expect(verified(h)[0]?.payload).toMatchObject({
+    attempt_id: "first",
+    base_sha: A,
+    remote_head: A,
+    base_branch: "main",
+  });
+  expect(
+    (verified(h)[0]?.payload as { description?: string } | undefined)
+      ?.description,
+  ).toContain("与中心 main 的推送起点一致");
+  h.pushed(first);
+  expect(
+    (
+      h.events("merge_pushed")[0]?.payload as
+        | { description?: string }
+        | undefined
+    )?.description,
+  ).toContain(`远程原为 ${A.slice(0, 12)}，与中心一致`);
+  expect(h.f.state.human_actions).toHaveLength(0);
+  expect(h.events("merge_push_held")).toHaveLength(0);
+  // The pushed SHA is the trusted boundary from now on.
+  await h.merge(B, C);
+  const second = required(h.begin("second"));
+  expect(second).toMatchObject({ base_sha: B, base_trusted: true });
+  expect(h.check(second, link(B, C), { remote_head: X })).toEqual({
+    status: "clear",
+  });
+  expect(verified(h)).toHaveLength(1);
+});
+
+test("a remote head on the checked chain above the boundary also evidences it", async () => {
+  const h = harness();
+  await h.merge(A, B);
+  await h.merge(B, C);
+  const first = required(h.begin("first"));
+  expect(first).toMatchObject({ sha: B, base_sha: A, base_trusted: false });
+  expect(h.check(first, link(A, C, B), { remote_head: B })).toEqual({
+    status: "clear",
+  });
+  expect(
+    (verified(h)[0]?.payload as { description?: string } | undefined)
+      ?.description,
+  ).toContain(`已包含推送起点 ${A.slice(0, 12)}`);
+});
+
+test.each([
+  { remote_head: X, text: `当前为 ${X.slice(0, 12)}，不在中心 main` },
+  { remote_head: null, text: "远程还没有 main 分支" },
+])(
+  "a remote main the central chain does not contain still holds for the human ($remote_head)",
+  async ({ remote_head, text }) => {
+    const h = harness();
+    await h.merge(A, B);
+    const first = required(h.begin("first"));
+    expect(h.check(first, link(A, B), { remote_head }).status).toBe("held");
+    expect(h.held()).toMatchObject({
+      reasons: ["boundary"],
+      acceptable: true,
+      remote_head,
+    });
+    expect(verified(h)).toHaveLength(0);
+    const action = required(h.openAction());
+    expect(action.instructions).toContain("第一次自动推送");
+    expect(action.instructions).toContain(text);
+    // Accepting the boundary keeps working as before.
+    h.f.commit(h.accept());
+    const retry = required(h.begin("retry"));
+    expect(retry).toMatchObject({ base_sha: A, base_trusted: true });
+    expect(h.check(retry, link(A, B))).toEqual({ status: "clear" });
+  },
+);
+
+test("a verified boundary never trusts foreign commits above it", async () => {
+  const h = harness();
+  await h.merge(F1, C);
+  const first = required(h.begin("first"));
+  expect(first).toMatchObject({ base_sha: F1, base_trusted: false });
+  // The remote holds only A, older than the boundary F1: still unproven.
+  expect(h.check(first, link(F1, C), { remote_head: A }).status).toBe("held");
+  expect(h.held()).toMatchObject({ reasons: ["boundary"] });
+  const g = harness();
+  await g.merge(A, B);
+  const attempt = required(g.begin("first"));
+  expect(g.check(attempt, link(A, F2, B), { remote_head: A }).status).toBe(
+    "held",
+  );
+  expect(g.held()).toMatchObject({
+    reasons: ["foreign"],
+    foreign: [{ sha: F2 }],
+  });
+  expect(g.held().remote_head).toBeUndefined();
+});
+
+test("an unreadable remote head trusts nothing and follows the failure retry flow with its reason", async () => {
+  const h = harness();
+  await h.merge(A, B);
+  const first = required(h.begin("auth-first"));
+  const auth = h.failed(first, "auth", true);
+  expect(auth).toMatchObject({ remote_read: true, reason: "auth" });
+  expect(auth.next_retry_at).toBeDefined();
+  expect(
+    (
+      h.events("merge_push_failed")[0]?.payload as
+        | { description?: string }
+        | undefined
+    )?.description,
+  ).toContain("读取远程 main 当前提交时身份或主机校验失败，将在一分钟后");
+  expect(h.openAction()).toBeUndefined();
+  h.at("2035-01-01T00:01:00.000Z");
+  const again = required(h.begin("auth-second"));
+  expect(again.base_trusted).toBe(false);
+  expect(h.failed(again, "auth", true).next_retry_at).toBeUndefined();
+  const action = required(h.openAction());
+  expect(action.instructions).toContain(
+    "读取远程 main 当前提交时身份或主机校验失败",
+  );
+  // A replayed result must keep the same stage.
+  expect(
+    recordMergePushResult(
+      h.state(),
+      system,
+      {
+        target: destination.target,
+        attempt_id: again.attempt_id,
+        status: "failed",
+        reason: "auth",
+        exit_code: 128,
+      },
+      h.io(),
+    ).ok,
+  ).toBe(false);
+  // After the repair the remote is read again before anything is trusted.
+  h.close("已更换推送密钥");
+  const repaired = required(h.begin("repaired"));
+  expect(repaired.base_trusted).toBe(false);
+  const network = h.failed(repaired, "network", true);
+  expect(network.next_retry_at).toBeDefined();
+  expect(h.openAction()).toBeUndefined();
+  expect(
+    (
+      h.events("merge_push_failed").at(-1)?.payload as
+        | { description?: string }
+        | undefined
+    )?.description,
+  ).toContain("读取远程 main 当前提交时网络连接失败");
+  h.at("2035-01-01T00:10:00.000Z");
+  const retry = required(h.begin("network-retry"));
+  expect(retry.base_trusted).toBe(false);
+  expect(h.check(retry, link(A, B), { remote_head: A })).toEqual({
+    status: "clear",
+  });
+  h.pushed(retry);
+  expect(h.events("merge_push_held")).toHaveLength(0);
+});
+
+test("a malformed remote head is refused", async () => {
+  const h = harness();
+  await h.merge(A, B);
+  const first = required(h.begin("first"));
+  expect(h.raw(first, link(A, B), { remote_head: "main" }).ok).toBe(false);
+});
+
+test("a remote head on a broken or truncated chain evidences nothing", async () => {
+  const h = harness();
+  await h.merge(A, B);
+  const first = required(h.begin("first"));
+  expect(
+    h.check(first, link(A, B), { remote_head: B, truncated: true }).status,
+  ).toBe("held");
+  expect(h.held().reasons).toEqual(["boundary", "too_long"]);
+  expect(h.events("merge_push_boundary_verified")).toHaveLength(0);
+  const g = harness();
+  await g.merge(A, B);
+  const attempt = required(g.begin("first"));
+  expect(g.check(attempt, [commit(B, X)], { remote_head: B }).status).toBe(
+    "held",
+  );
+  expect(g.held().reasons).toEqual(
+    expect.arrayContaining(["boundary", "broken"]),
+  );
+  expect(g.events("merge_push_boundary_verified")).toHaveLength(0);
 });
