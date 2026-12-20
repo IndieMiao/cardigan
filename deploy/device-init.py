@@ -189,7 +189,8 @@ def actions(plan):
         '用随附的 %s 先 --check 再 --apply；worker-primitives.py 与本脚本随附的版本不同时先替换' % installer,
         '按控制主机当前发行版安装 %s/libexec 下的 worker-files.py、worker-git.py 和 agent-tools（root:%s 0750）'
         % (plan['work'], a),
-        ('按同机账号 %s 的 user slice 设置 CPU、内存、任务数上限（都没有时用 CPUQuota=100%%、MemoryMax=4G、TasksMax=256）'
+        ('按同机账号 %s 的 user slice 设置 CPU、内存、任务数上限（都没有时用 CPUQuota=100%%、MemoryMax=4G、TasksMax=256；'
+         '它的 TasksMax 只是 systemd 默认值时任务数用 TasksMax=256）'
          % '、'.join(plan['siblings']) if plan['siblings'] else
          '设置 user slice 上限 CPUQuota=100%、MemoryMax=4G、TasksMax=256') if plan['os'] == 'linux'
         else 'macOS 没有 cgroup，资源上限由控制主机的机器名额管理',
@@ -737,6 +738,23 @@ def parse_limits(text):
     return limits if all(v > 0 for v in limits.values()) else None
 
 
+def parse_tasks(text):
+    """TasksMax of `systemctl show`: an int, 'infinity', or None when unreadable."""
+    values = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+    tasks = values.get('TasksMax', '')
+    if tasks.isdigit() and int(tasks) > 0:
+        return int(tasks)
+    return 'infinity' if tasks == 'infinity' else None
+
+
+def slice_tasks(uid):
+    try:
+        text = run([tool('systemctl') or '/usr/bin/systemctl', 'show', 'user-%d.slice' % uid, '-p', 'TasksMax'])
+    except Failed:
+        return None
+    return parse_tasks(text)
+
+
 def slice_limits(uid):
     try:
         text = run([tool('systemctl') or '/usr/bin/systemctl', 'show', 'user-%d.slice' % uid,
@@ -757,7 +775,16 @@ def apply_limits(plan, created):
         if limits:
             source = name
             break
-    limits = limits or DEFAULT_LIMITS
+    limits = dict(limits or DEFAULT_LIMITS)
+    note, own_tasks = 'limits of ' + source if source else 'documented defaults', False
+    if source:
+        # systemd gives every user slice the same TasksMax unless one is configured
+        # (user-.slice.d/10-defaults.conf: 33%); the new, still unconfigured slice shows it.
+        # A sibling value equal to it (or not comparable) was never configured: not copied.
+        unconfigured = slice_tasks(plan['uid'])
+        if unconfigured is None or limits['tasks'] == unconfigured:
+            limits['tasks'] = DEFAULT_LIMITS['tasks']
+            note, own_tasks = note + ', documented TasksMax', True
     directory = '%s/user-%d.slice.d' % (LIMITS_DIR, plan['uid'])
     if not os.path.isdir(at(LIMITS_DIR)):
         raise Failed('%s 不存在，无法设置资源上限' % LIMITS_DIR)
@@ -784,8 +811,7 @@ def apply_limits(plan, created):
         run([tool('systemctl') or '/usr/bin/systemctl', 'daemon-reload'])
         return None
     text = ('# cardigan worker add: %s\n[Slice]\nCPUQuota=%d%%\nMemoryMax=%d\nTasksMax=%d\n'
-            % ('limits of ' + source if source else 'documented defaults', limits['cpu_percent'], limits['memory_bytes'],
-               limits['tasks']))
+            % (note, limits['cpu_percent'], limits['memory_bytes'], limits['tasks']))
     fd = os.open(at(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     created.append(target)
     with os.fdopen(fd, 'wb') as out:
@@ -793,7 +819,7 @@ def apply_limits(plan, created):
         os.fchmod(out.fileno(), 0o644)
         out.write(text.encode('ascii'))
     run([tool('systemctl') or '/usr/bin/systemctl', 'daemon-reload'])
-    return source or 'default', limits
+    return source or 'default', limits, own_tasks
 
 
 def link_tools(plan):
@@ -929,10 +955,11 @@ def paired_steps(plan, files, created, report):
         if limits is None:
             report.append('user-%d.slice 已有资源上限，未改动' % plan['uid'])
         else:
-            source, values = limits
+            source, values, own_tasks = limits
             report.append('已设置 user-%d.slice：CPUQuota=%d%%、MemoryMax=%d、TasksMax=%d（%s）' % (
                 plan['uid'], values['cpu_percent'], values['memory_bytes'], values['tasks'],
-                '照同机账号 ' + source if source != 'default' else '没有同机账号的上限，用文档默认值'))
+                ('照同机账号 ' + source + ('；它的 TasksMax 是 systemd 默认值，任务数用文档默认值' if own_tasks else ''))
+                if source != 'default' else '没有同机账号的上限，用文档默认值'))
     sibling, linked = link_tools(plan)
     if linked:
         report.append('已从 %s 链接工具：%s' % (sibling, '、'.join(linked)))
