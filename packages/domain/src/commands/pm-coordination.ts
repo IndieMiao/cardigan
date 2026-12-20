@@ -12,17 +12,26 @@ const fields = (e: Event): Record<string, unknown> =>
     : {};
 export const OFFICE_WAIT_MS = 30 * 60_000;
 
-const replyIndexes = new WeakMap<
-  readonly TimelineEntry[],
-  ReadonlyMap<string, readonly TimelineEntry[]>
->();
+interface TimelineIndex {
+  /** Entries linking to a source entry by reply, supersession or reference. */
+  readonly replies: ReadonlyMap<string, readonly TimelineEntry[]>;
+  /** Entries by card and author (`authorKey`). */
+  readonly posts: ReadonlyMap<string, readonly TimelineEntry[]>;
+}
+const timelineIndexes = new WeakMap<readonly TimelineEntry[], TimelineIndex>();
+const authorKey = (card: string, author: string) => `${card}\n${author}`;
 
-function repliesFor(timeline: readonly TimelineEntry[]) {
-  let index = replyIndexes.get(timeline);
+function indexTimeline(timeline: readonly TimelineEntry[]) {
+  let index = timelineIndexes.get(timeline);
   if (!index) {
     const replies = new Map<string, TimelineEntry[]>();
+    const posts = new Map<string, TimelineEntry[]>();
     for (const reply of timeline) {
       if (reply.retracted) continue;
+      const key = authorKey(reply.card_id, reply.author);
+      const own = posts.get(key);
+      if (own) own.push(reply);
+      else posts.set(key, [reply]);
       const sources = new Set([
         reply.reply_to,
         reply.supersedes,
@@ -39,8 +48,8 @@ function repliesFor(timeline: readonly TimelineEntry[]) {
         else replies.set(source, [reply]);
       }
     }
-    index = replies;
-    replyIndexes.set(timeline, index);
+    index = { replies, posts };
+    timelineIndexes.set(timeline, index);
   }
   return index;
 }
@@ -145,7 +154,21 @@ export function maintainPmCoordination(
         a.standing_mode === "office",
     );
     const officeAuthors = new Set(offices.map((a) => `assignment:${a.id}`));
-    const repliesBySource = repliesFor(state.timeline);
+    const { replies: repliesBySource, posts } = indexTimeline(state.timeline);
+    // When the owner answered each card's questions from Office.
+    const officeAnswers = new Map<string, string[]>();
+    for (const q of state.decisions)
+      if (
+        q.card_id &&
+        q.status === "resolved" &&
+        q.resolution &&
+        officeAuthors.has(q.raised_by) &&
+        isHumanAuthor(q.resolution.resolved_by)
+      )
+        officeAnswers.set(q.card_id, [
+          ...(officeAnswers.get(q.card_id) ?? []),
+          q.resolution.at,
+        ]);
     for (const source of eventsOfType(state.events, "delivery_submitted")) {
       if (source.created_at < start.created_at || readySources.has(source.id))
         continue;
@@ -211,9 +234,30 @@ export function maintainPmCoordination(
       const replies = (repliesBySource.get(entry.id) ?? []).filter(
         (t) => t.card_id === entry.card_id && t.event_seq > entry.event_seq,
       );
+      // C-1056: Office seldom quotes the request. Its later post or action on
+      // the card answers unless it replies to an entry outside this request's
+      // thread (a reply to the wait notice still counts).
+      const thread = new Set([entry.id, ...replies.map((t) => t.id)]);
+      const officeActed = (
+        posts.get(authorKey(entry.card_id, `assignment:${officeId}`)) ?? []
+      ).some(
+        (t) =>
+          t.event_seq > entry.event_seq &&
+          (t.reply_to === undefined || thread.has(t.reply_to)),
+      );
+      // The owner confirming Office's decomposition or answering its question
+      // on this card settles the owner's own request.
+      const ownerSettled =
+        fromHuman &&
+        [
+          ...(card?.story?.proposals ?? []).map((p) => p.confirmed?.at),
+          ...(officeAnswers.get(entry.card_id) ?? []),
+        ].some((at) => at !== undefined && at > entry.created_at);
       const answered =
         entry.retracted ||
         ["done", "cancelled"].includes(card?.status ?? "") ||
+        officeActed ||
+        ownerSettled ||
         replies.some(
           (t) =>
             // The owner adding to their own request does not answer it.
