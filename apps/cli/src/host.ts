@@ -249,6 +249,24 @@ export async function loadHostMergeGate(
   });
 }
 
+/**
+ * C-1067: the host GitHub proxy (merge-gate.yaml `github.proxy`) for the CLI's
+ * own GitHub API requests, as an option to spread; empty when absent or the
+ * file cannot be read (that step then reports its own error as before).
+ */
+export async function githubProxyOption(
+  store: Store,
+  io: CliIo,
+  dataDir?: string,
+): Promise<{ readonly proxy?: string }> {
+  try {
+    const proxy = (await loadHostMergeGate(store, io, dataDir)).githubProxy;
+    return proxy ? { proxy } : {};
+  } catch {
+    return {};
+  }
+}
+
 export function resolveDataDir(io: CliIo, override?: string): string {
   return resolveDataDirectory(
     { ...io.env, CARDIGAN_DATA_DIR: override ?? io.env.CARDIGAN_DATA_DIR },

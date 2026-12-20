@@ -455,8 +455,10 @@ export class MacosCheckService {
     const base = this.options.executor(job.project_id, job.profile.executor);
     if (!base) return { ...job, cleanup: "held" };
     const config = macosExecutorConfig(base, job.profile);
+    // C-1067: the host proxy changes how GitHub is reached, not what runs.
+    const { proxy: _proxy, ...bound } = config;
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify(config))
+      .update(JSON.stringify(bound))
       .digest("hex");
     if (job.executor_fingerprint && job.executor_fingerprint !== fingerprint)
       return { ...job, cleanup: "held" };

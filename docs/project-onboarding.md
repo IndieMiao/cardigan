@@ -53,13 +53,13 @@ executors:
   ...
 ```
 
-- 经代理的：候选推送和候选分支清理（GitHub HTTPS）、推到 `github.com` / `ssh.github.com` 的合并推送和推送前读远程分支（SSH 经代理的 CONNECT 隧道，由主机自带的 Node 小程序转发，不需要 nc）、GitHub 执行器的全部 API 请求（App 令牌、派发、查运行、下载日志）。推到其它主机的推送路线照旧直连；server 的其它网络请求不受影响。
+- 经代理的：候选推送和候选分支清理（GitHub HTTPS）、推到 `github.com` / `ssh.github.com` 的合并推送和推送前读远程分支（SSH 经代理的 CONNECT 隧道，由主机自带的 Node 小程序转发，不需要 nc）、GitHub 执行器的全部 API 请求（App 令牌、派发、查运行、下载日志），以及等 App 安装时的覆盖复检（server 定时复检和 `project new`、`project github-bootstrap` 里的检查）。推到其它主机的推送路线照旧直连；server 的其它网络请求不受影响。
 - 之后用 `project new` 或 `config merge-gate add` 加的项目自动生效，第一次候选推送就走代理。
 - 没有 `github` 段时行为和以前完全一样。值写错（不是 `http://<主机>:<端口>`、带账号密码、`github` 下有别的键）时整份文件无效，所有项目暂停合并，`cardigan config check` 能看到原因。
 - 加上或改了代理要**重启 server**（已生效的项目段不在运行中重读）。
 - 中心仓库里以前手工加的 `http.https://github.com/.proxy` 会被主机配置覆盖，可以删掉：`git -C <数据目录>/central/<p>.git config --local --unset http.https://github.com/.proxy`。比它更具体的键（例如带仓库路径的 `http.https://github.com/<owner>/<repo>.git.proxy`）会盖过主机代理，必须删掉。
 - `project doctor` 第 7a 项核对本项目是否被主机代理覆盖，并列出中心仓库里遗留或会盖过主机代理的手工配置。
-- `project new` 自己建仓库时的 `gh` 调用和部署密钥推送不读这项配置；那一步要走代理时，在运行命令的终端里设置 `HTTPS_PROXY`（`gh` 认它），失败后重跑同一条命令即可续做。
+- `project new` 自己建仓库时的 `gh` 调用和部署密钥推送不读这项配置；那一步要走代理时，在运行命令的终端里设置 `HTTPS_PROXY`（只对 `gh` 有效，部署密钥推送仍直连），失败后重跑同一条命令即可续做。
 
 ## 删除或停用项目
 

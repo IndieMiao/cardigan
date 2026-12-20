@@ -314,6 +314,21 @@ test.each([
   },
 );
 
+test("C-1067: adding the host GitHub proxy does not hold a running probe", async () => {
+  const f = setup();
+  f.changeRun({ status: "in_progress", conclusion: null });
+  await f.step();
+  const fingerprint = f.job.executor_fingerprint;
+  f.options.config = () => ({ ...config, proxy: "http://127.0.0.1:7890" });
+  f.restart();
+  await f.step();
+  expect(f.job).toMatchObject({
+    status: "running",
+    cleanup: "pending",
+    executor_fingerprint: fingerprint,
+  });
+});
+
 test("only a probe ref and precheck are published; verified terminal result is cleaned with an exact lease", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const f = setup();

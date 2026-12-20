@@ -14,7 +14,7 @@ import {
 } from "@cardigan/host";
 import { Store } from "@cardigan/store";
 import { CliError, EXIT } from "./errors.js";
-import { announceDataDir, resolveProject } from "./host.js";
+import { announceDataDir, githubProxyOption, resolveProject } from "./host.js";
 import type { CliIo } from "./io.js";
 
 const USAGE = [
@@ -115,6 +115,7 @@ export async function runProjectGithubBootstrap(
           ? {}
           : { baseBranch: flags["base-branch"] }),
         ...(app ? { app } : {}),
+        ...(await githubProxyOption(store, io, dataDir)),
         progress: (step, message) =>
           io.stdout(`${MARK.ok} ${step}：${message}`),
       });
@@ -205,6 +206,7 @@ export async function waitForApp(
     const result = await (deps.recheck ?? recheckBootstrapApp)({
       dataDir,
       project,
+      ...(await githubProxyOption(store, io, dataDir)),
     });
     // Recorded by the server patrol in the meantime.
     if (!result) break;

@@ -95,13 +95,15 @@ export class GithubProbe implements ProbeAdapter {
     if (cancelled()) job = { ...job, cancel_requested: true };
     const config = this.options.config(job.profile.executor ?? "");
     if (!config) return { ...job, cleanup: "held" };
+    // C-1067: the host proxy changes how GitHub is reached, not what runs.
+    const { proxy: _proxy, ...bound } = config;
     const fingerprint = createHash("sha256")
-      .update(JSON.stringify(config))
+      .update(JSON.stringify(bound))
       .digest("hex");
     if (job.executor_fingerprint && job.executor_fingerprint !== fingerprint) {
       // The previous parser omitted queueWaitMs. Accept only that exact legacy
       // shape when the new field has its default; every other field stays bound.
-      const { queueWaitMs, ...previousConfig } = config;
+      const { queueWaitMs, ...previousConfig } = bound;
       if (
         queueWaitMs !== GITHUB_POLL_DEFAULTS.queueWaitMs ||
         createHash("sha256")

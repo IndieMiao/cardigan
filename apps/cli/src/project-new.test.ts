@@ -400,6 +400,8 @@ describe("project new", () => {
         start: fakeStart().start,
       }),
     ).toBe(0);
+    // The bootstrap's App coverage check gets the host proxy too.
+    expect(github.calls[0]?.proxy).toBe("http://127.0.0.1:7890");
     // The written section names no proxy: only the host-level line does.
     expect(readFileSync(file, "utf8").match(/7890/gu)).toHaveLength(1);
     const gate = (

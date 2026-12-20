@@ -74,10 +74,15 @@ export function githubProxyFetch(
         const target = new URL(location, url);
         const get =
           status === 303 || ((status === 301 || status === 302) && body);
+        // Like fetch: credentials never follow a redirect to another origin.
+        const headers = new Headers(request.headers);
+        if (target.origin !== url.origin)
+          for (const name of ["authorization", "cookie", "proxy-authorization"])
+            headers.delete(name);
         return send(
           new Request(target, {
             method: get ? "GET" : request.method,
-            headers: request.headers,
+            headers,
             redirect: "follow",
             signal: request.signal,
             ...(get || body === undefined ? {} : { body }),

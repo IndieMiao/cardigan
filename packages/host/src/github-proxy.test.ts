@@ -10,6 +10,7 @@ import { CentralGitTransport } from "@cardigan/git-transport";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import { GithubClient } from "./github-client.js";
 import { githubProxyFetch } from "./github-proxy-fetch.js";
+import { liveMergeGateConfig } from "./live-config.js";
 import { loadMergeGateConfig } from "./merge-gate-config.js";
 import type { GithubMergeGateExecutor } from "./merge-gate-executors.js";
 import { addMergeGateProject } from "./merge-gate-project.js";
@@ -73,7 +74,7 @@ beforeAll(async () => {
       "-subj",
       "/CN=api.github.com",
       "-addext",
-      "subjectAltName=DNS:api.github.com",
+      "subjectAltName=DNS:api.github.com,DNS:storage.example.invalid",
       "-keyout",
       join(root, "key.pem"),
       "-out",
@@ -111,6 +112,12 @@ async function fakeGithub() {
       else if (request.url === "/moved")
         response
           .writeHead(302, { location: "https://api.github.com/zen" })
+          .end();
+      else if (request.url === "/away")
+        response
+          .writeHead(302, {
+            location: "https://storage.example.invalid/blob",
+          })
           .end();
       else
         response
@@ -186,6 +193,23 @@ test("C-1067: redirects follow the fetch modes the GitHub clients use", async ()
     "/moved",
     "/zen",
   ]);
+  // Same origin keeps the credential; another origin never receives it.
+  github.seen.length = 0;
+  await request("https://api.github.com/moved", {
+    headers: { Authorization: "Bearer secret" },
+  });
+  await request("https://api.github.com/away", {
+    headers: { Authorization: "Bearer secret", Cookie: "c=1" },
+  });
+  expect(
+    github.seen.map((s) => [s.url, s.headers.authorization, s.headers.cookie]),
+  ).toEqual([
+    ["/moved", "Bearer secret", undefined],
+    ["/zen", "Bearer secret", undefined],
+    ["/away", "Bearer secret", "c=1"],
+    ["/blob", undefined, undefined],
+  ]);
+  expect(proxy.connects).toContain("storage.example.invalid:443");
 });
 test("C-1067: an aborted request and a refusing proxy reject like fetch", async () => {
   const refusing = await fakeProxy();
@@ -335,6 +359,25 @@ test.each([
     expect(config.errors.join("")).not.toContain("pw@");
   },
 );
+test("C-1067: the running server's configuration keeps the startup github.proxy", async () => {
+  const f = await hostConfig(["github:", "  proxy: http://127.0.0.1:7890"]);
+  const live = await liveMergeGateConfig({
+    file: f.file,
+    projects: () => f.projects,
+    load: () => f.load(),
+  });
+  expect(live.githubProxy).toBe("http://127.0.0.1:7890");
+  const direct = await hostConfig([]);
+  expect(
+    (
+      await liveMergeGateConfig({
+        file: direct.file,
+        projects: () => direct.projects,
+        load: () => direct.load(),
+      })
+    ).githubProxy,
+  ).toBeUndefined();
+});
 test("C-1067: a project added later inherits the host proxy, and its first pushes use it", async () => {
   const f = await hostConfig(["github:", "  proxy: http://127.0.0.1:7890"]);
   const added = await addMergeGateProject({
