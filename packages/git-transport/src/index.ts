@@ -431,4 +431,7 @@ export {
   type PushFailure,
   type PushRequest,
   type PushResult,
+  parseRemoteHead,
+  type RemoteHeadResult,
+  remoteHeadCommand,
 } from "./merge-push.js";

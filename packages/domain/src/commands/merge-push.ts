@@ -65,6 +65,8 @@ interface Held extends MergePushAttempt {
   readonly foreign_count: number;
   readonly foreign_shas: readonly string[];
   readonly human_action_id: HumanActionId;
+  /** C-1057: remote branch head read before the check; null = no such branch. */
+  readonly remote_head?: string | null;
 }
 interface Resolved {
   readonly mode: "accept" | "reverted";
@@ -82,7 +84,16 @@ interface Finished extends MergePushAttempt {
   readonly reason?: MergePushFailure;
   readonly exit_code?: number;
   readonly next_retry_at?: string;
+  /** C-1057: the failure was reading the remote head; nothing was pushed. */
+  readonly remote_read?: true;
 }
+/** C-1057: a first push whose boundary the remote branch already contains. */
+interface Verified extends MergePushDestination {
+  readonly attempt_id: string;
+  readonly base_sha: string;
+  readonly remote_head: string;
+}
+const VERIFIED = "merge_push_boundary_verified";
 const targetRecords = (state: CommandState, target: string) =>
   state.events
     .filter(
@@ -158,8 +169,11 @@ const validDestination = (p: MergePushDestination) =>
   !/\s/u.test(p.branch);
 
 const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+/** The route's last control record; queue entries and verification notes are not. */
 const control = (records: readonly Event[]) =>
-  records.filter((e) => e.type !== "merge_push_queued").at(-1);
+  records
+    .filter((e) => e.type !== "merge_push_queued" && e.type !== VERIFIED)
+    .at(-1);
 
 /**
  * The pre-push boundary. Only evidence counts as trusted: the last SHA this
@@ -481,10 +495,25 @@ export function mergePushMessage(
       return `推送到 ${branch} 出现未识别错误，请检查主机推送配置与仓库`;
   }
 }
+/** C-1057: reading the remote head before a first push failed; nothing was pushed. */
+export function remoteReadMessage(
+  reason: MergePushFailure,
+  branch: string,
+): string {
+  switch (reason) {
+    case "auth":
+      return `读取远程 ${branch} 当前提交时身份或主机校验失败，未推送；请检查专用密钥与 known_hosts`;
+    case "network":
+      return `读取远程 ${branch} 当前提交时网络连接失败，未推送，将按退避重试`;
+    default:
+      return `读取远程 ${branch} 当前提交时出现未识别错误，未推送；请检查主机推送配置与仓库`;
+  }
+}
 function humanAction(
   d: CommandDraft,
   attempt: MergePushAttempt,
   reason: MergePushFailure,
+  remoteRead: boolean,
 ): HumanAction {
   const id = d.ids.next(d.state.project_id, "human_action");
   const action: HumanAction = {
@@ -493,7 +522,7 @@ function humanAction(
     requested_by: "system",
     status: "open",
     blocked_work_items: [],
-    instructions: `${mergePushMessage(reason, attempt.branch)}。处理完成后标记此事项完成${reason === "network" ? "；系统继续按退避重试" : "，系统将重试一次"}。`,
+    instructions: `${(remoteRead ? remoteReadMessage : mergePushMessage)(reason, attempt.branch)}。处理完成后标记此事项完成${reason === "network" ? "；系统继续按退避重试" : "，系统将重试一次"}。`,
     why_human:
       reason === "network"
         ? "推送已连续失败超过两小时"
@@ -512,7 +541,13 @@ export function recordMergePushResult(
   actor: Actor,
   p: { target: string; attempt_id: string } & (
     | { status: "pushed" }
-    | { status: "failed"; reason: MergePushFailure; exit_code?: number }
+    | {
+        status: "failed";
+        reason: MergePushFailure;
+        exit_code?: number;
+        /** C-1057: the remote head could not be read; nothing was pushed. */
+        remote_read?: boolean;
+      }
   ),
   ports: CommandPorts,
 ) {
@@ -553,13 +588,15 @@ export function recordMergePushResult(
       ensure(
         old.status === p.status &&
           old.reason === (p.status === "failed" ? p.reason : undefined) &&
-          old.exit_code === (p.status === "failed" ? p.exit_code : undefined),
+          old.exit_code === (p.status === "failed" ? p.exit_code : undefined) &&
+          (old.remote_read === true) ===
+            (p.status === "failed" && p.remote_read === true),
         "stale_target",
         "Push result cannot be overwritten",
       );
       return old;
     }
-    const started = events.filter((e) => e.type !== "merge_push_queued").at(-1);
+    const started = control(events);
     ensure(
       started?.type === "merge_push_started" &&
         (started.payload as unknown as MergePushAttempt).attempt_id ===
@@ -600,13 +637,14 @@ export function recordMergePushResult(
         (p.reason !== "network" || now - Date.parse(first) > 2 * 60 * 60_000)
       ) {
         if (action?.status !== "open")
-          action = humanAction(d, attempt, p.reason);
+          action = humanAction(d, attempt, p.reason, p.remote_read === true);
       }
       result = {
         ...attempt,
         status: "failed",
         reason: p.reason,
         ...(p.exit_code !== undefined ? { exit_code: p.exit_code } : {}),
+        ...(p.remote_read ? { remote_read: true as const } : {}),
         ...(authRetry ? { auth_retry_used: true as const } : {}),
         failure_count: count,
         first_failed_at: first,
@@ -620,6 +658,11 @@ export function recordMergePushResult(
         ...(action ? { human_action_id: action.id } : {}),
       };
     }
+    const verified = events.find(
+      (e) =>
+        e.type === VERIFIED &&
+        (e.payload as unknown as Verified).attempt_id === p.attempt_id,
+    )?.payload as unknown as Verified | undefined;
     d.emit(
       p.status === "pushed" ? "merge_pushed" : "merge_push_failed",
       undefined,
@@ -628,10 +671,13 @@ export function recordMergePushResult(
         queue_ids: [...result.queue_ids],
         description:
           p.status === "pushed"
-            ? `已推送到远程 ${attempt.branch}`
+            ? `已推送到远程 ${attempt.branch}${verified ? `（首次推送：远程原为 ${short(verified.remote_head)}，与中心一致）` : ""}`
             : p.reason === "auth" && result.next_retry_at
-              ? `推送到 ${attempt.branch} 的身份或主机校验失败，将在一分钟后自动重试一次`
-              : mergePushMessage(p.reason, attempt.branch),
+              ? `${p.remote_read ? `读取远程 ${attempt.branch} 当前提交时` : `推送到 ${attempt.branch} 的`}身份或主机校验失败，将在一分钟后自动重试一次`
+              : (p.remote_read ? remoteReadMessage : mergePushMessage)(
+                  p.reason,
+                  attempt.branch,
+                ),
       },
     );
     return result;
@@ -644,10 +690,17 @@ function holdInstructions(
 ) {
   const { branch, base_sha = "", sha, foreign, foreign_count, reasons } = held;
   const lines = [`自动推送到远程 ${branch} 已暂停，系统没有推送。原因：`];
-  if (reasons.includes("boundary"))
+  if (reasons.includes("boundary")) {
     lines.push(
       `- 这是该远程第一次自动推送（或之前没有成功推送记录），系统无法证明中心 ${branch} 在 ${short(base_sha)} 及以前的历史都可以发布。请先在主机上核对远程 ${branch} 已包含 ${short(base_sha)}（例如 git ls-remote 对比），或确认这段历史可以公开。`,
     );
+    if (held.remote_head === null)
+      lines.push(`  系统用推送密钥读取到远程还没有 ${branch} 分支。`);
+    else if (held.remote_head)
+      lines.push(
+        `  系统用推送密钥读取到远程 ${branch} 当前为 ${short(held.remote_head)}，不在中心 ${branch} 从 ${short(base_sha)} 起的历史上（远程可能有中心没有的提交，或比 ${short(base_sha)} 更旧），不能自动信任。`,
+      );
+  }
   if (reasons.includes("foreign")) {
     lines.push(
       `- 中心 ${branch} 上有 ${foreign_count} 个提交不是合并流程产生的（新的在前）：`,
@@ -699,12 +752,21 @@ export function checkMergePushRange(
     head: string;
     chain: readonly MergePushCommit[];
     truncated?: boolean;
+    /**
+     * C-1057: the remote branch head the host read with the route's key
+     * before this check (null = no such branch). It evidences an untrusted
+     * boundary only if it is the boundary or on the checked chain.
+     */
+    remote_head?: string | null;
   },
   ports: CommandPorts,
 ) {
   return command(state, actor, "check_merge_push_range", ports, (d) => {
     ensure(
       fullSha.test(p.head) &&
+        (p.remote_head === undefined ||
+          p.remote_head === null ||
+          (typeof p.remote_head === "string" && fullSha.test(p.remote_head))) &&
         Array.isArray(p.chain) &&
         p.chain.length <= MERGE_PUSH_RANGE_LIMIT &&
         (p.truncated === undefined || typeof p.truncated === "boolean") &&
@@ -754,8 +816,37 @@ export function checkMergePushRange(
       p.chain,
       branch,
     );
+    // The remote already holds the boundary (it is the boundary or a
+    // first-parent descendant of it): publishing adds nothing older than it.
+    const remote = p.remote_head;
+    const contained =
+      attempt.base_trusted !== true &&
+      typeof remote === "string" &&
+      !broken &&
+      !p.truncated &&
+      (remote === base || p.chain.some((c) => c.sha === remote));
+    if (
+      contained &&
+      !events.some(
+        (e) =>
+          e.type === VERIFIED &&
+          (e.payload as unknown as Verified).attempt_id === p.attempt_id,
+      )
+    )
+      d.emit(VERIFIED, undefined, {
+        target: attempt.target,
+        branch: attempt.branch,
+        ...(branch === undefined ? {} : { base_branch: branch }),
+        attempt_id: attempt.attempt_id,
+        base_sha: base,
+        remote_head: remote,
+        description:
+          remote === base
+            ? `首次推送核对：远程 ${attempt.branch} 当前为 ${short(remote)}，与中心 ${attempt.branch} 的推送起点一致，起点自动信任`
+            : `首次推送核对：远程 ${attempt.branch} 当前为 ${short(remote)}，在中心 ${attempt.branch} 的历史上并已包含推送起点 ${short(base)}，起点自动信任`,
+      });
     const reasons: MergePushHoldReason[] = [];
-    if (attempt.base_trusted !== true) reasons.push("boundary");
+    if (attempt.base_trusted !== true && !contained) reasons.push("boundary");
     if (foreign.length) reasons.push("foreign");
     if (attempt.sha !== base && !p.chain.some((c) => c.sha === attempt.sha))
       reasons.push("stale");
@@ -776,6 +867,9 @@ export function checkMergePushRange(
       foreign: foreign.slice(0, SHOWN).map((c) => ({ ...c })),
       foreign_count: foreign.length,
       foreign_shas: acceptable ? foreign.map((c) => c.sha) : [],
+      ...(reasons.includes("boundary") && remote !== undefined
+        ? { remote_head: remote }
+        : {}),
     };
     const action: HumanAction = {
       id,

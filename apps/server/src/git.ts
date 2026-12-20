@@ -54,6 +54,7 @@ import {
   type CentralRepackMode,
   LocalGitTransport,
   type PushResult,
+  type RemoteHeadResult,
   type WorkspaceGit as WorkspaceGitPort,
   withGitTimeout,
 } from "@cardigan/git-transport";
@@ -367,6 +368,12 @@ export interface MergeGit {
     config: MergePushConfig,
     signal?: AbortSignal,
   ): Promise<PushResult>;
+  /** C-1057: the push route's remote branch head, read with its own key. */
+  remoteHead?(
+    project: CentralProject,
+    config: MergePushConfig,
+    signal?: AbortSignal,
+  ): Promise<RemoteHeadResult>;
   /** Current central baseline head plus its first-parent commits down to base. */
   pushRange?(
     project: CentralProject,
@@ -1220,6 +1227,26 @@ export class ServerGit implements GitBinding {
       return await this.transport.pushMergedCommit(repository, {
         ...config,
         sha: input.sha,
+        ...(signal ? { signal } : {}),
+      });
+    } catch {
+      return { status: "failed", reason: "other" };
+    }
+  }
+  async remoteHead(
+    project: CentralProject,
+    config: MergePushConfig,
+    signal?: AbortSignal,
+  ): Promise<RemoteHeadResult> {
+    try {
+      await validateMergePushConfig(config, this.options.dataDir);
+    } catch {
+      return { status: "failed", reason: "auth" };
+    }
+    try {
+      const repository = await this.central.ensureCentral(project);
+      return await this.transport.readPushRemoteHead(repository, {
+        ...config,
         ...(signal ? { signal } : {}),
       });
     } catch {

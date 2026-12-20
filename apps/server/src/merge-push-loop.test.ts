@@ -496,6 +496,27 @@ test("stopping after remote success but before recording preserves the attempt f
   expect(c.errors).toEqual([]);
 }, 30_000);
 
+test("C-1057: a remote already at central's initial commit takes the first push without a Needs You item", async () => {
+  const c = await fixture();
+  // `project new` pushed the initial commit; remote and center agree.
+  git(c.center, "push", c.remote, "main");
+  await c.card();
+  await c.merge().tick();
+  expect(c.f.card().status).toBe("done");
+  await c.push().tick();
+  expect(c.events("merge_push_held")).toHaveLength(0);
+  expect(c.events("merge_push_boundary_verified")[0]?.payload).toMatchObject({
+    base_sha: c.base,
+    remote_head: c.base,
+  });
+  expect(c.events("merge_pushed")).toHaveLength(1);
+  expect(git(c.remote, "rev-parse", "main")).toBe(
+    git(c.center, "rev-parse", "main"),
+  );
+  expect(c.f.state().human_actions).toHaveLength(0);
+  expect(c.errors).toEqual([]);
+}, 30_000);
+
 test("unclassified exceptions are sanitized into a paused Needs You item", async () => {
   const c = await fixture();
   await c.card();

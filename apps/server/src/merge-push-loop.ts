@@ -57,7 +57,10 @@ export function mergeProjectSettings(
 }
 export interface MergePushOptions {
   readonly store: Store;
-  readonly git: Pick<MergeGit, "projectOf" | "push" | "pushRange">;
+  readonly git: Pick<
+    MergeGit,
+    "projectOf" | "push" | "pushRange" | "remoteHead"
+  >;
   readonly configuration: MergeGateConfiguration;
   readonly clock?: Clock;
   readonly onError?: (error: unknown) => void;
@@ -201,6 +204,36 @@ export class MergePushExecutor {
           const range = this.options.git.pushRange;
           if (!base_sha || !range)
             throw new Error("Push range cannot be checked");
+          // C-1057: a boundary without push evidence may already be on the
+          // remote (project new pushes the initial commit). Read the remote
+          // head with the route's key; a failed read trusts nothing and goes
+          // through the ordinary failure retry / Needs You flow.
+          let remote_head: string | null | undefined;
+          if (attempt.base_trusted !== true && this.options.git.remoteHead) {
+            const remote = await this.options.git.remoteHead(
+              project,
+              push,
+              this.abort.signal,
+            );
+            if (this.abort.signal.aborted) return;
+            if (remote.status === "failed") {
+              this.command(id, (s, a, ports) =>
+                recordMergePushResult(
+                  s,
+                  a,
+                  {
+                    target: attempt.target,
+                    attempt_id: attempt.attempt_id,
+                    ...remote,
+                    remote_read: true,
+                  },
+                  ports,
+                ),
+              );
+              return;
+            }
+            remote_head = remote.sha;
+          }
           const checked = await withPublication(id, async () => {
             const read = await range.call(
               this.options.git,
@@ -219,6 +252,7 @@ export class MergePushExecutor {
                   head: read.head,
                   chain: read.chain,
                   truncated: read.truncated,
+                  ...(remote_head === undefined ? {} : { remote_head }),
                 },
                 ports,
               ),
