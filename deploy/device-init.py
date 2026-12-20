@@ -23,6 +23,26 @@ Every conflict is checked before the first change: an existing account,
 group, id, directory or file stops it with nothing changed. It installs no
 other software, never edits /etc/sudoers itself, holds no credentials and
 deletes itself and its temporary copy of the installer when it ends.
+
+C-1059: `cardigan worker add` on a machine that already serves another
+project generates a version 2 plan. It does the same, and then also:
+
+  6. install worker-files.py, worker-git.py and the two agent tools from the
+     control host's release embedded here (never the copy on the device), and
+     replace a stale worker-primitives.py the same way;
+  7. on Linux, give the account's user slice the CPU, memory and task limits
+     of the first sibling worker account that has all three (the documented
+     defaults when none has);
+  8. link the sibling's root-held ~/.local/bin tools (hc, node, pnpm, ...)
+     into the new account's root-held ~/.local/bin;
+  9. on macOS, wait for the control host's first SSH login, which makes the
+     system hand HOME to the account, and give it back to root.
+
+A version 2 plan may be run again: when the account, its markers and its
+installer binding already exist exactly as planned it skips the creation and
+only repeats steps 4-8, putting a drifted HOME, ~/.ssh, ~/.local or
+~/.local/bin (owned by the account itself) back to root. Anything that is
+not exactly the planned account still stops it with nothing changed.
 """
 import base64
 import grp
@@ -35,6 +55,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 # Replaced by the Workbench with base64 JSON literals only.
 PLAN = None  # @plan
@@ -56,6 +77,16 @@ WORK_PARENTS = {'linux': ('/srv/cardigan-workers', '/home/cardigan-workers'),
                 'darwin': ('/Users/cardigan-workers',)}
 HOME_PARENT = {'linux': '/home', 'darwin': '/Users'}
 INSTALLERS = ('install-macos-worker.py', 'install-linux-worker.py', 'worker-primitives.py')
+# C-1059: version 2 also carries the helpers and agent tools of the control host's release.
+HELPERS = ('worker-files.py', 'worker-git.py')
+AGENT_TOOLS = ('agent-tools/download-attachment.mjs', 'agent-tools/upload-evidence.mjs')
+RELEASE = INSTALLERS + HELPERS + AGENT_TOOLS
+# docs/linux-worker.md section 4: used only when no sibling account has limits.
+DEFAULT_LIMITS = {'cpu_percent': 100, 'memory_bytes': 4 << 30, 'tasks': 256}
+LIMITS_DIR = '/etc/systemd/system'
+WAIT_LOGIN_SECONDS = 900
+WAIT_POLL_SECONDS = 2
+TOOL_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._+-]{0,63}')
 SAFE_ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 DENIED = ('may not run sudo', 'is not allowed to run sudo', 'is not in the sudoers file')
 
@@ -75,13 +106,17 @@ def at(path):
     return PREFIX + path
 
 
+V1_KEYS = {'version', 'os', 'project', 'account', 'uid', 'gid', 'home', 'work', 'public_key'}
+V2_KEYS = V1_KEYS | {'siblings', 'listen_port'}
+
+
 def load(plan, files):
     """Validate the embedded plan; the fixed scope cannot be widened by it."""
-    if not isinstance(plan, dict) or set(plan) != {
-            'version', 'os', 'project', 'account', 'uid', 'gid', 'home', 'work', 'public_key'}:
+    if not isinstance(plan, dict) or plan.get('version') not in (1, 2) or set(plan) != (
+            V1_KEYS if plan['version'] == 1 else V2_KEYS):
         raise Invalid('plan')
     system, project, account = plan['os'], plan['project'], plan['account']
-    if plan['version'] != 1 or system not in CONFIG_DIR:
+    if system not in CONFIG_DIR:
         raise Invalid('os')
     if not isinstance(project, str) or not PROJECT.fullmatch(project):
         raise Invalid('project')
@@ -98,9 +133,26 @@ def load(plan, files):
     match = KEY.fullmatch(plan['public_key']) if isinstance(plan['public_key'], str) else None
     if not match or not base64.b64decode(match.group(1)).startswith(KEY_BLOB):
         raise Invalid('public_key')
-    if not isinstance(files, dict) or set(files) != set(INSTALLERS):
+    if plan['version'] == 2:
+        siblings = plan['siblings']
+        if (not isinstance(siblings, list) or len(siblings) > 16 or len(set(siblings)) != len(siblings)
+                or not all(isinstance(n, str) and ACCOUNT.fullmatch(n) and n != account for n in siblings)):
+            raise Invalid('siblings')
+        port = plan['listen_port']
+        if port is not None and (type(port) is not int or not 1024 <= port <= 65535):
+            raise Invalid('listen_port')
+    names = INSTALLERS if plan['version'] == 1 else RELEASE
+    if not isinstance(files, dict) or set(files) != set(names):
         raise Invalid('files')
-    return plan, {name: base64.b64decode(files[name], validate=True) for name in INSTALLERS}
+    return plan, {name: base64.b64decode(files[name], validate=True) for name in names}
+
+
+def key_line(plan):
+    """The authorized_keys line; a tunnelled binding may listen on its one loopback port."""
+    port = plan.get('listen_port')
+    if port is None:
+        return plan['public_key']
+    return 'restrict,port-forwarding,permitlisten="127.0.0.1:%d" %s' % (port, plan['public_key'][len('restrict '):])
 
 
 def paths(plan):
@@ -130,6 +182,24 @@ def actions(plan):
         '仅当 %s 执行 sudo -n -l 被要求输入密码时，写入 %s，内容只有 Defaults:%s listpw=never（visudo 校验，不授予任何命令）'
         % (a, p['sudoers'], a),
         '结束后删除本脚本和临时文件；不安装其它软件，不修改 /etc/sudoers',
+    ] if plan['version'] == 1 else [
+        '账号 %s 不存在时：创建组 %s（GID %d）和账号（UID %d），HOME %s、工作根 %s、authorized_keys、认领标记和安装配置，同首次初始化；'
+        '已存在且与计划完全一致时跳过创建，否则停下不改动' % (a, a, plan['gid'], plan['uid'], plan['home'], plan['work']),
+        'HOME、.ssh、.local、.local/bin 被系统改成 %s 持有时改回 root:%s 0750' % (a, a),
+        '用随附的 %s 先 --check 再 --apply；worker-primitives.py 与本脚本随附的版本不同时先替换' % installer,
+        '按控制主机当前发行版安装 %s/libexec 下的 worker-files.py、worker-git.py 和 agent-tools（root:%s 0750）'
+        % (plan['work'], a),
+        ('按同机账号 %s 的 user slice 设置 CPU、内存、任务数上限（都没有时用 CPUQuota=100%%、MemoryMax=4G、TasksMax=256）'
+         % '、'.join(plan['siblings']) if plan['siblings'] else
+         '设置 user slice 上限 CPUQuota=100%、MemoryMax=4G、TasksMax=256') if plan['os'] == 'linux'
+        else 'macOS 没有 cgroup，资源上限由控制主机的机器名额管理',
+        ('把同机账号 %s 的 ~/.local/bin 里 root 持有的工具链接到 %s/.local/bin' % (plan['siblings'][0], plan['home'])
+         if plan['siblings'] else '没有同机账号，不链接工具'),
+        '仅当 %s 执行 sudo -n -l 被要求输入密码时，写入 %s，内容只有 Defaults:%s listpw=never（visudo 校验，不授予任何命令）'
+        % (a, p['sudoers'], a),
+        ('新建账号时等待控制主机第一次 SSH 登录（最多 %d 分钟），把系统交给 %s 的 HOME 改回 root' % (WAIT_LOGIN_SECONDS // 60, a)
+         if plan['os'] == 'darwin' else '不等待登录'),
+        '结束后删除本脚本和临时文件；不修改 /etc/sudoers',
     ]
 
 
@@ -380,7 +450,7 @@ def initialise(plan, files, created):
     make_dir(work, 0, gid, 0o750)
 
     # 3. SSH public key.
-    write_new(p['keys'], (plan['public_key'] + '\n').encode('ascii'), gid, 0o640)
+    write_new(p['keys'], (key_line(plan) + '\n').encode('ascii'), gid, 0o640)
 
     # 4. ADR 0012 markers, installer binding and the private layout.
     write_new(p['project_marker'], json.dumps({'project': plan['project'], 'uid': uid}).encode(), 0, 0o644)
@@ -394,16 +464,28 @@ def initialise(plan, files, created):
         'minimum_free_bytes': {'root': CONFIG_FREE, 'work': MIN_FREE},
         'timeout_ms': TIMEOUT_MS,
     }).encode(), 0, 0o600)
-    install_layout(system, plan['project'], files)
+    install_layout(system, plan['project'], {name: files[name] for name in INSTALLERS})
 
-    # 5. The wizard asks `sudo -n -l` as the account; some sudo versions ask
-    #    for a password instead of refusing. Only then add the listing default.
+    # 5. The wizard asks `sudo -n -l` as the account.
+    ensure_listing(plan, created)
+
+
+def ensure_listing(plan, created):
+    """Some sudo versions ask for a password instead of refusing; only then add the listing default."""
+    system, a, p = plan['os'], plan['account'], paths(plan)
     listing = sudo_listing(a)
     if listing == 'password':
         if not os.path.isdir(at(SUDOERS_DIR[system])):
             raise Failed('%s 不存在，无法免去 sudo -l 的密码询问' % SUDOERS_DIR[system])
+        if os.path.lexists(at(p['sudoers'])):
+            raise Failed('%s 已存在但 sudo -n -l 仍要求密码；请核对，不覆盖' % p['sudoers'])
         staged = p['sudoers'] + '.new'  # sudo skips names containing a dot
-        write_new(staged, ('Defaults:%s listpw=never\n' % a).encode('ascii'), 0, 0o440)
+        fd = os.open(at(staged), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        created.append(staged)
+        with os.fdopen(fd, 'wb') as out:
+            chown(out.fileno(), 0, 0)
+            os.fchmod(out.fileno(), 0o440)
+            out.write(('Defaults:%s listpw=never\n' % a).encode('ascii'))
         run([tool('visudo') or '/usr/sbin/visudo', '-cf', at(staged)])
         os.link(at(staged), at(p['sudoers']))
         created.append(p['sudoers'])
@@ -412,6 +494,363 @@ def initialise(plan, files, created):
         listing = sudo_listing(a)
     if listing != 'denied':
         raise Failed('%s 执行 sudo -n -l 没有得到明确拒绝；请核对 sudo 策略' % a)
+
+
+# C-1059: the version 2 steps for a machine that already serves another project.
+
+def owner(fd):
+    info = os.fstat(fd)
+    return info.st_uid, info.st_gid
+
+
+def sibling_uid(name):
+    try:
+        return pwd.getpwnam(name).pw_uid
+    except KeyError:
+        return None
+
+
+def now():
+    return time.monotonic()
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def read_all(fd, limit=1 << 28):
+    data = b''
+    while len(data) <= limit:
+        chunk = os.read(fd, 1 << 20)
+        if not chunk:
+            return data
+        data += chunk
+    raise Failed('文件过大')
+
+
+def open_chain(base, parts):
+    """openat each component without following links; the caller closes the result."""
+    fd = os.open(at(base), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in parts:
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except Exception:
+        os.close(fd)
+        raise
+
+
+ROOT_HELD = ('', '.ssh', '.local', '.local/bin')
+
+
+def repin(plan):
+    """Give HOME and its root-held directories back to root when the system handed them to the account.
+
+    Only a directory owned by root or by the account itself is changed; a link,
+    a non-directory or another owner stops the script."""
+    fixed = []
+    for rel in ROOT_HELD:
+        path = plan['home'] + ('/' + rel if rel else '')
+        try:
+            fd = open_chain(HOME_PARENT[plan['os']], [plan['account']] + (rel.split('/') if rel else []))
+        except OSError:
+            raise Failed('%s 不是目录或无法打开（不跟随符号链接）' % path)
+        try:
+            uid, _ = owner(fd)
+            if uid not in (0, plan['uid']):
+                raise Failed('%s 属于其它账号；请核对' % path)
+            if (uid, owner(fd)[1], stat.S_IMODE(os.fstat(fd).st_mode)) != (0, plan['gid'], 0o750):
+                chown(fd, 0, plan['gid'])
+                os.fchmod(fd, 0o750)
+                fixed.append(path)
+        finally:
+            os.close(fd)
+    return fixed
+
+
+def install_file(directory, name, data, gid, mode=0o750):
+    """Install bytes as root:<group> <mode>; replace a different or wrongly owned file atomically."""
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if not stat.S_ISREG(info.st_mode):
+            raise Failed('%s 不是普通文件；不覆盖' % name)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            current = os.fstat(fd)
+            if (owner(fd) == (0, gid) and stat.S_IMODE(current.st_mode) == mode and current.st_nlink == 1
+                    and read_all(fd) == data):
+                return False
+        finally:
+            os.close(fd)
+    staged = '.%s.cardigan-new' % name
+    fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, 'wb') as out:
+            chown(out.fileno(), 0, gid)
+            os.fchmod(out.fileno(), mode)
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.rename(staged, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except Exception:
+        try:
+            os.unlink(staged, dir_fd=directory)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def libexec(plan):
+    try:
+        fd = open_chain(plan['work'], ['libexec'])
+    except OSError:
+        raise Failed('%s/libexec 不存在或不是目录' % plan['work'])
+    if owner(fd) != (0, plan['gid']) or stat.S_IMODE(os.fstat(fd).st_mode) != 0o750:
+        os.close(fd)
+        raise Failed('%s/libexec 不是 root:%s 0750' % (plan['work'], plan['account']))
+    return fd
+
+
+def refresh_primitives(plan, files):
+    """A stale worker-primitives.py would stop the installer; replace it with this release first."""
+    if not os.path.lexists(at(plan['work'] + '/libexec/worker-primitives.py')):
+        return []
+    fd = libexec(plan)
+    try:
+        return ['worker-primitives.py'] if install_file(fd, 'worker-primitives.py', files['worker-primitives.py'],
+                                                        plan['gid']) else []
+    finally:
+        os.close(fd)
+
+
+def install_release(plan, files):
+    """The control host's helpers and agent tools, never the release unpacked on the device."""
+    changed = []
+    fd = libexec(plan)
+    try:
+        for name in HELPERS:
+            if install_file(fd, name, files[name], plan['gid']):
+                changed.append(name)
+        made = False
+        try:
+            os.mkdir('agent-tools', 0o700, dir_fd=fd)
+            made = True
+        except FileExistsError:
+            pass
+        tools = os.open('agent-tools', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            if not made and owner(tools)[0] != 0:
+                raise Failed('%s/libexec/agent-tools 不是 root 持有' % plan['work'])
+            if owner(tools) != (0, plan['gid']) or stat.S_IMODE(os.fstat(tools).st_mode) != 0o750:
+                chown(tools, 0, plan['gid'])
+                os.fchmod(tools, 0o750)
+            for name in AGENT_TOOLS:
+                if install_file(tools, os.path.basename(name), files[name], plan['gid']):
+                    changed.append(name)
+        finally:
+            os.close(tools)
+    finally:
+        os.close(fd)
+    return changed
+
+
+def parse_limits(text):
+    """`systemctl show` of a user slice; all three limits finite, else None."""
+    values = dict(line.split('=', 1) for line in text.splitlines() if '=' in line)
+    quota, memory, tasks = (values.get(k, '') for k in ('CPUQuotaPerSecUSec', 'MemoryMax', 'TasksMax'))
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)(s|ms|us)', quota)
+    if not match or not memory.isdigit() or not tasks.isdigit():
+        return None
+    usec = float(match.group(1)) * {'s': 1000000, 'ms': 1000, 'us': 1}[match.group(2)]
+    limits = {'cpu_percent': int(round(usec / 10000)), 'memory_bytes': int(memory), 'tasks': int(tasks)}
+    return limits if all(v > 0 for v in limits.values()) else None
+
+
+def slice_limits(uid):
+    try:
+        text = run([tool('systemctl') or '/usr/bin/systemctl', 'show', 'user-%d.slice' % uid,
+                    '-p', 'CPUQuotaPerSecUSec', '-p', 'MemoryMax', '-p', 'TasksMax'])
+    except Failed:
+        return None
+    return parse_limits(text)
+
+
+def apply_limits(plan, created):
+    """Linux only: the first sibling's user slice limits, or the documented defaults."""
+    if slice_limits(plan['uid']) is not None:
+        return None
+    source, limits = None, None
+    for name in plan['siblings']:
+        uid = sibling_uid(name)
+        limits = slice_limits(uid) if uid is not None else None
+        if limits:
+            source = name
+            break
+    limits = limits or DEFAULT_LIMITS
+    directory = '%s/user-%d.slice.d' % (LIMITS_DIR, plan['uid'])
+    if not os.path.isdir(at(LIMITS_DIR)):
+        raise Failed('%s 不存在，无法设置资源上限' % LIMITS_DIR)
+    if not os.path.lexists(at(directory)):
+        os.mkdir(at(directory), 0o755)
+        created.append(directory)
+        fd = os.open(at(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            chown(fd, 0, 0)
+            os.fchmod(fd, 0o755)
+        finally:
+            os.close(fd)
+    target = directory + '/50-cardigan-worker.conf'
+    if os.path.lexists(at(target)):
+        raise Failed('%s 已存在但上限未生效；请核对，不覆盖' % target)
+    text = ('# cardigan worker add: %s\n[Slice]\nCPUQuota=%d%%\nMemoryMax=%d\nTasksMax=%d\n'
+            % ('limits of ' + source if source else 'documented defaults', limits['cpu_percent'], limits['memory_bytes'],
+               limits['tasks']))
+    fd = os.open(at(target), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    created.append(target)
+    with os.fdopen(fd, 'wb') as out:
+        chown(out.fileno(), 0, 0)
+        os.fchmod(out.fileno(), 0o644)
+        out.write(text.encode('ascii'))
+    run([tool('systemctl') or '/usr/bin/systemctl', 'daemon-reload'])
+    return source or 'default', limits
+
+
+def link_tools(plan):
+    """Link (or copy) the root-held tools of the first sibling's ~/.local/bin; never replace an entry."""
+    parent = HOME_PARENT[plan['os']]
+    for name in plan['siblings']:
+        try:
+            source = open_chain(parent, [name, '.local', 'bin'])
+        except OSError:
+            continue
+        try:
+            if owner(source)[0] != 0:
+                continue
+            home = parent + '/' + name
+            target = open_chain(parent, [plan['account'], '.local', 'bin'])
+            done = []
+            try:
+                for entry in sorted(os.listdir(source)):
+                    if not TOOL_NAME.fullmatch(entry):
+                        continue
+                    try:
+                        os.stat(entry, dir_fd=target, follow_symlinks=False)
+                        continue
+                    except FileNotFoundError:
+                        pass
+                    info = os.stat(entry, dir_fd=source, follow_symlinks=False)
+                    if stat.S_ISLNK(info.st_mode):
+                        link = os.readlink(entry, dir_fd=source)
+                        if not os.path.isabs(link) or link == home or link.startswith(home + '/'):
+                            continue
+                        os.symlink(link, entry, dir_fd=target)
+                        done.append(entry)
+                    elif stat.S_ISREG(info.st_mode) and not info.st_mode & 0o022:
+                        fd = os.open(entry, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source)
+                        try:
+                            if owner(fd)[0] != 0:
+                                continue
+                            data = read_all(fd)
+                        finally:
+                            os.close(fd)
+                        install_file(target, entry, data, plan['gid'])
+                        done.append(entry)
+            finally:
+                os.close(target)
+            return name, done
+        finally:
+            os.close(source)
+    return None, []
+
+
+def wait_login(plan):
+    """macOS hands HOME to a new account on its first SSH login; wait for it and give HOME back to root."""
+    print('等待控制主机第一次 SSH 登录（最多 %d 分钟；运行 cardigan worker add 的终端会自动继续检查）…'
+          % (WAIT_LOGIN_SECONDS // 60), flush=True)
+    deadline = now() + WAIT_LOGIN_SECONDS
+    while now() < deadline:
+        fixed = repin(plan)
+        if fixed:
+            sleep(WAIT_POLL_SECONDS)
+            return fixed + [path for path in repin(plan) if path not in fixed]
+        sleep(WAIT_POLL_SECONDS)
+    return None
+
+
+def read_root_json(path, mode):
+    fd = os.open(at(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or owner(fd)[0] != 0 or stat.S_IMODE(info.st_mode) != mode:
+            return None
+        return json.loads(os.read(fd, 65536).decode('utf-8'))
+    except ValueError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def converge_preflight(plan):
+    """A version 2 rerun: only an account that is exactly the planned one, set up by this script."""
+    a, p, problems = plan['account'], paths(plan), []
+    try:
+        record = account_record(a)
+    except KeyError:
+        record = None
+    if record != (plan['uid'], plan['gid'], plan['home']):
+        return ['账号 %s 已存在，但 UID、GID 或 HOME 与计划不符；不接管已有账号' % a]
+    expected = (
+        (p['project_marker'], 0o644, {'project': plan['project'], 'uid': plan['uid']}),
+        (p['worker_marker'], 0o600, {'project': plan['project'], 'uid': plan['uid'], 'home': plan['home']}),
+    )
+    for path, mode, value in expected:
+        try:
+            if read_root_json(path, mode) != value:
+                problems.append('%s 与计划不符；请核对' % path)
+        except OSError:
+            problems.append('%s 不存在或无法读取；请核对' % path)
+    try:
+        binding = read_root_json(p['binding'], 0o600)
+    except OSError:
+        binding = None
+    if not isinstance(binding, dict) or [binding.get(k) for k in ('account', 'uid', 'project', 'root')] != [
+            a, plan['uid'], plan['project'], plan['work']]:
+        problems.append('%s 与计划不符或不存在；请核对' % p['binding'])
+    try:
+        fd = os.open(at(p['keys']), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            same = os.read(fd, 4097) == (key_line(plan) + '\n').encode('ascii')
+        finally:
+            os.close(fd)
+        if not same:
+            problems.append('%s 与计划不符；不覆盖' % p['keys'])
+    except OSError:
+        problems.append('%s 不存在或无法读取' % p['keys'])
+    return problems
+
+
+def paired_steps(plan, files, created, report):
+    """Steps 6-8 of a version 2 plan, after the account and layout exist."""
+    changed = install_release(plan, files)
+    report.append('已按控制主机当前发行版安装：%s' % '、'.join(changed) if changed else 'helper 和 agent-tools 已是当前版本')
+    if plan['os'] == 'linux':
+        limits = apply_limits(plan, created)
+        if limits is None:
+            report.append('user-%d.slice 已有资源上限，未改动' % plan['uid'])
+        else:
+            source, values = limits
+            report.append('已设置 user-%d.slice：CPUQuota=%d%%、MemoryMax=%d、TasksMax=%d（%s）' % (
+                plan['uid'], values['cpu_percent'], values['memory_bytes'], values['tasks'],
+                '照同机账号 ' + source if source != 'default' else '没有同机账号的上限，用文档默认值'))
+    sibling, linked = link_tools(plan)
+    if linked:
+        report.append('已从 %s 链接工具：%s' % (sibling, '、'.join(linked)))
 
 
 def cleanup_hint(system, created):
@@ -448,8 +887,9 @@ def main(argv):
     if not is_root():
         print('需要用 sudo 运行。', file=sys.stderr)
         return 2
+    rerun = plan['version'] == 2 and user_taken(name=plan['account'])
     try:
-        problems = preflight(plan)
+        problems = converge_preflight(plan) if rerun else preflight(plan)
     except Exception as error:  # nothing has changed yet
         print('检查本机失败（%s），未做任何改动。' % type(error).__name__, file=sys.stderr)
         return 3
@@ -458,9 +898,25 @@ def main(argv):
         for problem in problems:
             print('  - ' + problem, file=sys.stderr)
         return 3
-    created = []
+    created, report = [], []
     try:
-        initialise(plan, files, created)
+        if rerun:
+            fixed = repin(plan)
+            if fixed:
+                report.append('已把 %s 改回 root:%s 0750' % ('、'.join(fixed), plan['account']))
+            replaced = refresh_primitives(plan, files)
+            if replaced:
+                report.append('已替换过期的 worker-primitives.py')
+            install_layout(plan['os'], plan['project'], {name: files[name] for name in INSTALLERS})
+            ensure_listing(plan, created)
+        else:
+            initialise(plan, files, created)
+        if plan['version'] == 2:
+            paired_steps(plan, files, created, report)
+            if plan['os'] == 'darwin' and not rerun:
+                fixed = wait_login(plan)
+                report.append('已把 %s 改回 root:%s 0750' % ('、'.join(fixed), plan['account']) if fixed else
+                              '没有等到第一次登录；登录后若检查停在目录，再运行一次本命令')
     except Exception as error:  # report what exists now; never undo silently
         print('初始化失败：%s' % (error if isinstance(error, Failed) else type(error).__name__), file=sys.stderr)
         if created:
@@ -468,7 +924,10 @@ def main(argv):
             for line in cleanup_hint(plan['os'], created):
                 print('  ' + line, file=sys.stderr)
         return 1
-    print('初始化完成：账号 %s（UID %d），工作根 %s。' % (plan['account'], plan['uid'], plan['work']))
+    for line in report:
+        print(line)
+    print('%s：账号 %s（UID %d），工作根 %s。' % ('核对完成' if rerun else '初始化完成', plan['account'], plan['uid'],
+                                          plan['work']))
     return 0
 
 
