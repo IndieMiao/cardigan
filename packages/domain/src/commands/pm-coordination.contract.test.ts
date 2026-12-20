@@ -1,8 +1,13 @@
 import { expect, test } from "vitest";
+import type { Actor } from "../entities.js";
+import type { Result } from "../errors.js";
 import {
   type Assignment,
   autoAssignProducer,
+  type CommandEffect,
   type CommandState,
+  confirmStoryProposal,
+  createCard,
   type DecisionCategory,
   type Employee,
   listNeedsYou,
@@ -823,4 +828,217 @@ test("C-977: other Agents' comments and comments older than one wait window open
   ops.comment("请 @A-5 核对");
   ops.advance(OFFICE_WAIT_MS + 1);
   expect(types(ops)).toEqual(["office_wait_started", "office_wait_overdue"]);
+});
+
+/** C-1056: a story card the owner opened, with Office posting on it. */
+function storyCard() {
+  const f = setup();
+  f.tick();
+  f.advance(1000);
+  const commit = <T>(result: Result<CommandEffect<T>>) => {
+    const effect = value(result);
+    f.state = apply(f.state, effect);
+    return effect.data;
+  };
+  const story = commit(
+    createCard(
+      f.state,
+      human,
+      {
+        template_id: "story",
+        title: "新项目开工",
+        goal: "拆解开工需求",
+        source: { kind: "quote", text: "开工" },
+      },
+      f.p,
+    ),
+  );
+  const say = (body: string, by: Actor, extra: object = {}) => {
+    const entry = commit(
+      postComment(f.state, by, { card_id: story.id, body, ...extra }, f.p),
+    );
+    if (!entry) throw new Error("Missing comment");
+    return entry;
+  };
+  return {
+    f,
+    say,
+    propose: (extra: object = {}) =>
+      say("拆解方案", actor(5, "pm"), {
+        story_discussion: {
+          action: "propose",
+          children: [
+            {
+              title: "子卡",
+              template_id: "general",
+              goal: "完成子卡",
+              acceptance_criteria: ["子卡完成"],
+              owner_role: "coder",
+            },
+          ],
+        },
+        ...extra,
+      }),
+    confirm: () =>
+      commit(
+        confirmStoryProposal(
+          f.state,
+          human,
+          { card_id: story.id, version: 1 },
+          f.p,
+        ),
+      ),
+  };
+}
+
+test("C-1056: KES-C-1 replay — Office answering without a reference and the owner confirming its decomposition raise no overdue reminder", () => {
+  const { f, say, propose, confirm } = storyCard();
+  // KES-C-1#2: the owner names the Office.
+  const request = say(`@${f.office.id} 请拆解这张开工卡`, human);
+  expect(types(f)).toEqual(["office_wait_started"]);
+  f.advance(60_000);
+  // KES-C-1#5: Office asks its questions with no reply_to and no refs.
+  const asked = say("我先问清 5 个问题", actor(5, "pm"));
+  expect(asked.refs).toEqual([]);
+  expect(asked.reply_to).toBeUndefined();
+  expect(types(f)).toEqual(["office_wait_closed"]);
+  f.advance(60_000);
+  propose();
+  confirm();
+  f.advance(OFFICE_WAIT_MS + 1);
+  expect(types(f)).toEqual([]);
+  expect(
+    f.state.events.filter(
+      (e) =>
+        e.type === "office_wait_overdue" &&
+        (e.payload as { source_entry_id?: string }).source_entry_id ===
+          request.id,
+    ),
+  ).toEqual([]);
+  expect(notices(f.state)).toHaveLength(0);
+});
+
+test("C-1056: the owner confirming Office's decomposition or answering its question settles the owner's own request", () => {
+  // Office proposed first; the owner's later request ends with confirming it.
+  const story = storyCard();
+  story.propose();
+  story.f.advance(1000);
+  story.say(`@${story.f.office.id} 方案我再看看`, human);
+  expect(types(story.f)).toEqual(["office_wait_started"]);
+  story.f.advance(1000);
+  story.confirm();
+  expect(types(story.f)).toEqual(["office_wait_closed"]);
+  const f = setup();
+  f.tick();
+  f.advance(1000);
+  // Office asked first; the owner's later request is settled by the answer.
+  const q = f.request("spending", actor(5, "pm"));
+  f.advance(1000);
+  f.comment(`@${f.office.id} 这个问题怎么看`, human);
+  expect(types(f)).toEqual(["office_wait_started"]);
+  f.advance(1000);
+  f.state = apply(
+    f.state,
+    value(
+      recordDecision(
+        f.state,
+        human,
+        {
+          decision_id: q.id,
+          option: "no",
+          rationale: "暂不执行",
+          raw_quote: "暂停",
+        },
+        f.p,
+      ),
+    ),
+  );
+  expect(types(f)).toEqual(["office_wait_closed"]);
+  // An Ops request is not settled by the owner's answer to Office.
+  const ops = setup();
+  ops.tick();
+  ops.advance(1000);
+  const asked = ops.request("spending", actor(5, "pm"));
+  ops.advance(1000);
+  ops.comment(`请 @${ops.office.id} 跟进`);
+  expect(types(ops)).toEqual(["office_wait_started"]);
+  ops.advance(1000);
+  ops.state = apply(
+    ops.state,
+    value(
+      recordDecision(
+        ops.state,
+        human,
+        {
+          decision_id: asked.id,
+          option: "no",
+          rationale: "暂不执行",
+          raw_quote: "暂停",
+        },
+        ops.p,
+      ),
+    ),
+  );
+  expect(types(ops)).toEqual([]);
+});
+
+test("C-1056: an overdue reminder raised before the rule closes once the rule sees Office's earlier post", () => {
+  const f = setup();
+  f.tick();
+  f.advance(1000);
+  const request = f.comment(`@${f.office.id} 检查一下`, human);
+  expect(types(f)).toEqual(["office_wait_started"]);
+  f.advance(1000);
+  const reply = f.comment("在看了", actor(5, "pm"));
+  f.advance(OFFICE_WAIT_MS);
+  // The old rule ignored the unreferenced Office post and raised the reminder.
+  const before = {
+    ...f.state,
+    timeline: f.state.timeline.filter((t) => t.id !== reply.id),
+  };
+  f.state = apply(f.state, value(maintainPmCoordination(before, system, f.p)));
+  expect(f.state.events.at(-1)).toMatchObject({
+    type: "office_wait_overdue",
+    payload: { source_entry_id: request.id },
+  });
+  expect(notices(f.state)).toHaveLength(1);
+  expect(types(f)).toEqual(["office_wait_closed"]);
+  expect(notices(f.state)).toHaveLength(0);
+  expect(types(f)).toEqual([]);
+});
+
+test("C-1056: Office replying to another entry or posting on another card still leaves the request waiting", () => {
+  const f = setup();
+  f.tick();
+  f.advance(1000);
+  const other = f.comment("另一件事", actor(1, "coder"));
+  f.advance(1000);
+  const request = f.comment(`请 @${f.office.id} 核对`);
+  expect(types(f)).toEqual(["office_wait_started"]);
+  f.advance(1000);
+  f.comment("回复另一件事", actor(5, "pm"), other.id);
+  f.state = apply(
+    f.state,
+    value(
+      postComment(
+        f.state,
+        actor(5, "pm"),
+        { card_id: id("card", 2), body: "别的卡" },
+        f.p,
+      ),
+    ),
+  );
+  expect(types(f)).toEqual([]);
+  f.advance(OFFICE_WAIT_MS);
+  expect(types(f)).toEqual(["office_wait_overdue"]);
+  // A reply to the overdue notice is a reply within the request's thread.
+  const notice = f.state.timeline.find(
+    (t) =>
+      t.type === "system" &&
+      t.refs.some((r) => "id" in r && r.id === request.id) &&
+      t.body.includes("超过 30 分钟"),
+  );
+  if (!notice) throw new Error("Missing overdue notice");
+  f.comment("已处理", actor(5, "pm"), notice.id);
+  expect(types(f)).toEqual(["office_wait_closed"]);
 });
