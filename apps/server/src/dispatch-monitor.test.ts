@@ -60,6 +60,17 @@ const finish = async (outcome: RunOutcome = "completed", summary = "Done") => {
     },
   );
 };
+/** C-1064: a finish kept for a disconnected session is not reported as done. */
+const deferredFinish = (outcome: RunOutcome = "completed", summary = "Done") =>
+  expect(finish(outcome, summary)).rejects.toMatchObject({
+    code: "illegal_transition",
+    details: {
+      run_id: f.latest().id,
+      status: "unknown",
+      finish_deferred: true,
+      outcome,
+    },
+  });
 const state = () =>
   f.state().assignments.find((a) => a.id === f.target.assignment.id)
     ?.runtime_state;
@@ -444,7 +455,7 @@ test.each(["completed", "blocked", "failed"] as const)(
     await expectState("unknown");
     const run = f.latest();
     const work = f.state().work_items;
-    await finish(outcome, "Done while disconnected");
+    await deferredFinish(outcome, "Done while disconnected");
     expect(f.latest().pending_finish?.token_id).toBe(token.record.id);
     expect(f.latest()).toMatchObject({
       status: "unknown",
@@ -495,11 +506,36 @@ test.each(["completed", "blocked", "failed"] as const)(
   },
 );
 
+test("C-1064 finish_run succeeds only once run_finished is written; a deferred finish is an error until it settles", async () => {
+  const finished = (id: string) =>
+    fullEventHistory(f.state().events).filter(
+      (e) =>
+        e.type === "run_finished" &&
+        (e.payload as { run_id?: string }).run_id === id,
+    );
+  lost();
+  await expectState("unknown");
+  const run = f.latest();
+  await deferredFinish();
+  // The same request again: still not done, still an error.
+  await deferredFinish();
+  expect(finished(run.id)).toHaveLength(0);
+  alive(2);
+  await flush();
+  expect(finished(run.id)).toHaveLength(1);
+  // A replay after settlement reports the ended Run, never a stale "unknown".
+  await expect(finish()).resolves.toMatchObject({
+    id: run.id,
+    status: "completed",
+  });
+  expect(finished(run.id)).toHaveLength(1);
+});
+
 test("C-219 a pending finish waits for a withdrawn stop fence and a fresh alive observation", async () => {
   lost();
   await expectState("unknown");
   const run = f.latest();
-  await finish();
+  await deferredFinish();
   f.store.uow.run((tx) => {
     const current = tx.runs.get(f.project, run.id);
     if (!current) throw new Error("Missing Run");
@@ -534,7 +570,7 @@ test("C-219 a pending finish waits for a withdrawn stop fence and a fresh alive 
 test("C-219 an unrecovered terminal with a pending finish still expires through the existing lost flow", async () => {
   lost();
   await expectState("unknown");
-  await finish();
+  await deferredFinish();
   f.advance(300_000);
   monitor.reconcile();
   expect(state()).toBe("lost");
@@ -605,7 +641,7 @@ test.each(["rotate", "revoke"])(
     lost();
     await expectState("unknown");
     const run = f.latest();
-    await finish();
+    await deferredFinish();
     expect(f.latest().pending_finish?.token_id).toBe(token.record.id);
     expect(f.latest().pending_finish?.token_id).not.toBe(reference);
     if (mode === "rotate") {

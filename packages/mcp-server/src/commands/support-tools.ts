@@ -347,8 +347,8 @@ export function supportTools(options: SupportToolOptions = {}) {
             "Wake this producer once the host baseline of its card's own branch differs from its registered baseline, the specified full SHA is deployed successfully, the named same-project card is merged (card_merged), or (resource_available) in a new Run that holds the named resource this work item requires. Delivered or accepted producers may wait for the baseline, a card's merge or a resource without changing state. Omit for normal finish.",
           ),
       }),
-      handler: ({ idempotency_key, ...params }, context) =>
-        executeCommand(
+      handler: ({ idempotency_key, ...params }, context) => {
+        const run = executeCommand(
           context,
           "finish_run",
           idempotency_key,
@@ -359,7 +359,34 @@ export function supportTools(options: SupportToolOptions = {}) {
               run_token: context.identity.token,
             }),
           options.clock,
-        ),
+        );
+        // C-1064: success means the Run has ended (run_finished written). A
+        // finish accepted while the session is disconnected (C-219) is kept
+        // for settlement, but the caller is told the Run has not ended yet.
+        // A replay after the host settled it reports the ended Run instead.
+        if (run.status !== "unknown" || !run.pending_finish) return run;
+        const now = context.store.uow.read((tx) =>
+          tx.runs.get(context.identity.actor.project_id, run.id),
+        );
+        if (
+          now &&
+          ["completed", "failed"].includes(now.status) &&
+          !now.pending_finish
+        )
+          return now;
+        throw new ToolError(
+          "illegal_transition",
+          now?.status === "cancelled"
+            ? `执行 ${run.id} 已被取消，登记的结束请求没有生效。`
+            : `执行 ${run.id} 的结束请求已登记，但会话连接还没有确认恢复，Run 仍未结束（${now?.status ?? run.status}）。主机确认原终端在线后会按本次结果自动结束；不要改用别的结果或摘要重提。`,
+          {
+            run_id: run.id,
+            status: now?.status ?? run.status,
+            finish_deferred: true,
+            outcome: run.pending_finish.outcome,
+          },
+        );
+      },
     }),
     defineTool({
       name: "project_snapshot",
