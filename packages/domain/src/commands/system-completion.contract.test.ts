@@ -5,6 +5,7 @@ import {
   developmentCardTemplate,
   listNeedsYou,
   mergePlan,
+  plainSummaryNoRisk,
   postComment,
   prepareDelivery,
   recordDecision,
@@ -586,6 +587,8 @@ test("B3a: multiple producers with different SHAs are bound; any new product rev
     completion.system_completion?.products.map((v) => v.subject.value),
   ).toEqual([subject.value, extra.subject.value]);
   expect(completion.system_completion?.products[1]?.plain_summary).toBeNull();
+  // C-1070: only the written note is combined, without the fallback text.
+  expect(completion.plain_summary).toEqual(plain);
   const extraParams = {
     work_item_id: extra.work_item_id,
     kind: "code" as const,
@@ -605,6 +608,94 @@ test("B3a: multiple producers with different SHAs are bound; any new product rev
     "superseded",
   );
 });
+
+/** C-1070: add an accepted second product with `note` as its plain summary. */
+function addProduct(
+  f: Awaited<ReturnType<typeof setup>>,
+  n: number,
+  note: Delivery["plain_summary"],
+) {
+  const { plain_summary: _drop, ...base } = f.product;
+  const extra: Delivery = {
+    ...base,
+    ...(note ? { plain_summary: note } : {}),
+    id: id("delivery", 5000 + n),
+    work_item_id: id("work_item", n),
+    subject: { ...subject, value: String(n % 10).repeat(40) },
+    requested_verifiers: [],
+    status: "accepted",
+  };
+  const producer = present(
+    f.state.work_items.find((w) => w.kind === "produce"),
+  );
+  if (producer.kind !== "produce") throw new Error("Expected producer");
+  f.state = {
+    ...f.state,
+    work_items: [
+      ...f.state.work_items,
+      {
+        ...producer,
+        id: extra.work_item_id,
+        kind: "produce",
+        status: "accepted",
+        template_key: `extra-${n}`,
+        assignment_id: id("assignment", n),
+      },
+    ],
+    deliveries: [...f.state.deliveries, extra],
+    assignments: [...f.state.assignments, assignment(n)],
+    runs: [...f.state.runs, run(n)],
+  };
+}
+
+test("C-1070: when no product wrote a plain note, every field keeps the fallback text", async () => {
+  const f = await setup();
+  f.review();
+  f.state = {
+    ...f.state,
+    deliveries: f.state.deliveries.map((v) => {
+      if (v.id !== f.product.id) return v;
+      const { plain_summary: _drop, ...rest } = v;
+      return rest;
+    }),
+  };
+  addProduct(f, 50, undefined);
+  const fallback = "作者未提供此项说明，请查看产出交付详情";
+  expect(present(f.complete()).plain_summary).toEqual({
+    changed: fallback,
+    impact: fallback,
+    risk: fallback,
+  });
+});
+
+test.each([
+  [["无", "无。"], "无"],
+  [["无", "涉及权限，请看详细信息"], "涉及权限，请看详细信息"],
+  [["会改角色规则", "无"], "会改角色规则"],
+  [["会改角色规则", "涉及花钱"], "会改角色规则；涉及花钱"],
+] as const)(
+  "C-1070: risks %j combine to %j, so a lone 无 is not flagged",
+  async ([first, second], expected) => {
+    const f = await setup();
+    f.review();
+    f.state = {
+      ...f.state,
+      deliveries: f.state.deliveries.map((v) =>
+        v.id === f.product.id
+          ? { ...v, plain_summary: { ...plain, risk: first } }
+          : v,
+      ),
+    };
+    addProduct(f, 50, { ...plain, changed: "另一份产出", risk: second });
+    const summary = present(present(f.complete()).plain_summary);
+    expect(summary).toEqual({
+      changed: `${plain.changed}；另一份产出`,
+      impact: plain.impact,
+      risk: expected,
+    });
+    expect(plainSummaryNoRisk(summary)).toBe(expected === "无");
+  },
+);
 
 test("B3a: a missing declared completion reviewer never becomes an implicit approval", async () => {
   const f = await setup();
