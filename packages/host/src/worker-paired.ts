@@ -69,25 +69,22 @@ export function pairedMachine(
   machine: string,
 ) {
   const live = readOnboardingYaml(join(configRoot, RUNTIME));
-  const workers =
-    live === undefined ? [] : parseRuntimeWorkers(live, dataDir);
-  const siblings = workers.filter((w) => w.machine_id === machine);
+  const workers = live === undefined ? [] : parseRuntimeWorkers(live, dataDir);
+  const here = workers.filter((w) => w.machine_id === machine);
+  const siblings = here.filter((w) => w.project_id !== project);
   if (!siblings.length) return undefined;
-  if (siblings.some((w) => w.project_id === project))
-    return onboardingFail("worker_config_conflict");
   const raw = (onboardingObject(live).machines as Record<string, unknown>[])
     .map(onboardingObject)
     .find((m) => m.id === machine);
   if (!raw) return onboardingFail("worker_config_invalid");
-  return { raw, siblings };
+  return { raw, siblings, bound: here.length !== siblings.length };
 }
 
 /** Drafts of this machine for other projects, not yet in runtime-workers.yaml. */
 function machineDrafts(configRoot: string, dataDir: string, machine: string) {
   return readdirSync(configRoot)
     .filter(
-      (name) =>
-        name.startsWith(`worker-${machine}-`) && name.endsWith(".yaml"),
+      (name) => name.startsWith(`worker-${machine}-`) && name.endsWith(".yaml"),
     )
     .flatMap((name) => {
       // A broken draft reserves nothing here; the device and the merge still refuse collisions.
@@ -133,6 +130,8 @@ export function derivePairedDraft(options: {
   const { configRoot, dataDir, project, machine, device } = options;
   const found = pairedMachine(configRoot, dataDir, project, machine);
   if (!found) return onboardingFail("worker_machine_unpaired");
+  // Already bound without its draft: never derive a second identity.
+  if (found.bound) return onboardingFail("worker_config_conflict");
   const { raw: machineRaw, siblings } = found;
   const { projects, ...entry } = machineRaw;
   const template = onboardingObject((projects as unknown[])[0]);
@@ -354,7 +353,9 @@ export function writePairedSetupScript(
   config: WorkerOnboardingConfig,
   siblings: readonly string[],
 ) {
-  const key = readWorkerPublicKey(`${config.worker.execution.identityFile}.pub`);
+  const key = readWorkerPublicKey(
+    `${config.worker.execution.identityFile}.pub`,
+  );
   const script = deviceInitScript(pairedSetupPlan(config, key, siblings));
   const dir = mkdtempSync(join(tmpdir(), "cardigan-setup-"));
   const file = join(dir, `cardigan-setup-${config.worker.project_id}.py`);
@@ -447,7 +448,10 @@ export async function appendWorkerBinding(
           (incoming.projects as unknown[])[0],
         );
       const bytes = Buffer.from(doc.toString());
-      const merged = parseRuntimeWorkers(parse(bytes.toString("utf8")), dataDir);
+      const merged = parseRuntimeWorkers(
+        parse(bytes.toString("utf8")),
+        dataDir,
+      );
       if (
         !isDeepStrictEqual(merged.filter(target), [config.worker]) ||
         !isDeepStrictEqual(

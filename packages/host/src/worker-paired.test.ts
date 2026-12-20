@@ -212,7 +212,9 @@ test("through a relay each new binding gets the next free tunnel port, counting 
     machine: "mini-2",
     device: device(),
   });
-  expect(kestrel.config.mcp_url).toBe("https://control.example.ts.net:18444/mcp");
+  expect(kestrel.config.mcp_url).toBe(
+    "https://control.example.ts.net:18444/mcp",
+  );
   expect(kestrel.config.worker.execution.mcp?.tunnel).toEqual({
     host: "control.example.ts.net",
     port: 443,
@@ -250,8 +252,9 @@ test("an unpaired machine, a taken account, an existing binding or a bad device 
   expect(() =>
     derive("kestrel", "deck", device({ names: ["cg_kestrel"] })),
   ).toThrow("worker_account_taken");
-  expect(parsePairedIds('{"ids":[1,2],"names":["cg_a"],"accounts":{"cg_a":2}}'))
-    .toEqual({ ids: [1, 2], names: ["cg_a"], accounts: { cg_a: 2 } });
+  expect(
+    parsePairedIds('{"ids":[1,2],"names":["cg_a"],"accounts":{"cg_a":2}}'),
+  ).toEqual({ ids: [1, 2], names: ["cg_a"], accounts: { cg_a: 2 } });
   for (const bad of ["", "[]", '{"ids":[-1],"names":[],"accounts":{}}'])
     expect(() => parsePairedIds(bad)).toThrow("worker_ids_unavailable");
 });
@@ -288,11 +291,15 @@ test("the setup command keeps both host keys pinned and names only the operator'
   });
   const line = pairedSetupCommand(d.config, "/tmp/x/setup.py", "admin");
   expect(line).toContain("'StrictHostKeyChecking=yes'");
-  expect(line).toContain(`'UserKnownHostsFile=${join(root, "worker-known-hosts")}'`);
+  expect(line).toContain(
+    `'UserKnownHostsFile=${join(root, "worker-known-hosts")}'`,
+  );
   expect(line).toContain("'HostKeyAlias=mini-2'");
   expect(line).toContain("ProxyCommand=");
   expect(line).toContain("HostKeyAlias=mini-2-jump");
-  expect(line).toContain("'admin@mini-2.example.ts.net:cardigan-setup-kestrel.py'");
+  expect(line).toContain(
+    "'admin@mini-2.example.ts.net:cardigan-setup-kestrel.py'",
+  );
   expect(line).toMatch(
     /&& ssh -t .* 'admin@mini-2\.example\.ts\.net' sudo \/usr\/bin\/python3 -IB cardigan-setup-kestrel\.py$/u,
   );
@@ -309,12 +316,16 @@ test("the setup command keeps both host keys pinned and names only the operator'
 
 test("the setup script is a version 2 plan for the machine's own key and siblings", () => {
   live([
-    machine("mini-2", [
-      binding("sensen", 2201, {
-        mcp_url: "https://control.example.ts.net:18443/mcp",
-        mcp_tunnel: {},
-      }),
-    ], { jump }),
+    machine(
+      "mini-2",
+      [
+        binding("sensen", 2201, {
+          mcp_url: "https://control.example.ts.net:18443/mcp",
+          mcp_tunnel: {},
+        }),
+      ],
+      { jump },
+    ),
   ]);
   const blob = Buffer.concat([
     Buffer.from("\0\0\0\x0bssh-ed25519\0\0\0\x20", "latin1"),
@@ -461,9 +472,7 @@ test("two machines appended at the same time both land and nothing else changes"
     parse(readFileSync(RUNTIME(), "utf8")),
     dataDir,
   );
-  expect(
-    workers.map((w) => `${w.machine_id}/${w.project_id}`).sort(),
-  ).toEqual([
+  expect(workers.map((w) => `${w.machine_id}/${w.project_id}`).sort()).toEqual([
     "ci/alpha",
     "ci/friends-eye",
     "ci/kestrel",
@@ -484,7 +493,10 @@ test("a writer outside the lock is never overwritten; a held lock gives up after
     appendWorkerBinding(root, dataDir, pairedConfig("kestrel", "deck", 2202), {
       holding: async () => {
         // An editor saves while the command holds the lock.
-        live([machine("deck", [binding("sensen", 2201)]), machine("x", [binding("x", 9)])]);
+        live([
+          machine("deck", [binding("sensen", 2201)]),
+          machine("x", [binding("x", 9)]),
+        ]);
       },
     }),
   ).rejects.toThrow("worker_config_changed");

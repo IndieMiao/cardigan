@@ -2,21 +2,31 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Machine } from "@cardigan/domain";
 import {
+  appendWorkerBinding,
+  derivePairedDraft,
   MachineCheckJournal,
   matchesWorkerPlatform,
   onboardWorker,
+  type PairedIdQuery,
+  pairedMachine,
+  pairedSetupCommand,
   parseWorkerOnboarding,
+  queryPairedIds,
   RuntimeTargets,
   readOnboardingYaml,
+  readWorkerPrivateFile,
   refreshWorkerObservations,
   runtimeTargetBinding,
   runtimeWorkersPath,
   WORKER_STEPS,
+  type WorkerOnboardingConfig,
   WorkerOnboardingError,
   type WorkerProbeRunner,
   workerCheckConfig,
   workerJournalId,
   workerOnboardingStatus,
+  writePairedDraft,
+  writePairedSetupScript,
 } from "@cardigan/host";
 import { openStore } from "@cardigan/store";
 import { loadOptionalConfigSync } from "./config.js";
@@ -29,15 +39,27 @@ import { runWorkflowCommand } from "./workflow.js";
 
 const USAGE = `用法：cardigan worker add|resume|check|status|apply-config --project <项目> --machine <机器>
   add|resume|check [--host <SSH 主机>] [--config <私有 YAML>] [--dry-run]
+  add [--admin <设备管理员账号>] [--wait <分钟>]：机器已服务其它项目时，按同机配置生成接入配置和一行设备命令，等待检查通过后追加到 runtime-workers.yaml。
   resume [--confirm-config <配置摘要>]：确认新配置，留存旧记录并重新检查。
   通用：[--data-dir <目录>]；配置目录由 CARDIGAN_CONFIG_DIR 指定。
   默认配置：worker-<机器>-<项目>.yaml；详见 docs/linux-worker.md、docs/macos-worker.md。
   dry-run 只显示步骤，不读配置、不建子进程、不写文件、不联网。`;
 
+/** C-1059: device steps the paired setup line takes care of. */
+const SETUP_STEPS = new Set(["ssh", "account", "directories", "helpers"]);
+const POLL_MS = 15_000;
+
+export interface WorkerCommandDeps {
+  readonly queryIds?: PairedIdQuery;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly now?: () => number;
+}
+
 export async function runWorkerCommand(
   argv: readonly string[],
   io: CliIo,
   probe?: WorkerProbeRunner,
+  deps: WorkerCommandDeps = {},
 ): Promise<number> {
   if (hasToken(io) || io.env.MCP_TOKEN !== undefined)
     throw new CliError(
@@ -66,7 +88,7 @@ export async function runWorkerCommand(
       continue;
     }
     const match =
-      /^--(project|machine|host|config|data-dir|confirm-config)(?:=(.*))?$/u.exec(
+      /^--(project|machine|host|config|data-dir|confirm-config|admin|wait)(?:=(.*))?$/u.exec(
         arg,
       );
     const name = match?.[1],
@@ -88,6 +110,15 @@ export async function runWorkerCommand(
     );
   if (mode === "apply-config" && (machine === "local" || flags.host))
     throw new CliError(USAGE, EXIT.usage);
+  if (
+    (mode !== "add" &&
+      (flags.admin !== undefined || flags.wait !== undefined)) ||
+    (flags.wait !== undefined && !/^(?:0|[1-9][0-9]{0,2})$/u.test(flags.wait))
+  )
+    throw new CliError(USAGE, EXIT.usage);
+  const waitMs = Number(flags.wait ?? 30) * 60_000;
+  const sleep = deps.sleep ?? delay;
+  const now = deps.now ?? Date.now;
   let digest: string | undefined;
   try {
     workerJournalId(project, machine);
@@ -147,122 +178,248 @@ export async function runWorkerCommand(
             throw new CliError("绑定仍在排空", EXIT.failure);
         };
       }
+      const draftFile =
+        flags.config ?? join(configRoot, `worker-${machine}-${project}.yaml`);
+      // C-1059: a machine that already serves other projects gets its draft,
+      // setup line and runtime-workers.yaml entry from the command itself.
+      const paired =
+        mode === "add"
+          ? pairedMachine(configRoot, dataDir, project, machine)
+          : undefined;
+      if (
+        paired &&
+        !flags.config &&
+        readWorkerPrivateFile(draftFile) === undefined
+      ) {
+        const sibling = paired.siblings[0];
+        if (!sibling)
+          throw new WorkerOnboardingError("worker_machine_unpaired");
+        const device = await (deps.queryIds ?? queryPairedIds)(
+          sibling,
+          paired.siblings.map((w) => w.execution.user ?? ""),
+        );
+        const derived = derivePairedDraft({
+          configRoot,
+          dataDir,
+          project,
+          machine,
+          device,
+        });
+        writePairedDraft(configRoot, derived.config, derived.raw);
+        const tunnel = derived.config.worker.execution.mcp?.tunnel
+          ? `，回连隧道端口 ${new URL(derived.config.mcp_url).port}`
+          : "";
+        io.stdout(
+          `已照同机项目 ${sibling.project_id} 生成接入配置 worker-${machine}-${project}.yaml：账号 ${derived.config.worker.execution.user}，UID/GID ${derived.config.uid}${tunnel}。`,
+        );
+      }
       const journal = new MachineCheckJournal(store);
-      const { job, joined } = journal.claim(project, machine, "worker", "cli");
-      if (joined) throw new WorkerOnboardingError("worker_busy");
-      let failed = "configuration";
-      const passed = await journal.execute(
-        job,
-        async (progress) => {
-          progress("configuration");
-          const draft = parseWorkerOnboarding(
-            readOnboardingYaml(
-              flags.config ??
-                join(configRoot, `worker-${machine}-${project}.yaml`),
-            ),
-            dataDir,
-          );
-          const workerCheck =
-            mode === "apply-config" || mode === "check"
-              ? workerCheckConfig(draft, configRoot, dataDir, mode)
-              : { config: draft };
-          const { config } = workerCheck;
-          if (
-            pinned &&
-            runtimeTargetBinding(config.worker).fingerprint !== pinned
-          )
-            throw new CliError("绑定已再次变更，请重新检查", EXIT.failure);
-          checkCurrent?.();
-          digest = config.digest;
-          if (
-            config.worker.project_id !== project ||
-            config.worker.machine_id !== machine ||
-            (flags.host !== undefined &&
-              flags.host !== config.worker.execution.host)
-          )
-            throw new WorkerOnboardingError("worker_identity_conflict");
-          const matchesCheckedWorker = (registered: Machine) =>
-            registered.herdr_machine === machine &&
-            matchesWorkerPlatform(registered, config.worker);
-          const registration = async (create: boolean) => {
-            if (!store.getProject(project)) return false;
-            const machines = store.uow.read((tx) =>
-              store.listProjects().flatMap((p) => {
-                const m = tx.machines.get(p.id, machine);
-                return m ? [{ project: p.id, machine: m }] : [];
-              }),
+      // Each attempt is its own check job, so sibling projects' checks of
+      // this machine never wait behind the operator.
+      const attempt = async (report: (line: string) => void) => {
+        const { job, joined } = journal.claim(
+          project,
+          machine,
+          "worker",
+          "cli",
+        );
+        if (joined) throw new WorkerOnboardingError("worker_busy");
+        let failed = "configuration";
+        let blocked: string | undefined;
+        let checked: WorkerOnboardingConfig | undefined;
+        const passed = await journal.execute(
+          job,
+          async (progress) => {
+            progress("configuration");
+            const draft = parseWorkerOnboarding(
+              readOnboardingYaml(draftFile),
+              dataDir,
             );
-            if (machines.some((m) => !matchesCheckedWorker(m.machine)))
-              return false;
-            // Preserve online/draining and all existing capacity/tags.
-            if (machines.some((m) => m.project === project)) return true;
-            if (!create) return false;
-            const silent = { ...io, stdout: () => {}, stderr: () => {} };
-            return (
-              (await runWorkflowCommand(
-                [
-                  "machine",
-                  "register",
-                  machine,
-                  "--project",
-                  project,
-                  "--data-dir",
-                  dataDir,
-                  "--label",
-                  machines[0]?.machine.label ?? machine,
-                  "--os",
-                  config.worker.os,
-                  "--arch",
-                  config.worker.arch,
-                  "--status",
-                  "offline",
-                ],
-                silent,
-              )) === EXIT.ok
-            );
-          };
-
-          const passed = await onboardWorker({
-            ...workerCheck,
-            configRoot,
-            dataDir,
-            mode: mode === "apply-config" ? "check" : mode,
-            ...(flags["confirm-config"]
-              ? { confirmConfig: flags["confirm-config"] }
-              : {}),
-            registration,
-            ...(probe ? { probe } : {}),
-            beforeStep: progress,
-            report: (step, state, reason, next) => {
-              if (state === "blocked") failed = step;
-              io.stdout(
-                `${step}: ${state} (${reason})${next ? `\n${next}` : ""}`,
+            const workerCheck =
+              mode === "apply-config" || mode === "check"
+                ? workerCheckConfig(draft, configRoot, dataDir, mode)
+                : { config: draft };
+            const { config } = workerCheck;
+            if (
+              pinned &&
+              runtimeTargetBinding(config.worker).fingerprint !== pinned
+            )
+              throw new CliError("绑定已再次变更，请重新检查", EXIT.failure);
+            checkCurrent?.();
+            digest = config.digest;
+            checked = config;
+            if (
+              config.worker.project_id !== project ||
+              config.worker.machine_id !== machine ||
+              (flags.host !== undefined &&
+                flags.host !== config.worker.execution.host)
+            )
+              throw new WorkerOnboardingError("worker_identity_conflict");
+            const matchesCheckedWorker = (registered: Machine) =>
+              registered.herdr_machine === machine &&
+              matchesWorkerPlatform(registered, config.worker);
+            const registration = async (create: boolean) => {
+              if (!store.getProject(project)) return false;
+              const machines = store.uow.read((tx) =>
+                store.listProjects().flatMap((p) => {
+                  const m = tx.machines.get(p.id, machine);
+                  return m ? [{ project: p.id, machine: m }] : [];
+                }),
               );
-            },
-          });
-          checkCurrent?.();
-          if (passed) progress("capabilities");
-          await refreshWorkerObservations(
-            store,
-            config.worker,
-            passed,
-            io.env,
-            {
-              ...(mode === "check" || mode === "apply-config"
-                ? { fullWorkerCheckId: job.id }
+              if (machines.some((m) => !matchesCheckedWorker(m.machine)))
+                return false;
+              // Preserve online/draining and all existing capacity/tags.
+              if (machines.some((m) => m.project === project)) return true;
+              if (!create) return false;
+              const silent = { ...io, stdout: () => {}, stderr: () => {} };
+              return (
+                (await runWorkflowCommand(
+                  [
+                    "machine",
+                    "register",
+                    machine,
+                    "--project",
+                    project,
+                    "--data-dir",
+                    dataDir,
+                    "--label",
+                    machines[0]?.machine.label ?? machine,
+                    "--os",
+                    config.worker.os,
+                    "--arch",
+                    config.worker.arch,
+                    "--status",
+                    "offline",
+                  ],
+                  silent,
+                )) === EXIT.ok
+              );
+            };
+
+            const passed = await onboardWorker({
+              ...workerCheck,
+              configRoot,
+              dataDir,
+              mode: mode === "apply-config" ? "check" : mode,
+              ...(flags["confirm-config"]
+                ? { confirmConfig: flags["confirm-config"] }
                 : {}),
-              browsersPath: () =>
-                loadOptionalConfigSync(cliLaunchPaths(io, dataDir))?.browser
-                  ?.browsers_path,
-            },
+              registration,
+              ...(probe ? { probe } : {}),
+              beforeStep: progress,
+              report: (step, state, reason, next) => {
+                if (state === "blocked") {
+                  failed = step;
+                  blocked = step;
+                }
+                const setup =
+                  paired &&
+                  (SETUP_STEPS.has(step) ||
+                    (step === "resources" && config.worker.os === "linux"));
+                report(
+                  `${step}: ${state} (${reason})${
+                    setup && state === "blocked"
+                      ? "\n在控制主机执行上面那一行设备命令（可以重复执行）。"
+                      : next
+                        ? `\n${next}`
+                        : ""
+                  }`,
+                );
+              },
+            });
+            checkCurrent?.();
+            if (passed) progress("capabilities");
+            await refreshWorkerObservations(
+              store,
+              config.worker,
+              passed,
+              io.env,
+              {
+                ...(mode === "check" || mode === "apply-config"
+                  ? { fullWorkerCheckId: job.id }
+                  : {}),
+                browsersPath: () =>
+                  loadOptionalConfigSync(cliLaunchPaths(io, dataDir))?.browser
+                    ?.browsers_path,
+              },
+            );
+            return passed;
+          },
+          (ok) => ({
+            status: ok ? "passed" : "failed",
+            failed_steps: ok ? [] : [failed],
+          }),
+        );
+        return { passed, blocked, config: checked };
+      };
+
+      // Repeated rounds print each line once.
+      const seen = new Set<string>();
+      const quiet = (line: string) => {
+        if (seen.has(line)) return;
+        seen.add(line);
+        io.stdout(line);
+      };
+      let result = await attempt(quiet);
+      if (
+        paired &&
+        !result.passed &&
+        result.config &&
+        result.blocked &&
+        !["registration", "draft"].includes(result.blocked)
+      ) {
+        const config = result.config;
+        const { file } = writePairedSetupScript(
+          config,
+          paired.siblings.map((w) => w.execution.user ?? ""),
+        );
+        io.stdout(
+          `设备命令（在控制主机执行；需要设备上能 sudo 的账号${flags.admin ? "" : "，把 <管理员> 换成它"}）：\n${pairedSetupCommand(config, file, flags.admin)}`,
+        );
+        const deadline = now() + waitMs;
+        if (waitMs > 0)
+          io.stdout(
+            `每 15 秒复查一次，最多等 ${waitMs / 60_000} 分钟；中途退出后重跑同一条 worker add 即可继续。`,
           );
-          return passed;
-        },
-        (ok) => ({
-          status: ok ? "passed" : "failed",
-          failed_steps: ok ? [] : [failed],
-        }),
-      );
+        while (!result.passed && now() < deadline) {
+          await sleep(POLL_MS);
+          try {
+            result = await attempt(quiet);
+          } catch (error) {
+            // A patrol of this machine is running; ask again next round.
+            if (
+              !(error instanceof WorkerOnboardingError) ||
+              error.code !== "worker_busy"
+            )
+              throw error;
+          }
+        }
+      }
+      const passed = result.passed;
+      if (passed && paired && result.config) {
+        const appended = await appendWorkerBinding(
+          configRoot,
+          dataDir,
+          result.config,
+        );
+        io.stdout(
+          appended === "appended"
+            ? "已追加到 runtime-workers.yaml（未开启远程派发，其它条目未改动）。"
+            : "runtime-workers.yaml 已有同样的条目，未改动。",
+        );
+        return await runWorkflowCommand(
+          [
+            "machine",
+            "check",
+            machine,
+            "--project",
+            project,
+            "--data-dir",
+            dataDir,
+          ],
+          io,
+        );
+      }
       if (passed && mode === "apply-config") {
         checkCurrent?.();
         const status = await runWorkflowCommand(

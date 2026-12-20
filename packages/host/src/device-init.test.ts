@@ -732,7 +732,10 @@ test("C-1059: a paired Linux run installs current helpers and agent tools, copie
       `${lib}/agent-tools/download-attachment.mjs`,
       "agent-tools/download-attachment.mjs",
     ],
-    [`${lib}/agent-tools/upload-evidence.mjs`, "agent-tools/upload-evidence.mjs"],
+    [
+      `${lib}/agent-tools/upload-evidence.mjs`,
+      "agent-tools/upload-evidence.mjs",
+    ],
   ] as const)
     expect(o.tree[path], path).toEqual({
       mode: "0o750",
@@ -922,9 +925,9 @@ test("C-1059: a rerun repairs HOME drift, stale helpers and the sudo listing, an
   ]);
   expect(again.out).toContain("核对完成");
   // Nothing new beyond the sudoers drop-in.
-  expect(
-    Object.keys(again.tree).filter((p) => !(p in first.tree)),
-  ).toEqual(["/etc/sudoers.d/cardigan-worker-cg_demo"]);
+  expect(Object.keys(again.tree).filter((p) => !(p in first.tree))).toEqual([
+    "/etc/sudoers.d/cardigan-worker-cg_demo",
+  ]);
 });
 
 test("C-1059: a rerun on anything but the exact planned account changes nothing", async () => {
@@ -945,8 +948,7 @@ test("C-1059: a rerun on anything but the exact planned account changes nothing"
   expect(other.code).toBe(3);
   expect(other.err).toContain("不接管已有账号");
   // A marker the account wrote itself (not root-held) is not ours.
-  const { "/home/cg_demo/.cardigan-project": _marker, ...rest } =
-    owners(first);
+  const { "/home/cg_demo/.cardigan-project": _marker, ...rest } = owners(first);
   const forged = await scenario(
     deviceInitScript(paired({ siblings: [] })),
     { seed: rest, taken },

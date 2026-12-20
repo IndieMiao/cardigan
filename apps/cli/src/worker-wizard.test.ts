@@ -809,3 +809,191 @@ test("apply-config dry-run describes drain and both checks without opening the r
     }),
   ).rejects.toThrow(/人类/u);
 });
+
+// C-1059: a machine that already serves another project.
+async function pairedFixture() {
+  expect(await main(["init"], io)).toBe(0);
+  expect(
+    await main(["project", "create", "kestrel", "--code", "KES"], io),
+  ).toBe(0);
+  const blob = Buffer.concat([
+    Buffer.from("\0\0\0\x0bssh-ed25519\0\0\0\x20", "latin1"),
+    Buffer.alloc(32, 5),
+  ]).toString("base64");
+  writeFileSync(join(configRoot, "worker-key.pub"), `ssh-ed25519 ${blob}\n`, {
+    mode: 0o600,
+  });
+  const runtime = {
+    version: 1,
+    machines: [
+      {
+        id: "worker-a",
+        os: "linux",
+        arch: "x64",
+        host: "worker.invalid",
+        port: 22,
+        identity_file: join(configRoot, "worker-key"),
+        known_hosts_file: join(configRoot, "worker-known-hosts"),
+        host_key_alias: "worker-a",
+        projects: [
+          {
+            project_id: "sensen",
+            user: "cg_sensen",
+            gid: 2201,
+            alias: "sensen-a",
+            session: "cg",
+            root: "/srv/cardigan-workers/sensen",
+            path: "/home/cg_sensen/.local/bin:/usr/local/bin:/usr/bin:/bin",
+            generation: "one",
+            allow_remote_launch: true,
+            mcp_url: "https://control.example.ts.net/mcp",
+            publication: {
+              header_max_bytes: 65536,
+              file_max_bytes: 1048576,
+              batch_max_bytes: 8388608,
+              timeout_ms: 30000,
+            },
+            python: "/usr/bin/python3",
+            file_helper: "/srv/cardigan-workers/sensen/libexec/worker-files.py",
+            git_helper: "/srv/cardigan-workers/sensen/libexec/worker-git.py",
+          },
+        ],
+      },
+    ],
+  };
+  const text = `# keep\n${stringify(runtime)}`;
+  writeFileSync(join(configRoot, "runtime-workers.yaml"), text, {
+    mode: 0o600,
+  });
+  lines = [];
+  return text;
+}
+const kestrel = ["--project", "kestrel", "--machine", "worker-a"];
+function clock() {
+  let t = 0;
+  return {
+    now: () => t,
+    sleep: async (ms: number) => {
+      t += ms;
+    },
+  };
+}
+const queryIds = vi.fn(async () => ({
+  ids: [2201, 2202],
+  names: ["cg_sensen"],
+  accounts: { cg_sensen: 2201 },
+}));
+
+test("C-1059: add on a paired machine derives the draft, prints one setup line, waits and appends only the new binding", async () => {
+  const original = await pairedFixture();
+  let round = 0;
+  const probe = vi.fn(async (step: string) => {
+    if (step === "ssh") round++;
+    // The account appears once the operator has run the setup line.
+    return !(step === "account" && round === 1);
+  });
+  const machine = vi
+    .spyOn(RuntimeTargets.prototype, "check")
+    .mockResolvedValue({
+      ok: true,
+      value: { machine_id: "worker-a", blockers: [], launch_enabled: false },
+    });
+  try {
+    expect(
+      await runWorkerCommand(
+        ["add", ...kestrel, "--admin", "admin"],
+        io,
+        probe,
+        {
+          queryIds,
+          ...clock(),
+        },
+      ),
+    ).toBe(0);
+    expect(machine).toHaveBeenCalledTimes(1);
+  } finally {
+    machine.mockRestore();
+  }
+  const output = lines.join("\n");
+  expect(output).toContain(
+    "已照同机项目 sensen 生成接入配置 worker-worker-a-kestrel.yaml：账号 cg_kestrel，UID/GID 2203",
+  );
+  expect(output).toContain("account: blocked");
+  expect(output).toContain("在控制主机执行上面那一行设备命令");
+  expect(output).toMatch(
+    /^scp .* 'admin@worker\.invalid:cardigan-setup-kestrel\.py' && ssh -t .* sudo \/usr\/bin\/python3 -IB cardigan-setup-kestrel\.py$/mu,
+  );
+  expect(output).toContain("已追加到 runtime-workers.yaml");
+  expect(queryIds).toHaveBeenCalledTimes(1);
+  const draft = parseWorkerOnboarding(
+    parse(
+      readFileSync(join(configRoot, "worker-worker-a-kestrel.yaml"), "utf8"),
+    ),
+    join(root, "data"),
+  );
+  expect(draft.uid).toBe(2203);
+  const after = readFileSync(join(configRoot, "runtime-workers.yaml"), "utf8");
+  expect(after.startsWith("# keep\n")).toBe(true);
+  const live = parse(after);
+  expect(live.machines[0].projects[0]).toEqual(
+    parse(original).machines[0].projects[0],
+  );
+  expect(live.machines[0].projects[1]).toMatchObject({
+    project_id: "kestrel",
+    user: "cg_kestrel",
+    gid: 2203,
+  });
+  expect(live.machines[0].projects[1].allow_remote_launch).toBeUndefined();
+
+  // Again: nothing new is derived or written.
+  lines = [];
+  queryIds.mockClear();
+  const again = vi.spyOn(RuntimeTargets.prototype, "check").mockResolvedValue({
+    ok: true,
+    value: { machine_id: "worker-a", blockers: [], launch_enabled: false },
+  });
+  try {
+    expect(
+      await runWorkerCommand(["add", ...kestrel], io, async () => true, {
+        queryIds,
+        ...clock(),
+      }),
+    ).toBe(0);
+  } finally {
+    again.mockRestore();
+  }
+  expect(queryIds).not.toHaveBeenCalled();
+  expect(lines.join("\n")).toContain("runtime-workers.yaml 已有同样的条目");
+  expect(readFileSync(join(configRoot, "runtime-workers.yaml"), "utf8")).toBe(
+    after,
+  );
+});
+
+test("C-1059: a paired add that never passes gives up after --wait without touching runtime-workers.yaml", async () => {
+  const original = await pairedFixture();
+  const probe = vi.fn(async (step: string) => step !== "directories");
+  const c = clock();
+  const sleep = vi.fn(c.sleep);
+  expect(
+    await runWorkerCommand(["add", ...kestrel, "--wait", "1"], io, probe, {
+      queryIds,
+      now: c.now,
+      sleep,
+    }),
+  ).toBe(1);
+  // One minute at 15 seconds per round.
+  expect(sleep).toHaveBeenCalledTimes(4);
+  const output = lines.join("\n");
+  expect(output).toContain("<管理员>@worker.invalid");
+  // Repeated rounds print each line once.
+  expect(output.match(/directories: blocked/gu)).toHaveLength(1);
+  expect(readFileSync(join(configRoot, "runtime-workers.yaml"), "utf8")).toBe(
+    original,
+  );
+  await expect(
+    runWorkerCommand(["check", ...kestrel, "--wait", "1"], io, probe),
+  ).rejects.toThrow();
+  await expect(
+    runWorkerCommand(["add", ...kestrel, "--wait", "x"], io, probe),
+  ).rejects.toThrow();
+});
