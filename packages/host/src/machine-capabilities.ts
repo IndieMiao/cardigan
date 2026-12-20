@@ -200,7 +200,8 @@ export async function refreshMachineObservations(
       options.signal?.throwIfAborted();
       if (!entry.os.some((os) => os === target.machine.os)) continue;
       const search = "scopes" in entry.check ? entry.check : undefined;
-      if (search) {
+      // Only the Chromium search follows the browser MCP's accepted path.
+      if (search?.kind === "chromium") {
         const registry = search.scopes.find((s) => s.kind === "registry");
         observedBrowserDigest = registry
           ? browserPathDigest(registry.value)
@@ -212,7 +213,8 @@ export async function refreshMachineObservations(
         entry.check,
         options.signal,
       );
-      if (search && !result.ok)
+      if (search && !result.ok) {
+        const reason = result.unusable && entry.failureReason?.(undefined);
         failures.push({
           key: entry.key,
           search_locations: search.scopes
@@ -222,7 +224,10 @@ export async function refreshMachineObservations(
           result.incomplete !== false
             ? { search_incomplete: true }
             : {}),
+          ...(reason ? { reason } : {}),
         });
+        continue;
+      }
       if (
         !result.ok ||
         (entry.acceptsOutput && !entry.acceptsOutput(result.output))

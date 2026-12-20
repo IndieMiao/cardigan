@@ -202,9 +202,10 @@ test("CLI and Workbench checks use only the dispatch owner's accepted browser di
       ok: true,
       value: { machine_id: "local", blockers: [], launch_enabled: false },
     });
+  // C-1066: the WebKit search never reads the browser MCP's directory.
   const browserScopes = () =>
     capabilityProbe.mock.calls.flatMap(([, , cmd]) =>
-      "scopes" in cmd
+      "scopes" in cmd && cmd.kind === "chromium"
         ? [cmd.scopes.filter((s) => s.kind === "registry").map((s) => s.value)]
         : [],
     );

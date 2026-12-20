@@ -41,6 +41,7 @@ import {
   type CapabilityCommand,
   probeMachineCapability,
 } from "./machine-capability-probe.js";
+import { webkitSearch } from "./webkit-search.js";
 
 const roots: string[] = [];
 const temp = () => {
@@ -71,6 +72,7 @@ test("catalog includes OS-specific probes and normalizes versions without retain
     "node",
     "python",
     "browser.chromium",
+    "browser.webkit",
   ]);
   expect(
     BUILTIN_MACHINE_CAPABILITIES.find((c) => c.key === "xcode")?.os,
@@ -834,6 +836,12 @@ test("a browser path change fences an in-flight result in either commit order wi
       {
         key: "browser.chromium",
         search_locations: ["launch.yaml:browser.browsers_path"],
+        search_incomplete: true,
+      },
+      // C-1066: WebKit keeps its own search of the account's cache.
+      {
+        key: "browser.webkit",
+        search_locations: webkitSearch(machine.os).scopes.map((s) => s.label),
         search_incomplete: true,
       },
       // C-595: an unfinished built-in tool check keeps only fixed text.
