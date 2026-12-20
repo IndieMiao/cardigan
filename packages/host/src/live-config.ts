@@ -114,7 +114,10 @@ export async function liveMergeGateConfig(input: {
   let latest = await input.load(projects);
   let rejected: readonly string[] = [];
   freeze(latest, projects);
+  // C-1067: host-wide like the frozen project sections; a change needs a restart.
+  const githubProxy = latest.githubProxy;
   return {
+    ...(githubProxy ? { githubProxy } : {}),
     get errors() {
       return latest.errors;
     },

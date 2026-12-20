@@ -55,6 +55,7 @@ import { type StartById, startAssignmentById } from "./assignment.js";
 import { CliError, EXIT, formatCommandError } from "./errors.js";
 import {
   announceDataDir,
+  githubProxyOption,
   globalActorIn,
   humanActor,
   loadProjectMergeGate,
@@ -568,6 +569,7 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
       checks: await checkCommands(store, state, project),
       description: state.input.name,
       app: { appId: app.appId, privateKeyFile: app.privateKeyFile },
+      ...(await githubProxyOption(store, io, dataDir)),
       progress: (_step, message) => io.stdout(`    ${message}`),
     });
     Object.assign(state.outputs, {
@@ -597,6 +599,7 @@ const STEPS: Record<ProjectNewStep, (c: Context) => Promise<StepOutcome>> = {
       const rechecked = await (deps.recheck ?? recheckBootstrapApp)({
         dataDir,
         project,
+        ...(await githubProxyOption(store, io, dataDir)),
       });
       if (rechecked) recorded = rechecked.state.app ?? recorded;
     }

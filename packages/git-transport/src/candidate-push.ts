@@ -1,3 +1,4 @@
+import { parseGithubProxy } from "./github-proxy.js";
 import { gitSafetyArguments } from "./hardening.js";
 
 export interface CandidatePushRequest {
@@ -6,6 +7,12 @@ export interface CandidatePushRequest {
   /** Full ref, deliberately narrower than the existing main publication API. */
   readonly ref: string;
   readonly token: string;
+  /**
+   * C-1067: the host's GitHub proxy (`http://host:port`). It overrides any
+   * proxy in the central repository's own config; absent keeps that config
+   * and direct connections exactly as before.
+   */
+  readonly proxy?: string;
   readonly signal?: AbortSignal;
 }
 /** No force flag, URL credentials, disk helper, ambient credentials or redirect. */
@@ -26,6 +33,13 @@ export function candidatePushCommand(
     !/^[A-Za-z0-9_.-]{1,2048}$/u.test(input.token)
   )
     throw new Error("Invalid candidate push");
+  let proxy: string | undefined;
+  try {
+    proxy =
+      input.proxy === undefined ? undefined : parseGithubProxy(input.proxy);
+  } catch {
+    throw new Error("Invalid candidate push");
+  }
   return {
     args: [
       ...gitSafetyArguments,
@@ -57,9 +71,16 @@ export function candidatePushCommand(
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_TERMINAL_PROMPT: "0",
       GIT_NO_REPLACE_OBJECTS: "1",
-      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_COUNT: proxy ? "2" : "1",
       GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
       GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${input.token}`).toString("base64")}`,
+      // Command scope is read after the repository's config: same URL key, last wins.
+      ...(proxy
+        ? {
+            GIT_CONFIG_KEY_1: "http.https://github.com/.proxy",
+            GIT_CONFIG_VALUE_1: proxy,
+          }
+        : {}),
     },
   };
 }
@@ -110,7 +131,8 @@ export function classifyCandidatePushFailure(
   )
     return "github_error";
   if (
-    /Could not resolve|Failed to connect|Connection (?:timed out|refused|reset|closed)|Network is unreachable|No route to host|remote end hung up|unexpected disconnect|early EOF|Operation timed out|SSL|TLS|RPC failed|Recv failure|Send failure|stream \d+ was not closed cleanly|Empty reply from server/iu.test(
+    // C-1067: the host proxy's own refusal is a network failure too.
+    /Could not resolve|Failed to connect|CONNECT tunnel failed|from proxy after CONNECT|Proxy CONNECT aborted|Connection (?:timed out|refused|reset|closed)|Network is unreachable|No route to host|remote end hung up|unexpected disconnect|early EOF|Operation timed out|SSL|TLS|RPC failed|Recv failure|Send failure|stream \d+ was not closed cleanly|Empty reply from server/iu.test(
       output,
     )
   )

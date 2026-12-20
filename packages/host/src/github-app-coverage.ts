@@ -44,6 +44,8 @@ export async function recheckGithubApps(input: {
   readonly dataDir: string;
   readonly clock: Clock;
   readonly fetch?: typeof fetch;
+  /** C-1067: the host GitHub proxy (merge-gate.yaml `github.proxy`). */
+  readonly proxy?: string;
   readonly onError?: (project: string, error: unknown) => void;
 }) {
   for (const { id } of input.store.listProjects()) {
@@ -52,6 +54,7 @@ export async function recheckGithubApps(input: {
         dataDir: input.dataDir,
         project: id,
         ...(input.fetch ? { fetch: input.fetch } : {}),
+        ...(input.proxy ? { proxy: input.proxy } : {}),
       });
       if (!result?.state.repo) continue;
       const { coverage } = result;

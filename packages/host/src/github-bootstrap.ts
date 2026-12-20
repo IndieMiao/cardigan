@@ -14,6 +14,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { githubProxyFetch } from "./github-proxy-fetch.js";
 import { secureCredentialFile } from "./merge-push-config.js";
 import { redactSecrets } from "./wake-preparation.js";
 
@@ -526,9 +527,12 @@ export async function checkAppCoverage(input: {
   readonly app: GithubAppCredentials;
   readonly repo: GithubRepoRef;
   readonly fetch?: typeof fetch;
+  /** C-1067: the host GitHub proxy (merge-gate.yaml `github.proxy`). */
+  readonly proxy?: string;
   readonly now?: () => number;
 }): Promise<AppCoverage> {
-  const request = input.fetch ?? fetch;
+  const request =
+    input.fetch ?? (input.proxy ? githubProxyFetch(input.proxy) : fetch);
   let jwt: string;
   try {
     jwt = await appJwt(input.dataDir, input.app, (input.now ?? Date.now)());
@@ -621,6 +625,8 @@ export interface GithubBootstrapInput {
   readonly app?: GithubAppCredentials;
   readonly run?: ToolRunner;
   readonly fetch?: typeof fetch;
+  /** C-1067: the host GitHub proxy, for the App coverage API requests. */
+  readonly proxy?: string;
   readonly now?: () => number;
   readonly progress?: BootstrapProgress;
   /** Tests: the ssh program git runs; the arguments stay exactly as in production. */
@@ -992,6 +998,7 @@ export async function bootstrapGithubRepo(
       app: input.app,
       repo,
       ...(input.fetch ? { fetch: input.fetch } : {}),
+      ...(input.proxy ? { proxy: input.proxy } : {}),
       now,
     });
     state.app = {
@@ -1228,6 +1235,8 @@ export async function recheckBootstrapApp(input: {
   readonly dataDir: string;
   readonly project: string;
   readonly fetch?: typeof fetch;
+  /** C-1067: the host GitHub proxy (merge-gate.yaml `github.proxy`). */
+  readonly proxy?: string;
   readonly now?: () => number;
 }): Promise<
   | { readonly state: GithubBootstrapState; readonly coverage: AppCoverage }
@@ -1245,6 +1254,7 @@ export async function recheckBootstrapApp(input: {
     },
     repo: { owner, name },
     ...(input.fetch ? { fetch: input.fetch } : {}),
+    ...(input.proxy ? { proxy: input.proxy } : {}),
     now,
   });
   state.app = {

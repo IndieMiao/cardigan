@@ -13,6 +13,11 @@ export interface MergePushConfig {
   readonly target: string;
   readonly keyFile?: string;
   readonly knownHostsFile?: string;
+  /**
+   * C-1067: the host's GitHub proxy, set at load on routes whose remote is
+   * GitHub's SSH endpoint only; other remotes stay direct.
+   */
+  readonly proxy?: string;
 }
 const fail = (message: string): never => {
   throw new Error(message);

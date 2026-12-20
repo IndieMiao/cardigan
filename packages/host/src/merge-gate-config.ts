@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isGithubSshRemote, parseGithubProxy } from "@cardigan/git-transport";
 import { parseDocument } from "yaml";
 import {
   checkEnvironment,
@@ -136,6 +137,11 @@ export type ProjectMergeGate =
     };
 export interface MergeGateConfiguration {
   readonly errors: readonly string[];
+  /**
+   * C-1067: top-level `github.proxy`, applied to every GitHub executor and
+   * GitHub push route of every project; absent means direct connections.
+   */
+  readonly githubProxy?: string;
   forProject(project: string): ProjectMergeGate;
   /** Retained host configuration for maintenance after a project changes executor. */
   forExecutor?(name: string): MergeGateExecutor | undefined;
@@ -204,6 +210,7 @@ async function projectConfig(
   dataDir: string,
   baseBranch: string,
   executors: ReadonlyMap<string, ExecutorEntry>,
+  githubProxy?: string,
 ): Promise<ProjectMergeGate> {
   if (!object(raw)) invalid("项目配置必须是对象");
   only(raw, [
@@ -349,7 +356,14 @@ async function projectConfig(
     ...(queue ? { queue } : {}),
     ...(raw.push === undefined
       ? {}
-      : { push: await parseMergePushRoutes(raw.push, dataDir, baseBranch) }),
+      : {
+          push: (await parseMergePushRoutes(raw.push, dataDir, baseBranch)).map(
+            (route) =>
+              githubProxy && isGithubSshRemote(route.remote)
+                ? { ...route, proxy: githubProxy }
+                : route,
+          ),
+        }),
     ...(executor === undefined ? {} : { executor }),
     ...(raw.affected === undefined
       ? {}
@@ -437,8 +451,10 @@ export async function loadMergeGateConfig(input: {
     errors: string[] = [];
   let globalError: string | undefined;
   let executors: ReadonlyMap<string, ExecutorEntry> = new Map();
+  let githubProxy: string | undefined;
   const result = (): MergeGateConfiguration => ({
     errors,
+    ...(githubProxy && !globalError ? { githubProxy } : {}),
     forProject: (project) =>
       globalError
         ? { status: "invalid", reason: globalError }
@@ -476,12 +492,31 @@ export async function loadMergeGateConfig(input: {
   if (
     !object(raw) ||
     !object(raw.projects) ||
-    Object.keys(raw).some((key) => !["projects", "executors"].includes(key))
+    Object.keys(raw).some(
+      (key) => !["projects", "executors", "github"].includes(key),
+    )
   ) {
     globalError =
-      "merge-gate.yaml 顶层只能包含 projects 映射和可选的 executors 映射，所有项目暂停合并";
+      "merge-gate.yaml 顶层只能包含 projects 映射和可选的 executors、github 映射，所有项目暂停合并";
     errors.push(globalError);
     return result();
+  }
+  // C-1067: one proxy for all GitHub traffic. A wrong value pauses every
+  // project rather than silently connecting directly.
+  if (raw.github !== undefined) {
+    try {
+      if (
+        !object(raw.github) ||
+        Object.keys(raw.github).some((k) => k !== "proxy")
+      )
+        invalid("github 只能包含 proxy");
+      if (raw.github.proxy !== undefined)
+        githubProxy = parseGithubProxy(raw.github.proxy);
+    } catch (error) {
+      globalError = `merge-gate.yaml 的 ${(error as Error).message}，所有项目暂停合并`;
+      errors.push(globalError);
+      return result();
+    }
   }
   const dataDir =
     input.dataDir ??
@@ -489,7 +524,19 @@ export async function loadMergeGateConfig(input: {
     join(homedir(), ".local/share/cardigan");
   try {
     const parsed = await parseMergeGateExecutors(raw.executors, dataDir);
-    executors = parsed.entries;
+    executors = githubProxy
+      ? new Map(
+          [...parsed.entries].map(([name, entry]): [string, ExecutorEntry] => [
+            name,
+            entry.status === "valid" && entry.executor.type === "github"
+              ? {
+                  status: "valid",
+                  executor: { ...entry.executor, proxy: githubProxy },
+                }
+              : entry,
+          ]),
+        )
+      : parsed.entries;
     errors.push(...parsed.errors);
   } catch (error) {
     globalError = `merge-gate.yaml 的 ${(error as Error).message}，所有项目暂停合并`;
@@ -522,6 +569,7 @@ export async function loadMergeGateConfig(input: {
           dataDir,
           input.baseBranches?.[project] ?? "main",
           executors,
+          githubProxy,
         ),
       );
     } catch (error) {

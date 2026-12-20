@@ -19,6 +19,7 @@ import {
   githubDeadline,
   githubProgressDeadline,
 } from "./github-deadline.js";
+import { githubProxyFetch } from "./github-proxy-fetch.js";
 import { GithubRateLimit, GithubRetryLater } from "./github-rate-limit.js";
 import type { GithubMergeGateExecutor } from "./merge-gate-executors.js";
 import { secureCredentialFile } from "./merge-push-config.js";
@@ -218,6 +219,7 @@ export class GithubClient {
   private readonly rate: GithubRateLimit;
   #cached?: { token: string; expires: number };
   #refresh: Promise<string> | undefined;
+  readonly #fetch: typeof fetch;
   constructor(
     private readonly options: {
       config: GithubMergeGateExecutor;
@@ -234,6 +236,10 @@ export class GithubClient {
     },
   ) {
     this.rate = options.rate ?? new GithubRateLimit(undefined, options.now);
+    // C-1067: with a host GitHub proxy every API request goes through it.
+    this.#fetch =
+      options.fetch ??
+      (options.config.proxy ? githubProxyFetch(options.config.proxy) : fetch);
   }
   private now() {
     return this.options.now?.() ?? Date.now();
@@ -356,22 +362,19 @@ export class GithubClient {
         const operation = githubOperation(path);
         let response: Response;
         try {
-          response = await (this.options.fetch ?? fetch)(
-            `https://api.github.com/${path}`,
-            {
-              method,
-              redirect: "error",
-              signal: deadline,
-              headers: {
-                ...(etag ? { "If-None-Match": etag } : {}),
-                Authorization: `Bearer ${token}`,
-                Accept: "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "Content-Type": "application/json",
-              },
-              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          response = await this.#fetch(`https://api.github.com/${path}`, {
+            method,
+            redirect: "error",
+            signal: deadline,
+            headers: {
+              ...(etag ? { "If-None-Match": etag } : {}),
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json",
             },
-          );
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          });
         } catch (cause) {
           // C-681: only a fixed transport code, never the error text.
           recordGithubHttp({
@@ -717,7 +720,7 @@ export class GithubClient {
             redirect: "manual" as const,
             signal,
           };
-          let response = await (this.options.fetch ?? fetch)(
+          let response = await this.#fetch(
             `https://api.github.com/repos/${this.options.config.repo}/actions/jobs/${id}/logs`,
             { ...init, headers: { Authorization: `Bearer ${token}` } },
           );
@@ -744,7 +747,7 @@ export class GithubClient {
               throw new GithubExecutorError("security");
             // Signed storage URLs never receive the App token and cannot redirect again.
             this.rate.reserve();
-            response = await (this.options.fetch ?? fetch)(url, {
+            response = await this.#fetch(url, {
               ...init,
               redirect: "error",
             });

@@ -20,6 +20,7 @@ import {
   type GithubBootstrapInput,
   type GithubBootstrapResult,
   type GithubBootstrapState,
+  loadMergeGateConfig,
   PROJECT_NEW_STEPS,
   readProjectNewState,
   recordProjectNewStep,
@@ -340,6 +341,7 @@ describe("project new", () => {
       "5": "ok",
       "6": "ok",
       "7": "ok",
+      "7a": "skip",
       "8": "manual",
       "9": "ok",
       "10": "ok",
@@ -382,6 +384,49 @@ describe("project new", () => {
     const state = await readProjectNewState(dataDir, "my-game");
     expect(state?.finished_at).toBeDefined();
     expect(JSON.stringify(state)).not.toMatch(/BEGIN|PRIVATE KEY|ghp_/u);
+  });
+
+  test("C-1067: with a host GitHub proxy the new project's pushes and API requests use it, with no per-project setting", async () => {
+    const file = join(io.env.CARDIGAN_CONFIG_DIR as string, "merge-gate.yaml");
+    writeFileSync(
+      file,
+      `github:\n  proxy: http://127.0.0.1:7890\n${readFileSync(file, "utf8")}`,
+      { mode: 0o600 },
+    );
+    const github = fakeGithub();
+    expect(
+      await run(["demo"], {
+        bootstrap: github.bootstrap,
+        start: fakeStart().start,
+      }),
+    ).toBe(0);
+    // The bootstrap's App coverage check gets the host proxy too.
+    expect(github.calls[0]?.proxy).toBe("http://127.0.0.1:7890");
+    // The written section names no proxy: only the host-level line does.
+    expect(readFileSync(file, "utf8").match(/7890/gu)).toHaveLength(1);
+    const gate = (
+      await loadMergeGateConfig({
+        env: io.env,
+        dataDir,
+        projectIds: ["alpha", "demo"],
+      })
+    ).forProject("demo");
+    expect(gate).toMatchObject({
+      status: "enabled",
+      executor: { name: "github-actions-demo", proxy: "http://127.0.0.1:7890" },
+      push: [
+        {
+          remote: "git@github.com:IndieMiao/demo.git",
+          proxy: "http://127.0.0.1:7890",
+        },
+      ],
+    });
+    const item = (await doctor("demo")).find((i) => i.step === "7a");
+    expect(item).toMatchObject({
+      status: "ok",
+      detail:
+        "主机代理 http://127.0.0.1:7890：候选推送和 GitHub API、1 条 GitHub 推送路线经代理",
+    });
   });
 
   test("an empty repository's first merge check passes: every committed check command succeeds", async () => {

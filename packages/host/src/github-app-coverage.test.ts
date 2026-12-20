@@ -1,6 +1,8 @@
 /** C-1041: a waiting GitHub bootstrap continues once the owner installs the App. */
 import { generateKeyPairSync } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadCommandState } from "@cardigan/mcp-server";
@@ -103,4 +105,45 @@ test("the patrol opens the install link while uncovered and closes it once insta
   await tick();
   expect(fetched.length).toBe(before);
   expect(errors).toEqual([]);
+});
+
+test("C-1067: with the host GitHub proxy the patrol's App API requests go through it", async () => {
+  await writeBootstrapState(dataDir, {
+    version: 1,
+    project: "demo",
+    repo: "IndieMiao/demo",
+    created_repo: "IndieMiao/demo",
+    app: {
+      app_id: 1234,
+      private_key_file: "app.pem",
+      status: "missing",
+      install_url: "https://github.com/apps/cardigan-checks/installations/new",
+    },
+    steps: {},
+  });
+  const connects: string[] = [];
+  const proxy = createServer();
+  proxy.on("connect", (request, socket) => {
+    connects.push(request.url ?? "");
+    socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  try {
+    const errors: string[] = [];
+    await recheckGithubApps({
+      store,
+      dataDir,
+      clock,
+      proxy: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+      onError: (p) => errors.push(p),
+    });
+    expect(connects).toEqual(["api.github.com:443"]);
+    expect(errors).toEqual(["demo"]);
+    // Nothing was decided on a request that never reached GitHub.
+    expect((await readBootstrapState(dataDir, "demo"))?.app?.status).toBe(
+      "missing",
+    );
+  } finally {
+    proxy.close();
+  }
 });

@@ -1145,6 +1145,8 @@ async function assembleServer(
             store,
             dataDir: config.dataDir,
             clock: githubAppClock,
+            // C-1067: the App coverage API requests use the host GitHub proxy too.
+            ...(mergeGate.githubProxy ? { proxy: mergeGate.githubProxy } : {}),
             onError: (project) =>
               warnLine(`项目 ${project} 的 GitHub App 覆盖复检未完成，将重试`),
           }),

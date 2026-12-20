@@ -344,6 +344,10 @@ export class GithubCheckExecutor implements CheckExecutor {
                 sha: request.sha,
                 ref: `refs/heads/ci/${context.card}/${context.delivery}/${inputs.attempt}`,
                 token,
+                // C-1067: the host proxy is configuration, never journaled.
+                ...(this.options.config.proxy
+                  ? { proxy: this.options.config.proxy }
+                  : {}),
                 ...(request.signal ? { signal: request.signal } : {}),
               };
               // C-758: every push is timed and counted for the diagnosis.
