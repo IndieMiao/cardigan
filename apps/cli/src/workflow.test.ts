@@ -367,6 +367,13 @@ test("machine check reports actual remote results without a blanket field-verifi
         max_assignments: 1,
       },
     });
+  // C-1061: the project's roles launch with codex, so a remote check needs it.
+  const probe = capabilityProbe.getMockImplementation();
+  capabilityProbe.mockImplementation(async (target, os, command, signal) =>
+    !("scopes" in command) && command[0] === "codex"
+      ? { ok: true, output: "codex-cli 0.200.0" }
+      : (probe?.(target, os, command, signal) ?? { ok: false, output: "" }),
+  );
   try {
     for (const launch_enabled of [false, true]) {
       check.mockResolvedValueOnce({
@@ -377,6 +384,18 @@ test("machine check reports actual remote results without a blanket field-verifi
       expect(printed()).toContain(`"launch_enabled": ${launch_enabled}`);
       expect(printed()).toContain('"version": "0.0.528"');
     }
+    capabilityProbe.mockImplementation(
+      probe ?? (async () => ({ ok: false, output: "" })),
+    );
+    check.mockResolvedValueOnce({
+      ok: true,
+      value: { machine_id: "worker-a", blockers: [], launch_enabled: true },
+    });
+    expect(await run(["machine", "check", "worker-a"])).not.toBe(0);
+    expect(errors.join("\n")).toContain(
+      "机器检查未通过：缺本项目启动配置要用的 harness",
+    );
+    expect(errors.join("\n")).toContain("缺 codex（命令 codex）：启动配置");
     check.mockResolvedValueOnce({
       ok: true,
       value: {

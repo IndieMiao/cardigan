@@ -464,6 +464,7 @@ journal 与草案在 `$CARDIGAN_CONFIG_DIR/worker-onboarding/worker-a/`，目录
 | `worker_tools_blocked` / `worker_macos_app_setup_required` | 核对原生二进制、固定版本签名 App、链接和现场许可 |
 | `worker_resources_blocked` / `worker_macos_core_owner_or_capacity_required` | 核对显式 Run 容量、重载状态与旧 LaunchDaemon 已卸载且 plist 已归档 |
 | `worker_mcp_blocked` / `worker_macos_local_network_required` | 核对 HTTPS/TLS、tailnet、现场局域网许可和未鉴权拒绝 |
+| `worker_harness_missing` | 本项目员工的启动配置要用的 harness（`claude`、`codex`、`pi`）在该 worker 账号上读不到版本。输出写明缺哪个、哪个启动配置和角色要用；把它装进该账号 PATH 里的目录，或照同机已有账号在 `~/.local/bin` 放 root 持有的链接（已配对机器重跑设备命令即可），再重跑同一条命令。项目不用的 harness 缺失不影响通过 |
 | `worker_config_changed` / `worker_config_confirmation_invalid` | 核对后使用错误提示中的当前摘要确认命令；旧记录保留，重跑全部检查 |
 | `worker_config_conflict` | 核对物理身份、其它项目或已应用配置冲突；确认参数不能绕过，也不改绑活跃 Assignment |
 

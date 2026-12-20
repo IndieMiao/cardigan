@@ -5,6 +5,7 @@ import {
   appendWorkerBinding,
   MachineCheckJournal,
   matchesWorkerPlatform,
+  missingHarnessGuidance,
   onboardWorker,
   type PairedIdQuery,
   pairedMachine,
@@ -30,6 +31,7 @@ import {
 import { openStore } from "@cardigan/store";
 import { loadOptionalConfigSync } from "./config.js";
 import { CliError, EXIT } from "./errors.js";
+import { missingWorkerHarnesses } from "./harness-check.js";
 import { hasToken, resolveDataDir } from "./host.js";
 import type { CliIo } from "./io.js";
 import { cliLaunchPaths } from "./paths.js";
@@ -341,6 +343,34 @@ export async function runWorkerCommand(
                     ?.browsers_path,
               },
             );
+            // C-1061: a harness the project's launch profiles need but this
+            // account cannot run fails the check here, not at dispatch.
+            if (passed) {
+              progress("harnesses");
+              const missing = missingWorkerHarnesses(
+                io,
+                store,
+                dataDir,
+                project,
+                machine,
+                report,
+              );
+              if (missing.length) {
+                failed = "harnesses";
+                blocked = "harnesses";
+                report(
+                  `harnesses: blocked (worker_harness_missing)\n${missingHarnessGuidance(
+                    missing,
+                    {
+                      user: config.worker.execution.user,
+                      path: config.worker.execution.path,
+                      recheck: `cardigan worker ${mode} --project ${project} --machine ${machine}`,
+                    },
+                  )}`,
+                );
+                return false;
+              }
+            }
             return passed;
           },
           (ok) => ({
