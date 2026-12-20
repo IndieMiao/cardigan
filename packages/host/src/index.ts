@@ -163,6 +163,7 @@ export * from "./worker-maintenance.js";
 export * from "./worker-mcp.js";
 export * from "./worker-observations.js";
 export * from "./worker-onboarding.js";
+export * from "./worker-paired.js";
 export * from "./worker-readiness.js";
 export * from "./worker-upgrade.js";
 export * from "./worker-upgrade-enrollment.js";

@@ -108,6 +108,36 @@ Workbench 向导的“目标机命令”列出这台机器要执行的命令，�
 
 账号、组、UID/GID、目录或文件已存在时，它列出冲突后停下，不做任何改动，也不接管已有账号。中途失败时列出已创建的内容和删除命令，不自动撤销。它不装其它软件、不改 `/etc/sudoers`、不含凭据；hc、helper、Node 等工具和资源配置仍按第 3、4 节准备。只想配对、不在设备上初始化时，给 `pair-device.py` 加 `--no-init`。
 
+## 已配对机器加项目
+
+机器已经服务过别的项目（`runtime-workers.yaml` 里已有它的条目）时，给新项目接入只在控制主机跑一条命令（不要 sudo）：
+
+```sh
+cardigan worker add --project <新项目> --machine <机器> --admin <设备上能 sudo 的账号>
+```
+
+命令依次做下面这些事，中途不需要人到设备上手工改：
+
+1. **生成接入配置。** 没有 `worker-<机器>-<新项目>.yaml` 时，照这台机器在 `runtime-workers.yaml` 里的条目（地址、端口、密钥、主机公钥、跳板原样照抄）和第一个已接入项目的设置生成：账号 `cg_<项目>`（`-`、`.` 换成 `_`），UID 和 GID 取同一个数，比同机已有账号都大，并经已有项目的 SSH 只读查询设备上未被占用；HOME、工作根和 helper 路径按同机布局（`/Users/cardigan-workers/<项目>`）；PATH 里指向旧账号 HOME 的目录换成新账号的；`env` 和远程派发开关不照抄。经跳板走回连隧道的机器，自动取同机已用端口（含还没合入的草案）之后的下一个端口。已有草案时直接用它，不重新生成。
+2. **跑九项检查。** 新账号还不存在时停在 SSH 或账号一步，打印**一行设备命令**，在控制主机的终端执行：它用你自己的账号把一次性设置脚本 `scp` 到设备，再 `ssh -t` 上去 `sudo` 运行，期间输入一次 sudo 密码；设备和跳板的主机公钥按 `worker-known-hosts`、`worker-jump-known-hosts` 钉死。没给 `--admin` 时命令里是 `<管理员>`，换成设备上能 sudo 的账号。
+3. **等待并自动复查。** 打印命令后每 15 秒复查一次，最多等 `--wait` 分钟（默认 30，`--wait 0` 不等）；同一行只打印一次。中途退出后重跑同一条 `worker add` 接着做，不会重新生成配置。
+4. **追加运行配置。** 九项检查都通过后，把新绑定追加进 `runtime-workers.yaml`：命令自己加锁（与 Workbench 向导同一把锁），原子替换，只加这一条，其它机器、项目和注释原样保留；条目已在且相同时不改动，不同时报冲突、不覆盖。远程派发保持关闭。
+5. **机器检查。** 最后跑一次 `cardigan machine check`，退出码即其结果。之后照第 6 步开启远程派发、上线。
+
+macOS 上另有两点：
+
+- 新账号第一次被 SSH 登录时，系统会把 HOME 的属主改成账号自己，目录检查因此失败。设置脚本在新建账号后会等控制主机第一次登录（最多 15 分钟），看到属主变化就改回 root:项目组 0750 再退出；`worker add` 在等待期间复查，会自动通过。以后系统更新等原因再次改动 HOME 或 `~/.local/bin` 时，重跑同一行设备命令即可。
+- 没有 cgroup，设置脚本不写资源上限；资源上限仍是控制主机 `run-capacity.yaml` 里这台机器的 `limit`、`max_limit`，已配对的机器已经有。
+
+设备命令运行的设置脚本是第 4 步初始化脚本的扩展版，除了建账号、目录、`authorized_keys`（走回连隧道时只多一个 `permitlisten="127.0.0.1:<端口>"`）、认领标记、安装配置和 `listpw=never` 以外，还会：
+
+- 按**控制主机当前发行版**安装 `worker-files.py`、`worker-git.py` 和 `libexec/agent-tools` 下的两个附件工具（root:项目组 0750），不读设备上可能过期的 `/opt/cardigan/deploy`；`worker-primitives.py` 与随附版本不同时先替换；
+- 把同机已有账号 `~/.local/bin` 里 root 持有的工具（`hc`、`herdr-core`，以及 `claude`、`codex`、`pi` 这些 Agent harness 的链接）照样放进新账号的 `~/.local/bin`；指向旧账号 HOME 的链接和账号自己写的文件不带过去。
+
+设置脚本可以重复执行：账号、认领标记和安装配置都已存在且与计划完全一致时，跳过创建，只把被改成账号自己持有的 HOME、`.ssh`、`.local`、`.local/bin` 改回 root、换掉过期的 helper、补上缺的附件工具和 `listpw` 设置。账号或文件与计划有任何不一致时列出冲突后停下，不做任何改动。检查停在工具（例如设备上根本没装 Node）、MCP（tailnet 访问规则）等设置脚本管不到的步骤时，按该步打印的下一操作处理，命令会在等待期间自动接着复查。
+
+“一次把项目接到所有已登记机器”的入口暂未提供：每台机器各需一行设备命令，先逐台运行上面的命令；多台可以在不同终端同时跑，`runtime-workers.yaml` 的追加互不覆盖。
+
 ## 进阶/排障：手工接入
 
 在已运行 Cardigan 的 **Linux 控制主机**上使用 `cardigan worker add/check/status/resume`，接入 Darwin arm64（Apple Silicon）worker。向导只读探测，不安装软件、不执行特权操作、不请求密码、不签发 Token。Intel Mac 返回 `worker_macos_arm64_required`；不使用 Rosetta。

@@ -138,11 +138,35 @@ if 'free' in scenario:
 else:
     mod.MIN_FREE = mod.CONFIG_FREE = 1
 taken, log, owners = scenario.get('taken', {}), [], {}
+for seeded, value in scenario.get('seed', {}).items():
+    owners[os.lstat(root + seeded).st_ino] = value
 mod.is_root = lambda: True
 mod.current_os = lambda: scenario.get('os', 'linux')
 def chown(fd, uid, gid):
     owners[os.fstat(fd).st_ino] = [uid, gid]
 mod.chown = chown
+# C-1059: owners as recorded (real files default to the test user, never root).
+mod.owner = lambda fd: tuple(owners.get(os.fstat(fd).st_ino, [os.getuid() or 4242, os.getgid() or 4242]))
+ticks = [0]
+drift = scenario.get('drift')
+def sleep(seconds):
+    ticks[0] += seconds
+    if drift and ticks[0] >= drift['at'] and not drift.get('done'):
+        drift['done'] = True
+        for path in drift['paths']:
+            owners[os.lstat(root + path).st_ino] = drift['owner']
+mod.sleep = sleep
+mod.now = lambda: ticks[0]
+mod.sibling_uid = lambda name: scenario.get('sibling_uids', {}).get(name)
+acl = {os.lstat(root + p).st_ino for p in scenario.get('acl', [])}
+mod.acl_safe = lambda fd: os.fstat(fd).st_ino not in acl
+mod.entry_owner = lambda d, name: tuple(owners.get(os.stat(name, dir_fd=d, follow_symlinks=False).st_ino, [4242, 4242]))
+mod.group_gid = lambda name: scenario.get('group_gid', 2000)
+mod.group_list = lambda name, gid: scenario.get('groups', [gid])
+def slice_limits(uid):
+    log.append(['slice_limits', uid])
+    return scenario.get('limits', {}).get(str(uid))
+mod.slice_limits = slice_limits
 def run(argv):
     log.append(['run'] + [a[len(root):] if a.startswith(root) else a for a in argv])
     if scenario.get('fail') == os.path.basename(argv[0]):
@@ -158,12 +182,25 @@ mod.mount_of = lambda system, path: scenario.get('mount', '/')
 listing = list(scenario.get('listing', ['denied']))
 def sudo_listing(account):
     log.append(['sudo_listing', account])
-    return listing.pop(0)
+    # The last answer repeats once the scripted ones are used up.
+    return listing.pop(0) if len(listing) > 1 else listing[0]
 mod.sudo_listing = sudo_listing
 def install_layout(system, project, files):
     log.append(['install_layout', system, project, sorted(files)])
     if scenario.get('fail') == 'installer':
         raise mod.Failed('安装器退出码 1')
+    if scenario.get('layout'):
+        # What the installer's --apply creates: libexec and worker-primitives.py.
+        gid, libexec = mod.PLAN['gid'], root + mod.PLAN['work'] + '/libexec'
+        if not os.path.exists(libexec):
+            os.mkdir(libexec, 0o750)
+            owners[os.lstat(libexec).st_ino] = [0, gid]
+        primitives = libexec + '/worker-primitives.py'
+        if not os.path.exists(primitives):
+            with open(primitives, 'wb') as out:
+                out.write(files['worker-primitives.py'])
+            os.chmod(primitives, 0o750)
+            owners[os.lstat(primitives).st_ino] = [0, gid]
 mod.install_layout = install_layout
 out, err = io.StringIO(), io.StringIO()
 with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -173,10 +210,12 @@ for base, dirs, files in os.walk(root):
     for name in dirs + files:
         full = os.path.join(base, name)
         info = os.lstat(full)
+        link = os.path.islink(full)
         tree[full[len(root):]] = {
             'mode': oct(info.st_mode & 0o7777),
             'owner': owners.get(info.st_ino),
-            'text': open(full).read() if os.path.isfile(full) else None,
+            'text': open(full).read() if os.path.isfile(full) and not link else None,
+            **({'link': os.readlink(full)} if link else {}),
         }
 print(json.dumps({'code': code, 'log': log, 'tree': tree, 'out': out.getvalue(), 'err': err.getvalue()}))`;
 
@@ -185,7 +224,12 @@ interface Outcome {
   log: unknown[][];
   tree: Record<
     string,
-    { mode: string; owner: [number, number] | null; text: string | null }
+    {
+      mode: string;
+      owner: [number, number] | null;
+      text: string | null;
+      link?: string;
+    }
   >;
   out: string;
   err: string;
@@ -608,4 +652,514 @@ test("run for real without root it refuses, and a script file deletes itself", a
   piped.stdin?.end(deviceInitScript(plan()));
   const code = await new Promise((ok) => piped.on("close", ok));
   expect(code).toBe(0);
+});
+
+// C-1059: version 2, for a machine that already serves other projects.
+const paired = (over: Partial<DeviceInitPlan> = {}): DeviceInitPlan => ({
+  ...plan(),
+  version: 2,
+  siblings: ["cg_sensen"],
+  listen_port: null,
+  ...over,
+});
+const release = (name: string) =>
+  readFileSync(new URL(`../../../deploy/${name}`, import.meta.url), "utf8");
+const SIX_CORES = { cpu_percent: 600, memory_bytes: 10737418240, tasks: 4096 };
+/** A sibling account whose ~/.local/bin is root-held, as the first project's setup left it. */
+function sibling(root: string, base = "/home") {
+  const bin = `${base}/cg_sensen/.local/bin`;
+  mkdirSync(join(root, bin), { recursive: true });
+  symlinkSync("/opt/node/bin/node", join(root, bin, "node"));
+  symlinkSync("/opt/node/bin/pnpm", join(root, bin, "pnpm"));
+  // C-1059#3: the agent harness the sibling runs, outside its HOME.
+  symlinkSync(
+    "/home/cardigan-tools/claude/claude-2.1.318",
+    join(root, bin, "claude"),
+  );
+  // Inside the sibling's own HOME: never linked into another account.
+  symlinkSync(`${base}/cg_sensen/.local/share/x`, join(root, bin, "own"));
+  writeFileSync(join(root, bin, "hc"), "hc-binary", { mode: 0o750 });
+  writeFileSync(join(root, bin, "mine"), "account-written", { mode: 0o750 });
+  const seed: Record<string, [number, number]> = {};
+  for (const p of [
+    `${base}/cg_sensen`,
+    `${base}/cg_sensen/.local`,
+    bin,
+    `${bin}/hc`,
+  ])
+    seed[p] = [0, 1500];
+  return seed;
+}
+
+test("C-1059: the paired script carries the control host's helpers and agent tools and lists its steps", async () => {
+  const script = deviceInitScript(paired());
+  const embedded =
+    /^FILES = json\.loads\(base64\.b64decode\("([A-Za-z0-9+/=]+)"\)/mu.exec(
+      script,
+    )?.[1];
+  const files = JSON.parse(
+    Buffer.from(embedded ?? "", "base64").toString(),
+  ) as Record<string, string>;
+  expect(Object.keys(files).sort()).toEqual([
+    "agent-tools/download-attachment.mjs",
+    "agent-tools/upload-evidence.mjs",
+    "install-linux-worker.py",
+    "install-macos-worker.py",
+    "worker-files.py",
+    "worker-git.py",
+    "worker-primitives.py",
+  ]);
+  for (const name of Object.keys(files))
+    expect(Buffer.from(files[name] ?? "", "base64").toString()).toBe(
+      release(name),
+    );
+  const listed = await scenario(script, { argv: ["--list"] });
+  expect(listed.code, listed.err).toBe(0);
+  expect(listed.out).toContain("同机账号 cg_sensen 的 user slice");
+  expect(listed.out).toContain("改回 root:cg_demo 0750");
+  expect(listed.out).toContain("listpw=never");
+  expect(before(listed)).toEqual([]);
+});
+
+test("C-1059: a paired Linux run installs current helpers and agent tools, copies the sibling's limits and links its tools", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const o = await scenario(
+    deviceInitScript(paired()),
+    {
+      layout: true,
+      seed: sibling(root),
+      sibling_uids: { cg_sensen: 1500 },
+      limits: { "1500": SIX_CORES },
+    },
+    root,
+  );
+  expect(o.code, o.err).toBe(0);
+  const lib = "/srv/cardigan-workers/demo/libexec";
+  for (const [path, name] of [
+    [`${lib}/worker-files.py`, "worker-files.py"],
+    [`${lib}/worker-git.py`, "worker-git.py"],
+    [
+      `${lib}/agent-tools/download-attachment.mjs`,
+      "agent-tools/download-attachment.mjs",
+    ],
+    [
+      `${lib}/agent-tools/upload-evidence.mjs`,
+      "agent-tools/upload-evidence.mjs",
+    ],
+  ] as const)
+    expect(o.tree[path], path).toEqual({
+      mode: "0o750",
+      owner: [0, 2000],
+      text: release(name),
+    });
+  expect(o.tree[`${lib}/agent-tools`]).toMatchObject({
+    mode: "0o750",
+    owner: [0, 2000],
+  });
+  // The sibling's limits, not the documented 1 core / 4G / 256.
+  expect(o.log).toContainEqual(["slice_limits", 2000]);
+  expect(o.log).toContainEqual(["slice_limits", 1500]);
+  expect(o.log).toContainEqual(["run", "/usr/sbin/systemctl", "daemon-reload"]);
+  expect(
+    o.tree["/etc/systemd/system/user-2000.slice.d/50-cardigan-worker.conf"],
+  ).toEqual({
+    mode: "0o644",
+    owner: [0, 0],
+    text: "# cardigan worker add: limits of cg_sensen\n[Slice]\nCPUQuota=600%\nMemoryMax=10737418240\nTasksMax=4096\n",
+  });
+  expect(o.out).toContain("照同机账号 cg_sensen");
+  // Root-held tools only; nothing pointing into the sibling's HOME.
+  const bin = "/home/cg_demo/.local/bin";
+  expect(o.tree[`${bin}/node`]?.link).toBe("/opt/node/bin/node");
+  expect(o.tree[`${bin}/pnpm`]?.link).toBe("/opt/node/bin/pnpm");
+  expect(o.tree[`${bin}/claude`]?.link).toBe(
+    "/home/cardigan-tools/claude/claude-2.1.318",
+  );
+  expect(o.out).toContain("已从 cg_sensen 链接工具：claude、hc、node、pnpm");
+  expect(o.tree[`${bin}/hc`]).toEqual({
+    mode: "0o750",
+    owner: [0, 2000],
+    text: "hc-binary",
+  });
+  expect(o.tree[`${bin}/own`]).toBeUndefined();
+  expect(o.tree[`${bin}/mine`]).toBeUndefined();
+  expect(o.tree["/home/cg_demo/.ssh/authorized_keys"]?.text).toBe(`${KEY}\n`);
+});
+
+test("C-1059: without a sibling's limits the documented defaults apply; a tunnel adds only its loopback listen", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const o = await scenario(
+    deviceInitScript(paired({ siblings: [], listen_port: 18444 })),
+    { layout: true },
+    root,
+  );
+  expect(o.code, o.err).toBe(0);
+  expect(
+    o.tree["/etc/systemd/system/user-2000.slice.d/50-cardigan-worker.conf"]
+      ?.text,
+  ).toBe(
+    "# cardigan worker add: documented defaults\n[Slice]\nCPUQuota=100%\nMemoryMax=4294967296\nTasksMax=256\n",
+  );
+  expect(o.out).toContain("用文档默认值");
+  expect(o.tree["/home/cg_demo/.ssh/authorized_keys"]?.text).toBe(
+    `restrict,port-forwarding,permitlisten="127.0.0.1:18444" ssh-ed25519 ${blob}\n`,
+  );
+  // Limits already in effect are left alone.
+  const kept = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true, limits: { "2000": SIX_CORES } },
+    mkdtempSync(join(dir, "fs-")),
+  );
+  expect(kept.code, kept.err).toBe(0);
+  expect(kept.out).toContain("已有资源上限，未改动");
+  expect(kept.log).not.toContainEqual([
+    "run",
+    "/usr/sbin/systemctl",
+    "daemon-reload",
+  ]);
+});
+
+test("C-1059: systemctl's view of a slice is read as all three finite limits or nothing", async () => {
+  const parse = async (text: string) => {
+    const { stdout } = await exec("python3", [
+      "-IB",
+      "-c",
+      `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location('d', sys.argv[1])
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+print(json.dumps(mod.parse_limits(sys.argv[2])))`,
+      new URL("../../../deploy/device-init.py", import.meta.url).pathname,
+      text,
+    ]);
+    return JSON.parse(stdout) as unknown;
+  };
+  expect(
+    await parse("CPUQuotaPerSecUSec=6s\nMemoryMax=10737418240\nTasksMax=4096"),
+  ).toEqual(SIX_CORES);
+  expect(
+    await parse("CPUQuotaPerSecUSec=1.500000s\nMemoryMax=1024\nTasksMax=8"),
+  ).toEqual({ cpu_percent: 150, memory_bytes: 1024, tasks: 8 });
+  expect(
+    await parse("CPUQuotaPerSecUSec=500ms\nMemoryMax=1024\nTasksMax=8"),
+  ).toEqual({ cpu_percent: 50, memory_bytes: 1024, tasks: 8 });
+  for (const partial of [
+    "CPUQuotaPerSecUSec=infinity\nMemoryMax=1024\nTasksMax=8",
+    "CPUQuotaPerSecUSec=1s\nMemoryMax=infinity\nTasksMax=8",
+    "CPUQuotaPerSecUSec=1s\nMemoryMax=1024\nTasksMax=infinity",
+    "",
+  ])
+    expect(await parse(partial)).toBeNull();
+});
+
+/** Owners recorded by a first run, to carry into a second run on the same tree. */
+const owners = (o: Outcome) =>
+  Object.fromEntries(
+    Object.entries(o.tree).flatMap(([path, e]) =>
+      e.owner ? [[path, e.owner]] : [],
+    ),
+  );
+
+test("C-1059: a rerun repairs HOME drift, stale helpers and the sudo listing, and changes nothing else", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const first = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true },
+    root,
+  );
+  expect(first.code, first.err).toBe(0);
+  // Older bytes from a release left on the device, and HOME handed to the account.
+  const lib = join(root, "srv/cardigan-workers/demo/libexec");
+  writeFileSync(join(lib, "worker-git.py"), "old");
+  writeFileSync(join(lib, "worker-primitives.py"), "old");
+  rmSync(join(lib, "agent-tools/upload-evidence.mjs"));
+  const {
+    "/srv/cardigan-workers/demo/libexec/agent-tools/upload-evidence.mjs": _gone,
+    ...kept
+  } = owners(first);
+  const seed = {
+    ...kept,
+    "/home/cg_demo": [2000, 2000],
+    "/home/cg_demo/.local/bin": [2000, 20],
+  };
+  const again = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    {
+      layout: true,
+      seed,
+      taken: { names: ["cg_demo"], ids: [2000] },
+      // The rerun asks once before any change, then again to set the listing.
+      listing: ["password", "password", "denied"],
+      limits: { "2000": SIX_CORES },
+    },
+    root,
+  );
+  expect(again.code, again.err).toBe(0);
+  expect(again.tree["/home/cg_demo"]).toMatchObject({
+    mode: "0o750",
+    owner: [0, 2000],
+  });
+  expect(again.tree["/home/cg_demo/.local/bin"]).toMatchObject({
+    mode: "0o750",
+    owner: [0, 2000],
+  });
+  expect(again.out).toContain(
+    "已把 /home/cg_demo、/home/cg_demo/.local/bin 改回 root:cg_demo 0750",
+  );
+  const libexec = "/srv/cardigan-workers/demo/libexec";
+  expect(again.tree[`${libexec}/worker-git.py`]).toEqual({
+    mode: "0o750",
+    owner: [0, 2000],
+    text: release("worker-git.py"),
+  });
+  expect(again.tree[`${libexec}/worker-primitives.py`]).toEqual({
+    mode: "0o750",
+    owner: [0, 2000],
+    text: release("worker-primitives.py"),
+  });
+  expect(again.tree[`${libexec}/agent-tools/upload-evidence.mjs`]?.text).toBe(
+    release("agent-tools/upload-evidence.mjs"),
+  );
+  expect(again.out).toContain("已替换过期的 worker-primitives.py");
+  expect(again.out).toContain("worker-git.py");
+  expect(again.out).not.toContain("worker-files.py");
+  // sudo listing asked for a password on this rerun: only then the drop-in.
+  expect(again.tree["/etc/sudoers.d/cardigan-worker-cg_demo"]).toEqual({
+    mode: "0o440",
+    owner: [0, 0],
+    text: "Defaults:cg_demo listpw=never\n",
+  });
+  expect(again.log.filter((l) => l[0] === "run")).toEqual([
+    [
+      "run",
+      "/usr/sbin/visudo",
+      "-cf",
+      "/etc/sudoers.d/cardigan-worker-cg_demo.new",
+    ],
+  ]);
+  expect(again.out).toContain("核对完成");
+  // Nothing new beyond the sudoers drop-in.
+  expect(Object.keys(again.tree).filter((p) => !(p in first.tree))).toEqual([
+    "/etc/sudoers.d/cardigan-worker-cg_demo",
+  ]);
+});
+
+test("C-1059: a rerun on anything but the exact planned account changes nothing", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const first = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true },
+    root,
+  );
+  expect(first.code, first.err).toBe(0);
+  const taken = { names: ["cg_demo"], ids: [2000] };
+  const other = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { seed: owners(first), taken, record: [2001, 2000, "/home/cg_demo"] },
+    root,
+  );
+  expect(other.code).toBe(3);
+  expect(other.err).toContain("不接管已有账号");
+  // A marker the account wrote itself (not root-held) is not ours.
+  const { "/home/cg_demo/.cardigan-project": _marker, ...rest } = owners(first);
+  const forged = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { seed: rest, taken },
+    root,
+  );
+  expect(forged.code).toBe(3);
+  expect(forged.err).toContain(".cardigan-project 与计划不符");
+  // A different key line is never overwritten.
+  const tunnel = await scenario(
+    deviceInitScript(paired({ siblings: [], listen_port: 18445 })),
+    { seed: owners(first), taken },
+    root,
+  );
+  expect(tunnel.code).toBe(3);
+  expect(tunnel.err).toContain("authorized_keys 与计划不符");
+  for (const o of [other, forged, tunnel]) {
+    expect(o.log.filter((l) => l[0] !== "sudo_listing")).toEqual([]);
+    expect(o.err).toContain("未做任何改动");
+  }
+  // HOME owned by a third account is refused, not taken over.
+  const foreign = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    {
+      layout: true,
+      seed: { ...owners(first), "/home/cg_demo": [3000, 2000] },
+      taken,
+    },
+    root,
+  );
+  expect(foreign.code).toBe(1);
+  expect(foreign.err).toContain("/home/cg_demo 属于其它账号");
+});
+
+test("C-1059: on macOS a new account waits for the first SSH login and gives HOME back to root", async () => {
+  const mac = paired({
+    os: "darwin",
+    home: "/Users/cg_demo",
+    work: "/Users/cardigan-workers/demo",
+    siblings: [],
+  });
+  const o = await scenario(deviceInitScript(mac), {
+    os: "darwin",
+    layout: true,
+    drift: { at: 6, paths: ["/Users/cg_demo"], owner: [2000, 2000] },
+  });
+  expect(o.code, o.err).toBe(0);
+  expect(o.out).toContain("等待控制主机第一次 SSH 登录");
+  expect(o.out).toContain("已把 /Users/cg_demo 改回 root:cg_demo 0750");
+  expect(o.tree["/Users/cg_demo"]).toMatchObject({
+    mode: "0o750",
+    owner: [0, 2000],
+  });
+  // No user slice on macOS.
+  expect(o.log.some((l) => l[0] === "slice_limits")).toBe(false);
+  expect(o.tree["/Library/Cardigan/worker-demo.json"]).toBeDefined();
+
+  const quiet = await scenario(deviceInitScript(mac), {
+    os: "darwin",
+    layout: true,
+  });
+  expect(quiet.code, quiet.err).toBe(0);
+  expect(quiet.out).toContain("没有等到第一次登录");
+});
+
+test("C-1059: version 2 plans name only other dedicated accounts and a valid tunnel port", async () => {
+  for (const bad of [
+    { ...paired(), siblings: ["root"] },
+    { ...paired(), siblings: ["cg_demo"] },
+    { ...paired(), siblings: ["cg_a", "cg_a"] },
+    { ...paired(), listen_port: 80 },
+    { ...paired(), listen_port: "18443" },
+    { ...plan(), siblings: [] },
+  ]) {
+    const o = await scenario(deviceInitScript(paired()), { plan: bad });
+    expect(o.code, JSON.stringify(bad)).toBe(2);
+    expect(o.log).toEqual([]);
+  }
+});
+
+test("C-1059: HOME drift is repaired only when nothing was planted while the account owned it", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const first = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true },
+    root,
+  );
+  expect(first.code, first.err).toBe(0);
+  const taken = { names: ["cg_demo"], ids: [2000] };
+  const drift = { ...owners(first), "/home/cg_demo": [2000, 2000] };
+  const rerun = (extra: Record<string, unknown>) =>
+    scenario(
+      deviceInitScript(paired({ siblings: [] })),
+      {
+        layout: true,
+        taken,
+        ...extra,
+        seed: { ...drift, ...(extra.seed as object) },
+      },
+      root,
+    );
+  const unchanged = (o: Outcome, message: string) => {
+    expect(o.code).not.toBe(0);
+    expect(o.err).toContain(message);
+    expect(o.log.filter((l) => l[0] !== "sudo_listing")).toEqual([]);
+  };
+  // An authorized_keys the account wrote itself, with the right line.
+  unchanged(
+    await rerun({
+      seed: { "/home/cg_demo/.ssh/authorized_keys": [2000, 2000] },
+    }),
+    "authorized_keys 与计划不符",
+  );
+  // An ACL left on a directory it owned.
+  unchanged(await rerun({ acl: ["/home/cg_demo"] }), "/home/cg_demo 带有 ACL");
+  unchanged(
+    await rerun({ acl: ["/home/cg_demo/.local/bin"] }),
+    "/home/cg_demo/.local/bin 带有 ACL",
+  );
+  // A tool the account put into its bin while it owned .local/bin.
+  writeFileSync(join(root, "home/cg_demo/.local/bin/node"), "fake", {
+    mode: 0o750,
+  });
+  unchanged(
+    await rerun({ seed: { "/home/cg_demo/.local/bin": [2000, 2000] } }),
+    ".local/bin/node 不是 root 持有的工具",
+  );
+  rmSync(join(root, "home/cg_demo/.local/bin/node"));
+  // Nothing planted: repaired.
+  const fixed = await rerun({});
+  expect(fixed.code, fixed.err).toBe(0);
+  expect(fixed.tree["/home/cg_demo"]).toMatchObject({ owner: [0, 2000] });
+});
+
+test("C-1059: a rerun stops before any change when the account gained a group or sudo", async () => {
+  const root = mkdtempSync(join(dir, "fs-"));
+  mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+  const first = await scenario(
+    deviceInitScript(paired({ siblings: [] })),
+    { layout: true },
+    root,
+  );
+  expect(first.code, first.err).toBe(0);
+  const base = {
+    layout: true,
+    taken: { names: ["cg_demo"], ids: [2000] },
+    seed: { ...owners(first), "/home/cg_demo": [2000, 2000] },
+  };
+  for (const [extra, message] of [
+    [{ groups: [2000, 27] }, "加入了其它组（27）"],
+    [{ group_gid: 2001 }, "组 cg_demo 不存在或 GID 与计划不符"],
+    [{ listing: ["other"] }, "没有得到明确拒绝"],
+  ] as const) {
+    const o = await scenario(
+      deviceInitScript(paired({ siblings: [] })),
+      { ...base, ...extra },
+      root,
+    );
+    expect(o.code).toBe(3);
+    expect(o.err).toContain(message);
+    expect(o.err).toContain("未做任何改动");
+    // HOME stays as it was found.
+    expect(o.tree["/home/cg_demo"]?.owner).toEqual([2000, 2000]);
+  }
+  // macOS adds built-in groups to every account; only wheel and admin count.
+  const mac = paired({
+    os: "darwin",
+    home: "/Users/cg_demo",
+    work: "/Users/cardigan-workers/demo",
+    siblings: [],
+  });
+  const macRoot = mkdtempSync(join(dir, "fs-"));
+  const created = await scenario(
+    deviceInitScript(mac),
+    { os: "darwin", layout: true },
+    macRoot,
+  );
+  expect(created.code, created.err).toBe(0);
+  const macBase = {
+    os: "darwin",
+    layout: true,
+    taken: { names: ["cg_demo"], ids: [2000] },
+    seed: owners(created),
+  };
+  const implicit = await scenario(
+    deviceInitScript(mac),
+    { ...macBase, groups: [2000, 12, 61, 701] },
+    macRoot,
+  );
+  expect(implicit.code, implicit.err).toBe(0);
+  const admin = await scenario(
+    deviceInitScript(mac),
+    { ...macBase, groups: [2000, 12, 80] },
+    macRoot,
+  );
+  expect(admin.code).toBe(3);
+  expect(admin.err).toContain("加入了其它组（80）");
 });
