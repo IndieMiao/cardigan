@@ -428,6 +428,8 @@ journal 与草案在 `$CARDIGAN_CONFIG_DIR/worker-onboarding/worker-a/`，目录
 
 运行 `cardigan machine check worker-a --project example` 刷新，`cardigan machine show worker-a --project example` 查看上次结果。`browser.chromium` 优先在控制主机 `launch.yaml` 的 `browser.browsers_path` 中查找 Playwright 安装的 Chromium 或无头浏览器。目录名指 **Run 所在机器**的路径；该账号能执行浏览器并读到版本号即可，不需要向缓存建链接。CLI 只查服务已接受的配置目录；配置无法读取、尚未生效，或候选程序超时、没有返回可解析版本时，继续检查后续位置，不影响其它能力。再查该账号的 `$HOME/Library/Caches/ms-playwright`、项目账号 `PATH` 中的 `chromium`、`chromium-browser`、`google-chrome`，最后才查系统的 `/Applications/Google Chrome.app`（C-933）。系统 Google Chrome 只从它的 `Info.plist` 读版本，检查时不启动它：它在 macOS 上每次启动都会把整个 App（约 1.5 GB）复制到账号临时目录，被强制结束时副本留下。所以 Mac 上请用 `npx playwright install chromium-headless-shell`（或 `chromium`）为专用账号装 Playwright 自带浏览器，截图脚本（`apps/web/test-support/chromium.mjs`）也会优先用它。
 
+`browser.webkit`（C-1066）只查该账号的 `$HOME/Library/Caches/ms-playwright`（Linux 为 `$HOME/.cache/ms-playwright`）里的 `webkit-<修订号>/pw_run.sh`，从新到旧，每个都像 Playwright 一样经检查管道启动无头 WebKit，要求它回应并能建出页面，版本记为通过的修订号。只读到文件或版本号不算：经 worker 密钥 SSH 登录、没有图形会话的项目账号里，WebKit 会启动但一直不回应（Chromium 不受影响），这时 `machine show` 不登记 `browser.webkit`，`capability_failures` 里带“已找到 WebKit，但按 Agent 的启动方式启动后没有响应”，声明需要它的工作项不会派到这台机器×项目。检查与 Agent 会话走同一个 worker SSH 入口，不在管理员或 sudo 上下文里测；要在 Mac 上用 WebKit，需让该项目账号保持图形登录并在图形会话里起会话（如 sensen 的 gui-run 做法），再复查。
+
 本机采用 `agent-ssh` 时以本机 Agent 账号检查，远程以项目 worker 账号检查；只有 Run 本身采用 `local` 模式才用当前运行账号。未验证浏览器时，`health.capability_failures` 只列出能确认尝试过的范围（配置键、命令名和账号缓存），不会回显私有目录或命令报错。`search_incomplete: true` 表示未能完成或确认本次检查，可再运行 `machine check`。若机器健康检查本身失败，先处理 `health.blockers`，能力探测此时尚未执行。
 
 #### 从 Data 卷旧路径原地迁移（现有 Mac）

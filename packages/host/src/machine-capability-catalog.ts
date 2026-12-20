@@ -8,6 +8,7 @@ import {
 } from "./chromium-search.js";
 import { DEVICE_TYPES } from "./device-providers.js";
 import { runtimeWorkersPath } from "./runtime-workers-config.js";
+import { WEBKIT_UNUSABLE_REASON, webkitSearch } from "./webkit-search.js";
 import { readOnboardingYaml } from "./worker-onboarding-config.js";
 
 export interface CapabilityDefinition {
@@ -17,7 +18,11 @@ export interface CapabilityDefinition {
   readonly version?: CapabilityCommand;
   readonly parseVersion: (output: string) => string | null;
   readonly acceptsOutput?: (output: string) => boolean;
-  /** Readable reason kept with the observation; output is undefined when the command failed. */
+  /**
+   * Readable reason kept with the observation; output is undefined when the
+   * command failed. A browser search asks only when it found an installation
+   * that failed its launch smoke.
+   */
   readonly failureReason?: (output: string | undefined) => string | undefined;
 }
 const versionRegex = new RegExp(VERSION_PATTERN, "u");
@@ -40,6 +45,14 @@ function tool(
 }
 function chromiumCapability(os: string, browsersPath?: string) {
   return tool("browser.chromium", chromiumSearch(os, browsersPath));
+}
+/** C-1066: the version is the Playwright WebKit revision that passed the smoke. */
+function webkitCapability(os: string): CapabilityDefinition {
+  return {
+    ...tool("browser.webkit", webkitSearch(os)),
+    parseVersion: (output) => /^[0-9]{1,6}$/u.exec(output)?.[0] ?? null,
+    failureReason: () => WEBKIT_UNUSABLE_REASON,
+  };
 }
 export const BUILTIN_MACHINE_CAPABILITIES: readonly CapabilityDefinition[] = [
   ...HARNESSES.map((harness) => {
@@ -83,6 +96,7 @@ export const BUILTIN_MACHINE_CAPABILITIES: readonly CapabilityDefinition[] = [
   tool("node", ["node", "--version"]),
   tool("python", ["python3", "--version"]),
   chromiumCapability(process.platform),
+  webkitCapability(process.platform),
 ];
 const invalid = (): never => {
   throw new Error("Machine capability configuration invalid");
@@ -115,7 +129,9 @@ export function parseMachineCapabilityCatalog(
       ? BUILTIN_MACHINE_CAPABILITIES.map((entry) =>
           entry.key === "browser.chromium"
             ? chromiumCapability(os, browsersPath)
-            : entry,
+            : entry.key === "browser.webkit"
+              ? webkitCapability(os)
+              : entry,
         )
       : BUILTIN_MACHINE_CAPABILITIES;
   if (value === undefined) return builtins;

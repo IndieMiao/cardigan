@@ -1,6 +1,7 @@
 /** Only these host-defined labels, never candidate paths or stdout, enter health snapshots. */
 export interface ChromiumSearch {
-  readonly kind: "chromium";
+  /** `webkit` (C-1066): each candidate must pass a launch smoke, not only print a version. */
+  readonly kind: "chromium" | "webkit";
   readonly patterns: readonly string[];
   readonly scopes: readonly {
     /** `app`: a macOS bundle whose version is read from its Info.plist, never started. */
@@ -94,18 +95,19 @@ def app_version(bundle):
     file = os.path.join(bundle, 'Contents', 'MacOS', exe)
     return version if os.path.isfile(file) and os.access(file, os.X_OK) else None
 
-def candidates(scope, patterns, env):
+def candidates(scope, patterns, env, newest_first):
     kind, value = scope['kind'], scope['value']
     if kind == 'path':
         yield shutil.which(value, path=env['PATH'])
     else:
         root = os.path.join(env['HOME'], value) if kind == 'cache' else value
         for pattern in patterns:
-            yield from glob.iglob(os.path.join(glob.escape(root), pattern))
+            found = glob.iglob(os.path.join(glob.escape(root), pattern))
+            yield from sorted(found, key=revision, reverse=True) if newest_first else found
 
 def search_browser(plan, env, deadline):
-    scopes = plan['scopes']
-    attempted, incomplete = 0, False
+    scopes, webkit = plan['scopes'], plan['kind'] == 'webkit'
+    attempted, incomplete, unusable = 0, False, False
     budget = (deadline - time.monotonic()) / len(scopes)
     for scope in scopes:
         now = time.monotonic()
@@ -117,20 +119,34 @@ def search_browser(plan, env, deadline):
             match = re.search(r'${VERSION_PATTERN}', app_version(scope['value']) or '')
             if match: return dict(ok=True, output=match[1])
             continue
-        for file in candidates(scope, plan['patterns'], env):
+        for file in candidates(scope, plan['patterns'], env, webkit):
             now = time.monotonic()
             if now >= scope_end:
                 incomplete = True
                 break
             if not file or not os.path.isfile(file) or not os.access(file, os.X_OK): continue
+            if webkit:
+                rev = revision(file)
+                if rev < 0: continue
+                # A WebKit that hangs does so for the whole account: the newest one
+                # gets the scope, less a margin to stop it before the helper's alarm.
+                if scope_end - now <= 0.5:
+                    incomplete = True
+                    break
+                version = webkit_smoke(file, rev, env, scope_end - 0.5)
+                if version: return dict(ok=True, output=version)
+                unusable = True
+                continue
+            # Keep a share for the next installation in this same scope as well.
+            candidate_end = now + min(budget, (scope_end - now) / 2)
             try:
-                # Keep a share for the next installation in this same scope as well.
-                candidate_end = now + min(budget, (scope_end - now) / 2)
                 banner = run_command([file, '--version'], env, candidate_end)
             except (OSError, TimeoutError, ValueError):
                 incomplete = True
                 continue
             match = re.search(r'${VERSION_PATTERN}', banner or '')
             if match: return dict(ok=True, output=match[1])
-    return dict(ok=False, output='', attempted=attempted, incomplete=incomplete or attempted != len(scopes))
+    result = dict(ok=False, output='', attempted=attempted, incomplete=incomplete or attempted != len(scopes))
+    if unusable: result['unusable'] = True
+    return result
 `;

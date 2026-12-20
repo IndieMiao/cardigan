@@ -9,6 +9,7 @@ import {
   type CapabilityCommand,
   CHROMIUM_SEARCH_SCRIPT,
 } from "./chromium-search.js";
+import { WEBKIT_SMOKE_SCRIPT } from "./webkit-search.js";
 
 export type { CapabilityCommand } from "./chromium-search.js";
 
@@ -17,6 +18,8 @@ export interface CapabilityProbeResult {
   readonly output: string;
   readonly attempted?: number;
   readonly incomplete?: boolean;
+  /** C-1066: the search found an installation that failed its launch smoke. */
+  readonly unusable?: true;
 }
 export type CapabilityProbe = (
   execution: ExecutionConfig,
@@ -56,6 +59,7 @@ def run_command(argv, env, deadline):
         except ProcessLookupError: pass
         p.stdout.close()
         p.wait()
+${WEBKIT_SMOKE_SCRIPT}
 ${CHROMIUM_SEARCH_SCRIPT}
 try:
     request = json.loads(sys.argv[1])
@@ -154,6 +158,9 @@ export const probeMachineCapability: CapabilityProbe = async (
                   incomplete:
                     value.incomplete !== false ||
                     value.attempted !== argv.scopes.length,
+                  ...(value.unusable === true
+                    ? { unusable: true as const }
+                    : {}),
                 }
               : {}),
           });
