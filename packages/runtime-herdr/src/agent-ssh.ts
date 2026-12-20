@@ -156,6 +156,24 @@ function jumpProxyCommand(config: AgentConfig, jump: SshJump): string {
   return ["ssh", ...jumpArguments(config, jump)].map(shellQuote).join(" ");
 }
 /**
+ * C-1059: the worker's pinned host key (and its relay leg) for an operator's
+ * own interactive `ssh`/`scp` to the machine: the operator's account and key,
+ * the host keys exactly as Cardigan pins them, never a trust-on-first-use.
+ */
+export function agentOperatorSshOptions(config: AgentConfig): string[] {
+  validateSshConfig(config);
+  return [
+    "StrictHostKeyChecking=yes",
+    `UserKnownHostsFile=${config.knownHostsFile}`,
+    "GlobalKnownHostsFile=/dev/null",
+    `HostKeyAlias=${config.hostKeyAlias ?? "cardigan-agent-local"}`,
+    "HostKeyAlgorithms=ssh-ed25519",
+    ...(config.jump
+      ? [`ProxyCommand=${jumpProxyCommand(config, config.jump)}`]
+      : []),
+  ].flatMap((option) => ["-o", option]);
+}
+/**
  * C-1025: one bounded relay probe for the machine check: the relay leg alone,
  * whose stdout starts with the worker's SSH banner when both the relay and
  * the forward to the worker work. stdin stays open until the caller stops it.

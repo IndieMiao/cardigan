@@ -82,6 +82,7 @@ export {
   agentCleanupCheckCommand,
   agentJumpProbeCommand,
   agentListChecks,
+  agentOperatorSshOptions,
   agentPrepareCheckCommand,
   agentProcessCommand,
   agentReceivePack,

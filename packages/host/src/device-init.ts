@@ -93,10 +93,15 @@ const WORK_PARENTS = {
  * file of this user is accepted; nothing about the file is echoed.
  */
 export function workerPublicKey(configRoot: string): string {
+  return readWorkerPublicKey(join(configRoot, "worker-key.pub"));
+}
+
+/** C-1059: the same, for the `.pub` beside a machine's configured identity file. */
+export function readWorkerPublicKey(file: string): string {
   let fd: number | undefined;
   try {
     fd = openSync(
-      join(configRoot, "worker-key.pub"),
+      file,
       constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
     );
     const s = fstatSync(fd);
