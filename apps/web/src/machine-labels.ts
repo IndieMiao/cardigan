@@ -348,6 +348,8 @@ const STEP_LABELS: Readonly<Record<string, string>> = {
   resources: "资源",
   mcp: "MCP",
   capabilities: "能力刷新",
+  // C-1061: the CLI worker check's project harness step.
+  harnesses: "harness",
   finished: "完成",
   interrupted: "检查中断",
   record_result: "记录结果",
