@@ -3,7 +3,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Machine } from "@cardigan/domain";
 import {
   appendWorkerBinding,
-  derivePairedDraft,
   MachineCheckJournal,
   matchesWorkerPlatform,
   onboardWorker,
@@ -16,6 +15,7 @@ import {
   readOnboardingYaml,
   readWorkerPrivateFile,
   refreshWorkerObservations,
+  reservePairedDraft,
   runtimeTargetBinding,
   runtimeWorkersPath,
   WORKER_STEPS,
@@ -25,7 +25,6 @@ import {
   workerCheckConfig,
   workerJournalId,
   workerOnboardingStatus,
-  writePairedDraft,
   writePairedSetupScript,
 } from "@cardigan/host";
 import { openStore } from "@cardigan/store";
@@ -198,14 +197,13 @@ export async function runWorkerCommand(
           sibling,
           paired.siblings.map((w) => w.execution.user ?? ""),
         );
-        const derived = derivePairedDraft({
+        const derived = await reservePairedDraft({
           configRoot,
           dataDir,
           project,
           machine,
           device,
         });
-        writePairedDraft(configRoot, derived.config, derived.raw);
         const tunnel = derived.config.worker.execution.mcp?.tunnel
           ? `，回连隧道端口 ${new URL(derived.config.mcp_url).port}`
           : "";

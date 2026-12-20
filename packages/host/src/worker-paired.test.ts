@@ -1,4 +1,5 @@
 import {
+  existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -7,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { parse, stringify } from "yaml";
 import { parseRuntimeWorkers } from "./runtime-workers-config.js";
@@ -18,6 +20,7 @@ import {
   pairedAccount,
   pairedSetupCommand,
   parsePairedIds,
+  reservePairedDraft,
   writePairedDraft,
   writePairedSetupScript,
 } from "./worker-paired.js";
@@ -530,4 +533,117 @@ test("a writer outside the lock is never overwritten; a held lock gives up after
   ).rejects.toThrow("worker_busy");
   release();
   expect(await holder).toBe("appended");
+});
+
+test("drafts for one machine are reserved under the configuration lock and see each other", async () => {
+  live([machine("deck", [binding("sensen", 2201)])]);
+  const reserve = (project: string, extra = {}) =>
+    reservePairedDraft({
+      configRoot: root,
+      dataDir,
+      project,
+      machine: "deck",
+      device: device(),
+      ...extra,
+    });
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered: () => void = () => {};
+  const inside = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  // Another writer (a runtime-workers.yaml append) holds the lock.
+  const holder = appendWorkerBinding(
+    root,
+    dataDir,
+    pairedConfig("other", "deck", 2290),
+    {
+      holding: async () => {
+        entered();
+        await held;
+      },
+    },
+  );
+  await inside;
+  await expect(reserve("kestrel", { attempts: 1, retryMs: 1 })).rejects.toThrow(
+    "worker_busy",
+  );
+  const waiting = reserve("kestrel", { retryMs: 5 });
+  release();
+  await holder;
+  const [first, second] = [await waiting, await reserve("friends-eye")];
+  expect(second.raw.uid).toBeGreaterThan(first.raw.uid);
+  expect(readFileSync(join(root, "worker-deck-kestrel.yaml"), "utf8")).toBe(
+    stringify(first.raw),
+  );
+});
+
+test("C-1062: two projects reserved at the same time on one tunnelled machine get different UIDs and tunnel ports", async () => {
+  live([
+    machine(
+      "mini-2",
+      [
+        binding("sensen", 2201, {
+          mcp_url: "https://control.example.ts.net:18443/mcp",
+          mcp_tunnel: {},
+        }),
+      ],
+      { jump },
+    ),
+  ]);
+  let release: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered: () => void = () => {};
+  const inside = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const holder = appendWorkerBinding(
+    root,
+    dataDir,
+    pairedConfig("other", "elsewhere", 2290),
+    {
+      holding: async () => {
+        entered();
+        await held;
+      },
+    },
+  );
+  await inside;
+  // Both start while the lock is held, so both wait for it and race for it.
+  const both = Promise.all(
+    ["kestrel", "friends-eye"].map((project) =>
+      reservePairedDraft({
+        configRoot: root,
+        dataDir,
+        project,
+        machine: "mini-2",
+        device: device(),
+        retryMs: 2,
+      }),
+    ),
+  );
+  await delay(20);
+  // Nothing is derived or written while another writer holds the lock.
+  for (const project of ["kestrel", "friends-eye"])
+    expect(existsSync(join(root, `worker-mini-2-${project}.yaml`))).toBe(false);
+  release();
+  await holder;
+  const [kestrel, friends] = await both;
+  expect(kestrel.raw.uid).not.toBe(friends.raw.uid);
+  expect(new Set([kestrel.raw.uid, friends.raw.uid])).toEqual(
+    new Set([2203, 2204]),
+  );
+  const ports = [kestrel, friends].map((d) => new URL(d.config.mcp_url).port);
+  expect(new Set(ports)).toEqual(new Set(["18444", "18445"]));
+  for (const [project, d] of [
+    ["kestrel", kestrel],
+    ["friends-eye", friends],
+  ] as const)
+    expect(
+      readFileSync(join(root, `worker-mini-2-${project}.yaml`), "utf8"),
+    ).toBe(stringify(d.raw));
 });

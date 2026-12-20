@@ -141,7 +141,7 @@ cardigan worker add --project <新项目> --machine <机器> --admin <设备上�
 设备命令运行的设置脚本是第 4 步初始化脚本的扩展版，除了建账号、目录、`authorized_keys`（走回连隧道时只多一个 `permitlisten="127.0.0.1:<端口>"`）、认领标记、安装配置和 `listpw=never` 以外，还会：
 
 - 按**控制主机当前发行版**安装 `worker-files.py`、`worker-git.py` 和 `libexec/agent-tools` 下的两个附件工具（root:项目组 0750），不读设备上可能过期的 `/opt/cardigan/deploy`；`worker-primitives.py` 与随附版本不同时先替换；
-- 给 `user-<UID>.slice` 写 `/etc/systemd/system/user-<UID>.slice.d/50-cardigan-worker.conf`：CPU、内存、任务数上限照同机第一个设了全部三项的已有账号；都没有时才用第 4 节的示例值（`CPUQuota=100%`、`MemoryMax=4G`、`TasksMax=256`）。已生效的上限不改；
+- 给 `user-<UID>.slice` 写 `/etc/systemd/system/user-<UID>.slice.d/50-cardigan-worker.conf`：CPU、内存、任务数上限照同机第一个设了全部三项的已有账号；都没有时才用第 4 节的示例值（`CPUQuota=100%`、`MemoryMax=4G`、`TasksMax=256`）。那个账号的 `TasksMax` 和新账号未配置时 systemd 给的值相同（例如 `user-.slice.d/10-defaults.conf` 的 33%），或读不到新账号的值时，视为没有配置过，任务数用 `TasksMax=256`。已生效的上限不改；
 - 把同机已有账号 `~/.local/bin` 里 root 持有的工具（`hc`、`node`、`pnpm`，以及 `claude`、`codex`、`pi` 这些 Agent harness 的链接或文件）照样放进新账号的 `~/.local/bin`；指向旧账号 HOME 的链接和账号自己写的文件不带过去。
 
 设置脚本可以重复执行：账号、认领标记和安装配置都已存在且与计划完全一致时，跳过创建，只把被改成账号自己持有的 HOME、`.ssh`、`.local`、`.local/bin` 改回 root、换掉过期的 helper、补上缺的附件工具和 `listpw` 设置。账号或文件与计划有任何不一致时列出冲突后停下，不做任何改动。检查停在工具（例如设备上根本没装 Node）、MCP（tailnet 访问规则）等设置脚本管不到的步骤时，按该步打印的下一操作处理，命令会在等待期间自动接着复查。

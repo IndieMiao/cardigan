@@ -167,6 +167,10 @@ def slice_limits(uid):
     log.append(['slice_limits', uid])
     return scenario.get('limits', {}).get(str(uid))
 mod.slice_limits = slice_limits
+def slice_tasks(uid):
+    log.append(['slice_tasks', uid])
+    return scenario.get('tasks', {}).get(str(uid))
+mod.slice_tasks = slice_tasks
 def run(argv):
     log.append(['run'] + [a[len(root):] if a.startswith(root) else a for a in argv])
     if scenario.get('fail') == os.path.basename(argv[0]):
@@ -665,6 +669,8 @@ const paired = (over: Partial<DeviceInitPlan> = {}): DeviceInitPlan => ({
 const release = (name: string) =>
   readFileSync(new URL(`../../../deploy/${name}`, import.meta.url), "utf8");
 const SIX_CORES = { cpu_percent: 600, memory_bytes: 10737418240, tasks: 4096 };
+/** systemd's user-.slice.d/10-defaults.conf TasksMax=33% on a 37236-thread machine. */
+const UNCONFIGURED_TASKS = 12288;
 /** A sibling account whose ~/.local/bin is root-held, as the first project's setup left it. */
 function sibling(root: string, base = "/home") {
   const bin = `${base}/cg_sensen/.local/bin`;
@@ -731,6 +737,7 @@ test("C-1059: a paired Linux run installs current helpers and agent tools, copie
       seed: sibling(root),
       sibling_uids: { cg_sensen: 1500 },
       limits: { "1500": SIX_CORES },
+      tasks: { "2000": UNCONFIGURED_TASKS },
     },
     root,
   );
@@ -787,6 +794,52 @@ test("C-1059: a paired Linux run installs current helpers and agent tools, copie
   expect(o.tree["/home/cg_demo/.ssh/authorized_keys"]?.text).toBe(`${KEY}\n`);
 });
 
+test("C-1062: a sibling's TasksMax that is only systemd's default is not copied; the documented 256 applies", async () => {
+  const run = async (tasks: Record<string, unknown>) => {
+    const root = mkdtempSync(join(dir, "fs-"));
+    mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
+    const o = await scenario(
+      deviceInitScript(paired()),
+      {
+        layout: true,
+        seed: sibling(root),
+        sibling_uids: { cg_sensen: 1500 },
+        limits: { "1500": { ...SIX_CORES, tasks: UNCONFIGURED_TASKS } },
+        tasks,
+      },
+      root,
+    );
+    expect(o.code, o.err).toBe(0);
+    expect(o.log).toContainEqual(["slice_tasks", 2000]);
+    return o;
+  };
+  // Same TasksMax as the new account's still unconfigured slice: systemd's 33% default.
+  const same = await run({ "2000": UNCONFIGURED_TASKS });
+  expect(
+    same.tree["/etc/systemd/system/user-2000.slice.d/50-cardigan-worker.conf"]
+      ?.text,
+  ).toBe(
+    "# cardigan worker add: limits of cg_sensen, documented TasksMax\n[Slice]\nCPUQuota=600%\nMemoryMax=10737418240\nTasksMax=256\n",
+  );
+  expect(same.out).toContain(
+    "TasksMax=256（照同机账号 cg_sensen；它的 TasksMax 没有配置过（同 systemd 默认值或无法比对），任务数用文档默认值）",
+  );
+  // The default cannot be read: nothing shows the sibling's value was configured.
+  const unread = await run({});
+  expect(
+    unread.tree["/etc/systemd/system/user-2000.slice.d/50-cardigan-worker.conf"]
+      ?.text,
+  ).toContain("TasksMax=256\n");
+  // Unlimited by default: any finite sibling value was configured, and is copied.
+  const open = await run({ "2000": "infinity" });
+  expect(
+    open.tree["/etc/systemd/system/user-2000.slice.d/50-cardigan-worker.conf"]
+      ?.text,
+  ).toBe(
+    `# cardigan worker add: limits of cg_sensen\n[Slice]\nCPUQuota=600%\nMemoryMax=10737418240\nTasksMax=${UNCONFIGURED_TASKS}\n`,
+  );
+});
+
 test("C-1059: without a sibling's limits the documented defaults apply; a tunnel adds only its loopback listen", async () => {
   const root = mkdtempSync(join(dir, "fs-"));
   mkdirSync(join(root, "etc/systemd/system"), { recursive: true });
@@ -822,16 +875,17 @@ test("C-1059: without a sibling's limits the documented defaults apply; a tunnel
 });
 
 test("C-1059: systemctl's view of a slice is read as all three finite limits or nothing", async () => {
-  const parse = async (text: string) => {
+  const parse = async (text: string, fn = "parse_limits") => {
     const { stdout } = await exec("python3", [
       "-IB",
       "-c",
       `import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location('d', sys.argv[1])
 mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
-print(json.dumps(mod.parse_limits(sys.argv[2])))`,
+print(json.dumps(getattr(mod, sys.argv[3])(sys.argv[2])))`,
       new URL("../../../deploy/device-init.py", import.meta.url).pathname,
       text,
+      fn,
     ]);
     return JSON.parse(stdout) as unknown;
   };
@@ -851,6 +905,16 @@ print(json.dumps(mod.parse_limits(sys.argv[2])))`,
     "",
   ])
     expect(await parse(partial)).toBeNull();
+  // C-1062: the unconfigured slice's TasksMax, to tell systemd's default from a configured one.
+  expect(await parse("TasksMax=12288", "parse_tasks")).toBe(12288);
+  expect(await parse("TasksMax=infinity", "parse_tasks")).toBe("infinity");
+  for (const unreadable of [
+    "",
+    "TasksMax=0",
+    "TasksMax=33%",
+    "TasksMax=[not set]",
+  ])
+    expect(await parse(unreadable, "parse_tasks")).toBeNull();
 });
 
 /** Owners recorded by a first run, to carry into a second run on the same tree. */

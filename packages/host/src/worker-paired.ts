@@ -263,6 +263,47 @@ export function writePairedDraft(
   }
 }
 
+/** Take the configuration directory's lock, retrying while another writer holds it. */
+async function withConfigLock<T>(
+  configRoot: string,
+  options: { readonly attempts?: number; readonly retryMs?: number },
+  work: (dir: CpuProfileDirectory, verify: () => void) => Promise<T>,
+): Promise<T> {
+  const dir = new CpuProfileDirectory(configRoot);
+  try {
+    const lock = dir.lock(true);
+    try {
+      for (let i = 0; !lock.acquire(); i++) {
+        if (i >= (options.attempts ?? 150)) onboardingFail("worker_busy");
+        await delay(options.retryMs ?? 200);
+      }
+      return await work(dir, lock.verify);
+    } finally {
+      lock.close();
+    }
+  } finally {
+    dir.close();
+  }
+}
+
+/**
+ * Derive and write the draft under the configuration lock, so two `worker
+ * add` runs for the same machine never pick the same UID/GID or tunnel port:
+ * the second one sees the first one's draft.
+ */
+export async function reservePairedDraft(
+  options: Parameters<typeof derivePairedDraft>[0] & {
+    readonly attempts?: number;
+    readonly retryMs?: number;
+  },
+) {
+  return withConfigLock(options.configRoot, options, async () => {
+    const derived = derivePairedDraft(options);
+    writePairedDraft(options.configRoot, derived.config, derived.raw);
+    return derived;
+  });
+}
+
 // Read-only; runs as a sibling project's dedicated account over its own pinned SSH.
 const ID_QUERY = `import grp, json, pwd, subprocess, sys
 names = json.loads(sys.argv[1])
@@ -411,81 +452,66 @@ export async function appendWorkerBinding(
     readonly holding?: () => Promise<void>;
   } = {},
 ): Promise<"appended" | "present"> {
-  const dir = new CpuProfileDirectory(configRoot);
-  try {
-    const lock = dir.lock(true);
-    try {
-      for (let i = 0; !lock.acquire(); i++) {
-        if (i >= (options.attempts ?? 150)) onboardingFail("worker_busy");
-        await delay(options.retryMs ?? 200);
-      }
-      const file = join(configRoot, RUNTIME);
-      const original = readWorkerPrivateFile(file);
-      const text = original?.toString("utf8");
-      const parsed = text === undefined ? undefined : parse(text);
-      const before =
-        parsed === undefined ? [] : parseRuntimeWorkers(parsed, dataDir);
-      const { machine_id: machine, project_id: project } = config.worker;
-      const target = (w: RuntimeWorker) =>
-        w.machine_id === machine && w.project_id === project;
-      await options.holding?.();
-      if (before.some(target)) {
-        checkWorkerDraft(config, parsed, dataDir, "bound");
-        return "present";
-      }
-      checkWorkerDraft(config, parsed, dataDir, "applied");
-      const doc = parseDocument(text ?? "version: 1\nmachines: []\n");
-      const machines = (
-        (parsed as { machines?: { id: string }[] } | undefined)?.machines ?? []
-      ).map((m) => m.id);
-      const incoming =
-        config.runtime.machines[0] ?? onboardingFail("worker_config_invalid");
-      const index = machines.indexOf(machine);
-      if (index === -1) doc.addIn(["machines"], incoming);
-      else
-        doc.addIn(
-          ["machines", index, "projects"],
-          (incoming.projects as unknown[])[0],
-        );
-      const bytes = Buffer.from(doc.toString());
-      const merged = parseRuntimeWorkers(
-        parse(bytes.toString("utf8")),
-        dataDir,
-      );
-      if (
-        !isDeepStrictEqual(merged.filter(target), [config.worker]) ||
-        !isDeepStrictEqual(
-          merged.filter((w) => !target(w)),
-          before.filter((w) => !target(w)),
-        )
-      )
-        return onboardingFail("worker_config_conflict");
-      const staged = `stage-${randomUUID()}`;
-      dir.publish(staged, bytes);
-      try {
-        lock.verify();
-        // A writer outside the lock (an editor) must not be overwritten.
-        const now = readWorkerPrivateFile(file);
-        if (
-          (now === undefined) !== (original === undefined) ||
-          (now && original && !now.equals(original))
-        )
-          onboardingFail("worker_config_changed");
-        renameSync(dir.at(staged), dir.at(RUNTIME));
-        fsyncSync(dir.fd);
-      } catch (error) {
-        try {
-          unlinkSync(dir.at(staged));
-        } catch {
-          /* already renamed */
-        }
-        throw error;
-      }
-      return "appended";
-    } finally {
-      lock.close();
+  return withConfigLock(configRoot, options, async (dir, verify) => {
+    const file = join(configRoot, RUNTIME);
+    const original = readWorkerPrivateFile(file);
+    const text = original?.toString("utf8");
+    const parsed = text === undefined ? undefined : parse(text);
+    const before =
+      parsed === undefined ? [] : parseRuntimeWorkers(parsed, dataDir);
+    const { machine_id: machine, project_id: project } = config.worker;
+    const target = (w: RuntimeWorker) =>
+      w.machine_id === machine && w.project_id === project;
+    await options.holding?.();
+    if (before.some(target)) {
+      checkWorkerDraft(config, parsed, dataDir, "bound");
+      return "present";
     }
-  } finally {
-    dir.close();
-  }
+    checkWorkerDraft(config, parsed, dataDir, "applied");
+    const doc = parseDocument(text ?? "version: 1\nmachines: []\n");
+    const machines = (
+      (parsed as { machines?: { id: string }[] } | undefined)?.machines ?? []
+    ).map((m) => m.id);
+    const incoming =
+      config.runtime.machines[0] ?? onboardingFail("worker_config_invalid");
+    const index = machines.indexOf(machine);
+    if (index === -1) doc.addIn(["machines"], incoming);
+    else
+      doc.addIn(
+        ["machines", index, "projects"],
+        (incoming.projects as unknown[])[0],
+      );
+    const bytes = Buffer.from(doc.toString());
+    const merged = parseRuntimeWorkers(parse(bytes.toString("utf8")), dataDir);
+    if (
+      !isDeepStrictEqual(merged.filter(target), [config.worker]) ||
+      !isDeepStrictEqual(
+        merged.filter((w) => !target(w)),
+        before.filter((w) => !target(w)),
+      )
+    )
+      return onboardingFail("worker_config_conflict");
+    const staged = `stage-${randomUUID()}`;
+    dir.publish(staged, bytes);
+    try {
+      verify();
+      // A writer outside the lock (an editor) must not be overwritten.
+      const now = readWorkerPrivateFile(file);
+      if (
+        (now === undefined) !== (original === undefined) ||
+        (now && original && !now.equals(original))
+      )
+        onboardingFail("worker_config_changed");
+      renameSync(dir.at(staged), dir.at(RUNTIME));
+      fsyncSync(dir.fd);
+    } catch (error) {
+      try {
+        unlinkSync(dir.at(staged));
+      } catch {
+        /* already renamed */
+      }
+      throw error;
+    }
+    return "appended";
+  });
 }
