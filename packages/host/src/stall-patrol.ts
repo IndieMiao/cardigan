@@ -78,6 +78,7 @@ import {
   TRANSIENT_RELEASE_REFUSALS,
 } from "./stalled-session-release.js";
 import { StandingPmRecovery } from "./standing-pm-recovery.js";
+import { UnresponsiveStandingRecovery } from "./unresponsive-standing-recovery.js";
 
 function turnKey(s: DispatchStall) {
   return s.retirement_handoff ? s.cause_id : s.system_finished_run_id;
@@ -431,6 +432,8 @@ export class StallPatrol {
   private readonly standingPm: StandingPmRecovery;
   /** C-923: revoked Tokens of standing sessions still in use. */
   private readonly revokedTokens: RevokedTokenRecovery;
+  /** C-1064: a running standing PM Run whose session went silent at its prompt. */
+  private readonly unresponsive: UnresponsiveStandingRecovery;
   /** First consecutive bound-idle-prompt observation per incident (in memory:
    * a restarted host simply observes the full window again). */
   private readonly idlePromptSince = new Map<string, number>();
@@ -481,6 +484,14 @@ export class StallPatrol {
       clock,
       runtime,
       signal,
+      owns,
+    );
+    this.unresponsive = new UnresponsiveStandingRecovery(
+      store,
+      clock,
+      runtime,
+      signal,
+      execution,
       owns,
     );
   }
@@ -1365,6 +1376,7 @@ export class StallPatrol {
       await this.recoverTurn(state, stall, snapshot);
     }
     if (!this.signal.aborted) await this.standingPm.tick(project, snapshot);
+    if (!this.signal.aborted) await this.unresponsive.tick(project, snapshot);
     // C-923: no extra await on a pass with nothing to settle.
     if (!this.signal.aborted && openRevokedTokenUses(state).length)
       await this.revokedTokens.tick(project, snapshot);

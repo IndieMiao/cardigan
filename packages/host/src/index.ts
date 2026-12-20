@@ -152,6 +152,7 @@ export * from "./test-review-limits.js";
 export * from "./test-review-prompt.js";
 export * from "./tool-catalog-snapshots.js";
 export * from "./unresponsive-session.js";
+export * from "./unresponsive-standing-recovery.js";
 export * from "./upstream-health.js";
 export * from "./version.js";
 export * from "./wake-guard.js";
