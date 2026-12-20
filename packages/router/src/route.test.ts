@@ -644,6 +644,134 @@ test("only the PM's current same-machine successor notice wakes an in-progress p
   ).toEqual([]);
 });
 
+test.each(["main", "backup"] as const)(
+  "C-1058: PM's %s recovery on another machine wakes the in-progress successor once",
+  (source) => {
+    const actor = { ...agent("A-3"), role_id: "pm" };
+    const recovery = { previous_assignment_id: "A-1", source };
+    const wake = event(
+      "work_item_assigned",
+      { work_item_id: "W-1", assignment_id: "A-4", machine_id: "b", recovery },
+      { actor },
+    );
+    const state = snapshot({
+      work_items: [
+        workItem("W-1", { assignment_id: "A-4", status: "in_progress" }),
+      ],
+      assignments: [
+        assignment("A-1", { work_item_id: "W-1", status: "released" }),
+        assignment("A-4", { work_item_id: "W-1", machine_id: "b", recovery }),
+      ],
+    });
+    const result = routeEvent({ event: wake, snapshot: state });
+    expect(recipients(result)).toEqual(["assignment:A-4"]);
+    expect(rules(result)).toEqual(["6.4/work item assigned"]);
+    for (const stale of [
+      // A human assign keeps its explicit start.
+      { ...wake, actor: human() },
+      // Another Assignment's (or the predecessor's) event cannot wake it.
+      {
+        ...wake,
+        payload: { ...(wake.payload as object), assignment_id: "A-1" },
+      },
+      // The system creates recovery successors only by moving a queue.
+      { ...wake, actor: { kind: "system", project_id } as const },
+    ])
+      expect(
+        recipients(routeEvent({ event: stale as never, snapshot: state })),
+      ).toEqual([]);
+    for (const item of [
+      workItem("W-1", { assignment_id: "A-4", status: "blocked" }),
+      workItem("W-1", {
+        assignment_id: "A-4",
+        status: "in_progress",
+        reported_blocker: { reason: "waiting" },
+      }),
+      workItem("W-1", {
+        assignment_id: "A-4",
+        status: "in_progress",
+        depends_on: ["W-9"],
+      }),
+    ])
+      expect(
+        recipients(
+          routeEvent({
+            event: wake,
+            snapshot: {
+              ...state,
+              work_items: [item, workItem("W-9", { status: "in_progress" })],
+            },
+          }),
+        ),
+      ).toEqual([]);
+    // Without a recovery record an in-progress item is not restarted.
+    expect(
+      recipients(
+        routeEvent({
+          event: wake,
+          snapshot: {
+            ...state,
+            assignments: [assignment("A-4", { work_item_id: "W-1" })],
+          },
+        }),
+      ),
+    ).toEqual([]);
+  },
+);
+
+test("C-1058: a moved first Run of a recovery successor wakes its new owner; other moved queues keep their own bells", () => {
+  const system = { kind: "system", project_id } as const;
+  const recovery = { previous_assignment_id: "A-4", source: "main" };
+  const moved = (run_id: string) =>
+    event(
+      "work_item_assigned",
+      {
+        work_item_id: "W-1",
+        assignment_id: "A-5",
+        recovery,
+        queue_migration: { run_id, from_assignment_id: "A-4" },
+      },
+      { actor: system as never },
+    );
+  const state = snapshot({
+    work_items: [
+      workItem("W-1", { assignment_id: "A-5", status: "in_progress" }),
+    ],
+    assignments: [
+      assignment("A-4", { work_item_id: "W-1", status: "released" }),
+      assignment("A-5", { work_item_id: "W-1", recovery }),
+    ],
+    runs: [
+      run("R-1", {
+        assignment_id: "A-4",
+        kind: "initial",
+        status: "cancelled",
+      }),
+      run("R-2", {
+        assignment_id: "A-4",
+        kind: "followup",
+        status: "cancelled",
+      }),
+    ],
+  });
+  expect(
+    recipients(routeEvent({ event: moved("R-1"), snapshot: state })),
+  ).toEqual(["assignment:A-5"]);
+  for (const id of ["R-2", "R-9"])
+    expect(
+      recipients(routeEvent({ event: moved(id), snapshot: state })),
+    ).toEqual([]);
+  // A PM cannot pass a queue move off as its own recovery.
+  expect(
+    recipients(
+      routeEvent({
+        event: { ...moved("R-1"), actor: { ...agent("A-3"), role_id: "pm" } },
+        snapshot: state,
+      }),
+    ),
+  ).toEqual([]);
+});
+
 test("§6.4/C-88 a verification assignment notice is retained for dispatch after delivery", () => {
   const result = routeEvent({
     event: event(

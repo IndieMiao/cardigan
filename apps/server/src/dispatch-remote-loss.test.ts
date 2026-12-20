@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import {
+  type Actor,
   assign,
   completeHumanAction,
   finishRun,
@@ -9,6 +10,7 @@ import {
   releaseAssignment,
 } from "@cardigan/domain";
 import { issueTokenInTransaction } from "@cardigan/host";
+import { getRoleVersion, writeRole } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dispatchFixture } from "../test-support/dispatch.js";
 import { runtimeEvents } from "../test-support/runtime-events.js";
@@ -620,6 +622,206 @@ test("a released backup takeover can continue in-progress work after dispatcher 
         run: expect.objectContaining({ assignment_id: next.id }),
       }),
     );
+  } finally {
+    await plane.stop();
+  }
+});
+
+/** A standing PM Ops that may assign, as `assign` over MCP. */
+function pmOps(): Actor {
+  return f.store.uow.run((tx) => {
+    const role = getRoleVersion(tx, f.project, "pm");
+    if (!role) throw new Error("Missing pm role");
+    const next = writeRole(
+      tx,
+      f.project,
+      { ...role, allowed_tools: [...role.allowed_tools, "assign"] },
+      { mode: "update" },
+    ).role;
+    const id = tx.ids.next(f.project, "assignment");
+    tx.assignments.put(f.project, {
+      id,
+      scope: "standing",
+      role_id: "pm",
+      role_version: next.version,
+      standing_mode: "ops",
+      status: "active",
+      runtime_state: "not_provisioned",
+      runtime_ref: null,
+      machine_id: "local",
+      mcp_token_id: "reserved",
+      created_at: f.clock.now(),
+    });
+    return {
+      kind: "assignment",
+      project_id: f.project,
+      assignment_id: id,
+      role_id: "pm",
+      role_version: next.version,
+      allowed_tools: next.allowed_tools,
+      capabilities: next.capabilities,
+    };
+  });
+}
+
+/** Lose worker-a, settle the exit and offer worker-b for the successor. */
+async function releasedOnWorkerA() {
+  await lose();
+  const action = f.state().human_actions[0];
+  if (!action) throw new Error("Missing confirmation");
+  f.apply((s, a, p) =>
+    completeHumanAction(
+      s,
+      a,
+      { human_action_id: action.id, conclusion: "exited", text: "Stopped" },
+      p,
+    ),
+  );
+  monitor.reconcile();
+  await monitor.stop();
+  expect(owner()?.status).toBe("released");
+  f.store.uow.run((tx) => {
+    const old = tx.machines.get(f.project, "worker-a");
+    if (!old) throw new Error("Missing machine");
+    tx.machines.put(f.project, {
+      ...old,
+      label: "Worker B",
+      id: "worker-b",
+      herdr_machine: "worker-b",
+    });
+  });
+}
+
+test.each(["main", "backup"] as const)(
+  "C-1058: PM's %s recovery on another machine starts the successor's first Run without another bell",
+  async (source) => {
+    await releasedOnWorkerA();
+    const pm = pmOps();
+    const successor = f.apply(
+      (s, a, p) =>
+        assign(
+          s,
+          a,
+          {
+            work_item_id: target.item.id,
+            role_id: "coder",
+            machine_id: "worker-b",
+            recovery_source: source,
+          },
+          p,
+        ),
+      pm,
+    );
+    expect(
+      f.state().work_items.find((w) => w.id === target.item.id),
+    ).toMatchObject({ assignment_id: successor.id, status: "in_progress" });
+    const startRun = vi.fn();
+    const plane = startControlPlane({
+      store: f.store,
+      runtime: runtimeStub(),
+      startRun,
+      clock: f.clock,
+      intervalMs: 5,
+      snapshot: async () => ({
+        model: "fixture",
+        agent_cli_version: "fixture",
+      }),
+    });
+    try {
+      // The stub never dispatches, so the same queued Run may be retried.
+      const launches = () =>
+        startRun.mock.calls.filter(
+          ([call]) => call.assignment.id === successor.id,
+        );
+      await expect.poll(() => launches().length).toBeGreaterThan(0);
+      expect(new Set(launches().map(([call]) => call.run.id)).size).toBe(1);
+      expect(startRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assignment: expect.objectContaining({
+            id: successor.id,
+            machine_id: "worker-b",
+            recovery: expect.objectContaining({
+              previous_assignment_id: target.assignment.id,
+              source,
+            }),
+          }),
+          run: expect.objectContaining({
+            assignment_id: successor.id,
+            kind: "initial",
+          }),
+        }),
+      );
+      // Nobody issued an instruction or a comment to wake it.
+      expect(
+        f
+          .state()
+          .events.filter((e) =>
+            ["instruction_issued", "comment_posted"].includes(e.type),
+          ),
+      ).toEqual([]);
+    } finally {
+      await plane.stop();
+    }
+    expect(
+      f.state().runs.filter((r) => r.assignment_id === successor.id),
+    ).toHaveLength(1);
+  },
+);
+
+test("C-1058: a recovery successor whose machine cannot launch reports why to PM Ops right away", async () => {
+  await releasedOnWorkerA();
+  const successor = f.apply(
+    (s, a, p) =>
+      assign(
+        s,
+        a,
+        {
+          work_item_id: target.item.id,
+          role_id: "coder",
+          machine_id: "worker-b",
+          recovery_source: "main",
+        },
+        p,
+      ),
+    pmOps(),
+  );
+  const startRun = vi.fn();
+  const plane = startControlPlane({
+    store: f.store,
+    runtime: runtimeStub(),
+    startRun,
+    clock: f.clock,
+    intervalMs: 5,
+    snapshot: async () => {
+      throw new Error("worker-b is not ready");
+    },
+  });
+  try {
+    await expect
+      .poll(() => f.state().events)
+      .toContainEqual(
+        expect.objectContaining({
+          type: "bell_delivery_failed",
+          actor: { kind: "system", project_id: f.project },
+          payload: expect.objectContaining({
+            assignment_id: successor.id,
+            reason: "snapshot_unavailable",
+          }),
+        }),
+      );
+    const failed = f
+      .state()
+      .events.findLast((e) => e.type === "bell_delivery_failed");
+    await expect
+      .poll(() =>
+        f.store
+          .listNotifications({ project_id: f.project })
+          .some(
+            (n) => n.event_id === failed?.id && n.recipient.kind === "pm_ops",
+          ),
+      )
+      .toBe(true);
+    expect(startRun).not.toHaveBeenCalled();
   } finally {
     await plane.stop();
   }
