@@ -125,13 +125,20 @@ def search_browser(plan, env, deadline):
                 incomplete = True
                 break
             if not file or not os.path.isfile(file) or not os.access(file, os.X_OK): continue
-            # Keep a share for the next installation in this same scope as well.
-            candidate_end = now + min(budget, (scope_end - now) / 2)
             if webkit:
-                version = webkit_smoke(file, env, candidate_end)
+                rev = revision(file)
+                if rev < 0: continue
+                # A WebKit that hangs does so for the whole account: the newest one
+                # gets the scope, less a margin to stop it before the helper's alarm.
+                if scope_end - now <= 0.5:
+                    incomplete = True
+                    break
+                version = webkit_smoke(file, rev, env, scope_end - 0.5)
                 if version: return dict(ok=True, output=version)
                 unusable = True
                 continue
+            # Keep a share for the next installation in this same scope as well.
+            candidate_end = now + min(budget, (scope_end - now) / 2)
             try:
                 banner = run_command([file, '--version'], env, candidate_end)
             except (OSError, TimeoutError, ValueError):

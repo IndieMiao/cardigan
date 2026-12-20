@@ -30,27 +30,16 @@ def revision(file):
     match = re.fullmatch(r'[a-z_]+-([0-9]{1,6})', os.path.basename(os.path.dirname(file)))
     return int(match[1]) if match else -1
 
-def webkit_smoke(launcher, env, deadline):
+def webkit_smoke(launcher, rev, env, deadline):
     # Playwright's own launch: the inspector pipe on fds 3 (in) and 4 (out),
     # one NUL-terminated JSON message per command.
-    rev = revision(launcher)
-    if rev < 0: return None
     to_browser, from_browser = os.pipe(), os.pipe()
+    mine, theirs = [to_browser[1], from_browser[0]], [to_browser[0], from_browser[1]]
     def inspector_pipe():
         ends = [fcntl.fcntl(fd, fcntl.F_DUPFD, 5) for fd in (to_browser[0], from_browser[1])]
         os.dup2(ends[0], 3)
         os.dup2(ends[1], 4)
         for fd in ends: os.close(fd)
-    try:
-        p = subprocess.Popen([launcher, '--inspector-pipe', '--headless', '--no-startup-window'],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             env=env, cwd=env['HOME'], start_new_session=True, close_fds=False,
-                             preexec_fn=inspector_pipe)
-    except (OSError, subprocess.SubprocessError):
-        for fd in (*to_browser, *from_browser): os.close(fd)
-        return None
-    os.close(to_browser[0])
-    os.close(from_browser[1])
     pending = bytearray()
     def send(id, method, params):
         message = dict(id=id, method=method, **(dict(params=params) if params else {}))
@@ -74,7 +63,13 @@ def webkit_smoke(launcher, env, deadline):
             if not chunk: raise EOFError()
             pending.extend(chunk)
             if len(pending) > 1048576: raise ValueError()
+    p = None
     try:
+        p = subprocess.Popen([launcher, '--inspector-pipe', '--headless', '--no-startup-window'],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=env, cwd=env['HOME'], start_new_session=True, close_fds=False,
+                             preexec_fn=inspector_pipe)
+        while theirs: os.close(theirs.pop())
         call(1, 'Playwright.enable')
         context = call(2, 'Playwright.createContext').get('browserContextId')
         if not isinstance(context, str): return None
@@ -86,13 +81,13 @@ def webkit_smoke(launcher, env, deadline):
         except (OSError, subprocess.TimeoutExpired):
             pass
         return str(rev)
-    except (OSError, EOFError, TimeoutError, ValueError):
+    except (OSError, EOFError, TimeoutError, ValueError, subprocess.SubprocessError):
         return None
     finally:
-        # macOS answers EPERM for a group left with only its exited leader.
-        try: os.killpg(p.pid, signal.SIGKILL)
-        except OSError: pass
-        os.close(to_browser[1])
-        os.close(from_browser[0])
-        p.wait()
+        if p is not None:
+            # macOS answers EPERM for a group left with only its exited leader.
+            try: os.killpg(p.pid, signal.SIGKILL)
+            except OSError: pass
+        for fd in mine + theirs: os.close(fd)
+        if p is not None: p.wait()
 `;

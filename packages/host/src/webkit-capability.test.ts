@@ -69,7 +69,11 @@ const webkit = (os: string) => {
  * the page. Each start writes its pid.
  */
 type Behaviour = "answers" | "hangs" | "exits" | "refuses";
-function install(cache: string, revision: number, behaviour: Behaviour) {
+function install(
+  cache: string,
+  revision: number | string,
+  behaviour: Behaviour,
+) {
   const dir = join(cache, `webkit-${revision}`);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "pw_run.sh");
@@ -186,6 +190,15 @@ test("C-1066: WebKit counts only when it answers Playwright's inspector pipe and
     attempted: 1,
     incomplete: false,
   });
+  // A folder without a revision is not Playwright's: never started.
+  const unnamed = install(cache, "dev", "answers");
+  expect(run(home)).toEqual({
+    ok: false,
+    output: "",
+    attempted: 1,
+    incomplete: false,
+  });
+  expect(unnamed.pids()).toEqual([]);
   // Newest revision first; an older one is not started once one passed.
   const older = install(cache, 999, "answers");
   const newest = install(cache, 2413, "answers");
