@@ -37,6 +37,7 @@ import { CardFormOutlet } from "./CardFormOutlet.js";
 import { useCardResume } from "./CardHold.js";
 import { useCardHumanAction } from "./CardHumanAction.js";
 import { DecisionBrief, DecisionOptionList } from "./DecisionBrief.js";
+import { DECISION_PANEL_COPY, DecisionRead } from "./DecisionPanel.js";
 import { NextOwners } from "./EmployeeIdentity.js";
 import { IdBadge, IdTag } from "./IdTag.js";
 import {
@@ -46,6 +47,10 @@ import {
   DetailNextStep,
   DetailNextStepLine,
 } from "./layout/CardDetailLayout.js";
+import {
+  DecisionPanelFrame,
+  DecisionPanelHead,
+} from "./layout/DecisionPanelLayout.js";
 import { mergeStageLabel } from "./MergeBatch.js";
 import { Tooltip } from "./Tooltip.js";
 import { Button } from "./ui/button.js";
@@ -370,11 +375,11 @@ export function CardNextStep({
   });
   const decision = useCardDecision({
     q: current.kind === "decision" ? current.q : undefined,
-    siblings: sameCard,
     client,
     projectId,
     onSaved,
     busy,
+    extra: markDoneLater && markDone(false),
   });
   const needsYou = routeHash({ kind: "needs-you", projectId });
   const checks = cardChecking(card);
@@ -611,32 +616,56 @@ export function CardNextStep({
           <IdBadge id={current.ref} />
         </>
       );
-      // C-698: answered right here; special decisions keep Needs You.
-      if (decision) {
-        lines = decision.body;
-        primary = decision.primary;
-        actions = decision.action;
-      } else {
-        // Review limits, reworks and the like keep their controls in Needs
-        // You; what to judge and the options still show here (C-810).
-        lines = q && (
-          <DecisionBrief
-            decision={q}
-            projectId={projectId}
-            question
-            siblings={sameCard}
-          >
-            <DecisionOptionList
-              q={q}
-              tag={(key) =>
-                q.recommended === key && <DetailChoiceTag>推荐</DetailChoiceTag>
+      // C-1069 (C-698): answered right here, read on the left and chosen
+      // on the right; special decisions keep Needs You.
+      if (q && decision)
+        return (
+          <>
+            <DecisionPanelFrame
+              ref={panel}
+              aria-label="下一步"
+              mine
+              read={
+                <DecisionRead
+                  decision={q}
+                  projectId={projectId}
+                  siblings={sameCard}
+                  head={
+                    <DecisionPanelHead>
+                      {DECISION_PANEL_COPY.head}
+                      <IdBadge id={current.ref} />
+                      {moreLink}
+                    </DecisionPanelHead>
+                  }
+                >
+                  {checkLine}
+                </DecisionRead>
               }
+              choose={decision.choose}
+              footer={decision.footer}
             />
-          </DecisionBrief>
+            {dockFor(title)(panel, decision.primary)}
+          </>
         );
-        primary = { label: "处理拍板" };
-        actions = openNeedsYou(primary.label);
-      }
+      // Review limits, reworks and the like keep their controls in Needs
+      // You; what to judge and the options still show here (C-810).
+      lines = q && (
+        <DecisionBrief
+          decision={q}
+          projectId={projectId}
+          question
+          siblings={sameCard}
+        >
+          <DecisionOptionList
+            q={q}
+            tag={(key) =>
+              q.recommended === key && <DetailChoiceTag>推荐</DetailChoiceTag>
+            }
+          />
+        </DecisionBrief>
+      );
+      primary = { label: "处理拍板" };
+      actions = openNeedsYou(primary.label);
       break;
     }
     case "human-action-other":

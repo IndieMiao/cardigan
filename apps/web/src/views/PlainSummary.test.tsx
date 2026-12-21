@@ -87,7 +87,7 @@ const before = (article: HTMLElement, a: Element, b: Element) =>
   article.contains(a) &&
   article.contains(b);
 
-test("C-202: a decision shows the plain summary first and folds the context into 详细信息", async () => {
+test("C-202/C-1069: a decision shows the plain summary first and the context under 详细信息", async () => {
   renderNeeds([choose({ plain_summary: plain() })]);
   const article = await screen.findByRole("article", { name: "拍板 Q-4" });
   const box = within(article).getByRole("region", {
@@ -100,20 +100,19 @@ test("C-202: a decision shows the plain summary first and folds the context into
   ])
     expect(within(box).getByText(label)).toBeTruthy();
   expect(within(box).getByText(plain().impact)).toBeTruthy();
-  const details = within(article)
-    .getByText(PLAIN_SUMMARY_COPY.details)
-    .closest("details");
-  expect(details).toBeTruthy();
-  expect(details?.open).toBe(false);
+  const details = within(article).getByRole("region", {
+    name: PLAIN_SUMMARY_COPY.details,
+  });
+  expect(details.textContent).toContain("layout=left");
   expect(within(article).queryByText("背景")).toBe(null);
-  // The summary comes before the folded details and the options.
-  expect(before(article, box, details as Element)).toBe(true);
+  // The summary comes before the details and the options.
+  expect(before(article, box, details)).toBe(true);
   expect(
     before(article, box, within(article).getAllByRole("radio")[0] as Element),
   ).toBe(true);
 });
 
-test("C-202: a risk other than 无 is flagged; 无 is not", async () => {
+test("C-202/C-1069: a risk other than 无 reads 风险中 and is a note; 无 reads 风险低", async () => {
   renderNeeds([
     choose({ plain_summary: plain() }),
     choose({ id: "Q-5", plain_summary: plain({ risk: "无" }) }),
@@ -124,16 +123,24 @@ test("C-202: a risk other than 无 is flagged; 无 is not", async () => {
     }),
   );
   expect(risky.getByRole("note")).toBeTruthy();
-  expect(risky.getByText(PLAIN_SUMMARY_COPY.riskFlag)).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "拍板 Q-4" })).getByText(
+      "风险中",
+    ),
+  ).toBeTruthy();
   const calm = within(
     screen.getByRole("region", { name: `Q-5 ${PLAIN_SUMMARY_COPY.region}` }),
   );
   expect(calm.queryByRole("note")).toBe(null);
-  expect(calm.queryByText(PLAIN_SUMMARY_COPY.riskFlag)).toBe(null);
   expect(calm.getByText("无")).toBeTruthy();
+  expect(
+    within(screen.getByRole("article", { name: "拍板 Q-5" })).getByText(
+      "风险低",
+    ),
+  ).toBeTruthy();
 });
 
-test("C-810: an older decision without a plain summary folds its context into 详细信息", async () => {
+test("C-810/C-1069: an older decision without a plain summary shows its context under 详细信息", async () => {
   renderNeeds([choose(), merge()]);
   const article = await screen.findByRole("article", { name: "拍板 Q-4" });
   expect(
@@ -143,9 +150,11 @@ test("C-810: an older decision without a plain summary folds its context into �
   ).toBe(null);
   expect(within(article).queryByText("背景")).toBe(null);
   expect(
-    within(article).getByText(PLAIN_SUMMARY_COPY.details).closest("details")
-      ?.open,
-  ).toBe(false);
+    within(article).getByRole("region", { name: PLAIN_SUMMARY_COPY.details })
+      .textContent,
+  ).toContain("layout=left");
+  // No plain summary, no risk level.
+  expect(within(article).queryByText(/^风险/u)).toBe(null);
   const confirmation = await screen.findByRole("article", {
     name: "合并确认 Q-3",
   });

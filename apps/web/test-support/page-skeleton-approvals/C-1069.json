@@ -1,0 +1,14 @@
+{
+  "detail-1440-dark.png": {
+    "hash": "7f76c1545463c2f61faed3bfaf0edd1be6d954129e4e6f155b502151e354c34b",
+    "replaces": [
+      "1f1983247cd696e9cf4b7d528adffd1335a0970bb36018faf7d9efad99586b14"
+    ]
+  },
+  "detail-1440-light.png": {
+    "hash": "620eb8733256c5d153f96857a808d8e1e66b3e831a854d4317a5eea75a05177f",
+    "replaces": [
+      "c512282d8b996d39c2296de51e9b1acf6a0ec940bd7dcdfdfd3720426628be21"
+    ]
+  }
+}

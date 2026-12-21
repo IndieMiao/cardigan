@@ -501,7 +501,8 @@ export async function checkUi({ inventory = false } = {}) {
           );
         if (
           /(?:\d+(?:\.\d+)?)\s*(?:px|rem|em)\b/.test(
-            text.replace(/@media[^{}]+/g, ""),
+            // Media and container conditions cannot read custom properties.
+            text.replace(/@(?:media|container)[^{}]+/g, ""),
           )
         )
           failures.push(`${path}: layout dimensions must use tokens`);

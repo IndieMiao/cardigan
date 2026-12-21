@@ -474,60 +474,6 @@
     min-width: 0;
     margin: 0;
   }
-  .choices {
-    display: flex;
-    flex-direction: column;
-    gap: var(--ui-space-1);
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-  .choice {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--ui-space-2);
-    padding: var(--ui-space-2);
-    border: var(--ui-stroke) solid var(--border);
-    border-radius: var(--ui-radius);
-    cursor: pointer;
-  }
-  .choice:hover {
-    background: var(--surface-muted);
-  }
-  .choice[data-selected] {
-    border-color: var(--ui-focus);
-    background: var(--ui-selected);
-  }
-  .choice:has(.choiceRadio:disabled) {
-    cursor: default;
-  }
-  .choiceRadio {
-    flex: none;
-    width: var(--ui-icon);
-    height: var(--ui-icon);
-    margin: calc((var(--ui-leading) - var(--ui-icon)) / 2) 0 0;
-    accent-color: var(--accent);
-  }
-  .choiceText {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    font-size: var(--ui-text-sm);
-    line-height: var(--ui-leading);
-    overflow-wrap: anywhere;
-  }
-  .choiceName {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--ui-space-1) var(--ui-space-2);
-    color: var(--text);
-    font-size: var(--ui-text-base);
-  }
-  .choiceDetail {
-    color: var(--text-muted);
-  }
   .choiceTag {
     padding: 0 var(--ui-space-2);
     border-radius: var(--ui-pill-radius);
@@ -535,9 +481,6 @@
     color: var(--text-muted);
     font-size: var(--ui-text-xs);
     line-height: var(--ui-leading-xs);
-  }
-  .choice[data-selected] .choiceTag {
-    background: var(--surface);
   }
   .choiceField {
     display: grid;
