@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   highRiskPaths,
@@ -6,7 +6,11 @@ import {
   projectFlowVersion,
   validBranchName,
 } from "@cardigan/domain";
-import { isGithubSshRemote } from "@cardigan/git-transport";
+import {
+  ATTR_SOURCE_MIN_GIT,
+  gitSupportsAttrSource,
+  isGithubSshRemote,
+} from "@cardigan/git-transport";
 import {
   CASE_WORKFLOW_STEPS,
   compareGithubStepContract,
@@ -355,6 +359,13 @@ export async function projectDoctor(input: DoctorInput): Promise<DoctorItem[]> {
       io,
       gate,
       host?.githubProxy,
+      join(input.dataDir, "central", `${project}.git`),
+    ),
+  );
+  items.push(
+    await mergeAttributesItem(
+      io,
+      input.dataDir,
       join(input.dataDir, "central", `${project}.git`),
     ),
   );
@@ -756,6 +767,55 @@ async function githubProxyItem(
         status: leftover.length ? "warn" : "ok",
         detail,
         fix: `git -C ${central} config --local --unset <上面列出的键>`,
+      };
+}
+/**
+ * C-1073: host merges run in the bare central repository and take merge rules
+ * from the baseline's `.gitattributes` only with Git 2.40 or later; older Git
+ * reads just the center's `info/attributes`.
+ */
+async function mergeAttributesItem(
+  io: CliIo,
+  dataDir: string,
+  central: string,
+): Promise<DoctorItem> {
+  const base = { step: "7b", title: "合并规则（.gitattributes）" } as const;
+  const output = await git(io, dataDir, ["--version"]);
+  if (output === false)
+    return {
+      ...base,
+      status: "warn",
+      detail: "读不出主机 git 版本",
+      fix: "确认主机 PATH 里有 git",
+    };
+  const version = output.trim();
+  if (!gitSupportsAttrSource(version))
+    return {
+      ...base,
+      status: "warn",
+      detail: `主机 ${version} 低于 ${ATTR_SOURCE_MIN_GIT}：主机合并不读基线上的 .gitattributes，merge=union 等规则不生效`,
+      fix: `把主机 git 升到 ${ATTR_SOURCE_MIN_GIT} 或更高；升级前只能在 ${join(central, "info", "attributes")} 手工写规则`,
+    };
+  const manual = join(central, "info", "attributes");
+  let rules = 0;
+  try {
+    rules = readFileSync(manual, "utf8")
+      .split("\n")
+      .filter((line) => line.trim() && !line.trim().startsWith("#")).length;
+  } catch {
+    rules = 0;
+  }
+  return rules
+    ? {
+        ...base,
+        status: "warn",
+        detail: `主机 ${version}：合并按基线上的 .gitattributes 取规则；中心仓库 info/attributes 还有 ${rules} 条手工规则，优先于 .gitattributes`,
+        fix: `确认这些规则已写进基线的 .gitattributes 后删掉 ${manual}`,
+      }
+    : {
+        ...base,
+        status: "ok",
+        detail: `主机 ${version}：合并按基线上的 .gitattributes 取规则`,
       };
 }
 /** A proxy URL as configured, without any userinfo. */

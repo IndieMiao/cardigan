@@ -624,6 +624,43 @@ describe("project doctor", () => {
     );
   });
 
+  test("C-1073: 7b reports whether host merges read the baseline's .gitattributes", async () => {
+    expect(
+      await run(["project", "create", "beta", "--code", "BET"]),
+      err.join("\n"),
+    ).toBe(0);
+    const line = async () => {
+      await run(["project", "doctor", "--project", "beta"]);
+      return out
+        .join("\n")
+        .split("\n")
+        .find((l) => l.includes(" 7b "));
+    };
+    expect(await line()).toMatch(
+      /^✓ 7b 合并规则（\.gitattributes）：主机 git version \S+：合并按基线上的 \.gitattributes 取规则$/u,
+    );
+    const central = join(dataDir, "central", "beta.git");
+    spawnSync("git", ["init", "-q", "--bare", central]);
+    writeFileSync(
+      join(central, "info", "attributes"),
+      "# hand-written\n/STATUS.md merge=union\n",
+    );
+    expect(await line()).toMatch(
+      /^! 7b 合并规则（\.gitattributes）：主机 git version \S+：合并按基线上的 \.gitattributes 取规则；中心仓库 info\/attributes 还有 1 条手工规则，优先于 \.gitattributes$/u,
+    );
+    const real = io.captureCommand;
+    io = {
+      ...io,
+      captureCommand: async (command, args, options) =>
+        args.includes("--version")
+          ? { code: 0, stdout: "git version 2.39.5\n", stderr: "" }
+          : real(command, args, options),
+    };
+    expect(await line()).toBe(
+      "! 7b 合并规则（.gitattributes）：主机 git version 2.39.5 低于 2.40：主机合并不读基线上的 .gitattributes，merge=union 等规则不生效",
+    );
+  });
+
   test("simulated onboarding of a new project from an existing one", async () => {
     await sourceProject();
     // Hand edits counted here: one merge-gate.yaml section, one workflow file.
