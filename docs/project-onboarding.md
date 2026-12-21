@@ -61,6 +61,15 @@ executors:
 - `project doctor` 第 7a 项核对本项目是否被主机代理覆盖，并列出中心仓库里遗留或会盖过主机代理的手工配置。
 - `project new` 自己建仓库时的 `gh` 调用和部署密钥推送不读这项配置；那一步要走代理时，在运行命令的终端里设置 `HTTPS_PROXY`（只对 `gh` 有效，部署密钥推送仍直连），失败后重跑同一条命令即可续做。
 
+## 仓库里的合并规则（.gitattributes）
+
+主机在中心裸仓库里用 `merge-tree` 建候选、做预检和最终合并。git 在裸仓库里默认不读任何树里的 `.gitattributes`，所以主机合并时给 `merge-tree` 指定按“基线一侧”（ours：当前基线，批量合并时是叠到前一张卡之后的候选）的 `.gitattributes` 取规则：
+
+- 规则要先合进基线才生效：卡片自己新加或改的 `.gitattributes` 不影响这张卡自己的合并，避免一张卡给自己改合并规则（例如把冲突文件设成 `merge=union` 悄悄并掉）。基线和卡两边规则不一致时一律以基线为准。
+- 候选、预检、合并前试合（trialMerge）和最终合并都走同一处，结果一致。
+- 中心仓库的 `info/attributes` 仍然优先于 `.gitattributes`。以前为应急手工写的规则在确认已写进基线的 `.gitattributes` 后可以删掉；`project doctor` 第 7b 项会列出还有几条。
+- 需要主机 git ≥2.40（`GIT_ATTR_SOURCE`）。低于 2.40 时保持原来的行为（只读 `info/attributes`），server 日志提示一次，`project doctor` 第 7b 项提醒。
+
 ## 删除或停用项目
 
 ```sh
@@ -108,6 +117,7 @@ cardigan project doctor --project <p>
 | 6 | 项目偏好 | 同第 4 步一起设置。按项目模板时带上模板里的流程版本、高危路径和安全路径，**授权类不进模板**；用 `--from` 复制时**授权和门禁类都不复制**（见下）。不带的保持新项目默认，由人按需 `cardigan preference set … --project <p>` | 否 |
 | 7 | `merge-gate.yaml` 项目段和执行器 | `cardigan config merge-gate add <p> --repo <owner/repo> [--push-key-file <相对路径> --known-hosts-file <相对路径>]`：按 [`templates/merge-gate-github-executor.yaml`](templates/merge-gate-github-executor.yaml) 写项目段、推送路线和**本项目专用**的执行器（一个执行器只服务一个项目）。GitHub App 身份沿用文件里唯一的一套；有多套时加 `--app-from <执行器>` 或显式给 `--app-id`、`--installation-id`、`--private-key-file`、`--bot-login`。推送路线用第 8 步生成的 `merge-gate/<p>.deploy-key` 和 `merge-gate/<p>.known_hosts`，所以要带推送路线时先做第 8 步。写之前用 server 的加载器校验，有新错误就不写并列出原因。项目要先在第 2 步建好 | 否 |
 | 7a | GitHub 代理（可选） | 主机直连 GitHub 不稳定时，在 `merge-gate.yaml` 顶层写 `github: { proxy: http://<主机>:<端口> }`，所有项目共用，见上文“主机访问 GitHub 要走代理时” | 要 |
+| 7b | 合并规则（`.gitattributes`） | 不用配置：主机 git ≥2.40 时，主机合并按基线上的 `.gitattributes` 取 `merge=union` 等规则；低于 2.40 时 `project doctor` 第 7b 项提醒升级，server 日志也会提示 | 否 |
 | 8 | GitHub 仓库、部署密钥、App | `cardigan project github-bootstrap --app-executor <执行器> [--repo <地址>] --project <p>`：没给地址就在 gh 登录的账号下建同名私有仓库；加可写部署密钥（`merge-gate/<p>.deploy-key`）；App 没覆盖仓库时在 Needs You 放安装链接，所有者装好后系统自动结项。同时完成第 9 步的主基线 | 否 |
 | 9 | 每条基线加检查工作流 | 第 8 步已给 `--base-branch` 那条基线提交（已有不覆盖）；其它基线复制 [`templates/cardigan-check.yml`](templates/cardigan-check.yml) 到 `.github/workflows/cardigan-check.yml`，只换六步的命令；第 7 步的 `step_contract` 要与它一致 | 否（合同在第 7 步） |
 | 10 | 常驻 PM Office、PM Ops、主机运维 | `cardigan pm create --office`、`pm create --ops`、`host-ops create`、`pm start`、`host-ops start`（都带 `--project <p>`） | 否 |

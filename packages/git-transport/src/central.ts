@@ -38,6 +38,11 @@ import {
   type GitTreeMerge,
 } from "@cardigan/domain";
 import {
+  ATTR_SOURCE_MIN_GIT,
+  gitSupportsAttrSource,
+  hostGitVersion,
+} from "./attributes.js";
+import {
   type CandidateDeleteRequest,
   candidateDeleteCommand,
 } from "./candidate-delete.js";
@@ -150,6 +155,10 @@ export interface CentralGitOptions extends GitTimeoutOptions {
   agentRoot?: string;
   /** Observation only; tests still execute real Git. */
   onCommand?: (cwd: string, args: readonly string[]) => void;
+  /** Test override of the host's `git --version` output (C-1073). */
+  gitVersion?: string;
+  /** Operator-facing warnings; defaults to `console.warn`. */
+  onWarning?: (message: string) => void;
 }
 /** Host Git never executes inside the source or an Agent repository. */
 /** Identity of a repository's own config file, or undefined when unreadable. */
@@ -173,12 +182,29 @@ export class CentralGitTransport
   readonly #verifiedSources = new Map<string, string>();
   /** C-670: refs `git check-ref-format` already accepted (pure validation). */
   readonly #validRefs = new Set<string>();
+  /** C-1073: an old host Git is reported once per transport. */
+  #attrSourceWarned = false;
   constructor(private readonly options: CentralGitOptions) {
     this.root = resolve(
       options.centralRoot ?? join(options.dataDir, "central"),
     );
     if (options.agentRoot && within(resolve(options.agentRoot), this.root))
       throw new Error("Central root must be outside the Agent workspace");
+  }
+  /**
+   * C-1073: whether merges can take attributes from the baseline tree. Older
+   * Git keeps the previous behaviour (only `info/attributes`) and warns.
+   */
+  private async attrSource(): Promise<boolean> {
+    const version = this.options.gitVersion ?? (await hostGitVersion());
+    if (gitSupportsAttrSource(version)) return true;
+    if (!this.#attrSourceWarned) {
+      this.#attrSourceWarned = true;
+      (this.options.onWarning ?? console.warn)(
+        `Host ${version || "git"} is older than ${ATTR_SOURCE_MIN_GIT}: central merges ignore the baseline's .gitattributes (merge=union etc.)`,
+      );
+    }
+    return false;
   }
   private async privateDirectory(path: string) {
     for (let parent = dirname(path); ; parent = dirname(parent)) {
@@ -1709,6 +1735,14 @@ export class CentralGitTransport
   ) {
     if (![ours, theirs].every((sha) => fullSha.test(sha)))
       throw new Error("Invalid full commit SHA");
+    // C-1073: a bare repository reads no tree's `.gitattributes`. Take merge
+    // rules from ours — the baseline, or the candidate built on it — so a
+    // delivery cannot change how its own merge resolves (its `.gitattributes`
+    // applies once merged), and candidate, precheck, trial and final merges
+    // all see the same rules. `info/attributes` still takes precedence.
+    const attributes = (await this.attrSource())
+      ? { GIT_ATTR_SOURCE: ours }
+      : {};
     // C-782: a scratch merge writes its objects to a private directory that is
     // removed afterwards; the repository's own objects are only read.
     const scratch = options.scratch
@@ -1720,6 +1754,7 @@ export class CentralGitTransport
         repository,
         ["merge-tree", "--write-tree", "-z", ours, theirs],
         {
+          ...attributes,
           // Command-line scope overrides any repository conflict style.
           ...(options.conflictStyle === "diff3"
             ? {

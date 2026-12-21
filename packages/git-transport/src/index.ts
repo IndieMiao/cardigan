@@ -13,6 +13,11 @@ import { localGitCommand } from "./local-command.js";
 import { type GitTimeoutOptions, withGitTimeout } from "./timeouts.js";
 
 export {
+  ATTR_SOURCE_MIN_GIT,
+  gitSupportsAttrSource,
+  hostGitVersion,
+} from "./attributes.js";
+export {
   type CentralGitOptions,
   CentralGitTransport,
   type CentralObjectStats,
