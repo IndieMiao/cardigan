@@ -342,6 +342,7 @@ describe("project new", () => {
       "6": "ok",
       "7": "ok",
       "7a": "skip",
+      "7b": "ok",
       "8": "manual",
       "9": "ok",
       "10": "ok",
