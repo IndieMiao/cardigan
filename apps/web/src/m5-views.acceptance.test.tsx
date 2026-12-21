@@ -20,7 +20,9 @@ import {
 import { CommentBox } from "./components/CommentBox.js";
 import { type StreamFactory, subscribeProject } from "./stream.js";
 import { changeControl } from "./testing/controls.js";
+import { decisionWords } from "./testing/decision-panel.js";
 import { fakeClient, loggedIn, project } from "./testing/fixtures.js";
+import { selectMenu } from "./testing/menu.js";
 import { ActivityPage } from "./views/ActivityPage.js";
 import { ExecutionPage } from "./views/ExecutionPage.js";
 import { NeedsYouPanel as NeedsYouPage } from "./views/NeedsYouPage.js";
@@ -111,12 +113,12 @@ function http(answer: (path: string, init?: RequestInit) => unknown) {
 test("§3.6: 选方案 posts the human's option and exact words to the decision endpoint", async () => {
   const server = http((path) => (path.endsWith("/needs-you") ? page() : {}));
   render(<NeedsYouPage client={server.client} projectId="p-1" />);
-  await screen.findByLabelText("Q-1 原话或补充说明");
+  await screen.findByRole("form", { name: "拍板 Q-1" });
   fireEvent.click(screen.getAllByRole("radio")[1] as HTMLInputElement);
-  changeControl(screen.getByLabelText("Q-1 原话或补充说明"), {
+  changeControl(await decisionWords("Q-1"), {
     target: { value: "先别发，等我确认" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "按所选拍板" }));
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
   await waitFor(() => expect(server.posts()).toHaveLength(1));
   expect(server.posts()[0]).toEqual({
     path: "/api/projects/p-1/decisions/Q-1/resolve",
@@ -139,17 +141,17 @@ test("§3.6: 选方案 posts the human's option and exact words to the decision 
 test("§3.6: 要求补充信息 / 解释后果 post to the decision comment endpoint; empty input sends just the action", async () => {
   const server = http((path) => (path.endsWith("/needs-you") ? page() : {}));
   render(<NeedsYouPage client={server.client} projectId="p-1" />);
-  await screen.findByLabelText("Q-1 原话或补充说明");
-  fireEvent.click(screen.getByRole("button", { name: "要求补充信息" }));
+  await screen.findByRole("form", { name: "拍板 Q-1" });
+  await selectMenu(/^更多操作$/, "要求补充信息");
   await waitFor(() => expect(server.posts()).toHaveLength(1));
   expect(server.posts()[0]).toMatchObject({
     path: "/api/projects/p-1/decisions/Q-1/comments",
     body: { action: "request_information" },
   });
-  changeControl(screen.getByLabelText("Q-1 原话或补充说明"), {
+  changeControl(await decisionWords("Q-1"), {
     target: { value: "请解释影响" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "请 PM 解释" }));
+  await selectMenu(/^更多操作$/, "请 PM 解释");
   await waitFor(() => expect(server.posts()).toHaveLength(2));
   expect(server.posts()[1]).toMatchObject({
     path: "/api/projects/p-1/decisions/Q-1/comments",
@@ -274,8 +276,7 @@ test("§8.2/M5.4: a stream-triggered refresh keeps the human's draft and shows t
   const view = render(
     <NeedsYouPage client={client} projectId="p-1" revision={0} />,
   );
-  await screen.findByLabelText("Q-1 原话或补充说明");
-  changeControl(screen.getByLabelText("Q-1 原话或补充说明"), {
+  changeControl(await decisionWords("Q-1"), {
     target: { value: "还没提交的原话" },
   });
   const field = screen.getByLabelText("Q-1 原话或补充说明");
@@ -320,8 +321,7 @@ test("§8.6/M5.4: after a reconnect the Needs You view refetches and catches up 
     subscribe: (id, callbacks) => subscribeProject(id, callbacks, create, 10),
   });
   render(<App client={client} />);
-  await screen.findByLabelText("Q-1 原话或补充说明");
-  const field = screen.getByLabelText("Q-1 原话或补充说明");
+  const field = await decisionWords("Q-1");
   changeControl(field, { target: { value: "断线前的草稿" } });
   act(() => connections.at(-1)?.emit("open"));
   await waitFor(() =>
@@ -364,7 +364,7 @@ test("§3.2/§14: Agent-written decision text stays text and unsafe links never 
       projectId="p-1"
     />,
   );
-  await screen.findByLabelText("Q-1 原话或补充说明");
+  await screen.findByRole("form", { name: "拍板 Q-1" });
   expect(document.querySelector("img")).toBeNull();
   expect(document.querySelector("script")).toBeNull();
   expect(document.querySelector('a[href^="javascript:"]')).toBeNull();
@@ -554,7 +554,7 @@ test("§3.6: the cleanup decision offers the copyable worktree diff command", as
     incidents: [],
   }));
   render(<NeedsYouPage client={server.client} projectId="p-1" />);
-  await screen.findByLabelText("Q-5 原话或补充说明");
+  await screen.findByRole("form", { name: "拍板 Q-5" });
   const command = "cardigan worktree diff 'A-2' --project 'p-1'";
   expect(screen.getByText(command)).toBeTruthy();
   // The merge confirmation is not a cleanup item and gets no diff command.

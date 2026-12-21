@@ -11,6 +11,7 @@ import { Profiler } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { CardiganClient, NeedsDecision, NeedsPage } from "../api.js";
 import { changeControl } from "../testing/controls.js";
+import { decisionWords } from "../testing/decision-panel.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { openNeedsView } from "../testing/needs-views.js";
 import { NeedsYouPage } from "./NeedsYouPage.js";
@@ -241,10 +242,10 @@ test("C-459: details fold under one disclosure and 处理 opens them at the firs
   );
   // The write itself is unchanged: same option, quote and decision id.
   fireEvent.click(article.getByRole("radio", { name: /灰度发布/ }));
-  changeControl(article.getByLabelText("Q-1 原话或补充说明"), {
+  changeControl(await decisionWords("Q-1"), {
     target: { value: "先灰度" },
   });
-  fireEvent.click(article.getByRole("button", { name: "按所选拍板" }));
+  fireEvent.click(article.getByRole("button", { name: "提交" }));
   await waitFor(() => expect(recordDecision).toHaveBeenCalledTimes(1));
   expect(recordDecision.mock.calls[0]?.slice(0, 4)).toEqual([
     "p-1",

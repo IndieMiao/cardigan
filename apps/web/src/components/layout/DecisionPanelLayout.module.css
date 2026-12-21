@@ -1,0 +1,378 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  /* C-1069: read on the left, choose on the right; the panel's own width
+     decides (a drawer or a narrow screen gets one column). */
+  .frame {
+    container-type: inline-size;
+    min-width: 0;
+    overflow: clip;
+    overflow-wrap: anywhere;
+    background: var(--surface);
+    border: var(--ui-stroke) solid var(--border);
+    border-radius: var(--ui-panel-radius);
+  }
+  .frame[data-mine] {
+    border-color: var(--status-wait);
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Left: question, badges, plain summary, evidence, details. */
+  .read {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-3);
+    min-width: 0;
+    padding: var(--ui-panel-padding);
+    font-size: var(--ui-text-base);
+    line-height: var(--ui-leading);
+  }
+  .read > * {
+    min-width: 0;
+    margin-block: 0;
+  }
+  /* Outranks the card detail's `.page h2`. */
+  .read > .head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-1) var(--ui-space-2);
+    margin: 0;
+    color: var(--status-wait);
+    font-size: var(--ui-text-base);
+    font-weight: 600;
+    line-height: var(--ui-leading);
+  }
+  .headIcon {
+    flex: none;
+    width: var(--ui-icon);
+    height: var(--ui-icon);
+  }
+  .question {
+    color: var(--text);
+    font-size: var(--ui-text-section);
+    font-weight: 600;
+    line-height: var(--ui-leading-section);
+  }
+  .flags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-2);
+  }
+  .badge {
+    --decision-tone: var(--text-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-width: 0;
+    padding: 0 var(--ui-space-2);
+    color: var(--decision-tone);
+    border: var(--ui-stroke) solid var(--border);
+    border-radius: var(--ui-pill-radius);
+    font-size: var(--ui-text-xs);
+    font-weight: 600;
+    line-height: var(--ui-leading);
+  }
+  .badge[data-decision-badge="medium"] {
+    --decision-tone: var(--status-wait);
+  }
+  .badge[data-decision-badge="high"] {
+    --decision-tone: var(--danger);
+  }
+  .badge:is([data-decision-badge="medium"], [data-decision-badge="high"]) {
+    border-color: color-mix(in srgb, var(--decision-tone) 45%, transparent);
+    background: color-mix(in srgb, var(--decision-tone) 10%, transparent);
+  }
+  .badge[data-decision-badge="category"] {
+    --decision-tone: var(--text);
+    background: var(--surface-muted);
+  }
+  .badge[data-decision-badge="recommended"] {
+    --decision-tone: var(--text);
+    border-color: var(--text-muted);
+  }
+  .dot {
+    flex: none;
+    width: var(--ui-space-2);
+    height: var(--ui-space-2);
+    border-radius: var(--ui-pill-radius);
+    background: var(--decision-tone);
+  }
+
+  .summary {
+    padding: var(--ui-space-3) var(--ui-space-4);
+    background: var(--surface-muted);
+    border-radius: var(--ui-panel-radius);
+  }
+  .summary dl {
+    display: grid;
+    grid-template-columns: var(--ui-detail-label) minmax(0, 1fr);
+    gap: var(--ui-space-1) var(--ui-space-3);
+    margin: 0;
+  }
+  .summary dl > div {
+    display: contents;
+  }
+  .summary dt {
+    color: var(--text-muted);
+    font-weight: normal;
+  }
+  .summary dd {
+    min-width: 0;
+    margin: 0;
+    color: var(--text);
+    white-space: pre-line;
+  }
+  .summary [data-tone="medium"] dd {
+    color: var(--status-wait);
+  }
+  .summary [data-tone="high"] dd {
+    color: var(--danger);
+  }
+
+  .details {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    min-width: 0;
+    color: var(--text-muted);
+  }
+  .details > * {
+    min-width: 0;
+    margin-block: 0;
+  }
+  /* Outranks the card detail's `.page h3`. */
+  .details > .detailsTitle {
+    margin: 0;
+    color: var(--text);
+    font-size: var(--ui-text-base);
+    font-weight: 600;
+    line-height: var(--ui-leading);
+  }
+  .criteria {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-1);
+    margin: 0;
+    padding-inline-start: var(--ui-space-6);
+  }
+
+  /* Right: the options, then the footer, on the muted surface. */
+  .choose {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-3);
+    min-width: 0;
+    margin: 0;
+    padding: var(--ui-panel-padding) var(--ui-space-2);
+    background: var(--surface-muted);
+    border-top: var(--ui-stroke) solid var(--border);
+    font-size: var(--ui-text-base);
+    line-height: var(--ui-leading);
+  }
+  .choose > * {
+    min-width: 0;
+    margin-block: 0;
+  }
+  .choose > :not(.options) {
+    margin-inline: var(--ui-space-2);
+  }
+  /* Outranks the card detail's `.page h3`. */
+  .choose > .optionsTitle {
+    display: flex;
+    align-items: baseline;
+    gap: var(--ui-space-2);
+    margin: 0 var(--ui-space-2);
+    padding: 0;
+    color: var(--text);
+    font-size: var(--ui-text-base);
+    font-weight: 600;
+    line-height: var(--ui-leading);
+  }
+  .count {
+    color: var(--text-muted);
+    font-weight: normal;
+  }
+  .options {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-1);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .option {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--ui-space-3);
+    min-width: 0;
+    padding: var(--ui-space-2);
+    border: var(--ui-stroke) solid transparent;
+    border-radius: var(--ui-panel-radius);
+    cursor: pointer;
+  }
+  .option:hover {
+    background: var(--surface);
+  }
+  .option[data-selected] {
+    background: var(--surface);
+    border-color: var(--text);
+    box-shadow: inset 0 0 0 var(--ui-stroke) var(--text);
+  }
+  .option:has(.radio:disabled) {
+    cursor: default;
+  }
+  .option:has(.radio:focus-visible) {
+    outline: var(--ui-focus-width) solid var(--ui-focus);
+    outline-offset: var(--ui-focus-width);
+  }
+  .radio {
+    flex: none;
+    width: var(--ui-icon);
+    height: var(--ui-icon);
+    margin: calc((var(--ui-leading) - var(--ui-icon)) / 2) 0 0;
+    accent-color: var(--text);
+  }
+  .radio:focus-visible {
+    outline: none;
+  }
+  .optionText {
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-1);
+    min-width: 0;
+  }
+  .optionTitle {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-1) var(--ui-space-2);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .optionDescription {
+    color: var(--text);
+    white-space: pre-line;
+  }
+  .optionImpact {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--ui-space-1);
+    color: var(--text-muted);
+    font-size: var(--ui-text-sm);
+  }
+  .arrow {
+    flex: none;
+    width: var(--ui-arrow);
+    height: var(--ui-arrow);
+    margin-top: calc((var(--ui-leading) - var(--ui-arrow)) / 2);
+  }
+  .field {
+    display: grid;
+    gap: var(--ui-space-1);
+    font-size: var(--ui-text-sm);
+  }
+  .field > label {
+    font-weight: 600;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    min-height: var(--ui-control);
+    font-size: var(--ui-text-sm);
+  }
+  .check > input {
+    margin: 0;
+  }
+  .line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-1) var(--ui-space-2);
+    color: var(--text-muted);
+    font-size: var(--ui-text-sm);
+  }
+
+  /* Stays at the bottom of the viewport while the panel runs past it. */
+  .footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: var(--ui-space-2);
+    min-width: 0;
+    padding: var(--ui-space-3) var(--ui-panel-padding);
+    background: var(--surface-muted);
+    border-top: var(--ui-stroke) solid var(--border);
+  }
+  .footerRow {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-2);
+  }
+  .footerStart {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-width: 0;
+  }
+  .footerStart :global(.card-template) {
+    display: contents;
+  }
+  .footerEnd {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-2);
+    margin-inline-start: auto;
+  }
+  .footerEnd:focus {
+    outline: none;
+  }
+  .feedback :global(.request-feedback-region) {
+    position: static;
+    align-items: stretch;
+    max-width: none;
+    max-height: none;
+  }
+  .feedback:not(:has(:global(.request-feedback):not(:empty))) {
+    display: none;
+  }
+
+  /* Side by side from a panel 900 wide; under 520 the summary's labels go
+     above their text. */
+  @container (min-width: 900px) {
+    .grid {
+      grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+      grid-template-rows: 1fr auto;
+    }
+    .read {
+      grid-row: 1 / span 2;
+    }
+    .choose,
+    .footer {
+      grid-column: 2;
+      border-inline-start: var(--ui-stroke) solid var(--border);
+    }
+    .choose {
+      border-top: 0;
+    }
+  }
+  @container (max-width: 519px) {
+    .summary dl {
+      display: flex;
+      flex-direction: column;
+      gap: var(--ui-space-2);
+    }
+    .summary dl > div {
+      display: block;
+    }
+  }
+}

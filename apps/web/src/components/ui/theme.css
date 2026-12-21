@@ -60,7 +60,8 @@
     --ui-dialog-width: 560px;
     --ui-sheet-width: 960px;
     --ui-detail-drawer-width: 760px;
-    --ui-content-width: 1088px;
+    /* C-1069: a 1200px column inside the card page's 24px padding. */
+    --ui-content-width: 1248px;
     --ui-settings-nav: 160px;
     --ui-settings-width: 720px;
     /* C-494: a confirmation raised from inside a drawer sits above it. */

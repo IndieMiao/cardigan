@@ -21,6 +21,7 @@ import {
   type UploadAttachmentInput,
 } from "../api.js";
 import { changeControl } from "../testing/controls.js";
+import { decisionWords } from "../testing/decision-panel.js";
 import { chooseFiles, dropFiles, pasteFiles } from "../testing/files.js";
 import { attachment, fakeClient } from "../testing/fixtures.js";
 import { menuItems, selectMenu } from "../testing/menu.js";
@@ -322,10 +323,10 @@ test.each(
       });
       fireEvent.click(screen.getByRole("button", { name: "确认已完成" }));
     } else if (operation === "comment") {
-      fireEvent.click(screen.getByRole("button", { name: "要求补充信息" }));
+      await selectMenu(/^更多操作$/, "要求补充信息");
     } else {
       fireEvent.click(screen.getByRole("radio", { name: /合并/u }));
-      fireEvent.click(screen.getByRole("button", { name: "按所选拍板" }));
+      fireEvent.click(screen.getByRole("button", { name: "提交" }));
     }
     const alert = await screen.findByRole("alert");
     expect(alert.textContent?.includes("可能已经成功")).toBe(uncertain);
@@ -422,7 +423,7 @@ test("C-1038: 要你处理 lists all three sections in one list, most urgent fir
     expect(screen.queryByRole("region", { name })).toBeNull();
 });
 
-test("decision cards collapse the background, do not preselect an option and expose the impact", async () => {
+test("decision cards show the background, do not preselect an option and expose the impact", async () => {
   const data = page([
     q({
       id: "Q-1",
@@ -445,9 +446,10 @@ test("decision cards collapse the background, do not preselect an option and exp
   expect(within(card).getAllByText("要发布吗？")).toHaveLength(1);
   expect(within(card).queryByText("待拍板")).toBeNull();
   expect(within(card).queryByText("等待合并确认")).toBeNull();
-  expect(screen.getByText("这是需要折叠的完整背景。")).toBeTruthy();
-  const background = within(card).getByText("详细信息").closest("details");
-  expect(background?.open).toBe(false);
+  // C-1069: the background shows open under 详细信息.
+  expect(
+    within(card).getByRole("region", { name: "详细信息" }).textContent,
+  ).toContain("这是需要折叠的完整背景。");
   const radios = within(card).getAllByRole("radio");
   expect(radios).toHaveLength(3);
   expect((radios[2] as HTMLInputElement).value).toBe("_other");
@@ -457,7 +459,7 @@ test("decision cards collapse the background, do not preselect an option and exp
   expect(within(card).getByText("影响 A")).toBeTruthy();
   // C-810: options read by their names; the stored keys are not shown.
   expect(within(card).queryByText("a")).toBeNull();
-  const submit = within(card).getByRole("button", { name: "按所选拍板" });
+  const submit = within(card).getByRole("button", { name: "提交" });
   expect((submit as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(radios[1] as HTMLInputElement);
   expect((submit as HTMLButtonElement).disabled).toBe(false);
@@ -566,10 +568,10 @@ test.each(["approve", "reject", "merge", "keep", "force_clean"])(
     );
     await screen.findByRole("article", { name: "拍板 Q-1" });
     fireEvent.click(screen.getAllByRole("radio")[0] as HTMLElement);
-    changeControl(screen.getByLabelText("Q-1 原话或补充说明"), {
+    changeControl(await decisionWords("Q-1"), {
       target: { value: "  我选这个  " },
     });
-    fireEvent.click(screen.getByRole("button", { name: "按所选拍板" }));
+    fireEvent.click(screen.getByRole("button", { name: "提交" }));
     await screen.findByText("没有需要你处理的事");
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -617,12 +619,12 @@ test.each([
     ]);
     fireEvent.click(radios[1] as HTMLElement);
     expect(within(card).getByText("其他（自己填写）")).toBeTruthy();
-    fireEvent.click(within(card).getByRole("button", { name: "按所选拍板" }));
+    fireEvent.click(within(card).getByRole("button", { name: "提交" }));
     expect(recordDecision).not.toHaveBeenCalled();
     changeControl(within(card).getByLabelText("Q-1 原话或补充说明"), {
       target: { value: "把仓库转为公开" },
     });
-    fireEvent.click(within(card).getByRole("button", { name: "按所选拍板" }));
+    fireEvent.click(within(card).getByRole("button", { name: "提交" }));
     await waitFor(() =>
       expect(recordDecision).toHaveBeenCalledWith(
         "p-1",
@@ -863,11 +865,10 @@ test.each([
       projectId="p-1"
     />,
   );
-  await screen.findByLabelText("Q-1 原话或补充说明");
-  changeControl(screen.getByLabelText("Q-1 原话或补充说明"), {
+  changeControl(await decisionWords("Q-1"), {
     target: { value: "请说明影响" },
   });
-  fireEvent.click(screen.getByRole("button", { name: label }));
+  await selectMenu(/^更多操作$/, label);
   await waitFor(() =>
     expect(decisionComment).toHaveBeenCalledWith(
       "p-1",
@@ -1406,10 +1407,10 @@ test("project decisions explain unavailable comments; cleanup and lost runtimes 
     "最近 Run：R-9",
   );
   expect(screen.queryByRole("button", { name: /^(接管|替换)/ })).toBeNull();
-  expect(
-    (screen.getByRole("button", { name: "要求补充信息" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
+  expect(await menuItems(/^更多操作$/)).toEqual([
+    "要求补充信息（不可用）",
+    "请 PM 解释（不可用）",
+  ]);
   expect(
     screen.getByText("cardigan worktree diff 'A-2' --project 'p-1'"),
   ).toBeTruthy();
@@ -1692,8 +1693,7 @@ test("waiting durations advance without changing the decision draft", async () =
       projectId="p-1"
     />,
   );
-  await screen.findByLabelText("Q-1 原话或补充说明");
-  changeControl(screen.getByLabelText("Q-1 原话或补充说明"), {
+  changeControl(await decisionWords("Q-1"), {
     target: { value: "未提交" },
   });
   act(() => vi.advanceTimersByTime(60000));
@@ -1732,19 +1732,27 @@ test.each(["decision", "clarification", "completion"] as const)(
         ? "确认已完成"
         : kind === "clarification"
           ? "要求补充信息"
-          : "按所选拍板";
-    changeControl(screen.getByLabelText(input), {
-      target: { value: "同一次操作" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: button }));
+          : "提交";
+    changeControl(
+      kind === "completion"
+        ? screen.getByLabelText(input)
+        : await decisionWords("Q-1"),
+      { target: { value: "同一次操作" } },
+    );
+    // C-1069: the clarification is in the decision's ⋯ menu.
+    const press = () =>
+      kind === "clarification"
+        ? selectMenu(/^更多操作$/, button)
+        : fireEvent.click(screen.getByRole("button", { name: button }));
+    await press();
     await screen.findByRole("alert");
-    fireEvent.click(screen.getByRole("button", { name: button }));
+    await press();
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     const firstKey = operation.mock.calls[0]?.at(-1);
     expect(firstKey).toMatch(/^[0-9a-f-]{36}$/u);
     expect(operation.mock.calls[1]?.at(-1)).toBe(firstKey);
     await screen.findByText("已提交");
-    fireEvent.click(screen.getByRole("button", { name: button }));
+    await press();
     await waitFor(() => expect(operation).toHaveBeenCalledTimes(3));
     expect(operation.mock.calls[2]?.at(-1)).not.toBe(firstKey);
   },
@@ -1833,7 +1841,7 @@ test.each([
       fireEvent.click(article.getAllByRole("radio")[0] as HTMLElement);
     fireEvent.click(
       article.getByRole("button", {
-        name: status === "provisional" ? "增加一轮审核额度" : "按所选拍板",
+        name: status === "provisional" ? "增加一轮审核额度" : "提交",
       }),
     );
     await waitFor(() =>
@@ -1880,7 +1888,7 @@ test("a category checkbox selected before refresh cannot grant an independent re
       independent_review_limit: { max_delegated_raises: 3 },
     }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "按所选拍板" }));
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -1920,14 +1928,15 @@ test("a paused review-limit decision keeps only raise_limit and explains its aut
     article.getAllByRole("radio").map((r) => (r as HTMLInputElement).value),
   ).toEqual(["raise_limit", "_other"]);
   // C-459: besides the row disclosure and "处理", the details hold the
-  // answer button (and, C-900, the upload button).
+  // answer button and (C-1069) 补充意见, which opens the words and the
+  // upload button (C-900).
   const body = within(
     (await screen.findByRole("article", { name: "拍板 Q-1" })).querySelector(
       "[data-needs-row-body]",
     ) as HTMLElement,
   );
   expect(body.getAllByRole("button").map((b) => b.textContent)).toEqual([
-    "上传附件",
+    "补充意见",
     "增加一轮审核额度",
   ]);
   expect(article.getByText(/审核上限加 1；没有其他阻塞/u)).toBeTruthy();
@@ -1968,7 +1977,7 @@ test("C-900: a decision answer takes the supplement and files uploaded to it", a
     await screen.findByRole("article", { name: "拍板 Q-1" }),
   );
   fireEvent.click(article.getByRole("radio", { name: /暂缓/u }));
-  fireEvent.change(article.getByLabelText("Q-1 原话或补充说明"), {
+  fireEvent.change(await decisionWords("Q-1"), {
     target: { value: "等下周" },
   });
   chooseFiles(
@@ -1978,7 +1987,7 @@ test("C-900: a decision answer takes the supplement and files uploaded to it", a
     new File(["b"], "b.pdf", { type: "application/pdf" }),
   );
   const submit = article.getByRole("button", {
-    name: "按所选拍板",
+    name: "提交",
   }) as HTMLButtonElement;
   const remove = article.getByRole("button", {
     name: "移除 b.pdf",
@@ -1989,13 +1998,13 @@ test("C-900: a decision answer takes the supplement and files uploaded to it", a
   await waitFor(() => expect(submit.disabled).toBe(false));
   // Removed after its upload: the answer does not name it.
   fireEvent.click(remove);
-  fireEvent.click(article.getByRole("button", { name: "按所选拍板" }));
+  fireEvent.click(article.getByRole("button", { name: "提交" }));
   // The refusal is shown in this row; the words and file stay.
   expect(await article.findByText("拍板已结束")).toBeTruthy();
   expect(
     article.getByRole("list", { name: "Q-1 的附件" }).textContent,
   ).toContain("a.png");
-  fireEvent.click(article.getByRole("button", { name: "按所选拍板" }));
+  fireEvent.click(article.getByRole("button", { name: "提交" }));
   await waitFor(() => expect(recordDecision).toHaveBeenCalledTimes(2));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenLastCalledWith(
@@ -2039,9 +2048,7 @@ test("C-941: a screenshot pasted or a file dropped into the supplement joins the
   const row = await screen.findByRole("article", { name: "拍板 Q-1" });
   const article = within(row);
   fireEvent.click(article.getByRole("radio", { name: /暂缓/u }));
-  const words = article.getByLabelText(
-    "Q-1 原话或补充说明",
-  ) as HTMLTextAreaElement;
+  const words = (await decisionWords("Q-1")) as HTMLTextAreaElement;
   expect(words.placeholder).toBe(
     "可以粘贴图片或拖入文件；单个文件不超过 20 MiB",
   );
@@ -2066,7 +2073,7 @@ test("C-941: a screenshot pasted or a file dropped into the supplement joins the
   expect(await article.findByText(/big\.png：超过 20 MiB/u)).toBeTruthy();
   expect(article.getByText(/n9\.txt：一次最多带 10 个附件/u)).toBeTruthy();
   const submit = article.getByRole("button", {
-    name: "按所选拍板",
+    name: "提交",
   }) as HTMLButtonElement;
   await waitFor(() => expect(submit.disabled).toBe(false));
   expect(uploads.map((u) => [u.original_filename, u.attach_to])).toEqual([
@@ -2149,7 +2156,7 @@ test("C-900: a project-level decision has no upload", async () => {
     within(article).queryByRole("button", { name: /上传附件/u }),
   ).toBeNull();
   // Nor does its supplement offer to take files.
-  const words = within(article).getByLabelText("Q-1 原话或补充说明");
+  const words = await decisionWords("Q-1");
   expect((words as HTMLTextAreaElement).placeholder).toBe("");
   expect(words.classList.contains("ui-drop-target")).toBe(false);
 });
@@ -2196,7 +2203,7 @@ test("answering a human scope decision can grant future PM authority in the same
     await screen.findByRole("checkbox", { name: "此类问题以后由 PM 代拍" }),
   );
   fireEvent.click(screen.getByRole("radio", { name: /^合并/ }));
-  fireEvent.click(screen.getByRole("button", { name: "按所选拍板" }));
+  fireEvent.click(screen.getByRole("button", { name: "提交" }));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",
@@ -2261,7 +2268,7 @@ test("unclaimed decision follow-up displays its outcome without offering a secon
   expect(within(notice).getByText("已选方案：合并")).toBeTruthy();
   expect(within(notice).getByText("影响：更新基线")).toBeTruthy();
   expect(within(notice).queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("button", { name: "按所选拍板" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "提交" })).toBeNull();
   expect(recordDecision).not.toHaveBeenCalled();
 });
 
@@ -3499,10 +3506,10 @@ test.each(["accepted_delivery_rework", null] as const)(
           throw new Error("Missing option");
         })(),
     );
-    changeControl(article.getByRole("textbox"), {
+    changeControl(await decisionWords("Q-1"), {
       target: { value: "本人确认" },
     });
-    fireEvent.click(article.getByRole("button", { name: "按所选拍板" }));
+    fireEvent.click(article.getByRole("button", { name: "提交" }));
     await waitFor(() =>
       expect(recordDecision).toHaveBeenCalledWith(
         "p-1",
@@ -4199,7 +4206,7 @@ test("C-917: after an answer the other question is marked possibly stale and sti
   ).toBeGreaterThan(0);
   expect(within(row).queryByText(/本卡还有/u)).toBeNull();
   fireEvent.click(within(row).getByRole("radio", { name: /合并/u }));
-  const submit = within(row).getByRole("button", { name: "按所选拍板" });
+  const submit = within(row).getByRole("button", { name: "提交" });
   expect((submit as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(submit);
   expect(

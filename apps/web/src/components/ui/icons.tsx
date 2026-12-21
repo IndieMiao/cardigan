@@ -2,6 +2,7 @@ import { ImageOff } from "lucide-react";
 
 export {
   Activity as RunModeNormalIcon,
+  ArrowRight as ArrowRightIcon,
   ChevronDown as ChevronDownIcon,
   ChevronRight as ChevronRightIcon,
   Copy as CopyIcon,
@@ -9,8 +10,10 @@ export {
   Ellipsis as MoreHorizontalIcon,
   Eye as PreviewIcon,
   Gauge as RunModeSlowIcon,
+  Gavel as DecisionIcon,
   Inbox as InboxIcon,
   ListFilter as FilterIcon,
+  MessageCircle as NoteIcon,
   Moon as RunModeRestIcon,
   Pause as PauseIcon,
   Play as PlayIcon,

@@ -13,7 +13,6 @@ import { DecisionRouting } from "./DecisionRouting.js";
 import { EmployeeIdentity } from "./EmployeeIdentity.js";
 import { StatusTag } from "./Foundation.js";
 import { IdBadge } from "./IdTag.js";
-import { DetailChoice, DetailChoices } from "./layout/CardDetailLayout.js";
 import {
   DecisionBriefCriteria,
   DecisionBriefDetails,
@@ -152,7 +151,7 @@ export const sameCardPendingLabel = (count: number) =>
   `本卡还有 ${count} 条待你拍板`;
 
 /** C-917: the card's other questions waiting on you, each with its raiser. */
-function SameCardDecisions({
+export function SameCardDecisions({
   items,
 }: {
   readonly items: readonly SameCardDecisionView[];
@@ -193,57 +192,6 @@ export function optionDetail(
   return (
     [decisionOptionNote(q, o.key), o.impact].filter(Boolean).join("；") ||
     undefined
-  );
-}
-
-/**
- * C-810: the options answered in place (Needs You, “下一步”), by their
- * Chinese names; the stored keys are never shown.
- */
-export function DecisionChoices({
-  q,
-  options,
-  name,
-  selected,
-  onSelect,
-  tag,
-  detail,
-  legend = "选择方案",
-  disabled,
-  focus = false,
-}: {
-  readonly q: Pick<DecisionView, "trigger" | "options">;
-  readonly options: readonly Option[];
-  readonly name: string;
-  readonly selected: string;
-  readonly onSelect: (key: string) => void;
-  readonly tag?: (key: string) => ReactNode;
-  /** Replaces the default detail line of an option. */
-  readonly detail?: (option: Option) => string | undefined;
-  readonly legend?: string;
-  readonly disabled?: boolean;
-  /** Needs You: “处理” lands on these options. */
-  readonly focus?: boolean;
-}) {
-  return (
-    <DetailChoices
-      legend={legend}
-      disabled={disabled}
-      {...(focus ? { "data-needs-focus": "" } : {})}
-    >
-      {options.map((o) => (
-        <DetailChoice
-          key={o.key}
-          name={name}
-          value={o.key}
-          checked={selected === o.key}
-          onChange={() => onSelect(o.key)}
-          label={decisionOption(q, o.key)}
-          tags={tag?.(o.key)}
-          detail={detail?.(o) ?? optionDetail(q, o)}
-        />
-      ))}
-    </DetailChoices>
   );
 }
 

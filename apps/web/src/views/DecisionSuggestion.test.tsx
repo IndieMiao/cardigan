@@ -126,7 +126,7 @@ function renderNeeds(decisions: NeedsDecision[]) {
   return { applySuggestion, recordDecision };
 }
 
-test("C-810: the human-only reason folds into 详细信息 after the plain summary and legacy decisions remain readable", async () => {
+test("C-810: the human-only reason shows under 详细信息 after the plain summary and legacy decisions remain readable", async () => {
   const reason = "数值上限与行为规则须由你亲自决定。".repeat(20);
   renderNeeds([
     choose({
@@ -141,14 +141,16 @@ test("C-810: the human-only reason folds into 详细信息 after the plain summa
     choose({ id: "Q-5", question: "旧拍板" }),
   ]);
   const shown = await screen.findByText(reason, { exact: false });
-  expect(shown.closest("details")?.querySelector("summary")?.textContent).toBe(
-    "详细信息",
-  );
   const item = screen.getByRole("article", { name: "拍板 Q-4" });
+  // C-1069: 详细信息 is open in the panel.
+  expect(
+    within(item).getByRole("region", { name: "详细信息" }).contains(shown),
+  ).toBe(true);
   expect(within(item).getByText("须由你亲自决定：")).toBeTruthy();
   expect(
-    (item.querySelector(".plain-summary")?.compareDocumentPosition(shown) ??
-      0) & Node.DOCUMENT_POSITION_FOLLOWING,
+    within(item)
+      .getByRole("region", { name: "Q-4 人话概述" })
+      .compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(
     within(screen.getByRole("article", { name: "拍板 Q-5" })).queryByText(
@@ -452,18 +454,20 @@ test("C-698: card details answer a suggested business decision in “下一步�
     />,
   );
   const next = within(await screen.findByRole("region", { name: "下一步" }));
-  // C-1036: the suggested option is the button; its line is the tooltip.
-  const button = next.getByRole("button", { name: "退回修改" });
-  expect(button.classList.contains("ui-button-emphasis")).toBe(true);
-  fireEvent.focus(button);
-  expect((await screen.findByRole("tooltip")).textContent).toContain(
-    SUGGESTION_COPY.line("退回修改", "缺暗色截图"),
-  );
+  // C-1069: the suggestion is a line in the panel and 推荐 marks its option;
+  // choosing it shows the prefilled return reason.
+  expect(
+    next.getByText(SUGGESTION_COPY.line("退回修改", "缺暗色截图")),
+  ).toBeTruthy();
+  expect(next.queryByLabelText("Q-5 建议的退回原因")).toBeNull();
+  fireEvent.click(next.getByRole("radio", { name: /^退回修改推荐/u }));
   const reason = next.getByLabelText(
     "Q-5 建议的退回原因",
   ) as HTMLTextAreaElement;
   expect(reason.value).toBe("补暗色截图");
   fireEvent.change(reason, { target: { value: "补暗色和窄屏截图" } });
+  const button = next.getByRole("button", { name: "提交" });
+  expect(button.classList.contains("ui-button-emphasis")).toBe(true);
   fireEvent.click(button);
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
@@ -854,13 +858,12 @@ test("C-303/C-698: affected-card details refresh a decision's suggestion progres
   };
   render(<LiveDetail client={client} />);
   const next = () => within(screen.getByRole("region", { name: "下一步" }));
-  // C-1036: a fresh suggestion is the panel's one emphasis button.
-  const left = () =>
-    next()
-      .queryAllByRole("button", { name: /左侧栏/u })
-      .find((b) => b.classList.contains("ui-button-emphasis"));
+  // C-1069: the suggestion's line and 推荐 follow its version and progress.
+  const line = (rationale: string) =>
+    next().queryByText(SUGGESTION_COPY.line("左侧栏", rationale));
   await screen.findByRole("form", { name: "拍板 Q-4" });
-  expect(left()).toBeTruthy();
+  expect(line(advice.rationale)).toBeTruthy();
+  expect(next().getByRole("radio", { name: /^左侧栏推荐/u })).toBeTruthy();
   const initialReads = read.mock.calls.length;
   advice = {
     ...advice,
@@ -869,8 +872,6 @@ test("C-303/C-698: affected-card details refresh a decision's suggestion progres
   await push("C-1", "comment_posted");
   await screen.findByText("建议生成后有 1 条新进展");
   expect(read.mock.calls.length).toBeGreaterThan(initialReads);
-  // Newer progress: the suggestion is no longer one click away.
-  expect(left()).toBeUndefined();
   advice = {
     ...advice,
     progress: { count: 2, token: "affected-comment", entries: [] },
@@ -883,13 +884,10 @@ test("C-303/C-698: affected-card details refresh a decision's suggestion progres
     rationale: "已重新核对所有证据",
   });
   await push("C-1", "decision_suggestion_updated");
-  await waitFor(() => expect(left()).toBeTruthy());
+  await waitFor(() => expect(line("已重新核对所有证据")).toBeTruthy());
   expect(screen.queryByText(/建议生成后有/u)).toBeNull();
-  fireEvent.focus(left() as HTMLElement);
-  expect((await screen.findByRole("tooltip")).textContent).toMatch(
-    /已重新核对所有证据/u,
-  );
-  fireEvent.click(left() as HTMLElement);
+  fireEvent.click(next().getByRole("radio", { name: /^左侧栏推荐/u }));
+  fireEvent.click(next().getByRole("button", { name: "提交" }));
   await waitFor(() =>
     expect(recordDecision).toHaveBeenCalledWith(
       "p-1",

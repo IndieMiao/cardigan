@@ -11,14 +11,16 @@
   .toolbar {
     margin-top: var(--ui-space-3);
   }
-  /* Group panel: same frame as the card table (stroke border, panel radius). */
+  /* Group panel: same frame as the card table (stroke border, panel radius).
+     C-1069: `clip`, not `hidden`, so a decision's footer can stick to the
+     viewport inside it. */
   .group {
     margin: var(--ui-space-3) 0 var(--ui-space-6);
     min-width: 0;
     background: var(--surface);
     border: var(--ui-stroke) solid var(--border);
     border-radius: var(--ui-panel-radius);
-    overflow: hidden;
+    overflow: clip;
   }
   .groupHead {
     display: flex;

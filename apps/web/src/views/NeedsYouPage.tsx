@@ -34,11 +34,16 @@ import { DecisionAffectedCards } from "../components/DecisionAffectedCards.js";
 import { DecisionAttachments } from "../components/DecisionAttachments.js";
 import {
   DecisionBrief,
-  DecisionChoices,
   DecisionOptionList,
   DecisionStaleTag,
   sameCardPendingLabel,
 } from "../components/DecisionBrief.js";
+import {
+  DECISION_PANEL_COPY,
+  DecisionOptionRows,
+  DecisionRead,
+  recommendedKey,
+} from "../components/DecisionPanel.js";
 import { DecisionRouting } from "../components/DecisionRouting.js";
 import {
   DecisionSuggestion,
@@ -56,6 +61,13 @@ import {
 import { IdentityRow } from "../components/IdentityRow.js";
 import { DetailChoiceTag } from "../components/layout/CardDetailLayout.js";
 import { DecisionBriefDetails } from "../components/layout/DecisionBriefLayout.js";
+import {
+  DecisionPanelCheck,
+  DecisionPanelChoose,
+  DecisionPanelField,
+  DecisionPanelFooter,
+  DecisionPanelFrame,
+} from "../components/layout/DecisionPanelLayout.js";
 import {
   NeedsChoice,
   NeedsChoices,
@@ -100,6 +112,7 @@ import {
 import { Tooltip } from "../components/Tooltip.js";
 import { Button } from "../components/ui/button.js";
 import * as Dialog from "../components/ui/dialog.js";
+import { NoteIcon } from "../components/ui/icons.js";
 import { MoreButton } from "../components/ui/more-button.js";
 import { SelectControl } from "../components/ui/select-control.js";
 import { Skeleton } from "../components/ui/skeleton.js";
@@ -228,7 +241,8 @@ function Decision({
   elapsed,
 }: Props & { q: NeedsDecision; done: () => void; elapsed: number }) {
   const [option, setOption] = useState(""),
-    [quote, setQuote] = useState("");
+    [quote, setQuote] = useState(""),
+    [noteOpen, setNoteOpen] = useState(false);
   const action = useAction(done, describeDecisionWriteError);
   const files = useResolutionFiles({
     client,
@@ -294,8 +308,28 @@ function Decision({
   const meta = (
     <DecisionDetailsMeta q={q} projectId={projectId} elapsed={elapsed} />
   );
-  const form = (
-    <form
+  // C-1069: the words show once 补充意见 is open or when they are required;
+  // only shown words go with the answer.
+  const wordsShown = noteOpen || noteRequired;
+  const words = wordsShown ? quote : "";
+  const formId = `needs-decision-${q.id}`;
+  const comments: MenuItem[] = (
+    ["request_information", "explain"] as const
+  ).map((kind) => ({
+    id: kind,
+    label: kind === "request_information" ? "要求补充信息" : "请 PM 解释",
+    disabled: action.busy || !q.card_id,
+    onSelect: () =>
+      void action.run([projectId, q.id, "comments", kind, words], (key) =>
+        client.decisionComment(projectId, q.id, kind, words, key),
+      ),
+  }));
+  const chooser = (
+    <DecisionPanelChoose
+      id={formId}
+      aria-label={`拍板 ${q.id}`}
+      title={DECISION_PANEL_COPY.options}
+      count={raised.filter((o) => o.key !== DECISION_OTHER_OPTION).length}
       onSubmit={(e) => {
         e.preventDefault();
         if (selected === "" || (noteRequired && !quote.trim())) return;
@@ -306,7 +340,7 @@ function Decision({
             q.id,
             "resolve",
             selected,
-            quote,
+            words,
             grantCategory,
             files.key,
           ],
@@ -318,7 +352,7 @@ function Decision({
                   projectId,
                   q.id,
                   selected,
-                  quote,
+                  words,
                   key,
                   grantCategory,
                   undefined,
@@ -331,25 +365,29 @@ function Decision({
                     projectId,
                     q.id,
                     selected,
-                    quote,
+                    words,
                     key,
                     true,
                   )
-                : client.recordDecision(projectId, q.id, selected, quote, key));
+                : client.recordDecision(projectId, q.id, selected, words, key));
             files.reset();
           },
         );
       }}
     >
-      <DecisionChoices
+      <DecisionOptionRows
         q={q}
         options={options}
         name={`decision-${q.id}`}
         selected={selected}
         onSelect={setOption}
-        legend={q.grouped_decisions ? `回答 ${q.id}：选择方案` : "选择方案"}
-        tag={recommendedTag(q)}
-        detail={(o) =>
+        recommended={recommendedKey(q)}
+        legend={
+          q.grouped_decisions
+            ? `回答 ${q.id}：${DECISION_PANEL_COPY.legend}`
+            : DECISION_PANEL_COPY.legend
+        }
+        describe={(o) =>
           q.trigger === "review_limit" && o.key === "raise_limit"
             ? "增加一轮审核额度；审核上限加 1；没有其他阻塞且额度可用时自动恢复审核。"
             : undefined
@@ -362,13 +400,13 @@ function Decision({
           client={client}
           projectId={projectId}
           done={done}
-          quote={quote}
+          quote={words}
           files={files}
           action={action}
         />
       )}
       {canDelegate && !otherChosen && (
-        <label>
+        <DecisionPanelCheck>
           <input
             type="checkbox"
             checked={delegateFuture}
@@ -376,7 +414,7 @@ function Decision({
             onChange={(e) => setDelegateFuture(e.target.checked)}
           />
           此类问题以后由 PM 代拍
-        </label>
+        </DecisionPanelCheck>
       )}
       {independentLimit && (
         <p className="hint">
@@ -394,26 +432,71 @@ function Decision({
           没有新版本或触发强制交人条件时仍须你确认；重新开启也不接回已交人的事项。
         </p>
       )}
-      <label>
-        {scopeRequired
-          ? "本轮移出的范围（必填）"
-          : otherChosen
-            ? "你的决定（必填，会作为你的原话记录）"
-            : "补充说明（可选，会作为你的原话记录）"}
-        <Textarea
-          required={noteRequired}
-          aria-label={`${q.id} 原话或补充说明`}
-          value={quote}
-          placeholder={files.placeholder}
-          onChange={(e) => setQuote(e.target.value)}
-          onFiles={files.onFiles}
+      {wordsShown && (
+        <DecisionPanelField
+          label={
+            scopeRequired
+              ? "本轮移出的范围（必填）"
+              : otherChosen
+                ? DECISION_PANEL_COPY.otherLabel
+                : DECISION_PANEL_COPY.noteLabel
+          }
+          htmlFor={`${formId}-words`}
+        >
+          <Textarea
+            id={`${formId}-words`}
+            required={noteRequired}
+            aria-label={`${q.id} 原话或补充说明`}
+            value={quote}
+            placeholder={files.placeholder}
+            onChange={(e) => setQuote(e.target.value)}
+            onFiles={files.onFiles}
+          />
+        </DecisionPanelField>
+      )}
+      {wordsShown && files.node}
+    </DecisionPanelChoose>
+  );
+  const footer = (
+    <DecisionPanelFooter
+      feedback={
+        // C-900: a refusal stays in this row, with the words and files.
+        <RequestFeedback
+          interactive
+          pending={action.busy}
+          pendingMessage="提交中…"
+          error={action.error}
+          message={action.message}
         />
-      </label>
-      {files.node}
-      <div className="action-row">
+      }
+      start={
+        <>
+          {!noteRequired && (
+            <Button
+              variant="ghost"
+              aria-expanded={noteOpen}
+              data-decision-note=""
+              onClick={() => setNoteOpen((open) => !open)}
+            >
+              <NoteIcon aria-hidden="true" />
+              {DECISION_PANEL_COPY.note}
+            </Button>
+          )}
+          {!paused && (
+            <Menu
+              label={DECISION_PANEL_COPY.more}
+              trigger={<MoreButton label={DECISION_PANEL_COPY.more} />}
+              items={comments}
+            />
+          )}
+        </>
+      }
+      end={
         <Button
           type="submit"
-          variant="primary"
+          form={formId}
+          size="regular"
+          variant="emphasis"
           disabled={action.busy || files.uploading || selected === ""}
         >
           {q.grouped_decisions
@@ -422,36 +505,10 @@ function Decision({
               : `按所选回答 ${q.id}`
             : resumeOnly && !otherChosen
               ? "增加一轮审核额度"
-              : "按所选拍板"}
+              : DECISION_PANEL_COPY.submit}
         </Button>
-        {!paused &&
-          (["request_information", "explain"] as const).map((kind) => (
-            <Button
-              key={kind}
-              disabled={action.busy || !q.card_id}
-              onClick={() =>
-                void action.run(
-                  [projectId, q.id, "comments", kind, quote],
-                  (key) =>
-                    client.decisionComment(projectId, q.id, kind, quote, key),
-                )
-              }
-            >
-              {kind === "request_information" ? "要求补充信息" : "请 PM 解释"}
-            </Button>
-          ))}
-      </div>
-      {/* C-900: a refusal stays in this row, with the words and files. */}
-      <NeedsFormFeedback>
-        <RequestFeedback
-          interactive
-          pending={action.busy}
-          pendingMessage="提交中…"
-          error={action.error}
-          message={action.message}
-        />
-      </NeedsFormFeedback>
-    </form>
+      }
+    />
   );
   return (
     <NeedsRow
@@ -462,54 +519,62 @@ function Decision({
       action={<NeedsOpenAction name={`处理 ${q.id}`} />}
       bodyClassName="needs-decision"
     >
-      {q.grouped_decisions ? (
-        <>
-          <section className="needs-decision-group" aria-label="同类待处理事项">
-            <p>本次只回答 {q.id}，其余事项仍待处理。</p>
-            {q.grouped_decisions.map((item) => (
-              <details className="needs-context" key={item.id}>
-                <summary className="needs-decision-group-summary">
-                  {item.id} · {item.question}
-                  {" · "}
-                  {item.blocking ? "阻塞工作" : "不阻塞工作"}
-                </summary>
-                <DecisionBrief
-                  decision={item}
-                  projectId={projectId}
-                  details={
-                    <>
-                      <EmployeeIdentity {...item} showTitle={false} />
-                      <StatusTag status={item.status} />
-                      {item.approval_target && (
-                        <p>审批版本：{item.approval_target}</p>
-                      )}
-                    </>
-                  }
-                >
-                  <DecisionOptionList q={item} tag={recommendedTag(item)} />
-                </DecisionBrief>
-              </details>
-            ))}
-          </section>
-          <p className="needs-answer-target">
-            当前回答 {q.id} ·{" "}
-            {q.grouped_decisions.find((item) => item.id === q.id)?.question}
-          </p>
-          {form}
-          <DecisionBriefDetails summary={PLAIN_SUMMARY_COPY.details}>
-            {meta}
-          </DecisionBriefDetails>
-        </>
-      ) : (
-        <DecisionBrief
-          decision={q}
-          projectId={projectId}
-          siblings={q.same_card_pending}
-          details={meta}
-        >
-          {form}
-        </DecisionBrief>
-      )}
+      <DecisionPanelFrame
+        aria-label={`拍板内容 ${q.id}`}
+        read={
+          q.grouped_decisions ? (
+            <>
+              <section
+                className="needs-decision-group"
+                aria-label="同类待处理事项"
+              >
+                <p>本次只回答 {q.id}，其余事项仍待处理。</p>
+                {q.grouped_decisions.map((item) => (
+                  <details className="needs-context" key={item.id}>
+                    <summary className="needs-decision-group-summary">
+                      {item.id} · {item.question}
+                      {" · "}
+                      {item.blocking ? "阻塞工作" : "不阻塞工作"}
+                    </summary>
+                    <DecisionBrief
+                      decision={item}
+                      projectId={projectId}
+                      details={
+                        <>
+                          <EmployeeIdentity {...item} showTitle={false} />
+                          <StatusTag status={item.status} />
+                          {item.approval_target && (
+                            <p>审批版本：{item.approval_target}</p>
+                          )}
+                        </>
+                      }
+                    >
+                      <DecisionOptionList q={item} tag={recommendedTag(item)} />
+                    </DecisionBrief>
+                  </details>
+                ))}
+              </section>
+              <p className="needs-answer-target">
+                当前回答 {q.id} ·{" "}
+                {q.grouped_decisions.find((item) => item.id === q.id)?.question}
+              </p>
+              <DecisionBriefDetails summary={PLAIN_SUMMARY_COPY.details}>
+                {meta}
+              </DecisionBriefDetails>
+            </>
+          ) : (
+            <DecisionRead
+              decision={q}
+              projectId={projectId}
+              question={false}
+              siblings={q.same_card_pending}
+              details={meta}
+            />
+          )
+        }
+        choose={chooser}
+        footer={footer}
+      />
       {!q.card_id && <p className="hint">项目级事项请在 PM 对话中补充说明。</p>}
       {q.trigger === "worktree_cleanup" && q.assignment_id && (
         <CopyCommand

@@ -160,48 +160,6 @@ export function DetailChoiceForm(
 ) {
   return <form {...props} className={styles.choiceForm} />;
 }
-/**
- * C-698: options answered inside DetailNextStep (a decision): a fieldset of
- * bordered single-choice rows, 4px apart. The legend is for screen readers.
- */
-export function DetailChoices({
-  legend,
-  children,
-  ...props
-}: Omit<ComponentProps<"fieldset">, "className"> & {
-  readonly legend: string;
-}) {
-  return (
-    <fieldset {...props} className={styles.choices}>
-      <legend className="visually-hidden">{legend}</legend>
-      {children}
-    </fieldset>
-  );
-}
-/** One option row: radio, name (14/20) with tags, a 13/20 muted detail line. */
-export function DetailChoice({
-  label,
-  tags,
-  detail,
-  ...props
-}: Omit<ComponentProps<"input">, "type" | "className" | "children"> & {
-  readonly label: ReactNode;
-  readonly tags?: ReactNode;
-  readonly detail?: ReactNode;
-}) {
-  return (
-    <label className={styles.choice} data-selected={props.checked || undefined}>
-      <input {...props} type="radio" className={styles.choiceRadio} />
-      <span className={styles.choiceText}>
-        <span className={styles.choiceName}>
-          {label}
-          {tags}
-        </span>
-        {detail && <span className={styles.choiceDetail}>{detail}</span>}
-      </span>
-    </label>
-  );
-}
 /** A short tag after an option name (“建议”). */
 export function DetailChoiceTag({
   children,

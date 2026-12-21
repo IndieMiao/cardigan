@@ -20,6 +20,7 @@ import {
 } from "../api.js";
 import { mergeNeedsPages } from "../components/NeedsYouTabs.js";
 import { changeControl } from "../testing/controls.js";
+import { decisionWords } from "../testing/decision-panel.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { NeedsYouPage } from "./NeedsYouPage.js";
 
@@ -228,7 +229,7 @@ test("C-1038: the scope filter and the tabs load on selection, preserve drafts a
   });
   const sections = () => needsYouSection.mock.calls.map((c) => c[1]);
   const view = render(<NeedsYouPage client={client} projectId="p-1" />);
-  const quote = await screen.findByLabelText("Q-1 原话或补充说明");
+  const quote = await decisionWords("Q-1");
   fireEvent.change(quote, { target: { value: "保留这段草稿" } });
   expect(screen.getByText("连接设备")).toBeTruthy();
   expect(tab("要你处理").classList.contains("has-attention")).toBe(true);
