@@ -1,3 +1,4 @@
+import { storyQuestionOpen } from "@cardigan/domain";
 import { useCallback, useRef, useState } from "react";
 import {
   ApiError,
@@ -21,7 +22,11 @@ import { DependencyGraphFacts } from "./layout/DependencyGraphLayout.js";
 import { StoryFilterHeading } from "./layout/StoryFilterLayout.js";
 import { Markdown, MarkdownBody } from "./Operations.js";
 import { RequestFeedback } from "./RequestFeedback.js";
-import { STORY_RESOLUTION_LABELS } from "./StoryDiscussion.js";
+import {
+  STORY_DRAFTED_OPEN,
+  STORY_RESOLUTION_LABELS,
+  storyDrafted,
+} from "./StoryDiscussion.js";
 import { StoryFilterButton } from "./StoryFilterButton.js";
 import { StoryProposalSection } from "./StoryProposal.js";
 import { Button } from "./ui/button.js";
@@ -194,6 +199,7 @@ function StoryQuestions({ detail }: { detail: CardDetail }) {
     (group) => group.questions.length > 0,
   );
   if (!groups.length) return null;
+  const drafted = storyDrafted(detail.card.story);
   return (
     <section className="card-purpose" aria-label="问题清单">
       <h2>问题清单</h2>
@@ -207,9 +213,11 @@ function StoryQuestions({ detail }: { detail: CardDetail }) {
               // biome-ignore lint/suspicious/noArrayIndexKey: A question is its number within the checklist.
               key={i}
               note={
-                q.resolution
+                !storyQuestionOpen(q) && q.resolution
                   ? `${STORY_RESOLUTION_LABELS[q.resolution.source]}：${q.resolution.value}`
-                  : `建议：${q.recommended}`
+                  : drafted
+                    ? STORY_DRAFTED_OPEN
+                    : `建议：${q.recommended}`
               }
             >
               {q.question}

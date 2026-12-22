@@ -2,6 +2,7 @@ import {
   isHumanAuthor,
   isHumanDecider,
   SYSTEM_MERGE_STALLED_MS,
+  storyOpenQuestions,
   storyProposalConfirmable,
 } from "@cardigan/domain";
 import {
@@ -214,10 +215,8 @@ export function cardNextSteps(
         can(detail.human_actions.find((action) => action.id === item.ref))
       )
         mine.push({ kind: "human-action", item });
-  const open = (card.story?.question_groups ?? []).reduce(
-    (n, group) => n + group.questions.filter((q) => !q.resolution).length,
-    0,
-  );
+  // C-1075: a legacy proposal default still waits for the human.
+  const open = storyOpenQuestions(card.story);
   const writer = role !== "observer";
   if (writer && card.story && open) mine.push({ kind: "questions", open });
   if (writer && card.story && storyProposalConfirmable(card))

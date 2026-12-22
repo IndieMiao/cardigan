@@ -134,13 +134,7 @@ async function openAtAnchor(client = fakeClient({ card: () => read() })) {
   fireEvent.wheel(window);
   document.documentElement.scrollTop = 320;
   const before = scroll.mock.calls.length;
-  // C-938: an own answer is typed after choosing 自己填写.
-  fireEvent.click(
-    within(screen.getByRole("radiogroup", { name: "第 4 题" })).getByRole(
-      "radio",
-      { name: "自己填写" },
-    ),
-  );
+  // C-1075: every open question has its own answer field.
   const input = screen.getByRole("textbox", { name: "第 4 题回答" });
   return { view, props, input, before };
 }
@@ -162,7 +156,7 @@ test("C-581 typing in question 4 while a live refresh lands keeps position, focu
   expect((input as HTMLInputElement).value).toBe("两列布局");
 });
 
-test("C-581 submitting the checklist (C-715) and accepting the group reload without jumping to the anchor", async () => {
+test("C-581 C-1075 submitting one answer and taking every recommendation reload without jumping to the anchor", async () => {
   let answered = false;
   const addComment = vi.fn(async () => {
     answered = true;
@@ -187,7 +181,11 @@ test("C-581 submitting the checklist (C-715) and accepting the group reload with
   const { view, input, before } = await openAtAnchor(client);
   // Clicking the button needs no pointer or key event to stay put.
   fireEvent.change(input, { target: { value: "两列" } });
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  fireEvent.click(
+    within(screen.getByRole("form", { name: "第 4 题" })).getByRole("button", {
+      name: "提交",
+    }),
+  );
   await waitFor(() => expect(addComment).toHaveBeenCalledTimes(1));
   await screen.findByText("提交回答");
   await landed();
@@ -198,7 +196,7 @@ test("C-581 submitting the checklist (C-715) and accepting the group reload with
   view.unmount();
   answered = false;
   const next = await openAtAnchor(client);
-  fireEvent.click(screen.getByRole("button", { name: "整组按默认" }));
+  fireEvent.click(screen.getByRole("button", { name: "全部按推荐" }));
   await waitFor(() => expect(addComment).toHaveBeenCalledTimes(2));
   await landed();
   relayout();
@@ -213,9 +211,7 @@ test("C-581 a refresh without any interaction ends the anchor follow; new entrie
   const view = render(<CardDetailPage {...props} />);
   await screen.findByRole("region", { name: "时间线记录" });
   await waitFor(() => expect(scroll).toHaveBeenCalled());
-  const input = within(
-    screen.getByRole("radiogroup", { name: "第 4 题" }),
-  ).getByRole("radio", { name: "按推荐" });
+  const input = screen.getByRole("button", { name: "第 4 题按推荐" });
   input.focus();
   const before = scroll.mock.calls.length;
   extra = [

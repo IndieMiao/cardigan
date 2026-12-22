@@ -1,32 +1,58 @@
-import type { StoryQuestionGroup, StoryReply } from "@cardigan/domain";
-import { useEffect, useRef, useState } from "react";
+import {
+  currentStoryProposal,
+  type StoryQuestionGroup,
+  type StoryReply,
+  storyQuestionOpen,
+} from "@cardigan/domain";
+import { useRef, useState } from "react";
 import {
   type CardiganClient,
   type CardView,
   describeWriteError,
 } from "../api.js";
 import { referenceHref } from "../refs.js";
+import { StatusTag } from "./Foundation.js";
 import { IdTag } from "./IdTag.js";
 import {
-  ChecklistActions,
-  ChecklistChoices,
-  ChecklistField,
+  ChecklistAlert,
+  ChecklistAnswer,
   ChecklistItem,
-  ChecklistNote,
   ChecklistPanel,
   ChecklistSection,
 } from "./layout/ChecklistLayout.js";
-import { RequestFeedback } from "./RequestFeedback.js";
 import { Button } from "./ui/button.js";
-import { Input, RadioChoice } from "./ui/input.js";
-import { useDraftLeaveGuard } from "./useDraftLeaveGuard.js";
+import { Input } from "./ui/input.js";
+
+/**
+ * C-1075: an open question while an unconfirmed proposal exists: the
+ * proposal was written on its recommendation and changes once answered.
+ */
+export const STORY_DRAFTED_OPEN = "未答：方案暂按推荐写，你回答后会改";
 
 /** How a question was settled (also listed in the story overview). */
 export const STORY_RESOLUTION_LABELS = {
   answer: "已回答",
-  accepted_default: "已接受默认",
-  proposal_default: "未答，方案按默认",
+  accepted_default: "已按推荐",
+  // Legacy (before C-1074): still open, see storyQuestionOpen.
+  proposal_default: STORY_DRAFTED_OPEN,
 } as const;
+
+/** C-1075: the tag on a question that waits for the human. */
+export const STORY_WAITING_LABEL = "待你回答";
+
+/** The comment each reply posts; the server appends what was settled. */
+const REPLY_BODIES: Record<StoryReply["action"], string> = {
+  answer: "提交回答",
+  accept_recommended: "按推荐",
+  accept_defaults: "全部按推荐",
+  submit_answers: "提交回答",
+};
+
+/** Whether open questions currently stand on a proposal's recommendation. */
+export function storyDrafted(story: CardView["story"]): boolean {
+  const proposal = currentStoryProposal(story);
+  return !!proposal && !proposal.confirmed;
+}
 
 export function StoryDiscussion({
   story,
@@ -43,6 +69,7 @@ export function StoryDiscussion({
   cardId: string;
   reload: () => void;
 }) {
+  const drafted = storyDrafted(story);
   return (
     <ChecklistSection
       label="需求澄清"
@@ -58,17 +85,13 @@ export function StoryDiscussion({
             cardId,
           )}
           closed={closed}
-          projectId={projectId}
-          cardId={cardId}
+          drafted={drafted}
           submit={async (reply, key) => {
             await client.addComment(
               projectId,
               cardId,
               {
-                body:
-                  reply.action === "accept_defaults"
-                    ? "清单按默认"
-                    : "提交回答",
+                body: REPLY_BODIES[reply.action],
                 story_discussion: reply,
               },
               key,
@@ -81,213 +104,179 @@ export function StoryDiscussion({
   );
 }
 
-/**
- * C-715: unsent answers survive the ways out a page cannot intercept (browser
- * back/forward); every other way out asks first. Keyed by card and checklist.
- * C-938: each question takes its recommendation until "自己填写" is chosen;
- * text typed there is kept while it is switched back, but only sent for the
- * questions still on "自己填写".
- */
-interface Draft {
-  readonly custom: Readonly<Record<number, boolean>>;
-  readonly answers: Readonly<Record<number, string>>;
-}
-const drafts = new Map<string, Draft>();
+/** What is being written: one question, or the whole checklist. */
+type Target = number | "all";
 
+/**
+ * C-1075: every question is settled on its own, by its typed answer or by
+ * "按推荐"; "全部按推荐" takes the recommendation for every open one. Typed
+ * text is not kept when the page is left (no prompt). A failed write keeps
+ * the text and shows the reason under its question.
+ */
 function QuestionGroup({
   group,
   href,
   closed,
-  projectId,
-  cardId,
+  drafted,
   submit,
 }: {
   group: StoryQuestionGroup;
   href: string | undefined;
   closed: boolean;
-  projectId: string;
-  cardId: string;
+  drafted: boolean;
   submit: (reply: StoryReply, key: string) => Promise<void>;
 }) {
-  const draftId = `${projectId}/${cardId}/${group.id}`;
-  const [draft, setDraft] = useState<Draft>(
-    () => drafts.get(draftId) ?? { custom: {}, answers: {} },
-  );
-  const { custom, answers } = draft;
-  const inputs = useRef(new Map<number, HTMLInputElement>());
-  const focusOn = useRef<number>(undefined);
-  const [busy, setBusy] = useState(false),
-    [sent, setSent] = useState(false),
-    [error, setError] = useState("");
+  const [answers, setAnswers] = useState<Readonly<Record<number, string>>>({});
+  const [busy, setBusy] = useState<Target>();
+  // Written, locked until the reloaded checklist shows the server's resolution.
+  const [sent, setSent] = useState<ReadonlySet<Target>>(new Set());
+  const [errors, setErrors] = useState<
+    Readonly<Partial<Record<Target, string>>>
+  >({});
   const retryKeys = useRef(new Map<string, string>());
-  const open = group.questions.flatMap((q, i) => (q.resolution ? [] : [i + 1]));
-  const own = open.filter((number) => custom[number]);
-  const filled = own.flatMap((number) => {
-    const answer = (answers[number] ?? "").trim();
-    return answer ? [{ number, answer }] : [];
-  });
-  const editable = !closed && !sent && open.length > 0;
-  const forget = () => drafts.delete(draftId);
-  const { ask, dialog } = useDraftLeaveGuard(
-    editable && filled.length > 0,
-    projectId,
-    cardId,
-    forget,
-    "放弃未提交的回答？",
+  const inputs = useRef(new Map<number, HTMLInputElement>());
+  const open = group.questions.flatMap((q, i) =>
+    storyQuestionOpen(q) ? [i + 1] : [],
   );
-  useEffect(() => {
-    if (
-      editable &&
-      (Object.values(draft.custom).some(Boolean) ||
-        Object.values(draft.answers).some((a) => a.trim()))
-    )
-      drafts.set(draftId, draft);
-    else drafts.delete(draftId);
-  }, [draftId, editable, draft]);
-  function choose(number: number, typed: boolean) {
-    if (typed) focusOn.current = number;
-    setDraft({ answers, custom: { ...custom, [number]: typed } });
-  }
-  async function send(reply: StoryReply) {
-    if (busy || sent) return;
-    setBusy(true);
-    setError("");
+  const editable = !closed && open.length > 0;
+  const locked = (target: Target) =>
+    busy !== undefined || sent.has("all") || sent.has(target);
+  async function send(target: Target, reply: StoryReply) {
+    if (locked(target)) return;
+    setBusy(target);
+    setErrors(({ [target]: _, ...rest }) => rest);
     const payload = JSON.stringify(reply),
       key = retryKeys.current.get(payload) ?? crypto.randomUUID();
     retryKeys.current.set(payload, key);
     try {
       await submit(reply, key);
       retryKeys.current.delete(payload);
-      forget();
-      // Locked until the reloaded checklist shows the server's resolutions.
-      setSent(true);
+      setSent((done) => new Set(done).add(target));
     } catch (e) {
-      setError(describeWriteError(e));
+      setErrors((current) => ({ ...current, [target]: describeWriteError(e) }));
     } finally {
-      setBusy(false);
+      setBusy(undefined);
     }
   }
-  const defaults = open.length - own.length;
-  function submitAnswers() {
-    const blank = own.find((number) => !(answers[number] ?? "").trim());
-    if (blank !== undefined) {
-      setError(`第 ${blank} 题未填写`);
-      inputs.current.get(blank)?.focus();
+  function answer(number: number) {
+    const text = (answers[number] ?? "").trim();
+    if (!text) {
+      setErrors((current) => ({ ...current, [number]: "请先填写回答" }));
+      inputs.current.get(number)?.focus();
       return;
     }
-    void send({
-      action: "submit_answers",
+    void send(number, {
+      action: "answer",
       group_id: group.id,
-      answers: filled,
+      number,
+      answer: text,
     });
   }
   return (
-    <>
-      <ChecklistPanel
-        disabled={busy || (sent && open.length > 0)}
-        title={
-          <>
-            问题清单 <IdTag id={group.id} label="" href={href} />
-          </>
-        }
-        actions={
-          !closed &&
-          open.length > 0 && (
-            <ChecklistActions>
-              <Button variant="primary" onClick={submitAnswers}>
-                提交
-              </Button>
-              {defaults > 0 && (
-                <ChecklistNote>{defaults} 题按推荐</ChecklistNote>
-              )}
-              <Button
-                variant="outline"
-                onClick={() =>
-                  ask(
-                    () =>
-                      void send({
-                        action: "accept_defaults",
-                        group_id: group.id,
-                      }),
-                  )
-                }
-              >
-                整组按默认
-              </Button>
-            </ChecklistActions>
-          )
-        }
-      >
-        {group.questions.map((q, i) => {
-          const number = i + 1;
-          return (
-            <ChecklistItem
-              key={`${group.id}-${number}`}
-              title={q.question}
-              context={
-                <>
-                  推荐：{q.recommended} · 影响：{q.impact}
-                </>
-              }
-            >
-              {q.resolution ? (
-                <p>
-                  {STORY_RESOLUTION_LABELS[q.resolution.source]}：
-                  {q.resolution.value}
-                </p>
-              ) : (
-                !closed && (
-                  <>
-                    <ChecklistChoices label={`第 ${number} 题`}>
-                      <RadioChoice
-                        name={`${group.id}-${number}`}
-                        checked={!custom[number]}
-                        onChange={() => choose(number, false)}
-                      >
-                        按推荐
-                      </RadioChoice>
-                      <RadioChoice
-                        name={`${group.id}-${number}`}
-                        checked={!!custom[number]}
-                        onChange={() => choose(number, true)}
-                      >
-                        自己填写
-                      </RadioChoice>
-                    </ChecklistChoices>
-                    {custom[number] && (
-                      <ChecklistField>
-                        <Input
-                          aria-label={`第 ${number} 题回答`}
-                          ref={(input) => {
-                            if (!input) return;
-                            inputs.current.set(number, input);
-                            if (focusOn.current === number) {
-                              focusOn.current = undefined;
-                              input.focus();
-                            }
-                            return () => {
-                              inputs.current.delete(number);
-                            };
-                          }}
-                          value={answers[number] ?? ""}
-                          onChange={(e) =>
-                            setDraft({
-                              custom,
-                              answers: { ...answers, [number]: e.target.value },
-                            })
-                          }
-                        />
-                      </ChecklistField>
-                    )}
-                  </>
-                )
-              )}
-            </ChecklistItem>
-          );
-        })}
-      </ChecklistPanel>
-      {error && <RequestFeedback error={error} />}
-      {dialog}
-    </>
+    <ChecklistPanel
+      disabled={false}
+      title={
+        <>
+          问题清单 <IdTag id={group.id} label="" href={href} />
+        </>
+      }
+      headActions={
+        editable && (
+          <Button
+            variant="outline"
+            aria-disabled={locked("all") || undefined}
+            onClick={() =>
+              void send("all", {
+                action: "accept_defaults",
+                group_id: group.id,
+              })
+            }
+          >
+            全部按推荐
+          </Button>
+        )
+      }
+      actions={errors.all && <ChecklistAlert>{errors.all}</ChecklistAlert>}
+    >
+      {group.questions.map((q, i) => {
+        const number = i + 1;
+        const waiting = storyQuestionOpen(q);
+        const error = errors[number];
+        return (
+          <ChecklistItem
+            key={`${group.id}-${number}`}
+            title={q.question}
+            tag={
+              waiting && <StatusTag status="open" label={STORY_WAITING_LABEL} />
+            }
+            context={
+              <>
+                推荐：{q.recommended} · 影响：{q.impact}
+              </>
+            }
+          >
+            {!waiting && q.resolution ? (
+              <p>
+                {STORY_RESOLUTION_LABELS[q.resolution.source]}：
+                {q.resolution.value}
+              </p>
+            ) : (
+              <>
+                {drafted && <p>{STORY_DRAFTED_OPEN}</p>}
+                {editable && (
+                  <ChecklistAnswer
+                    label={`第 ${number} 题`}
+                    onSubmit={() => answer(number)}
+                  >
+                    <Input
+                      ref={(input) => {
+                        if (!input) return;
+                        inputs.current.set(number, input);
+                        return () => {
+                          inputs.current.delete(number);
+                        };
+                      }}
+                      aria-label={`第 ${number} 题回答`}
+                      aria-invalid={error ? true : undefined}
+                      readOnly={locked(number)}
+                      value={answers[number] ?? ""}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setAnswers((current) => ({
+                          ...current,
+                          [number]: value,
+                        }));
+                      }}
+                    />
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      aria-disabled={locked(number) || undefined}
+                    >
+                      提交
+                    </Button>
+                    <Button
+                      variant="outline"
+                      aria-label={`第 ${number} 题按推荐`}
+                      aria-disabled={locked(number) || undefined}
+                      onClick={() =>
+                        void send(number, {
+                          action: "accept_recommended",
+                          group_id: group.id,
+                          number,
+                        })
+                      }
+                    >
+                      按推荐
+                    </Button>
+                  </ChecklistAnswer>
+                )}
+                {error && <ChecklistAlert>{error}</ChecklistAlert>}
+              </>
+            )}
+          </ChecklistItem>
+        );
+      })}
+    </ChecklistPanel>
   );
 }
