@@ -209,6 +209,11 @@ const stagingEntries = () =>
 const fresher = (op: string) =>
   `KEY_${op.replaceAll("-", "").slice(0, 8).toUpperCase()}`;
 
+/**
+ * C-1082: process starts in the current test. Each start loads every module
+ * again (about 250 ms idle, seconds on a busy runner), so a test keeps to two.
+ */
+let starts = 0;
 /** One confirmation in a child process; resolves with its messages and exit code. */
 async function child(
   mode: string,
@@ -216,6 +221,7 @@ async function child(
   values: Record<string, string> = {},
   replay?: unknown,
 ) {
+  starts += 1;
   const proc = fork(
     fileURLToPath(
       new URL("../../test-support/launch-secrets-crash.mjs", import.meta.url),
@@ -315,6 +321,7 @@ beforeEach(async () => {
   faults.filesStampCalls = 0;
   faults.renameCheckReadFails = false;
   faults.published = [];
+  starts = 0;
   dir = mkdtempSync(join(tmpdir(), "launch-matrix-"));
   file = join(dir, "launch.yaml");
   writeFileSync(file, config, { mode: 0o600 });
@@ -348,6 +355,7 @@ afterEach(async () => {
   await h?.close();
   vi.restoreAllMocks();
   rmSync(dir, { force: true, recursive: true });
+  expect(starts).toBeLessThanOrEqual(2);
 });
 
 // A2 (V-2727:1): fresh names stay distinct within one change; each value
