@@ -62,6 +62,7 @@ import {
   type TimelineEntryId,
   type UpstreamDiagnosis,
   type UpstreamHoldDetail,
+  unresponsiveStandingAction,
   type WorkerInspectionRequest,
   withdrawRecoveredHostOpsAction,
   withdrawUnstartedStallRestart,
@@ -2732,10 +2733,24 @@ export class HostOpsService {
           persistEffect(tx, project, effect);
           return effect.data;
         });
+      // C-1081: the system's restart of a standing PM silent on Card MCP.
+      const unresponsive = unresponsiveStandingAction(read(), action.action_id);
+      const takenAt = eventById(read().events, action.action_id)?.created_at;
       // C-625: a confirmed idle standing PM past the threshold no longer
       // waits on the upstream diagnosis; nothing else is relaxed.
       const mayStop = (idleOverdue = false) => {
         if (this.closing || !current()) return false;
+        if (unresponsive) {
+          // Any Card MCP call since the restart began may be a card write in
+          // progress: never stop under it (the patrol withdraws the attempt).
+          const at = read().assignments.find(
+            (v) => v.id === action.assignment_id,
+          )?.last_mcp_activity_at;
+          if (!takenAt || (at && at > takenAt)) {
+            fail("card_mcp_active");
+            return false;
+          }
+        }
         if (
           action.dispatch_stall_id &&
           (evidenceFailure ||
@@ -2815,6 +2830,12 @@ export class HostOpsService {
             action.action_id,
             activity,
           );
+          // C-1081 (KES-H-20): a session whose Card MCP is gone still
+          // "works" answering each bell with "cannot connect". Harness
+          // activity alone does not hold this restart: the exit flow only
+          // types into the bound, idle, empty editor (rechecked in the send
+          // slot) and never signals a terminal reporting a turn.
+          if (unresponsive && held?.cause === "agent_busy") return true;
           fail(
             upstreamHoldReason(held),
             held,
@@ -2855,7 +2876,9 @@ export class HostOpsService {
           ? action.runtime_ref
           : null;
       const remindStanding = () => {
-        if (standingRef && !this.closing)
+        // C-1081: the unresponsive recovery settles its own attempt (retry,
+        // then one Needs You item); no separate reminder for the same stall.
+        if (standingRef && !this.closing && !unresponsive)
           remindStandingExitOverdue(
             store,
             project,

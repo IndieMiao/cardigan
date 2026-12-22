@@ -4,6 +4,7 @@ import {
   type Clock,
   type CommandState,
   DEFAULT_UNRESPONSIVE_STANDING_MS,
+  DEFAULT_UNRESPONSIVE_STANDING_RETRY,
   type HostOpsExecution,
   openUnresponsiveStandingRestarts,
   type ProjectId,
@@ -11,7 +12,11 @@ import {
   type Runtime,
   type RuntimeRef,
   recordUnresponsiveStandingFailure,
+  retryUnresponsiveStandingRestart,
+  stalledUnresponsiveRetries,
   UNRESPONSIVE_STANDING_EVENTS,
+  type UnresponsiveStandingRetry,
+  unresponsiveStandingCoverage,
   withdrawUnresponsiveStandingRestart,
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
@@ -46,22 +51,56 @@ export const DEFAULT_UNRESPONSIVE_STANDING_IDLE_MS = 60_000;
 export function unresponsiveStandingPolicy(
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): UnresponsiveStandingPolicy {
-  const read = (name: string, fallback: number) => {
-    const raw = env[name];
-    if (raw === undefined || raw === "") return fallback;
-    const value = Number(raw);
-    if (!/^\d+$/u.test(raw) || !Number.isSafeInteger(value) || value <= 0)
-      throw new Error(`Invalid ${name}`);
-    return value;
-  };
   return {
-    threshold_ms: read(
+    threshold_ms: positive(
+      env,
       "CARDIGAN_UNRESPONSIVE_STANDING_MS",
       DEFAULT_UNRESPONSIVE_STANDING_MS,
     ),
-    idle_ms: read(
+    idle_ms: positive(
+      env,
       "CARDIGAN_UNRESPONSIVE_STANDING_IDLE_MS",
       DEFAULT_UNRESPONSIVE_STANDING_IDLE_MS,
+    ),
+  };
+}
+
+function positive(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+  fallback: number,
+) {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const value = Number(raw);
+  if (!/^\d+$/u.test(raw) || !Number.isSafeInteger(value) || value <= 0)
+    throw new Error(`Invalid ${name}`);
+  return value;
+}
+
+/**
+ * C-1081 retry policy: attempts per stuck Run (including the first), the
+ * pause between them and how long after that pause the next attempt may take
+ * to begin; unset variables keep the defaults, invalid ones fail.
+ */
+export function unresponsiveStandingRetryPolicy(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): UnresponsiveStandingRetry {
+  return {
+    attempts: positive(
+      env,
+      "CARDIGAN_UNRESPONSIVE_STANDING_ATTEMPTS",
+      DEFAULT_UNRESPONSIVE_STANDING_RETRY.attempts,
+    ),
+    retry_ms: positive(
+      env,
+      "CARDIGAN_UNRESPONSIVE_STANDING_RETRY_MS",
+      DEFAULT_UNRESPONSIVE_STANDING_RETRY.retry_ms,
+    ),
+    next_attempt_ms: positive(
+      env,
+      "CARDIGAN_UNRESPONSIVE_STANDING_NEXT_ATTEMPT_MS",
+      DEFAULT_UNRESPONSIVE_STANDING_RETRY.next_attempt_ms,
     ),
   };
 }
@@ -103,7 +142,18 @@ export class UnresponsiveStandingRecovery {
     private owns: (ref: RuntimeRef) => boolean = () => true,
     private policy: UnresponsiveStandingPolicy = unresponsiveStandingPolicy(),
     private exit: StandingExitPolicy = standingExitPolicy(),
+    private retry: UnresponsiveStandingRetry = unresponsiveStandingRetryPolicy(),
   ) {}
+
+  /** C-1081: whether this recovery still covers the Assignment's silent Run. */
+  covers(state: CommandState, assignment_id: Assignment["id"]) {
+    return !!unresponsiveStandingCoverage(
+      state,
+      assignment_id,
+      this.clock.now(),
+      this.retry,
+    );
+  }
 
   /**
    * Synchronous pass: settles open attempts and reports whether any standing
@@ -115,7 +165,13 @@ export class UnresponsiveStandingRecovery {
     this.settle(project, state);
     const now = this.clock.now();
     const candidates = state.assignments.filter((a) =>
-      planUnresponsiveStandingRestart(state, a, now, this.policy.threshold_ms),
+      planUnresponsiveStandingRestart(
+        state,
+        a,
+        now,
+        this.policy.threshold_ms,
+        this.retry,
+      ),
     );
     if (!candidates.length)
       for (const key of this.idleSince.keys())
@@ -141,6 +197,7 @@ export class UnresponsiveStandingRecovery {
         a,
         now,
         this.policy.threshold_ms,
+        this.retry,
       );
       const ref = a.runtime_ref;
       if (!plan || !ref || !this.owns(ref)) continue;
@@ -232,6 +289,7 @@ export class UnresponsiveStandingRecovery {
             typeof beginUnresponsiveStandingRestart
           >[2]["run_id"],
           threshold_ms: this.policy.threshold_ms,
+          retry: this.retry,
           snapshot,
           observation,
         },
@@ -242,17 +300,53 @@ export class UnresponsiveStandingRecovery {
   }
 
   /**
-   * Close attempts that cannot succeed: a definite exit failure or an intent
-   * that ended without a successor fail at once, a still-unsettled one after
-   * the standing exit's overdue time. A session that called Card MCP again
-   * before any stop step simply keeps running.
+   * Close attempts that cannot succeed. A session that called Card MCP again
+   * before any stop step simply keeps running. A definite exit failure after
+   * a stop step goes to the human at once. C-1081: an attempt that sent no
+   * stop step (the session was only judged busy, or nothing was proved by the
+   * deadline) is tried again later while attempts remain; the deadline leaves
+   * the exit flow its own overdue pass and grace first, so it never races it.
    */
   private settle(project: ProjectId, state: CommandState) {
+    // C-1081 (V-3954): a retry whose next attempt never began (the terminal
+    // stayed busy, so its idle prompt never came) is the human's now; the
+    // failure reuses an item still open for the Assignment.
+    for (const request of stalledUnresponsiveRetries(
+      state,
+      this.clock.now(),
+      this.retry,
+    )) {
+      const p = request.payload as { assignment_id?: string };
+      const reason = state.events.findLast(
+        (e) =>
+          e.type === UNRESPONSIVE_STANDING_EVENTS.settled &&
+          (e.payload as { request_id?: string }).request_id === request.id,
+      )?.payload as { reason?: string } | undefined;
+      this.write(
+        project,
+        (fresh, ports) =>
+          recordUnresponsiveStandingFailure(
+            fresh,
+            system(project),
+            {
+              request_id: request.id,
+              reason: `next_attempt_not_started${reason?.reason ? `:${reason.reason}` : ""}`,
+              retry: this.retry,
+            },
+            ports,
+          ),
+        (fresh) =>
+          recoveryPm(fresh.assignments.find((v) => v.id === p.assignment_id)),
+      );
+    }
     const open = openUnresponsiveStandingRestarts(state);
     if (!open.length) return;
     const now = Date.parse(this.clock.now());
     for (const o of open) {
-      const p = o.request.payload as { assignment_id?: string };
+      const p = o.request.payload as {
+        assignment_id?: string;
+        run_id?: string;
+      };
       const a = state.assignments.find((v) => v.id === p.assignment_id);
       const steps = standingExitSteps(state.events, o.action_id);
       const stopping = steps.some((s) =>
@@ -283,13 +377,43 @@ export class UnresponsiveStandingRecovery {
             (e.payload as { action_id?: string }).action_id === o.action_id,
         )
         .map((e) => (e.payload as { reason?: string }).reason ?? "");
+      const definite = o.pending ? deferred.find(definiteFailure) : undefined;
+      // A stop step that may have reached the session; a refusal that sent
+      // nothing (withdrawn) does not count.
+      const sent = steps.filter(
+        (s) =>
+          s.step === "terminal_kill" ||
+          s.step === "exited" ||
+          (s.step === "exit_command" && s.payload.withdrawn !== true) ||
+          (s.step === "terminate" && s.payload.outcome !== "withdrawn"),
+      );
+      // Measured from the first such step once one was taken.
+      const since = Date.parse(sent[0]?.at ?? o.request.created_at);
+      const late =
+        now - since >= this.exit.overdue_ms + this.exit.grace_ms
+          ? `standing_exit_overdue${deferred.length ? `:${deferred.at(-1)}` : ""}`
+          : undefined;
       const reason = !o.pending
         ? (o.finished_reason ?? "restart_withdrawn")
-        : (deferred.find(definiteFailure) ??
-          (now - Date.parse(o.request.created_at) >= this.exit.overdue_ms
-            ? `standing_exit_overdue${deferred.length ? `:${deferred.at(-1)}` : ""}`
-            : undefined));
+        : (definite ?? late);
       if (!reason) continue;
+      const attempts = state.events.filter(
+        (e) =>
+          e.type === UNRESPONSIVE_STANDING_EVENTS.restart &&
+          e.actor.kind === "system" &&
+          (e.payload as { run_id?: string }).run_id === p.run_id,
+      ).length;
+      if (!definite && !sent.length && attempts < this.retry.attempts) {
+        this.write(project, (fresh, ports) =>
+          retryUnresponsiveStandingRestart(
+            fresh,
+            system(project),
+            { request_id: o.request.id, reason },
+            ports,
+          ),
+        );
+        continue;
+      }
       this.write(
         project,
         (fresh, ports) =>
@@ -319,10 +443,15 @@ export class UnresponsiveStandingRecovery {
       if (!effect.ok) return;
       persistEffect(tx, project, effect.value);
       const event = effect.value.data;
+      const settled = event.payload as {
+        result?: string;
+        reused_human_action?: boolean;
+      };
       if (
         !inform ||
         event.type !== UNRESPONSIVE_STANDING_EVENTS.settled ||
-        (event.payload as { result?: string }).result !== "failed"
+        settled.result !== "failed" ||
+        settled.reused_human_action
       )
         return;
       recordNotification(this.store.database, {
