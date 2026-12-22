@@ -287,6 +287,50 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
       ];
     }),
   ) as unknown as PlainSummary;
+  // C-1079: the sources go in at creation, so the human review the submission
+  // raises already shows the files uploaded onto the products (C-809).
+  const system_completion: NonNullable<Delivery["system_completion"]> = {
+    version: 1,
+    binding,
+    products: products.map((v) => ({
+      delivery_id: v.id,
+      subject: v.subject,
+      summary: v.summary,
+      plain_summary: v.plain_summary ?? null,
+      known_gaps: v.known_gaps,
+    })),
+    reviews: reviews.map((r) => {
+      const reviewAuthor = `assignment:${d.get("runs", r.run_id).assignment_id}`;
+      const notes = [...d.state.timeline, ...d.timeline]
+        .filter(
+          (t) =>
+            !t.retracted &&
+            t.author === reviewAuthor &&
+            ((t.type === "review" &&
+              t.run_id === r.run_id &&
+              ![
+                "pass",
+                "conditional",
+                "reject",
+                "增量复核（只改测试）：pass",
+              ].includes(t.body)) ||
+              t.refs.some((ref) => ref.kind === "review" && ref.id === r.id)),
+        )
+        .map((t) => ({ timeline_entry_id: t.id, body: t.body }));
+      return {
+        review_id: r.id,
+        delivery_id: r.delivery_id,
+        target_sha: r.target_sha,
+        work_item_id: r.work_item_id,
+        kind: r.kind,
+        issues: r.issues,
+        ...(r.followup_card_id ? { followup_card_id: r.followup_card_id } : {}),
+        attachments: r.attachments,
+        acceptance_evidence: notes,
+        acceptance_evidence_missing: notes.length === 0,
+      };
+    }),
+  };
   // Use a scratch draft: a failed shared inspect/precondition must leave no writes.
   const probe = new CommandDraft(d.state, d.actor, d.tool, d.ports);
   for (const c of d.changes) probe.put(c.collection, c.entity);
@@ -306,6 +350,7 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
         ...(primary.branch ? { branch: primary.branch } : {}),
       },
       primary,
+      system_completion,
     ),
   );
   if (
@@ -314,54 +359,7 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
   )
     return null;
   const delivery = unwrap(submitted);
-  const result: Delivery = {
-    ...probe.get("deliveries", delivery.id),
-    system_completion: {
-      version: 1,
-      binding,
-      products: products.map((v) => ({
-        delivery_id: v.id,
-        subject: v.subject,
-        summary: v.summary,
-        plain_summary: v.plain_summary ?? null,
-        known_gaps: v.known_gaps,
-      })),
-      reviews: reviews.map((r) => {
-        const reviewAuthor = `assignment:${d.get("runs", r.run_id).assignment_id}`;
-        const notes = [...d.state.timeline, ...d.timeline]
-          .filter(
-            (t) =>
-              !t.retracted &&
-              t.author === reviewAuthor &&
-              ((t.type === "review" &&
-                t.run_id === r.run_id &&
-                ![
-                  "pass",
-                  "conditional",
-                  "reject",
-                  "增量复核（只改测试）：pass",
-                ].includes(t.body)) ||
-                t.refs.some((ref) => ref.kind === "review" && ref.id === r.id)),
-          )
-          .map((t) => ({ timeline_entry_id: t.id, body: t.body }));
-        return {
-          review_id: r.id,
-          delivery_id: r.delivery_id,
-          target_sha: r.target_sha,
-          work_item_id: r.work_item_id,
-          kind: r.kind,
-          issues: r.issues,
-          ...(r.followup_card_id
-            ? { followup_card_id: r.followup_card_id }
-            : {}),
-          attachments: r.attachments,
-          acceptance_evidence: notes,
-          acceptance_evidence_missing: notes.length === 0,
-        };
-      }),
-    },
-  };
-  probe.put("deliveries", result);
+  const result = probe.get("deliveries", delivery.id);
   for (const c of probe.changes) d.put(c.collection, c.entity);
   d.events.push(...probe.events);
   d.timeline.push(...probe.timeline);

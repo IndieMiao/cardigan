@@ -367,6 +367,11 @@ export interface VerifiedDelivery {
   readonly test_review?: TestReviewProof;
   /** C-946: the experiment commit the host pinned for this report. */
   readonly experiment?: PreparedExperiment;
+  /**
+   * C-1079: a system completion's sources, present from creation so the
+   * human review raised on submission already sees the products' files.
+   */
+  readonly system_completion?: Delivery["system_completion"];
 }
 function binding(d: CommandDraft, subject: DeliverySubject): string {
   const a = d.assignment;
@@ -854,6 +859,9 @@ export function deliverySubmission(
         : {}),
       ...(predecessor ? { supersedes: predecessor.id } : {}),
       ...(recheck ? { recheck_of: recheck.previous.id } : {}),
+      ...(system && verified.system_completion
+        ? { system_completion: verified.system_completion }
+        : {}),
     };
     if (matchingTest) {
       const withProof: Delivery = {
@@ -983,6 +991,7 @@ export function systemCompletionSubmission(
   d: CommandDraft,
   p: SubmitDeliveryParams,
   product: Delivery,
+  system_completion: NonNullable<Delivery["system_completion"]>,
 ): Delivery {
   ensure(
     d.actor.kind === "system" && d.tool === "system_complete_card",
@@ -993,6 +1002,7 @@ export function systemCompletionSubmission(
     [proof]: true,
     binding: "system",
     evidence: product.evidence,
+    system_completion,
   })(d);
 }
 
