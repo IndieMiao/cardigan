@@ -25,7 +25,6 @@ import {
   sessionTurnEnded,
   stoppedByHuman,
   systemTurnOwner,
-  unresponsiveStandingCoverage,
   type WithdrawnRecoveryDiagnosis,
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
@@ -682,7 +681,7 @@ export class StallPatrol {
       // another alert or overdue nag for the same disconnect duplicates it.
       const covered = (row: DispatchStall) =>
         row.kind === "running_wait" &&
-        !!unresponsiveStandingCoverage(state, row.assignment_id);
+        this.unresponsive.covers(state, row.assignment_id);
       for (const original of overdueStallHandoffs(
         state.events,
         rows,

@@ -210,11 +210,17 @@ function disconnectedPmOps() {
   };
 }
 
-test("retry defaults: 3 attempts per Run, 5 minutes apart; invalid values fail", () => {
+test("retry defaults: 3 attempts per Run, 5 minutes apart, the next one begun within 10 minutes; invalid values fail", () => {
   expect(unresponsiveStandingRetryPolicy({})).toEqual({
     attempts: 3,
     retry_ms: 5 * MIN,
+    next_attempt_ms: 10 * MIN,
   });
+  expect(() =>
+    unresponsiveStandingRetryPolicy({
+      CARDIGAN_UNRESPONSIVE_STANDING_NEXT_ATTEMPT_MS: "x",
+    }),
+  ).toThrow("CARDIGAN_UNRESPONSIVE_STANDING_NEXT_ATTEMPT_MS");
   expect(
     unresponsiveStandingRetryPolicy({
       CARDIGAN_UNRESPONSIVE_STANDING_ATTEMPTS: "1",
@@ -401,6 +407,48 @@ test("a busy terminal is never stopped: attempts run out into exactly one human 
       restart_blocked_reason: CLIENT_EXECUTION_UNCONFIRMED_REASON,
     },
   ]);
+});
+
+test("V-3954: a terminal that stays busy after the first retry goes to one human item within the window and raises no other alert", async () => {
+  const { f, terminal, signal, events, patrol, alerts, untilRequest, stall } =
+    disconnectedPmOps();
+  await untilRequest();
+  const since = f.clock.now();
+  // The reviewer's probe: busy from the first attempt on, 120 minutes of
+  // patrols, a new missed notice every 10 minutes.
+  terminal.agent = "working";
+  let human: string | undefined;
+  for (let i = 0; i < 240; i++) {
+    if (i % 20 === 0) stall();
+    await patrol();
+    if (!human && f.state().human_actions.length) human = f.clock.now();
+  }
+  expect(signal).not.toHaveBeenCalled();
+  expect(events(UNRESPONSIVE_STANDING_EVENTS.restart)).toHaveLength(1);
+  const settled = events(UNRESPONSIVE_STANDING_EVENTS.settled);
+  expect(settled.map((e) => (e.payload as { result?: string }).result)).toEqual(
+    ["retry", "failed"],
+  );
+  const [retry, failed] = settled;
+  expect((required(failed).payload as { reason: string }).reason).toMatch(
+    /^next_attempt_not_started:standing_exit_overdue/u,
+  );
+  // Handed over within retry interval + next-attempt window (+ one patrol).
+  const policy = unresponsiveStandingRetryPolicy({});
+  expect(
+    Date.parse(required(human)) - Date.parse(required(retry).created_at),
+  ).toBeLessThanOrEqual(policy.retry_ms + policy.next_attempt_ms + 30_000);
+  const open = f.state().human_actions.filter((h) => h.status === "open");
+  expect(open).toHaveLength(1);
+  expect(open[0]?.instructions).toContain("cardigan pm restart --ops");
+  // The item covers the stuck Run: no extra stall alert or overdue nag.
+  expect(alerts(since)).toEqual([]);
+  expect(
+    f.store
+      .listNotifications({ project_id: f.project })
+      .filter((n) => n.event_id === failed?.id)
+      .map((n) => n.recipient),
+  ).toEqual([{ kind: "pm_office" }]);
 });
 
 test("a Card MCP call after the restart began holds the stop and withdraws the attempt; the session keeps running", async () => {

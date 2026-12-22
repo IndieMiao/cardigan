@@ -13,8 +13,10 @@ import {
   type RuntimeRef,
   recordUnresponsiveStandingFailure,
   retryUnresponsiveStandingRestart,
+  stalledUnresponsiveRetries,
   UNRESPONSIVE_STANDING_EVENTS,
   type UnresponsiveStandingRetry,
+  unresponsiveStandingCoverage,
   withdrawUnresponsiveStandingRestart,
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
@@ -77,8 +79,9 @@ function positive(
 }
 
 /**
- * C-1081 retry policy: attempts per stuck Run (including the first) and the
- * pause between them; unset variables keep the defaults, invalid ones fail.
+ * C-1081 retry policy: attempts per stuck Run (including the first), the
+ * pause between them and how long after that pause the next attempt may take
+ * to begin; unset variables keep the defaults, invalid ones fail.
  */
 export function unresponsiveStandingRetryPolicy(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -93,6 +96,11 @@ export function unresponsiveStandingRetryPolicy(
       env,
       "CARDIGAN_UNRESPONSIVE_STANDING_RETRY_MS",
       DEFAULT_UNRESPONSIVE_STANDING_RETRY.retry_ms,
+    ),
+    next_attempt_ms: positive(
+      env,
+      "CARDIGAN_UNRESPONSIVE_STANDING_NEXT_ATTEMPT_MS",
+      DEFAULT_UNRESPONSIVE_STANDING_RETRY.next_attempt_ms,
     ),
   };
 }
@@ -136,6 +144,16 @@ export class UnresponsiveStandingRecovery {
     private exit: StandingExitPolicy = standingExitPolicy(),
     private retry: UnresponsiveStandingRetry = unresponsiveStandingRetryPolicy(),
   ) {}
+
+  /** C-1081: whether this recovery still covers the Assignment's silent Run. */
+  covers(state: CommandState, assignment_id: Assignment["id"]) {
+    return !!unresponsiveStandingCoverage(
+      state,
+      assignment_id,
+      this.clock.now(),
+      this.retry,
+    );
+  }
 
   /**
    * Synchronous pass: settles open attempts and reports whether any standing
@@ -290,6 +308,37 @@ export class UnresponsiveStandingRecovery {
    * the exit flow its own overdue pass and grace first, so it never races it.
    */
   private settle(project: ProjectId, state: CommandState) {
+    // C-1081 (V-3954): a retry whose next attempt never began (the terminal
+    // stayed busy, so its idle prompt never came) is the human's now; the
+    // failure reuses an item still open for the Assignment.
+    for (const request of stalledUnresponsiveRetries(
+      state,
+      this.clock.now(),
+      this.retry,
+    )) {
+      const p = request.payload as { assignment_id?: string };
+      const reason = state.events.findLast(
+        (e) =>
+          e.type === UNRESPONSIVE_STANDING_EVENTS.settled &&
+          (e.payload as { request_id?: string }).request_id === request.id,
+      )?.payload as { reason?: string } | undefined;
+      this.write(
+        project,
+        (fresh, ports) =>
+          recordUnresponsiveStandingFailure(
+            fresh,
+            system(project),
+            {
+              request_id: request.id,
+              reason: `next_attempt_not_started${reason?.reason ? `:${reason.reason}` : ""}`,
+              retry: this.retry,
+            },
+            ports,
+          ),
+        (fresh) =>
+          recoveryPm(fresh.assignments.find((v) => v.id === p.assignment_id)),
+      );
+    }
     const open = openUnresponsiveStandingRestarts(state);
     if (!open.length) return;
     const now = Date.parse(this.clock.now());

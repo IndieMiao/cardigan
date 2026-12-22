@@ -11,6 +11,7 @@ import {
   planUnresponsiveStandingRestart,
   recordUnresponsiveStandingFailure,
   retryUnresponsiveStandingRestart,
+  stalledUnresponsiveRetries,
   UNRESPONSIVE_STANDING_EVENTS,
   unresponsiveStandingAction,
   unresponsiveStandingCoverage,
@@ -143,7 +144,9 @@ test("an attempt without a stop step closes for a retry: no human item, the inte
   const { event, action_id } = f.begin();
   expect(event.payload).toMatchObject({ attempt: 1 });
   expect(unresponsiveStandingAction(f.state, action_id)).toBe(true);
-  expect(unresponsiveStandingCoverage(f.state, f.owner.id)).toEqual({
+  expect(
+    unresponsiveStandingCoverage(f.state, f.owner.id, at(f.time), RETRY),
+  ).toEqual({
     status: "automatic",
     request_id: event.id,
   });
@@ -165,7 +168,9 @@ test("an attempt without a stop step closes for a retry: no human item, the inte
   expect(hostOpsPending(f.state.events, f.owner.id)).toBe(false);
   expect(openUnresponsiveStandingRestarts(f.state)).toEqual([]);
   // Still the system's while it waits for the next attempt.
-  expect(unresponsiveStandingCoverage(f.state, f.owner.id)).toEqual({
+  expect(
+    unresponsiveStandingCoverage(f.state, f.owner.id, at(f.time), RETRY),
+  ).toEqual({
     status: "automatic",
     request_id: event.id,
   });
@@ -233,7 +238,9 @@ test("a failure still ends automatic attempts for the Run and hands the item to 
     result: "failed",
     human_action_id: item?.id,
   });
-  expect(unresponsiveStandingCoverage(f.state, f.owner.id)).toEqual({
+  expect(
+    unresponsiveStandingCoverage(f.state, f.owner.id, at(f.time), RETRY),
+  ).toEqual({
     status: "human",
     human_action_id: item?.id,
   });
@@ -315,4 +322,77 @@ test("only the system retries", () => {
       f.io,
     ).ok,
   ).toBe(false);
+});
+
+test("V-3954: a retry whose next attempt never begins goes to the human within the window, as one item", () => {
+  const f = setup();
+  f.time = 16 * MIN;
+  const { event } = f.begin();
+  f.time = 22 * MIN;
+  f.retry(event.id);
+  const deadline = 22 * MIN + RETRY.retry_ms + RETRY.next_attempt_ms;
+  // The terminal never returns to its idle prompt: no second attempt.
+  f.time = deadline - 1;
+  expect(stalledUnresponsiveRetries(f.state, at(f.time), RETRY)).toEqual([]);
+  expect(
+    recordUnresponsiveStandingFailure(
+      f.state,
+      system,
+      { request_id: event.id, reason: "early", retry: RETRY },
+      f.io,
+    ).ok,
+  ).toBe(false);
+  expect(
+    unresponsiveStandingCoverage(f.state, f.owner.id, at(f.time), RETRY),
+  ).toMatchObject({ status: "automatic" });
+  f.time = deadline;
+  expect(
+    stalledUnresponsiveRetries(f.state, at(f.time), RETRY).map((e) => e.id),
+  ).toEqual([event.id]);
+  const failed = value(
+    recordUnresponsiveStandingFailure(
+      f.state,
+      system,
+      {
+        request_id: event.id,
+        reason: "next_attempt_not_started:standing_exit_overdue",
+        retry: RETRY,
+      },
+      f.io,
+    ),
+  );
+  f.state = apply(f.state, failed);
+  const item = openUnresponsiveStandingHumanAction(f.state, f.owner.id);
+  expect(f.state.human_actions).toHaveLength(1);
+  expect(failed.data.payload).toMatchObject({
+    request_id: event.id,
+    result: "failed",
+    human_action_id: item?.id,
+  });
+  expect(
+    unresponsiveStandingCoverage(f.state, f.owner.id, at(f.time), RETRY),
+  ).toEqual({ status: "human", human_action_id: item?.id });
+  // Closed: no more attempts, no second escalation.
+  expect(stalledUnresponsiveRetries(f.state, at(f.time), RETRY)).toEqual([]);
+  f.time += 60 * MIN;
+  expect(f.plan()).toBeUndefined();
+});
+
+test("a session that reaches Card MCP again after a retry is neither covered nor escalated", () => {
+  const f = setup();
+  f.time = 16 * MIN;
+  const { event } = f.begin();
+  f.time = 22 * MIN;
+  f.retry(event.id);
+  f.state = {
+    ...f.state,
+    assignments: f.state.assignments.map((a) =>
+      a.id === f.owner.id ? { ...a, last_mcp_activity_at: at(23 * MIN) } : a,
+    ),
+  };
+  f.time = 60 * MIN;
+  expect(stalledUnresponsiveRetries(f.state, at(f.time), RETRY)).toEqual([]);
+  expect(
+    unresponsiveStandingCoverage(f.state, f.owner.id, at(f.time), RETRY),
+  ).toBeUndefined();
 });

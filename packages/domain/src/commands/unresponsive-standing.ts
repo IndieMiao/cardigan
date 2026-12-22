@@ -42,15 +42,19 @@ export const DEFAULT_UNRESPONSIVE_STANDING_MS = 15 * 60_000;
  * session was only judged busy, or the exit was not proved in time) is not
  * the human's yet. The same Run is tried again after `retry_ms`, at most
  * `attempts` times in all; only then, or after a stop step that could not be
- * proved, does one Needs You item open.
+ * proved, does one Needs You item open. A next attempt that has not begun
+ * `next_attempt_ms` after the retry interval (the terminal never came back
+ * to its idle prompt) goes to the human as well.
  */
 export interface UnresponsiveStandingRetry {
   readonly attempts: number;
   readonly retry_ms: number;
+  readonly next_attempt_ms: number;
 }
 export const DEFAULT_UNRESPONSIVE_STANDING_RETRY: UnresponsiveStandingRetry = {
   attempts: 3,
   retry_ms: 5 * 60_000,
+  next_attempt_ms: 10 * 60_000,
 };
 /** Settled results that leave the Run to a later automatic attempt. */
 const RETRYABLE = new Set(["retry", "withdrawn"]);
@@ -220,6 +224,8 @@ export function openUnresponsiveStandingHumanAction(
 export function unresponsiveStandingCoverage(
   state: CommandState,
   assignment_id: Assignment["id"],
+  now: string,
+  retry: UnresponsiveStandingRetry = DEFAULT_UNRESPONSIVE_STANDING_RETRY,
 ):
   | { readonly status: "automatic"; readonly request_id: Event["id"] }
   | { readonly status: "human"; readonly human_action_id: HumanActionId }
@@ -234,9 +240,58 @@ export function unresponsiveStandingCoverage(
   const run = state.runs.find((r) => r.id === run_id);
   if (run?.status !== "running") return;
   const settled = settlements(state).get(last.id);
-  if (!settled || settledResult(settled) === "retry")
-    return { status: "automatic", request_id: last.id };
-  return;
+  if (!settled) return { status: "automatic", request_id: last.id };
+  if (settledResult(settled) !== "retry") return;
+  // The session reached Card MCP again: it is no longer silent.
+  const a = state.assignments.find((v) => v.id === assignment_id);
+  if (a?.last_mcp_activity_at && a.last_mcp_activity_at > settled.created_at)
+    return;
+  // Bounded: the recovery turns a next attempt that never began into a
+  // Needs You item at `retry_ms + next_attempt_ms`; past twice that window
+  // (should that write ever not happen) the ordinary stall alerts resume.
+  return Date.parse(now) - Date.parse(settled.created_at) <
+    retry.retry_ms + 2 * retry.next_attempt_ms
+    ? { status: "automatic", request_id: last.id }
+    : undefined;
+}
+
+/**
+ * C-1081 (V-3954): retry settlements whose next attempt never began. The Run
+ * is still running and silent, no later attempt exists, and the retry
+ * interval plus `next_attempt_ms` has passed (KES-H-20 with a terminal that
+ * stays busy: the idle prompt the next attempt needs never comes).
+ */
+export function stalledUnresponsiveRetries(
+  state: CommandState,
+  now: string,
+  retry: UnresponsiveStandingRetry = DEFAULT_UNRESPONSIVE_STANDING_RETRY,
+) {
+  const settled = settlements(state);
+  const requests = requestsFor(state, () => true);
+  return requests.filter((request) => {
+    const p = request.payload as RequestPayload;
+    const s = settled.get(request.id);
+    if (!s || settledResult(s) !== "retry") return false;
+    if (laterFor(requests, request, p.run_id)) return false;
+    const run = state.runs.find((r) => r.id === p.run_id);
+    const a = state.assignments.find((v) => v.id === p.assignment_id);
+    return (
+      run?.status === "running" &&
+      a?.status === "active" &&
+      !(a.last_mcp_activity_at && a.last_mcp_activity_at > s.created_at) &&
+      Date.parse(now) - Date.parse(s.created_at) >=
+        retry.retry_ms + retry.next_attempt_ms
+    );
+  });
+}
+function laterFor(
+  requests: readonly Event[],
+  request: Event,
+  run_id: string | undefined,
+) {
+  return requests
+    .slice(requests.indexOf(request) + 1)
+    .some((e) => (e.payload as RequestPayload).run_id === run_id);
 }
 
 function who(state: CommandState, a: Assignment) {
@@ -471,15 +526,32 @@ export function retryUnresponsiveStandingRestart(
 export function recordUnresponsiveStandingFailure(
   state: CommandState,
   actor: Actor,
-  p: { readonly request_id: Event["id"]; readonly reason: string },
+  p: {
+    readonly request_id: Event["id"];
+    readonly reason: string;
+    /** C-1081: also closes a retry whose next attempt never began. */
+    readonly retry?: UnresponsiveStandingRetry;
+  },
   ports: CommandPorts,
 ) {
   return command(state, actor, "manage_host_ops_action", ports, (d) => {
     ensure(d.actor.kind === "system", "unauthorized", "System only");
     text(p.reason, "reason");
-    const open = openUnresponsiveStandingRestarts(d.state).find(
-      (o) => o.request.id === p.request_id,
+    const stalled = stalledUnresponsiveRetries(d.state, d.now, p.retry).find(
+      (e) => e.id === p.request_id,
     );
+    const open =
+      openUnresponsiveStandingRestarts(d.state).find(
+        (o) => o.request.id === p.request_id,
+      ) ??
+      (stalled
+        ? {
+            request: stalled,
+            action_id: (stalled.payload as { action_id: Event["id"] })
+              .action_id,
+            pending: false,
+          }
+        : undefined);
     ensure(open, "stale_target", "Restart already settled");
     const request = open.request.payload as {
       assignment_id: Assignment["id"];
