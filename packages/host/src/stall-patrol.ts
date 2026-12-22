@@ -25,6 +25,7 @@ import {
   sessionTurnEnded,
   stoppedByHuman,
   systemTurnOwner,
+  unresponsiveStandingCoverage,
   type WithdrawnRecoveryDiagnosis,
 } from "@cardigan/domain";
 import { loadCommandState, persistEffect } from "@cardigan/mcp-server";
@@ -676,12 +677,19 @@ export class StallPatrol {
           key(e.payload as unknown as DispatchStall),
         ),
       );
+      // C-1081 (KES-H-21): the silent running Run of a standing PM is
+      // already the unresponsive recovery's, or its open Needs You item's;
+      // another alert or overdue nag for the same disconnect duplicates it.
+      const covered = (row: DispatchStall) =>
+        row.kind === "running_wait" &&
+        !!unresponsiveStandingCoverage(state, row.assignment_id);
       for (const original of overdueStallHandoffs(
         state.events,
         rows,
         this.clock.now(),
       )) {
         const row = original.payload as unknown as DispatchStall;
+        if (covered(row)) continue;
         const event = {
           id: tx.ids.nextEventId(),
           seq: tx.ids.nextEventSequence(project, row.card_id ?? undefined),
@@ -708,7 +716,7 @@ export class StallPatrol {
         });
       }
       for (const stall of rows) {
-        if (turnKey(stall) || sent.has(key(stall))) continue;
+        if (turnKey(stall) || sent.has(key(stall)) || covered(stall)) continue;
         const held = heldStallRecipient(state, stall);
         const event = {
           id: tx.ids.nextEventId(),

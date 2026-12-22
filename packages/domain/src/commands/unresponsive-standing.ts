@@ -30,11 +30,30 @@ import { stoppedByHuman } from "./stop-state.js";
  */
 export const UNRESPONSIVE_STANDING_EVENTS = {
   restart: "unresponsive_standing_restart_requested",
-  /** Closed without a successor: `result` is `failed` or `withdrawn`. */
+  /** Closed without a successor: `result` is `failed`, `withdrawn` or
+   * (C-1081) `retry`. */
   settled: "unresponsive_standing_restart_settled",
 } as const;
 /** Default Card MCP silence before the session counts as unresponsive. */
 export const DEFAULT_UNRESPONSIVE_STANDING_MS = 15 * 60_000;
+
+/**
+ * C-1081 (KES-H-20/H-21): an attempt that never sent a stop step (the old
+ * session was only judged busy, or the exit was not proved in time) is not
+ * the human's yet. The same Run is tried again after `retry_ms`, at most
+ * `attempts` times in all; only then, or after a stop step that could not be
+ * proved, does one Needs You item open.
+ */
+export interface UnresponsiveStandingRetry {
+  readonly attempts: number;
+  readonly retry_ms: number;
+}
+export const DEFAULT_UNRESPONSIVE_STANDING_RETRY: UnresponsiveStandingRetry = {
+  attempts: 3,
+  retry_ms: 5 * 60_000,
+};
+/** Settled results that leave the Run to a later automatic attempt. */
+const RETRYABLE = new Set(["retry", "withdrawn"]);
 
 export interface UnresponsiveStandingPlan {
   readonly assignment_id: Assignment["id"];
@@ -68,6 +87,7 @@ export function planUnresponsiveStandingRestart(
   a: Assignment,
   now: string,
   threshold_ms = DEFAULT_UNRESPONSIVE_STANDING_MS,
+  retry: UnresponsiveStandingRetry = DEFAULT_UNRESPONSIVE_STANDING_RETRY,
 ): UnresponsiveStandingPlan | undefined {
   if (
     a.scope !== "standing" ||
@@ -102,15 +122,21 @@ export function planUnresponsiveStandingRestart(
   if (!quiet_since) return;
   const quiet_ms = Date.parse(now) - Date.parse(quiet_since);
   if (!(quiet_ms >= threshold_ms)) return;
-  // One automatic attempt per Run; a failure is the human's.
-  if (
-    eventsOfType(state.events, UNRESPONSIVE_STANDING_EVENTS.restart).some(
-      (e) =>
-        e.actor.kind === "system" &&
-        (e.payload as { run_id?: string }).run_id === run.id,
+  // C-1081: a bounded number of attempts per Run, spaced by `retry_ms`;
+  // an open attempt or a failure (already the human's) stops further ones.
+  const prior = requestsFor(state, (p) => p.run_id === run.id);
+  if (prior.length) {
+    const settled = settlements(state);
+    const outcomes = prior.map((e) => settled.get(e.id));
+    const last = outcomes.at(-1);
+    if (
+      prior.length >= retry.attempts ||
+      outcomes.some((o) => !o || !RETRYABLE.has(settledResult(o))) ||
+      !last ||
+      Date.parse(now) - Date.parse(last.created_at) < retry.retry_ms
     )
-  )
-    return;
+      return;
+  }
   return {
     assignment_id: a.id,
     run_id: run.id,
@@ -118,6 +144,99 @@ export function planUnresponsiveStandingRestart(
     quiet_ms,
     card_id: eventById(state.events, run.trigger_event_id)?.card_id ?? null,
   };
+}
+
+type RequestPayload = {
+  assignment_id?: string;
+  run_id?: string;
+  action_id?: string;
+  card_id?: CardId;
+};
+/** The system's restart requests matching `match`, oldest first. */
+function requestsFor(
+  state: CommandState,
+  match: (p: RequestPayload) => boolean,
+) {
+  return eventsOfType(
+    state.events,
+    UNRESPONSIVE_STANDING_EVENTS.restart,
+  ).filter(
+    (e) => e.actor.kind === "system" && match(e.payload as RequestPayload),
+  );
+}
+/** Settlement per request id. */
+function settlements(state: CommandState) {
+  return new Map(
+    eventsOfType(state.events, UNRESPONSIVE_STANDING_EVENTS.settled).map(
+      (e) => [(e.payload as { request_id?: string }).request_id, e] as const,
+    ),
+  );
+}
+const settledResult = (e: Event) =>
+  (e.payload as { result?: string }).result ?? "";
+
+/** C-1081: is this host action an automatic unresponsive-standing restart? */
+export function unresponsiveStandingAction(
+  state: Pick<CommandState, "events">,
+  action_id: string,
+) {
+  return eventsOfType(state.events, UNRESPONSIVE_STANDING_EVENTS.restart).some(
+    (e) =>
+      e.actor.kind === "system" &&
+      (e.payload as RequestPayload).action_id === action_id,
+  );
+}
+
+/**
+ * C-1081: the open Needs You item an earlier failed attempt opened for this
+ * Assignment. One disconnected session is one item, however many Runs or
+ * attempts it took.
+ */
+export function openUnresponsiveStandingHumanAction(
+  state: CommandState,
+  assignment_id: Assignment["id"],
+) {
+  const ids = new Set(
+    eventsOfType(state.events, UNRESPONSIVE_STANDING_EVENTS.settled)
+      .filter((e) => {
+        const p = e.payload as { assignment_id?: string; result?: string };
+        return (
+          e.actor.kind === "system" &&
+          p.assignment_id === assignment_id &&
+          p.result === "failed"
+        );
+      })
+      .map((e) => (e.payload as { human_action_id?: string }).human_action_id),
+  );
+  return state.human_actions.find((h) => ids.has(h.id) && h.status === "open");
+}
+
+/**
+ * C-1081: who handles the silent running Run of this standing PM right now.
+ * `automatic`: an attempt is open or another one is due; `human`: the item
+ * of a failed attempt is still open. Stall rows of that Run then carry no
+ * second alert (KES-H-21 duplicated KES-H-20).
+ */
+export function unresponsiveStandingCoverage(
+  state: CommandState,
+  assignment_id: Assignment["id"],
+):
+  | { readonly status: "automatic"; readonly request_id: Event["id"] }
+  | { readonly status: "human"; readonly human_action_id: HumanActionId }
+  | undefined {
+  const item = openUnresponsiveStandingHumanAction(state, assignment_id);
+  if (item) return { status: "human", human_action_id: item.id };
+  const last = requestsFor(state, (p) => p.assignment_id === assignment_id).at(
+    -1,
+  );
+  if (!last) return;
+  const { run_id } = last.payload as RequestPayload;
+  const run = state.runs.find((r) => r.id === run_id);
+  if (run?.status !== "running") return;
+  const settled = settlements(state).get(last.id);
+  if (!settled || settledResult(settled) === "retry")
+    return { status: "automatic", request_id: last.id };
+  return;
 }
 
 function who(state: CommandState, a: Assignment) {
@@ -157,6 +276,7 @@ export function beginUnresponsiveStandingRestart(
     readonly assignment_id: Assignment["id"];
     readonly run_id: Run["id"];
     readonly threshold_ms: number;
+    readonly retry?: UnresponsiveStandingRetry;
     readonly snapshot: NonNullable<HostOpsExecution["snapshot"]>;
     /** Host observation of the bound terminal, for the audit only. */
     readonly observation: string;
@@ -176,6 +296,7 @@ export function beginUnresponsiveStandingRestart(
       a,
       d.now,
       p.threshold_ms,
+      p.retry,
     );
     ensure(
       plan?.run_id === p.run_id,
@@ -190,7 +311,10 @@ export function beginUnresponsiveStandingRestart(
       snapshot: p.snapshot,
       standing_pm_stall: true,
     });
-    const body = `${who(d.state, a)}的 ${plan.run_id} 已 ${minutes} 分钟没有任何 Card MCP 请求，终端停在空输入框；系统按 pm restart 的方式换新会话：先停旧终端并确认退出，再在原 Assignment 上启动新会话，待办、拍板和已读游标不变。`;
+    // C-1081: 1-based automatic attempt for this Run (counted before begin).
+    const n = requestsFor(d.state, (v) => v.run_id === plan.run_id).length + 1;
+    const attempt = n > 1 ? `（第 ${n} 次尝试）` : "";
+    const body = `${who(d.state, a)}的 ${plan.run_id} 已 ${minutes} 分钟没有任何 Card MCP 请求，终端停在空输入框；系统按 pm restart 的方式换新会话${attempt}：先停旧终端并确认退出，再在原 Assignment 上启动新会话，待办、拍板和已读游标不变。`;
     const event = notice(
       d,
       UNRESPONSIVE_STANDING_EVENTS.restart,
@@ -202,6 +326,7 @@ export function beginUnresponsiveStandingRestart(
         quiet_since: plan.quiet_since,
         quiet_ms: plan.quiet_ms,
         threshold_ms: p.threshold_ms,
+        attempt: n,
         action_id: action.action_id,
         observation: p.observation,
         ...(plan.card_id ? { card_id: plan.card_id } : {}),
@@ -295,6 +420,50 @@ export function withdrawUnresponsiveStandingRestart(
 }
 
 /**
+ * C-1081, system-only: the attempt sent no stop step and cannot finish now
+ * (KES-H-20: the session answering bells was judged busy until the exit
+ * deadline). The intent closes without a human item; the planner offers the
+ * same Run again after the retry interval while attempts remain.
+ */
+export function retryUnresponsiveStandingRestart(
+  state: CommandState,
+  actor: Actor,
+  p: { readonly request_id: Event["id"]; readonly reason: string },
+  ports: CommandPorts,
+) {
+  return command(state, actor, "manage_host_ops_action", ports, (d) => {
+    ensure(d.actor.kind === "system", "unauthorized", "System only");
+    text(p.reason, "reason");
+    const open = openUnresponsiveStandingRestarts(d.state).find(
+      (o) => o.request.id === p.request_id,
+    );
+    ensure(open, "stale_target", "Restart already settled");
+    const request = open.request.payload as {
+      assignment_id: Assignment["id"];
+      run_id: string;
+      attempt?: number;
+    };
+    if (open.pending)
+      d.emit("host_ops_action_finished", undefined, {
+        action_id: open.action_id,
+        assignment_id: request.assignment_id,
+        result: "withdrawn_restart_retry",
+        reason: p.reason,
+        body: `常驻 PM ${request.assignment_id} 这次自动换会话没有发出停止步骤（${p.reason}），系统稍后再试。`,
+      });
+    return d.emit(UNRESPONSIVE_STANDING_EVENTS.settled, undefined, {
+      request_id: open.request.id,
+      action_id: open.action_id,
+      assignment_id: request.assignment_id,
+      run_id: request.run_id,
+      result: "retry",
+      reason: p.reason,
+      attempt: request.attempt ?? 1,
+    });
+  });
+}
+
+/**
  * System-only: the automatic restart failed. A still-pending intent is
  * closed first (the human's `pm restart` takes the same lock and proves the
  * exit itself), then one Needs You item carries the reason.
@@ -326,9 +495,28 @@ export function recordUnresponsiveStandingFailure(
         reason: p.reason,
         body: `常驻 PM ${a.id} 自动换会话失败（${p.reason}），已转人工处理。`,
       });
+    const summary = `${who(d.state, a)}的 ${request.run_id} 长时间没有 Card MCP 请求，系统自动换会话失败：${p.reason}。`;
+    // C-1081: one disconnected session is one Needs You item.
+    const existing = openUnresponsiveStandingHumanAction(d.state, a.id);
+    if (existing)
+      return notice(
+        d,
+        UNRESPONSIVE_STANDING_EVENTS.settled,
+        request.card_id ?? null,
+        {
+          request_id: open.request.id,
+          action_id: open.action_id,
+          assignment_id: a.id,
+          run_id: request.run_id,
+          result: "failed",
+          reason: p.reason,
+          human_action_id: existing.id,
+          reused_human_action: true,
+        },
+        `${summary}人工待办 ${existing.id} 仍未完成，不再另建。`,
+      );
     const id = d.ids.next(d.state.project_id, "human_action") as HumanActionId;
     const restart = humanRestartCommand(a, d.state.project_id);
-    const summary = `${who(d.state, a)}的 ${request.run_id} 长时间没有 Card MCP 请求，系统自动换会话失败：${p.reason}。`;
     const instructions = `${summary}\n1. 在主机上执行：${restart}。它先确认旧终端已退出，再为 ${a.id} 启动新会话；Assignment、待办和拍板不变。\n2. 命令报告旧终端没有确认退出时，核对该终端及 Agent 进程后重试同一命令。\n3. 新会话启动后把本事项标记完成。`;
     d.put("human_actions", {
       id,
@@ -338,7 +526,7 @@ export function recordUnresponsiveStandingFailure(
       triage: "human",
       blocked_work_items: [],
       instructions,
-      why_human: `系统只自动换一次会话，这次没有成功（${p.reason}），需要人在主机上重开。`,
+      why_human: `系统自动换会话没有成功（${p.reason}），需要人在主机上重开。`,
       expected_return: `执行 ${restart} 后新会话启动，标记完成。`,
     });
     d.emit(
@@ -349,6 +537,7 @@ export function recordUnresponsiveStandingFailure(
         assignment_id: a.id,
         host_ops_action_id: open.action_id,
         disposition: "human",
+        cause: "unresponsive_standing",
       },
       { type: "human_action", body: instructions, human_action_id: id },
     );
@@ -360,6 +549,7 @@ export function recordUnresponsiveStandingFailure(
         request_id: open.request.id,
         action_id: open.action_id,
         assignment_id: a.id,
+        run_id: request.run_id,
         result: "failed",
         reason: p.reason,
         human_action_id: id,

@@ -48,6 +48,13 @@ export type StallKind =
   | "resume_not_dispatched"
   | "standing_backlog"
   | "owner_not_woken";
+/**
+ * C-1081: when `client_execution_unconfirmed` lifts. The Run still counts as
+ * executing, so nothing here may start a second session for it.
+ */
+export const CLIENT_EXECUTION_UNCONFIRMED_REASON =
+  "Run 仍算在执行：会话结束本轮、重新调用 Card MCP 或终端退出后解除；常驻 PM 长时间没有 Card MCP 请求时由系统自动换会话，几次都换不成才交人。";
+
 export interface DispatchStall {
   kind: StallKind;
   assignment_id: Assignment["id"];
@@ -319,7 +326,9 @@ export function dispatchStallCauses(
             restart_blocked_reason:
               ASSIGNMENT_MISFIT_REASONS[blocked as AssignmentMisfit],
           }
-        : {}),
+        : blocked === "client_execution_unconfirmed"
+          ? { restart_blocked_reason: CLIENT_EXECUTION_UNCONFIRMED_REASON }
+          : {}),
       machine_id: a.machine_id,
     });
   }
