@@ -3379,19 +3379,10 @@ test("Office posts a checklist and proposal through MCP; reads show defaults, th
     card: {
       story: {
         discussion_rounds: 0,
-        question_groups: [
-          {
-            id: ask.id,
-            questions: [
-              {
-                resolution: {
-                  source: "proposal_default",
-                  value: "一栏",
-                  entry_id: plan.id,
-                },
-              },
-            ],
-          },
+        // C-1074: the proposal answers nothing; the question still waits.
+        question_groups: [{ id: ask.id, questions: [{ question: "布局？" }] }],
+        unanswered_questions: [
+          { group_id: ask.id, number: 1, question: "布局？" },
         ],
       },
     },
@@ -3399,7 +3390,16 @@ test("Office posts a checklist and proposal through MCP; reads show defaults, th
   });
   expect(
     await ok(office, "get_updates", { card_id, since_seq: ask.event_seq }),
-  ).toMatchObject({ timeline: [{ body: expect.stringContaining("按默认") }] });
+  ).toMatchObject({
+    timeline: [
+      {
+        id: plan.id,
+        body: expect.stringContaining(
+          `${ask.id} 第 1 题待你回答（方案暂按推荐写：一栏）`,
+        ),
+      },
+    ],
+  });
 });
 
 test("Office submits a versioned decomposition through MCP; get_card shows every version and the human still confirms", async () => {

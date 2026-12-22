@@ -253,7 +253,7 @@ const schemas = {
       ])
       .optional()
       .describe(
-        "常驻 Office 在需求卡发问题清单（ask），或提交拆解方案（propose，未答题按默认；带 children 时生成可由人一键确认开卡的新版本，不代替确认）。",
+        "常驻 Office 在需求卡发问题清单（ask），或提交拆解方案（propose）。未答题不会按默认，方案里列为“待你回答”；人逐题回答或选“按推荐”之前不能确认开卡（get_card 的 story.unanswered_questions）。带 children 时生成可由人一键确认开卡的新版本，不代替确认。",
       ),
     story_summary: z
       .boolean()

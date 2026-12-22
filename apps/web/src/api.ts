@@ -241,6 +241,10 @@ export interface CardView {
   readonly parent_card_id?: string;
   readonly story?: import("@cardigan/domain").StoryState & {
     discussion_rounds?: number;
+    /** C-1074: what still blocks confirming the proposal. */
+    unanswered_questions?: ReturnType<
+      typeof import("@cardigan/domain").storyUnansweredQuestions
+    >;
   };
   readonly story_progress?: {
     children: { id: string; title: string; status: CardStatus }[];

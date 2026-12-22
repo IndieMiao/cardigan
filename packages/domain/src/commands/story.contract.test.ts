@@ -358,28 +358,23 @@ test("one round per group with a human response; implicit defaults never approve
   const defaults = send(human, { action: "accept_defaults", group_id: second });
   send(office, ask); // no human reply to the third group
   const plan = send(office, { action: "propose" });
-  expect(plan.body).toContain("按默认");
+  // C-1074: a proposal names what still waits and answers nothing itself.
+  expect(plan.body).toContain(`${first} 第 2 题待你回答`);
+  expect(plan.body).not.toContain("按默认");
   const resolved = story().question_groups?.map((g) =>
     g.questions.map((q) => q.resolution),
   );
   expect(resolved).toEqual([
-    [
-      { source: "answer", value: "两列", entry_id: reply.id },
-      { source: "proposal_default", value: "按时间", entry_id: plan.id },
-    ],
+    [{ source: "answer", value: "两列", entry_id: reply.id }, undefined],
     ["单列", "按时间"].map((value) => ({
       source: "accepted_default",
       value,
       entry_id: defaults.id,
     })),
-    ["单列", "按时间"].map((value) => ({
-      source: "proposal_default",
-      value,
-      entry_id: plan.id,
-    })),
+    [undefined, undefined],
   ]);
   expect(storyDiscussionRounds(story())).toBe(2);
-  expect(post(human, { action: "accept_defaults", group_id: first }).ok).toBe(
+  expect(post(human, { action: "accept_defaults", group_id: second }).ok).toBe(
     false,
   );
   expect(f.state.cards.filter((c) => c.parent_card_id === f.parent.id)).toEqual(
@@ -434,14 +429,21 @@ test("ordinary supersession cannot invalidate checklist or resolution evidence; 
   });
   cannotReplace(human, accepted);
   const plan = send(office, { action: "propose" });
-  cannotReplace(office, plan);
-  expect(plan.body).toContain(`${group.id} 第 1 题按默认：单列`);
+  expect(plan.body).toContain(
+    `${group.id} 第 1 题待你回答（方案暂按推荐写：单列）`,
+  );
+  const recommended = send(human, {
+    action: "accept_recommended",
+    group_id: group.id,
+    number: 1,
+  });
+  cannotReplace(human, recommended);
   expect(
     story().question_groups?.map((g) =>
       g.questions.map((q) => q.resolution?.entry_id),
     ),
   ).toEqual([
-    [plan.id, answer.id],
+    [recommended.id, answer.id],
     [accepted.id, accepted.id],
   ]);
   expect(storyDiscussionRounds(story())).toBe(2);
@@ -458,7 +460,7 @@ test("partial answer then accepting the remainder counts once and preserves the 
   expect(storyDiscussionRounds(story())).toBe(1);
 });
 
-test("C-937: open questions count down per answer and reach zero by answer, accepting defaults, submission or proposal", () => {
+test("C-937: open questions count down per answer and reach zero by answer, accepting defaults or submission, never by a proposal", () => {
   expect(storyOpenQuestions(undefined)).toBe(0);
   const { f, office, send, story } = discussionFixture();
   expect(storyOpenQuestions(story())).toBe(0);
@@ -474,7 +476,7 @@ test("C-937: open questions count down per answer and reach zero by answer, acce
   send(office, ask);
   expect(storyOpenQuestions(story())).toBe(2);
   send(office, { action: "propose" });
-  expect(storyOpenQuestions(story())).toBe(0);
+  expect(storyOpenQuestions(story())).toBe(2);
   // A card that is not a story has no checklist to answer.
   expect(
     storyOpenQuestions(f.state.cards.find((c) => c.id !== f.parent.id)?.story),

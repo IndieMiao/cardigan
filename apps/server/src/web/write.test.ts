@@ -2460,6 +2460,67 @@ test("Web answers bind to a story group, retry exactly once, and leave the rest 
   });
 });
 
+test("C-1074: Web takes one question's recommendation explicitly; the card lists what still waits", async () => {
+  const group_id =
+    `${s.card.id}#1` as import("@cardigan/domain").TimelineEntryId;
+  s.store().uow.run((tx) =>
+    tx.cards.put(s.project.project_id, {
+      ...s.card,
+      story: {
+        question_groups: [
+          {
+            id: group_id,
+            questions: ["布局", "顺序"].map((question) => ({
+              question,
+              recommended: "原样",
+              impact: "少改动",
+            })),
+          },
+        ],
+      },
+    }),
+  );
+  const accept = { action: "accept_recommended", group_id, number: 2 };
+  const taken = await request(
+    cardPath("comments"),
+    { body: "按推荐", story_discussion: accept },
+    { "idempotency-key": "one-recommendation" },
+  );
+  expect(taken.status).toBe(200);
+  expect(taken.body.body).toBe(`按推荐\n\n${group_id} 第 2 题按推荐：原样`);
+  const extra = await request(
+    cardPath("comments"),
+    { body: "按推荐", story_discussion: { ...accept, answer: "x" } },
+    { "idempotency-key": "extra-field" },
+  );
+  expect(extra.status).toBe(400);
+  const read = await fetch(web.url + path(`/cards/${s.card.id}`), {
+    headers: { cookie },
+  });
+  expect(await read.json()).toMatchObject({
+    card: {
+      story: {
+        discussion_rounds: 1,
+        unanswered_questions: [{ group_id, number: 1, question: "布局" }],
+        question_groups: [
+          {
+            questions: [
+              { question: "布局" },
+              {
+                resolution: {
+                  value: "原样",
+                  source: "accepted_default",
+                  entry_id: taken.body.id,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+});
+
 test("C-715: Web submits a whole checklist once: answers and blank defaults share one entry, replays return it, a second submission is refused", async () => {
   const group_id =
     `${s.card.id}#1` as import("@cardigan/domain").TimelineEntryId;

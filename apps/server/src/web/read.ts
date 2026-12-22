@@ -91,6 +91,7 @@ import {
   sourceMergeSuggestionView,
   storyDiscussionRounds,
   storyProgress,
+  storyUnansweredQuestions,
   suggestionView,
   verificationActivity,
   workerAgentToolsAction,
@@ -1456,6 +1457,7 @@ export function cardDetail(
             story: {
               ...graphSource.story,
               discussion_rounds: storyDiscussionRounds(graphSource.story),
+              unanswered_questions: storyUnansweredQuestions(graphSource.story),
             },
             story_progress:
               options.storyProgress ??

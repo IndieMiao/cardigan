@@ -5,6 +5,7 @@ import {
   corePromptFor,
   DEFAULT_ROLE_KINDS,
   type DefaultRoleId,
+  PM_OFFICE_STORY_DRAFT_RULE,
   PM_OFFICE_STORY_PROPOSAL_RULES,
 } from "./index.js";
 
@@ -46,4 +47,26 @@ test.each(
   const prompt = corePromptFor(role);
   for (const rule of PM_OFFICE_STORY_PROPOSAL_RULES)
     expect(prompt).not.toContain(rule);
+});
+
+test("C-1074: a draft proposal names the open questions and never defaults them for the owner", () => {
+  expect(pm.split(PM_OFFICE_STORY_DRAFT_RULE)).toHaveLength(2);
+  expect(officeSection).toContain(`- ${PM_OFFICE_STORY_DRAFT_RULE}`);
+  for (const phrase of [
+    "可以先交方案草稿",
+    "写明哪几题待所有者回答或点“按推荐”",
+    "不写“你不回就按推荐做”",
+    "未答题不会按默认",
+    "方案确认仍由人做",
+    "点“按推荐”也算回答",
+  ])
+    expect(PM_OFFICE_STORY_DRAFT_RULE).toContain(phrase);
+  // The old wording that let a draft settle unanswered questions is gone.
+  expect(pm).not.toContain("未答项按默认");
+  const known = new Set<string>(toolNames);
+  const referenced = [
+    ...PM_OFFICE_STORY_DRAFT_RULE.matchAll(/`([a-z_]+)[`(]/g),
+  ].map((m) => m[1]);
+  expect(referenced).toEqual(["post_comment", "get_card"]);
+  for (const tool of referenced) expect(known.has(tool as string)).toBe(true);
 });
