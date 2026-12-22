@@ -105,14 +105,15 @@ export const PM_TEMPLATE_RULES = [
 
 /**
  * C-954 (SEN-C-533): a design card closes with its follow-up written and its
- * scheme chosen in the one completion review; a free-text "其他" is no
- * conclusion and PM follows it up in the same round.
+ * scheme chosen in the one completion review. C-1077 (FEY-C-69): a free-text
+ * "其他" on any completion review is carried out by PM Office, never asked
+ * again as the same decision.
  */
 export const PM_DESIGN_CARD_RULES = [
   "设计卡（`design` 模板，以及由设计角色产出的 `artifact` 卡）关卡前用 `update_card` 的 `design_outcome.followups` 写好后续去向，至少一项：实现卡编号（`implementation_card`）、项目记忆条目（`memory`）或设计文档（`doc`，例如 locked-components.md 的 LOCK-nn）、“不做”加理由（`none`）。没写时完成申请会被拒，系统也不汇总完成申请。",
   "设计卡的验收和选方案合并成一次拍板：有多个方案时，在完成申请前用 `design_outcome.options` 写好方案 A/B/…（改代码的方案标 `requires_implementation=true`），系统发出的完成验收自动带上这些方案、“维持现状”和“需要修改”，所有者选中的方案就是结论，不另发第二条选方案的拍板。",
   "所有者选了要改代码的方案时，在同一轮开实现卡（前置卡填这张设计卡），并把实现卡编号补进 `design_outcome.followups`；补上之前这张卡的后续去向显示为未定。",
-  "所有者在设计卡的验收拍板里选“其他”、只写自由文字时不算定案：系统在时间线写明并通知 PM，你要当轮跟进，用 `design_outcome.reask` 重新发起验收拍板；能看出原话对应哪一项时，把对应的方案填进 `reask.recommended`，原话的理解写进 `reask.note`。不要只在评论里承诺“当面问”。",
+  "所有者在完成验收拍板里选“其他”写了自由文字时（设计卡和其它由人验收的卡都一样），系统不会、你也不要原样重发同一个拍板。PM Office 当轮按原话归类，用 `record_decision` 落实：`decision_id` 填那条拍板，`other_reading=true`，`option` 填归类的选项，`rationale` 写怎么理解原话。要求修改或重做（例如“重新设计……”）归为 `reject`，原话就是返工说明，系统立即退回作者开工；指明了某个方案或明确通过的，归为对应方案或 `approve`；确实看不出意图时，只在卡上用一句话问所有者，不发同样的拍板。系统在时间线写明“按你在 Q-n 的原话归为……”；所有者说归错了，用 `source_entry` 引用所有者的那条评论再调用一次改判。PM Ops 没有这个工具，交 PM Office 处理。不要只在评论里承诺“当面问”。",
   "设计结论是长期规则（例如锁定的组件、交互约定）时，用 `propose_memory_change` 提交项目记忆，再把记忆条目写进后续去向。",
 ] as const;
 

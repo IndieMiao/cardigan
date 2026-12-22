@@ -320,6 +320,8 @@ const decision = z.object({
   suggestion_version: z.number().int().nonnegative().optional(),
   /** C-899: files uploaded first (e.g. to this decision) given with the answer. */
   attachments: z.array(text).optional(),
+  /** C-1077: the owner carries out (or revises) their own "其他" answer. */
+  other_reading: z.literal(true).optional(),
 });
 const clarification = z.object({
   action: z.enum(["request_information", "explain"]),
@@ -2028,7 +2030,8 @@ export async function serveWrite(
         const raw_quote =
           (p.option === "hold" && returning) ||
           scopeRequired ||
-          isDecisionOther(p.option)
+          isDecisionOther(p.option) ||
+          p.other_reading
             ? p.raw_quote?.trim() || p.rationale?.trim() || ""
             : p.raw_quote?.trim() || returning
               ? (p.raw_quote ?? "")
@@ -2076,6 +2079,7 @@ export async function serveWrite(
               : {}),
             ...(p.delegate_future ? { delegate_future: true } : {}),
             ...(p.attachments ? { attachments: p.attachments } : {}),
+            ...(p.other_reading ? { other_reading: true } : {}),
             raw_quote,
             rationale: p.rationale?.trim() ? p.rationale : raw_quote,
           },
