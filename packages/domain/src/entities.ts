@@ -1486,6 +1486,25 @@ export interface OwnerEvidence {
   readonly attachment_id?: AttachmentId;
 }
 /**
+ * C-1077: PM Office (or the owner) carried out an owner's free-text "其他"
+ * on a completion review as one of its preset options, quoting the words it
+ * rests on. A later reading revises an earlier one; both stay on record.
+ */
+export interface OtherAnswerReadingEntry {
+  readonly option: string;
+  /** How the words were read. */
+  readonly note: string;
+  /** The owner's words the reading rests on, copied by the control plane. */
+  readonly raw_quote: string;
+  /** The owner's later comment it rests on, when not the "其他" answer itself. */
+  readonly source_entry_id?: TimelineEntryId;
+  readonly by: Author;
+  readonly at: Timestamp;
+}
+export interface OtherAnswerReading extends OtherAnswerReadingEntry {
+  readonly previous?: readonly OtherAnswerReadingEntry[];
+}
+/**
  * C-192: the raiser's (or escalating PM's) suggested answer, shown to the
  * human with a one-click "按建议处理". `basis` fingerprints the card state it
  * was written against (deliveries, merge check, pre-merge checks); once that
@@ -1690,6 +1709,11 @@ interface DecisionFields {
   }[];
   readonly status: DecisionStatus;
   readonly resolution?: DecisionResolution;
+  /**
+   * C-1077: how the owner's "其他" on a completion review was carried out;
+   * the latest reading first, earlier ones (withdrawn or revised) after.
+   */
+  readonly other_reading?: OtherAnswerReading;
   /** Explicit merge hold; retained independently of the decision authority. */
   readonly snooze?: {
     readonly reason: string;

@@ -17,6 +17,7 @@ import {
   unwrap,
 } from "./core.js";
 import { systemCompletionSubmission } from "./delivery.js";
+import { supersedeDelivery } from "./delivery-invalidation.js";
 import { deferDesignCompletion } from "./design-review.js";
 import { refreshFastPatch } from "./fast-patch.js";
 import { independentReviewRechecks } from "./independent-review-recheck.js";
@@ -26,6 +27,7 @@ import { screenshotCheckEnforced } from "./screenshot-check.js";
 import {
   invalidateCompletion,
   invalidateSystemCompletions,
+  returnedByHuman,
 } from "./system-completion-invalidation.js";
 import { commandWithReadyVerifiers as command } from "./system-rules.js";
 import { resolveCardTemplate } from "./templates.js";
@@ -185,8 +187,23 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
         v.status !== "superseded" &&
         items.some((w) => w.id === v.work_item_id),
     );
-  if (existing) return null; // A rejection is actionable; never resubmit it in a polling loop.
+  // A rejection is actionable; never resubmit it in a polling loop.
+  if (existing && !returnedByHuman(d, existing)) return null;
   const ready = attempt(() => completionSources(d, card));
+  // C-1077 (FEY-C-69): a completion the human returned is rebuilt only from new
+  // products; card or design edits alone never send the same output again.
+  if (existing) {
+    const returned = new Set(
+      existing.system_completion?.products.map((v) => v.delivery_id) ?? [],
+    );
+    if (
+      !ready.ok ||
+      !existing.system_completion ||
+      ready.value.products.every((v) => returned.has(v.id))
+    )
+      return null;
+    supersedeDelivery(d, card, existing);
+  }
   if (!ready.ok) {
     // Unmet source requirements are normal waits; corrupt references and
     // internal authorization/validation failures must reach the host.

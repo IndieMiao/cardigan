@@ -1,7 +1,13 @@
 import { cardDependenciesAllowStart } from "../card-dependencies.js";
+import { isDecisionOther } from "../decision-other.js";
 import { openDistillation } from "../distillation.js";
 import type { Actor, Card, Delivery, Event, WorkItem } from "../entities.js";
-import { appendEvents, eventsOfType, eventsOfTypes } from "../event-index.js";
+import {
+  appendEvents,
+  eventsForDecision,
+  eventsOfType,
+  eventsOfTypes,
+} from "../event-index.js";
 import { flowAtLeast } from "../flow.js";
 import type { WorkItemId } from "../ids.js";
 import { validSystemReminderPolicy } from "../preferences.js";
@@ -820,6 +826,52 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
       },
     ];
   });
+  // C-1077: an owner's "其他" on a completion review waits for PM Office to
+  // carry it out; a design card already lists it as its undecided follow-up.
+  const unread = state.decisions.flatMap((q) => {
+    if (
+      q.trigger !== "completion_review" ||
+      q.kind !== "approve" ||
+      !("delivery_id" in q.target) ||
+      !q.card_id ||
+      q.status !== "resolved" ||
+      !isDecisionOther(q.resolution?.option) ||
+      q.other_reading
+    )
+      return [];
+    const card = cards.get(q.card_id);
+    const target = q.target.delivery_id;
+    const delivery = state.deliveries.find((v) => v.id === target);
+    const resolved = eventsForDecision(state.events, q.id).find(
+      (e) => e.type === "decision_resolved",
+    );
+    if (
+      card?.status !== "review" ||
+      delivery?.status !== "submitted" ||
+      card.design_outcome?.undecided?.decision_id === q.id ||
+      !resolved ||
+      state.decisions.some(
+        (n) =>
+          n.card_id === q.card_id &&
+          n.trigger === "completion_review" &&
+          Number(n.id.slice(2)) > Number(q.id.slice(2)),
+      )
+    )
+      return [];
+    return [
+      {
+        event_id: resolved.id,
+        card_id: card.id,
+        work_item_id: delivery.work_item_id,
+        assignment_id: null,
+        detail: `验收拍板 ${q.id} 所有者选了“其他”：“${q.resolution?.raw_quote ?? ""}”。请 PM Office 按原话用 record_decision 的 other_reading 落实，不要重发同一个拍板`,
+        waited_ms: Math.max(
+          0,
+          Date.parse(now) - Date.parse(resolved.created_at),
+        ),
+      },
+    ];
+  });
   return [...latest.values()]
     .flatMap((e) =>
       e.card_id
@@ -841,7 +893,7 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
                   ? String(payload(e).reason)
                   : e.type === "design_outcome_undecided"
                     ? payload(e).reason === "other"
-                      ? `设计卡验收拍板 ${payload(e).decision_id} 所有者选了“其他”，后续去向未定，请重新发起验收拍板`
+                      ? `设计卡验收拍板 ${payload(e).decision_id} 所有者选了“其他”，后续去向未定。请 PM Office 按原话用 record_decision 的 other_reading 落实，不要重发同一个拍板`
                       : `设计卡所选方案需要改代码，后续去向还没有实现卡`
                     : e.type === "system_assignment_deferred"
                       ? `系统未能指派 ${payload(e).work_item_id}：${payload(e).reason}`
@@ -854,5 +906,5 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
           ]
         : [],
     )
-    .concat(distilling);
+    .concat(distilling, unread);
 }

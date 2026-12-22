@@ -19,7 +19,7 @@ import { resolveCardTemplate } from "./templates.js";
 /**
  * C-954: the design-card parts of completion. The follow-up gate, the scheme
  * options of the human completion review, the conclusion it records, and
- * "其他" leaving the follow-up undecided for PM to pick up in the same round.
+ * "其他" leaving the follow-up undecided until PM Office carries it out.
  */
 
 /** Whether this card is a design card under its fixed template. */
@@ -79,7 +79,6 @@ export interface DesignReviewOptions {
 export function designReviewOptions(
   d: CommandDraft,
   card: Card,
-  recommended?: string,
 ): DesignReviewOptions | undefined {
   const schemes = card.design_outcome?.options;
   if (!schemes?.length || !designCard(d, card)) return undefined;
@@ -104,10 +103,7 @@ export function designReviewOptions(
   ];
   return {
     options,
-    recommended:
-      recommended && options.some((o) => o.key === recommended)
-        ? recommended
-        : (schemes[0]?.key ?? DESIGN_KEEP_CURRENT_OPTION),
+    recommended: schemes[0]?.key ?? DESIGN_KEEP_CURRENT_OPTION,
   };
 }
 
@@ -216,8 +212,9 @@ export function recordDesignConclusion(
 
 /**
  * C-954: "其他" with free text on a design card's completion review is no
- * conclusion. The follow-up stays undecided until the owner picks an option
- * on a re-raised review; PM Office and Ops are told to follow up now.
+ * conclusion yet. C-1077: the follow-up stays undecided until PM Office
+ * carries out the owner's words (record_decision other_reading); the same
+ * review is never raised again.
  */
 export function designOtherChosen(d: CommandDraft, decision: Decision): void {
   if (decision.trigger !== "completion_review" || !decision.card_id) return;
@@ -233,6 +230,25 @@ export function designOtherChosen(d: CommandDraft, decision: Decision): void {
       raw_quote: quote,
       at: d.now,
     },
-    `所有者在 ${decision.id} 选了“其他”：“${quote}”。这不算定案，设计卡的后续去向保持未定。请 PM 本轮跟进：用 update_card 的 design_outcome.reask 重新发起验收拍板，能看出原话对应哪一项时填进 recommended 并写明理解。`,
+    `所有者在 ${decision.id} 选了“其他”：“${quote}”。设计卡的后续去向暂定为未定，等 PM Office 按原话落实，不再原样重发这个拍板。`,
   );
+}
+
+/** C-1077: a "其他" read as needs-changes leaves nothing undecided to chase. */
+export function clearDesignOther(
+  d: CommandDraft,
+  card: Card,
+  decisionId: Decision["id"],
+): void {
+  const outcome = card.design_outcome;
+  if (
+    outcome?.undecided?.reason !== "other" ||
+    outcome.undecided.decision_id !== decisionId
+  )
+    return;
+  putOutcome(d, card, {
+    ...withoutUndecided(outcome),
+    updated_by: d.author,
+    updated_at: d.now,
+  });
 }

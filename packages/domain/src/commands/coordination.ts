@@ -213,6 +213,7 @@ import {
   failedCurrentMergeCheck,
   requeueMergeCheck,
 } from "./merge-check.js";
+import { readOtherAnswer } from "./other-reading.js";
 import { queueResumedRun, resumeWork } from "./resumption.js";
 import { recordDecisionResolution } from "./review-limit-resolution.js";
 import { storySummaryHandedOff } from "./story-summary-handoff.js";
@@ -1317,12 +1318,19 @@ export function recordDecision(
      * the person's comment it comes from; never accepted from a person.
      */
     source_entry?: import("../ids.js").TimelineEntryId;
+    /**
+     * C-1077: carry out the owner's "其他" on a completion review as `option`
+     * (PM Office reading, or the owner revising it); `rationale` says how.
+     */
+    other_reading?: boolean;
   },
   ports: CommandPorts,
 ) {
   return command(state, actor, "record_decision", ports, (d) => {
     ensure(
-      input.source_entry === undefined || actor.kind === "assignment",
+      input.source_entry === undefined ||
+        actor.kind === "assignment" ||
+        input.other_reading === true,
       "validation_failed",
       "source_entry 只用于 PM Office 代记",
     );
@@ -1345,6 +1353,27 @@ export function recordDecision(
         "unauthorized",
         "这条拍板已指名给其他成员",
       );
+    }
+    if (p.other_reading === true) {
+      ensure(
+        !p.via_suggestion &&
+          p.merge_override_reason === undefined &&
+          p.pause_plan === undefined &&
+          p.snooze_until === undefined &&
+          !p.delegate_future &&
+          !p.attachments?.length,
+        "validation_failed",
+        "落实“其他”时只填写选项、理由和原话",
+      );
+      if (held.card_id) d.card(held.card_id);
+      return readOtherAnswer(d, held, {
+        option: p.option,
+        rationale: p.rationale,
+        raw_quote: p.raw_quote,
+        ...(p.source_entry !== undefined
+          ? { source_entry: p.source_entry }
+          : {}),
+      });
     }
     // C-682: "其他" is the human's own words; it binds no preset effect.
     const other = isDecisionOther(p.option);
@@ -1864,7 +1893,7 @@ function resolveDecisionDraft(
   if (preset && decision.trigger === "accepted_delivery_rework")
     resolveDeliveryRework(d, decision, p.option);
   if (preset && decision.trigger === "completion_review")
-    resolveHumanCompletionReview(d, decision, p.option);
+    resolveHumanCompletionReview(d, result, p.option);
   // C-954: free text on a design card's review is no conclusion; PM follows up.
   if (!preset) designOtherChosen(d, result);
   if (preset) applyHeldResumeAnswer(d, decision, p.option);

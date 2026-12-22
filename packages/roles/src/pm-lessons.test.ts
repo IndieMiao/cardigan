@@ -714,8 +714,9 @@ test("C-954 design-card rules sit after template choice in every PM context only
     "design_outcome.followups",
     "合并成一次拍板",
     "不另发第二条",
-    "当轮跟进",
-    "design_outcome.reask",
+    "other_reading",
+    "不要原样重发同一个拍板",
+    "归为 `reject`",
     "propose_memory_change",
   ])
     expect(rules).toContain(required);

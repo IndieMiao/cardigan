@@ -19,8 +19,6 @@ export interface DesignOutcomeInput {
   readonly followups?: readonly DesignFollowup[];
   /** Replaces the schemes offered in the completion review; null clears them. */
   readonly options?: readonly DesignOption[] | null;
-  /** Re-raise the completion review, e.g. after a free-text "其他". */
-  readonly reask?: { readonly note: string; readonly recommended?: string };
 }
 
 const MAX_FOLLOWUPS = 20;
@@ -139,84 +137,6 @@ const pendingCompletion = (d: CommandDraft, card: Card) => {
     );
 };
 
-function reaskReview(
-  d: CommandDraft,
-  card: Card,
-  reask: NonNullable<DesignOutcomeInput["reask"]>,
-): Card {
-  const note = plain(reask.note, "重新发起的说明");
-  const recommended =
-    reask.recommended === undefined
-      ? undefined
-      : plain(reask.recommended, "建议选项");
-  const delivery = pendingCompletion(d, card);
-  ensure(
-    card.status === "review" && delivery,
-    "illegal_transition",
-    "这张设计卡没有待验收的完成申请，不能重新发起验收拍板",
-  );
-  ensure(
-    !openCompletionReview(d, card),
-    "illegal_transition",
-    "这张设计卡的验收拍板还没结项，不用重新发起",
-  );
-  const decision = requestHumanCompletionReview(d, card, delivery, {
-    note,
-    ...(recommended ? { recommended } : {}),
-  });
-  ensure(
-    decision,
-    "illegal_transition",
-    "只有由人验收的设计卡能重新发起验收拍板",
-  );
-  ensure(
-    recommended === undefined ||
-      decision.options.some((o) => o.key === recommended),
-    "validation_failed",
-    `建议选项须是验收拍板里的选项：${decision.options.map((o) => o.key).join("、")}`,
-  );
-  const current = d.card(card.id);
-  const undecided = current.design_outcome?.undecided;
-  let next = current;
-  if (current.design_outcome && undecided?.reason === "other") {
-    next = {
-      ...current,
-      design_outcome: {
-        ...current.design_outcome,
-        undecided: {
-          ...undecided,
-          pm_mapping: {
-            ...(recommended ? { recommended } : {}),
-            note,
-            decision_id: decision.id,
-            by: d.author,
-            at: d.now,
-          },
-        },
-        updated_by: d.author,
-        updated_at: d.now,
-      },
-    };
-    d.put("cards", next);
-  }
-  d.emit(
-    "design_review_reasked",
-    card.id,
-    {
-      card_id: card.id,
-      decision_id: decision.id,
-      delivery_id: delivery.id,
-      ...(recommended ? { recommended } : {}),
-    },
-    {
-      type: "system",
-      decision_id: decision.id,
-      body: `PM 重新发起设计卡验收拍板 ${decision.id}：${note}`,
-    },
-  );
-  return next;
-}
-
 export function applyDesignOutcome(
   d: CommandDraft,
   card: Card,
@@ -233,22 +153,17 @@ export function applyDesignOutcome(
     "validation_failed",
     "design_outcome 须是对象",
   );
-  const given = (["followups", "options", "reask"] as const).filter(
-    (key) => input[key] !== undefined,
+  // C-1077: "reask" is gone; after "其他" PM Office carries out the words.
+  ensure(
+    !("reask" in input),
+    "validation_failed",
+    "选“其他”后不再重新发起验收拍板：请 PM Office 按所有者原话用 record_decision 的 other_reading 落实",
   );
   ensure(
-    given.length > 0,
+    input.followups !== undefined || input.options !== undefined,
     "validation_failed",
-    "design_outcome 至少填写 followups、options 或 reask 之一",
+    "design_outcome 至少填写 followups 或 options 之一",
   );
-  if (input.reask !== undefined) {
-    ensure(
-      given.length === 1,
-      "validation_failed",
-      "重新发起验收拍板不能与修改后续去向或方案选项混用",
-    );
-    return reaskReview(d, card, input.reask);
-  }
   const current = card.design_outcome;
   const followups =
     input.followups !== undefined
