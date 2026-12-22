@@ -172,7 +172,8 @@ test("saving an edit raises the version by one and the old version stays viewabl
   expect(
     api.entries.get("team")?.versions[1]?.content.check_commands.build,
   ).toBe("pnpm -r build");
-  expect(within(drawer()).getByText("v2", { selector: "dd" })).toBeTruthy();
+  // C-1083: the drawer shows v2 once it has read the template again.
+  await within(drawer()).findByText("v2", { selector: "dd" });
 
   // History: v1 is still there with its own content.
   changeControl(within(drawer()).getByRole("combobox", { name: "查看版本" }), {
@@ -188,6 +189,41 @@ test("saving an edit raises the version by one and the old version stays viewabl
   ).toEqual(["v2", "v1"]);
   fireEvent.click(within(drawer()).getByRole("button", { name: "关闭抽屉" }));
   await waitFor(() => expect(cells(row("团队")).版本).toBe("v2"));
+});
+
+// C-1083: the saved note comes from the save reply; the facts wait for the
+// next read of the template, which on a loaded runner lands later.
+test("after a save the drawer keeps the old version until the template is read again", async () => {
+  const api = projectTemplatesApi();
+  let held: Promise<void> | undefined;
+  let release = () => {};
+  setup(
+    {
+      projectTemplate: async (id) => {
+        await held;
+        return api.projectTemplate(id);
+      },
+    },
+    api,
+  );
+  await table();
+  await create("复制模板", "team");
+  fireEvent.click(
+    await within(drawer()).findByRole("button", { name: "编辑" }),
+  );
+  const form = screen.getByRole("form", { name: "编辑项目模板" });
+  changeControl(within(form).getByLabelText("build"), {
+    target: { value: "pnpm -r build" },
+  });
+  held = new Promise((done) => {
+    release = done;
+  });
+  fireEvent.click(within(form).getByRole("button", { name: "保存为新版本" }));
+  await screen.findByText("已保存为 v2");
+  expect(within(drawer()).getByText("v1", { selector: "dd" })).toBeTruthy();
+  expect(within(drawer()).queryByText("v2", { selector: "dd" })).toBeNull();
+  release();
+  await within(drawer()).findByText("v2", { selector: "dd" });
 });
 
 test("a failed save shows the reason and keeps the form; leaving with edits asks first", async () => {
