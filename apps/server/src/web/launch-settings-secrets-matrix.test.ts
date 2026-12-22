@@ -709,7 +709,9 @@ test("E3: a reader never settles a live writer paused between its steps", async 
 // replay) outran the 5 s limit on a busy runner. The replaying process starts
 // alongside the crashing one; each replay opens a new store and manager, as a
 // restarted host would.
-test("H1: after a restart, a different preview or session never gets the original result", async () => {
+test("H1: after a restart, a different preview or session never gets the original result", {
+  repeats: 19,
+}, async () => {
   const replays = await child("replay-later", null);
   const ready = once(replays.proc, "message");
   try {

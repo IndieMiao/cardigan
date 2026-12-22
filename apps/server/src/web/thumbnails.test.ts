@@ -184,7 +184,9 @@ test("failures are remembered and a missing blob is reported separately", async 
   expect(() => cache.get("../../etc/passwd", source)).toThrow();
 });
 
-test("cold renders read the original only once a render slot is free", async () => {
+test("cold renders read the original only once a render slot is free", {
+  repeats: 19,
+}, async () => {
   const dataDir = await temporary();
   const releases: (() => void)[] = [];
   const read: number[] = [];
