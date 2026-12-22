@@ -23,7 +23,14 @@ export function invalidateSystemCompletions(
   );
   if (cardId) affected.add(cardId);
   for (const target of d.list("deliveries")) {
-    if (!target.system_completion || target.status === "superseded") continue;
+    // C-1077: a returned completion revokes nothing and stays on record; the
+    // aggregator replaces it only once the products themselves are new.
+    if (
+      !target.system_completion ||
+      target.status === "superseded" ||
+      target.status === "rejected"
+    )
+      continue;
     const card = d.get(
       "cards",
       d.get("work_items", target.work_item_id).card_id,

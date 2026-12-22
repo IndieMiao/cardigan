@@ -421,6 +421,79 @@ test("B3a: human template still requests a human decision and never accepts dire
   );
 });
 
+test("C-1077: “其他” on a human completion review is carried out by PM Office; the owner can still return it before the merge", async () => {
+  const f = await setup();
+  f.review();
+  const office = {
+    ...(({ work_item_id: _w, ...rest }) => rest)(assignment(8, "pm")),
+    scope: "standing" as const,
+    standing_mode: "office" as const,
+  };
+  f.state = {
+    ...f.state,
+    assignments: [...f.state.assignments, office],
+    card_templates: [
+      {
+        ...developmentCardTemplate,
+        completion: { mode: "review", reviewer: "human" },
+        work_items: developmentCardTemplate.work_items.filter(
+          (w) => w.key !== "pm_acceptance",
+        ),
+      },
+    ],
+    work_items: f.state.work_items.filter(
+      (w) => w.template_key !== "pm_acceptance",
+    ),
+  };
+  const completion = present(f.complete());
+  const q = present(
+    f.state.decisions.find((q) => q.trigger === "completion_review"),
+  );
+  const answer = (
+    who: typeof human,
+    option: string,
+    words: string,
+    other_reading?: true,
+  ) =>
+    recordDecision(
+      f.state,
+      who,
+      {
+        decision_id: q.id,
+        option,
+        rationale: words,
+        raw_quote: words,
+        ...(other_reading ? { other_reading } : {}),
+      },
+      f.io,
+    );
+  f.commit(value(answer(human, "_other", "看过了，可以")));
+  // Neither the author nor the old path re-raises it; PM Office carries it out.
+  expect(answer(actor(), "approve", "x", true).ok).toBe(false);
+  f.commit(value(answer(actor(8, "pm"), "approve", "所有者明确通过", true)));
+  const card = () => present(f.state.cards.find((c) => c.id === id("card", 1)));
+  expect(card().status).toBe("awaiting_merge");
+  expect(f.state.deliveries.find((v) => v.id === completion.id)?.status).toBe(
+    "accepted",
+  );
+  expect(
+    f.state.decisions.filter((d) => d.trigger === "completion_review"),
+  ).toHaveLength(1);
+  // The owner says it was not a pass after all: back to the author.
+  f.commit(value(answer(human, "reject", "还要改：结果页缺分页", true)));
+  expect(card().status).toBe("in_progress");
+  expect(
+    f.state.work_items.find((w) => w.id === id("work_item", 1))?.status,
+  ).toBe("changes_requested");
+  expect(f.state.deliveries.find((v) => v.id === completion.id)?.status).toBe(
+    "superseded",
+  );
+  expect(
+    f.state.events.findLast((e) => e.type === "completion_reviewed")?.payload,
+  ).toMatchObject({ verdict: "reject", rework_note: "还要改：结果页缺分页" });
+  expect(f.complete()).toBeNull();
+});
+
 async function readyWithoutCompletionReviewer() {
   const f = await setup();
   f.review();

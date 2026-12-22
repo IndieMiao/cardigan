@@ -13,11 +13,12 @@ import type {
 } from "../entities.js";
 import { ROLE_TOOL_ALLOWLISTS, type RoleKind } from "../role.js";
 import { artifactCardTemplate, designCardTemplate } from "../templates.js";
-import { recordDecision } from "./coordination.js";
+import { postComment, recordDecision } from "./coordination.js";
 import type { CommandState } from "./core.js";
-import { CommandDraft } from "./core.js";
+import { attempt, CommandDraft } from "./core.js";
 import { prepareDelivery, submitDelivery, submitReview } from "./delivery.js";
 import type { DesignOutcomeInput } from "./design-outcome.js";
+import { requestHumanCompletionReview } from "./human-completion.js";
 import { createCard, updateCard } from "./pm.js";
 import { systemCompleteCard } from "./system-completion.js";
 import { systemRuleAttention } from "./system-rules.js";
@@ -54,6 +55,12 @@ const pmOps: Assignment = {
   scope: "standing",
   standing_mode: "ops",
 };
+const pmOffice: Assignment = {
+  ...(({ work_item_id: _w, ...rest }) => rest)(assignment(8, "pm")),
+  scope: "standing",
+  standing_mode: "office",
+};
+const office = actor(8, "pm");
 const system = { kind: "system" as const, project_id: human.project_id };
 const designer = actor(1, "ui_ux_designer");
 const director = actor(2, "design_director");
@@ -73,7 +80,7 @@ async function passedDesign() {
     card_templates: [],
     cards: [card(2)],
     work_items: [],
-    assignments: [pmOps],
+    assignments: [pmOps, pmOffice],
     runs: [],
   };
   const created = value(
@@ -160,6 +167,37 @@ async function passedDesign() {
       const q = f.reviews().find((q) => q.status === "open");
       if (!q) throw new Error("Missing open completion review");
       return q;
+    },
+    /** C-1077: PM Office (or the owner) carries out a resolved “其他”. */
+    read(
+      decision_id: string,
+      option: string,
+      rationale: string,
+      who: typeof office = office,
+      extra: { source_entry?: string; raw_quote?: string } = {},
+    ) {
+      return recordDecision(
+        f.state,
+        who,
+        {
+          decision_id: decision_id as never,
+          option,
+          rationale,
+          raw_quote: extra.raw_quote ?? "",
+          other_reading: true,
+          ...(extra.source_entry
+            ? { source_entry: extra.source_entry as never }
+            : {}),
+        },
+        p,
+      );
+    },
+    commit<T extends Parameters<typeof apply>[1]>(effect: T) {
+      f.state = apply(f.state, effect);
+      return effect;
+    },
+    producer() {
+      return f.state.work_items.find((w) => w.id === production.id);
     },
     decide(option: string, words = "就这样") {
       const effect = value(
@@ -509,89 +547,313 @@ describe("C-954 schemes in the completion review", () => {
   });
 });
 
-describe("C-954 其他 on a design card is no conclusion", () => {
-  test("free text keeps the follow-up undecided, writes the timeline and tells PM; a re-raised review settles it", async () => {
+describe("C-1077 其他 on a completion review is carried out, not asked again", () => {
+  const schemes = [
+    {
+      key: "A",
+      description: "方案 A：卡片式布局",
+      requires_implementation: false,
+    },
+    {
+      key: "B",
+      description: "方案 B：列表布局",
+      requires_implementation: false,
+    },
+  ];
+  // FEY-C-69: the owner's words on Q-60 and Q-61.
+  const WORDS = "重新设计，改成浅色主题，面向年轻女性用户";
+  const pending = (status: string) =>
+    ["open", "provisional", "snoozed"].includes(status);
+
+  /** A flow-5 design card whose system completion awaits the owner. */
+  async function fey() {
     const f = await passedDesign();
+    f.state = {
+      ...f.state,
+      cards: f.state.cards.map((c) =>
+        c.id === f.card_id ? { ...c, flow_version: 5 } : c,
+      ),
+    };
     f.outcome({
       followups: [{ kind: "doc", ref: "settings.md" }],
-      options: [
-        { key: "A", description: "方案 A", requires_implementation: false },
-        { key: "B", description: "方案 B", requires_implementation: false },
-      ],
+      options: schemes,
     });
-    f.state = apply(f.state, value(await f.complete()));
-    const first = f.openReview();
-    const effect = f.decide(DECISION_OTHER_OPTION, "已经在详情拍板了");
+    const completion = f.commit(
+      value(systemCompleteCard(f.state, system, { card_id: f.card_id }, f.p)),
+    ).data;
+    if (!completion) throw new Error("Missing completion");
+    const verifier = f.state.work_items.find(
+      (w) => w.card_id === f.card_id && w.kind === "verify",
+    ) as WorkItem;
+    return { f, completion, verifier };
+  }
+  const delivery = (s: CommandState, id: string) =>
+    s.deliveries.find((v) => v.id === id);
+
+  test("FEY-C-69 replay 1: “重新设计……” read as needs-changes returns the design to its author at once, with no second review", async () => {
+    const { f, completion } = await fey();
+    const q = f.openReview();
+    f.decide(DECISION_OTHER_OPTION, WORDS);
+    // Nothing is raised again; the card waits for PM Office, listed for PM.
+    expect(f.reviews().filter((r) => pending(r.status))).toHaveLength(0);
     expect(f.card().status).toBe("review");
-    expect(designFollowupStatus(f.card())).toEqual({
-      status: "undecided",
-      reason: "other",
-    });
-    expect(f.card().design_outcome).toMatchObject({
-      undecided: {
-        reason: "other",
-        decision_id: first.id,
-        raw_quote: "已经在详情拍板了",
-      },
-    });
-    expect(f.card().design_outcome?.conclusion).toBeUndefined();
-    const event = effect.events.find(
-      (e) => e.type === "design_outcome_undecided",
-    );
-    expect(event?.payload).toMatchObject({
-      reason: "other",
-      decision_id: first.id,
-      raw_quote: "已经在详情拍板了",
-    });
-    const entry = effect.timeline.find((t) => t.event_seq === event?.seq);
-    expect(entry?.body).toContain("不算定案");
-    expect(entry?.body).toContain("已经在详情拍板了");
     expect(attention(f.state)).toContain(f.card_id);
-
-    // PM reads the owner's words as scheme B and re-raises the one review.
-    const reask = f.outcome({
-      reask: { note: "所有者在详情里写了选列表布局", recommended: "B" },
-    });
-    expect(reask.events.map((e) => e.type)).toContain("design_review_reasked");
-    const second = f.openReview();
-    expect(second.id).not.toBe(first.id);
-    expect(second.recommended).toBe("B");
-    expect(second.context).toContain("所有者在详情里写了选列表布局");
-    expect(f.card().design_outcome?.undecided).toMatchObject({
-      reason: "other",
-      pm_mapping: { recommended: "B", decision_id: second.id },
-    });
-    // Still undecided until the owner picks a preset option.
-    expect(designFollowupStatus(f.card()).status).toBe("undecided");
-    f.decide("B");
-    expect(f.card()).toMatchObject({ status: "done" });
-    expect(f.card().design_outcome?.undecided).toBeUndefined();
-    expect(f.card().design_outcome?.conclusion?.option).toBe("B");
-  });
-
-  test("re-asking needs a pending completion and no open review, and a known option", async () => {
-    const f = await passedDesign();
-    f.outcome({ followups: [{ kind: "none", reason: "x" }] });
-    const reask = (recommended?: string) =>
+    expect(
       updateCard(
         f.state,
         human,
         {
           card_id: f.card_id,
-          design_outcome: {
-            reask: { note: "重发", ...(recommended ? { recommended } : {}) },
-          },
+          design_outcome: { reask: { note: "重发" } } as never,
         },
         f.p,
-      );
-    expect(reask().ok).toBe(false);
-    f.state = apply(f.state, value(await f.complete()));
-    expect(reask().ok).toBe(false);
-    f.decide(DECISION_OTHER_OPTION, "再想想");
-    expect(reask("Z")).toMatchObject({
+      ),
+    ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
+    // PM Ops cannot carry it out; PM Office can, with its reading.
+    expect(f.read(q.id, "reject", "要求重做", actor(9, "pm")).ok).toBe(false);
+    const read = f.commit(value(f.read(q.id, "reject", "所有者要求重新设计")));
+    expect(f.card().status).toBe("in_progress");
+    expect(delivery(f.state, completion.id)?.status).toBe("rejected");
+    expect(f.producer()?.status).toBe("changes_requested");
+    expect(
+      read.events.find((e) => e.type === "completion_reviewed")?.payload,
+    ).toMatchObject({
+      decision_id: q.id,
+      verdict: "reject",
+      rework_note: WORDS,
+      other_reading: true,
+    });
+    const entry = read.timeline.find(
+      (t) => t.type === "status_change" && t.decision_id === q.id,
+    );
+    expect(entry?.body).toContain(`按你在 ${q.id} 的原话归为“需要修改”`);
+    expect(entry?.body).toContain(WORDS);
+    expect(f.state.decisions.find((d) => d.id === q.id)).toMatchObject({
+      status: "resolved",
+      resolution: { option: DECISION_OTHER_OPTION, raw_quote: WORDS },
+      other_reading: { option: "reject", raw_quote: WORDS },
+    });
+    expect(f.reviews()).toHaveLength(1);
+    expect(f.card().design_outcome?.undecided).toBeUndefined();
+    expect(attention(f.state)).not.toContain(f.card_id);
+    // The same reading twice, or on a review not answered with “其他”, is refused.
+    expect(f.read(q.id, "reject", "再退一次").ok).toBe(false);
+  });
+
+  test("words naming a scheme carry out that scheme as the conclusion", async () => {
+    const { f } = await fey();
+    const q = f.openReview();
+    f.decide(DECISION_OTHER_OPTION, "就用列表那版");
+    f.commit(value(f.read(q.id, "B", "所有者指明列表布局，即方案 B")));
+    expect(f.card()).toMatchObject({
+      status: "done",
+      design_outcome: { conclusion: { option: "B", decision_id: q.id } },
+    });
+    expect(f.reviews()).toHaveLength(1);
+  });
+
+  test("the owner can revise a reading: in a comment PM Office cites, or directly, until the author delivers again", async () => {
+    const { f, completion } = await fey();
+    const q = f.openReview();
+    f.decide(DECISION_OTHER_OPTION, WORDS);
+    f.commit(value(f.read(q.id, "reject", "要求重做")));
+    // PM Office cannot change its own reading without the owner's word.
+    expect(f.read(q.id, "A", "改主意了")).toMatchObject({
       ok: false,
       error: { code: "validation_failed" },
     });
-    expect(reask("approve").ok).toBe(true);
+    const said = f.commit(
+      value(
+        postComment(
+          f.state,
+          human,
+          { card_id: f.card_id, body: "不是重做，我选方案 A" },
+          f.p,
+        ),
+      ),
+    ).timeline[0];
+    if (!said) throw new Error("Missing comment");
+    const revised = f.commit(
+      value(
+        f.read(q.id, "A", "所有者在评论里改选方案 A", office, {
+          source_entry: said.id,
+        }),
+      ),
+    );
+    expect(revised.timeline.map((t) => t.body).join("\n")).toContain(
+      `改判为“方案 A：卡片式布局”（原归为“需要修改”）`,
+    );
+    expect(delivery(f.state, completion.id)?.status).toBe("accepted");
+    expect(f.producer()?.status).toBe("accepted");
+    expect(f.card()).toMatchObject({
+      status: "done",
+      design_outcome: { conclusion: { option: "A" } },
+    });
+    expect(
+      f.state.decisions.find((d) => d.id === q.id)?.other_reading,
+    ).toMatchObject({
+      option: "A",
+      raw_quote: "不是重做，我选方案 A",
+      source_entry_id: said.id,
+      previous: [{ option: "reject", raw_quote: WORDS }],
+    });
+    expect(f.reviews()).toHaveLength(1);
+  });
+
+  test("the owner revises directly; once the author has delivered again the return stays", async () => {
+    const direct = await fey();
+    const first = direct.f.openReview();
+    direct.f.decide(DECISION_OTHER_OPTION, WORDS);
+    direct.f.commit(value(direct.f.read(first.id, "reject", "要求重做")));
+    direct.f.commit(
+      value(
+        direct.f.read(first.id, "B", "我要的是 B", human, {
+          raw_quote: "选 B",
+        }),
+      ),
+    );
+    expect(direct.f.card().design_outcome?.conclusion?.option).toBe("B");
+
+    const { f, completion, verifier } = await fey();
+    const q = f.openReview();
+    f.decide(DECISION_OTHER_OPTION, WORDS);
+    f.commit(value(f.read(q.id, "reject", "要求重做")));
+    await redeliver(f, verifier);
+    expect(delivery(f.state, completion.id)?.status).toBe("superseded");
+    expect(
+      f.read(q.id, "B", "我要的是 B", human, { raw_quote: "选 B" }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: "stale_target" },
+    });
+  });
+
+  /** The author's rework Run delivers a new design and the director passes it. */
+  async function redeliver(
+    f: Awaited<ReturnType<typeof fey>>["f"],
+    verifier: WorkItem,
+    version = "design-v2",
+  ) {
+    // A new Run for the author and the director, as the dispatcher would.
+    f.state = {
+      ...f.state,
+      runs: [
+        ...f.state.runs.map((r) => ({ ...r, status: "completed" as const })),
+        run(21, 1),
+        run(22, 2),
+      ],
+      work_items: f.state.work_items.map((w) =>
+        w.id === f.production.id
+          ? ({ ...w, status: "in_progress" } as WorkItem)
+          : w,
+      ),
+    };
+    const draft = f.commit(
+      value(
+        await f.submit({
+          work_item_id: f.production.id,
+          kind: "design",
+          summary: "Settings page redesign",
+          subject: { kind: "doc_version", value: version },
+          requested_verifiers: [verifier.id],
+        }),
+      ),
+    ).data;
+    f.commit(
+      value(
+        submitReview(
+          f.state,
+          director,
+          {
+            delivery_id: draft.id,
+            target_sha: version,
+            kind: "design",
+            issues: [],
+          },
+          f.p,
+        ),
+      ),
+    );
+    return draft;
+  }
+
+  test("FEY-C-69 replay 2: after “需要修改” the author reworks with the words; card and design edits never resend the same output", async () => {
+    const { f, completion, verifier } = await fey();
+    f.decide("reject", WORDS);
+    expect(f.card().status).toBe("in_progress");
+    expect(f.producer()?.status).toBe("changes_requested");
+    expect(
+      f.state.events.findLast((e) => e.type === "completion_reviewed")?.payload,
+    ).toMatchObject({ verdict: "reject", rework_note: WORDS });
+    const asked = f.state.events.filter(
+      (e) => e.type === "decision_requested",
+    ).length;
+    // PM Office edits the criteria and the schemes three times (D-146..148).
+    for (const n of [1, 2, 3]) {
+      f.commit(
+        value(
+          updateCard(
+            f.state,
+            human,
+            { card_id: f.card_id, acceptance_criteria: [`浅色主题第 ${n} 版`] },
+            f.p,
+          ),
+        ),
+      );
+      f.outcome({ options: n === 2 ? null : schemes.slice(0, n) });
+      expect(
+        value(systemCompleteCard(f.state, system, { card_id: f.card_id }, f.p))
+          .data,
+      ).toBeNull();
+    }
+    expect(
+      f.state.deliveries.filter((v) => v.kind === "card_completion"),
+    ).toEqual([
+      expect.objectContaining({ id: completion.id, status: "rejected" }),
+    ]);
+    expect(
+      f.state.events.filter((e) => e.type === "decision_requested"),
+    ).toHaveLength(asked);
+    expect(f.reviews()).toHaveLength(1);
+    // The author's new delivery is what the next completion is built from.
+    const redesign = await redeliver(f, verifier);
+    const next = f.commit(
+      value(systemCompleteCard(f.state, system, { card_id: f.card_id }, f.p)),
+    ).data;
+    expect(next?.system_completion?.products.map((v) => v.delivery_id)).toEqual(
+      [redesign.id],
+    );
+    expect(delivery(f.state, completion.id)?.status).toBe("superseded");
+    expect(f.reviews().filter((r) => pending(r.status))).toHaveLength(1);
+  });
+
+  test("one pending review per delivery: the same question raised again is the one pending, and never again after “其他”", async () => {
+    const { f, completion } = await fey();
+    const q = f.openReview();
+    const again = new CommandDraft(
+      f.state,
+      system,
+      "system_complete_card",
+      f.p,
+    );
+    expect(requestHumanCompletionReview(again, f.card(), completion)?.id).toBe(
+      q.id,
+    );
+    expect(again.events).toHaveLength(0);
+    f.decide(DECISION_OTHER_OPTION, WORDS);
+    const after = new CommandDraft(
+      f.state,
+      system,
+      "system_complete_card",
+      f.p,
+    );
+    const refused = attempt(() =>
+      requestHumanCompletionReview(after, f.card(), completion),
+    );
+    expect(refused).toMatchObject({
+      ok: false,
+      error: { code: "illegal_transition" },
+    });
+    if (!refused.ok) expect(refused.error.message).toContain("不能原样重发");
   });
 });

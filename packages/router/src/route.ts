@@ -1340,13 +1340,20 @@ function routeReview(input: RouteInput, draft: Draft): void {
     (candidate) => candidate.id === delivery_id,
   );
   const item = itemOf(input, delivery?.work_item_id);
+  // C-1077: a returned completion carries the owner's words as the brief.
+  const words =
+    input.event.type === "completion_reviewed"
+      ? payloadString(input.event.payload, "rework_note")
+      : undefined;
   noteAssignment(
     input,
     draft,
     item,
     "review",
     "6.4/review rejected",
-    `${delivery_id ?? "the delivery"} was rejected; rework is needed`,
+    words
+      ? `${delivery_id ?? "完成申请"} 被所有者退回（${payloadString(input.event.payload, "decision_id") ?? "验收拍板"}），按原话返工后重新交付：${words}`
+      : `${delivery_id ?? "the delivery"} was rejected; rework is needed`,
   );
 
   // Flow Lite B6: only the same verifier's third consecutive rejection
@@ -1567,7 +1574,18 @@ function routeDecisionResolved(input: RouteInput, draft: Draft): void {
     isDecisionOther(q.resolution.option)
       ? q.resolution.raw_quote
       : undefined;
-  if (otherWords !== undefined && !q?.raised_by?.startsWith("assignment:"))
+  // C-1077: on a completion review PM Office carries the words out with
+  // record_decision other_reading; nobody raises the same review again.
+  if (otherWords !== undefined && q?.trigger === "completion_review")
+    note(
+      input,
+      draft,
+      recipient.pm_office(),
+      "decision",
+      "C-1077/completion review other",
+      `${q.id}：所有者在验收拍板选了“其他”，原话：${otherWords}\n请本轮按原话归类，用 record_decision（decision_id=${q.id}、other_reading=true）落实：要求修改或重做选 reject（原话即返工说明，立即退回作者），指明了某个方案或明确通过选对应选项；确实看不出意图时只在卡上用一句话问所有者。不要重发同一个拍板。`,
+    );
+  else if (otherWords !== undefined && !q?.raised_by?.startsWith("assignment:"))
     note(
       input,
       draft,
@@ -3377,6 +3395,8 @@ export function routeEvent(input: RouteInput): RouteResult {
     case "design_followups_missing":
     case "design_outcome_undecided": {
       if (input.event.actor.kind === "assignment") break;
+      // C-1077: "其他" is routed with its decision to PM Office, once.
+      if (payloadString(input.event.payload, "reason") === "other") break;
       const card = input.snapshot.cards.find(
         (c) => c.id === input.event.card_id,
       );
@@ -3384,9 +3404,7 @@ export function routeEvent(input: RouteInput): RouteResult {
       const summary =
         input.event.type === "design_followups_missing"
           ? `${subject(input)} 设计卡缺后续去向，系统未生成完成申请：请用 update_card 的 design_outcome.followups 补上实现卡、记忆或设计文档、或“不做”加理由。`
-          : payloadString(input.event.payload, "reason") === "other"
-            ? `${subject(input)} 所有者在 ${payloadString(input.event.payload, "decision_id") ?? "验收拍板"} 选了“其他”：“${payloadString(input.event.payload, "raw_quote") ?? ""}”。不算定案，请本轮用 update_card 的 design_outcome.reask 重新发起，能对应选项时填 recommended。`
-            : `${subject(input)} 所选设计方案需要改代码，后续去向还没有实现卡：请本轮开实现卡并登记到 design_outcome.followups。`;
+          : `${subject(input)} 所选设计方案需要改代码，后续去向还没有实现卡：请本轮开实现卡并登记到 design_outcome.followups。`;
       for (const to of [recipient.pm_ops(), recipient.pm_office()])
         note(
           input,
@@ -3396,6 +3414,41 @@ export function routeEvent(input: RouteInput): RouteResult {
           "C-954/design followup undecided",
           summary,
         );
+      break;
+    }
+    // C-1077: the owner sees how their "其他" was carried out and can revise
+    // it; an author whose return was withdrawn stops reworking.
+    case "other_answer_read": {
+      const p = input.event.payload;
+      const q = input.snapshot.decisions.find(
+        (d) => d.id === payloadString(p, "decision_id"),
+      );
+      const chosen = q?.options.find(
+        (o) => o.key === payloadString(p, "option"),
+      );
+      if (!q || !chosen) break;
+      if (input.event.actor.kind !== "human")
+        note(
+          input,
+          draft,
+          recipient.needs_you(),
+          "needs_you",
+          "C-1077/other answer read",
+          `${subject(input)}：按你在 ${q.id} 的原话“${payloadString(p, "raw_quote") ?? ""}”归为“${chosen.description}”。不对的话在卡上回复，可以撤回改判。`,
+        );
+      if (payloadString(p, "previous_option") === "reject") {
+        const delivery = input.snapshot.deliveries.find(
+          (v) => v.id === payloadString(p, "delivery_id"),
+        );
+        noteAssignment(
+          input,
+          draft,
+          itemOf(input, delivery?.work_item_id),
+          "instruction",
+          "C-1077/other answer read",
+          `所有者把 ${q.id} 改判为“${chosen.description}”，${delivery?.id ?? "完成申请"} 的退回已撤回，不用再按原退回返工。`,
+        );
+      }
       break;
     }
     case "system_assignment_deferred":

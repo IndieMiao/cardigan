@@ -642,7 +642,13 @@ const schemas = {
     source_entry: entryId
       .optional()
       .describe(
-        "PM Office recording a person's answer: the timeline comment (on this decision's card, after it was raised, citing or replying to it, one explicit choice) the answer comes from. Required when the decider is a person; the answer is recorded as that person's and raw_quote is copied from the comment.",
+        "PM Office recording a person's answer: the timeline comment (on this decision's card, after it was raised, citing or replying to it, one explicit choice) the answer comes from. Required when the decider is a person; the answer is recorded as that person's and raw_quote is copied from the comment. With other_reading: the owner's later comment a revision rests on.",
+      ),
+    other_reading: z
+      .literal(true)
+      .optional()
+      .describe(
+        "所有者在完成验收拍板选了“其他”时，按原话落实：decision_id 填那条已结的拍板，option 填归类的预设选项（要求修改或重做选 reject，原话即返工说明；指明方案或明确通过选对应选项），rationale 写怎么理解原话；raw_quote 由系统按所有者原话记录。系统立即执行该选项并在时间线写“按你在 Q-n 的原话归为……”。所有者说归错了时，再调用一次并用 source_entry 引用所有者的评论改判。",
       ),
   },
   request_human_action: {
@@ -864,23 +870,11 @@ const schemas = {
           .describe(
             "完成验收里给所有者选的方案，整组替换，第一个为建议项；系统另加“维持现状”和“需要修改”。传 null 清除",
           ),
-        reask: z
-          .object({
-            note: text.describe("为什么重发；所有者原话怎么理解"),
-            recommended: text
-              .optional()
-              .describe("能看出原话对应哪一项时填该方案编号"),
-          })
-          .strict()
-          .optional()
-          .describe(
-            "所有者选“其他”后重新发起设计卡的验收拍板；不能与 followups、options 混用",
-          ),
       })
       .strict()
       .optional()
       .describe(
-        "设计卡（design 模板或设计角色产出的 artifact 卡）的后续去向、验收方案选项或重新发起验收拍板。不能与其它字段混用",
+        "设计卡（design 模板或设计角色产出的 artifact 卡）的后续去向和验收方案选项。不能与其它字段混用",
       ),
     title: text.optional(),
     goal: text.optional(),
@@ -1316,7 +1310,7 @@ export function managementTools(
     }),
     wire(
       "record_decision",
-      "Record a decision through PM Office. A system-held merge confirmation (decider=system) accepts only hold or request_changes, with the rationale and raw_quote citing the basis.",
+      "Record a decision through PM Office. A system-held merge confirmation (decider=system) accepts only hold or request_changes, with the rationale and raw_quote citing the basis. With other_reading=true, carry out the owner's free-text “其他” on a resolved completion review as one of its options.",
       recordDecision,
     ),
     wire(
