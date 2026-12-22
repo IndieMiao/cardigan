@@ -10,7 +10,6 @@ import { LaunchSettings } from "../dist/web/launch-settings.js";
 
 const [dir, dataDir, mode, changeJson, valuesJson, replayJson] =
   process.argv.slice(2);
-const store = Store.open({ dataDir });
 const crash = () => process.exit(73);
 const isStaging = (path) => String(path).includes("/.secrets-staging/");
 const secretsTarget = (path) => String(path).endsWith("/secrets.env");
@@ -76,16 +75,47 @@ globalThis.fetch = async () => {
   throw new Error("fixture: no network");
 };
 
-const manager = new LaunchSettings(
-  store,
-  dir,
-  dataDir,
-  () => ({}),
-  () => {},
-);
+/** What a host opens at start: its store and the settings manager. */
+const start = () => {
+  const store = Store.open({ dataDir });
+  return {
+    store,
+    manager: new LaunchSettings(
+      store,
+      dir,
+      dataDir,
+      () => ({}),
+      () => {},
+    ),
+  };
+};
+// C-1082: `replay-later` starts (and loads its modules) alongside the run it
+// replays, then waits for the replays; each one starts the host again.
+const { store, manager } = mode === "replay-later" ? {} : start();
 const owner = "child-session";
 try {
-  if (mode === "replay") {
+  if (mode === "replay-later") {
+    const replays = await new Promise((resolve) => {
+      process.once("message", resolve);
+      process.send({ ready: true });
+    });
+    for (const { preview_id, version, key, session } of replays) {
+      const restarted = start();
+      try {
+        await restarted.manager.confirm(
+          { version, preview_id },
+          key,
+          session ?? owner,
+          () => ({}),
+        );
+        process.send({ ok: true });
+      } catch (error) {
+        process.send({ code: error.code ?? "error" });
+      } finally {
+        restarted.store.close();
+      }
+    }
+  } else if (mode === "replay") {
     const { preview_id, version, key, session } = JSON.parse(replayJson);
     try {
       await manager.confirm(
@@ -130,6 +160,6 @@ try {
     }
   }
 } finally {
-  store.close();
+  store?.close();
   process.disconnect();
 }

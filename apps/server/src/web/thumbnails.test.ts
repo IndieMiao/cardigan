@@ -195,6 +195,14 @@ test("cold renders read the original only once a render slot is free", async () 
         releases.push(() => done(Buffer.from("RIFF\x04\0\0\0WEBP", "latin1"))),
       ),
   );
+  // C-1082: each request first checks the cache on disk, and those checks
+  // finish in any order and at any speed. Wait for the renders themselves,
+  // never for a fixed delay or a particular request to go first.
+  const rendering = async (count: number) => {
+    while (releases.length < count)
+      await new Promise((ready) => setTimeout(ready, 5));
+  };
+  // Time for a request that skipped the queue to read its original.
   const settle = () => new Promise((ready) => setTimeout(ready, 20));
   const results = [4, 5, 6, 7].map((n) =>
     cache.get(digest(n), async () => {
@@ -202,16 +210,22 @@ test("cold renders read the original only once a render slot is free", async () 
       return Buffer.from("original");
     }),
   );
+  await rendering(2);
   await settle();
   // Two renders hold their originals; the others have not read theirs yet.
-  expect(read).toEqual([4, 5]);
-  releases.shift()?.();
-  await settle();
-  expect(read).toEqual([4, 5, 6]);
-  for (; releases.length > 0 || read.length < 4; await settle())
+  expect(read).toHaveLength(2);
+  expect(releases).toHaveLength(2);
+  for (const reads of [3, 4]) {
+    // Each finished render lets exactly one more original be read.
     releases.shift()?.();
-  expect(read).toEqual([4, 5, 6, 7]);
+    await rendering(2);
+    await settle();
+    expect(read).toHaveLength(reads);
+    expect(releases).toHaveLength(2);
+  }
+  for (const release of releases.splice(0)) release();
   expect((await Promise.all(results)).every(Buffer.isBuffer)).toBe(true);
+  expect([...read].sort()).toEqual([4, 5, 6, 7]);
 });
 
 test("cache entries that are not plain bounded WebP files are never served", async () => {
