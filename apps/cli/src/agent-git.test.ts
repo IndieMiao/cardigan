@@ -697,6 +697,107 @@ process.exit(child.status ?? 98);
       ),
     ).toBe(true);
   });
+  test("C-1080 each wake of a reused remote writer sees the latest central baseline at origin/main", async () => {
+    const project = {
+      project_id: "project",
+      source_repo: source,
+      base_branch: "main",
+    };
+    const central = new CentralRepositoryService(
+      new CentralGitTransport({
+        dataDir: config.dataDir,
+        agentRoot: config.agentRoot,
+      }),
+      {
+        dataDir: config.dataDir,
+        repositoriesRoot: join(config.agentRoot, "repos"),
+        uploadPack: async () => "git-upload-pack",
+      },
+    );
+    const service = new GitWorktreeService(transport, central, {
+      dataDir: config.dataDir,
+      repositoriesRoot: join(config.agentRoot, "repos"),
+      worktreesRoot: join(config.agentRoot, "worktrees"),
+    });
+    const assignment = {
+      id: "A-1",
+      scope: "work_item",
+      work_item_id: "W-1",
+      role_id: "coder",
+      role_version: 1,
+      status: "active",
+      runtime_state: "not_provisioned",
+      runtime_ref: null,
+      machine_id: "local",
+      mcp_token_id: "reserved",
+      created_at: "2030-01-01T00:00:00.000Z",
+    } as unknown as Assignment;
+    const input = (a: Assignment): EnsureWorktreeInput => ({
+      project_id: "project",
+      source_repo: source,
+      assignment: a,
+      role: { role_id: "coder", version: 1, worktree: "write" } as Role,
+      card: {
+        id: "C-1",
+        project_id: "project",
+        repo: source,
+        base_branch: "main",
+      } as Card,
+      work_item: {
+        id: "W-1",
+        card_id: "C-1",
+        assignment_id: "A-1",
+        kind: "produce",
+      } as WorkItem,
+    });
+    const placed = await service.ensureWorktree(input(assignment));
+    if (!placed?.branch) throw new Error("expected a writer placement");
+    const original = placed.base_sha;
+    // Later Runs reuse the placement: the registered base never moves.
+    const reused = {
+      ...assignment,
+      branch: placed.branch,
+      worktree_path: placed.worktree_path,
+      base_sha: original,
+    } as Assignment;
+    const advance = async (content: string) => {
+      await writeFile(join(source, "file"), content);
+      await git([
+        "-C",
+        source,
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-am",
+        content,
+      ]);
+      await central.syncFromSource(project);
+      return (await git(["-C", source, "rev-parse", "HEAD"])).trim();
+    };
+    const originMain = async () =>
+      (
+        await git(["-C", placed.worktree_path, "rev-parse", "origin/main"])
+      ).trim();
+    // The mainline advances twice within one Assignment; each wake's
+    // preparation shows the author the newest one.
+    for (const content of ["second", "third"]) {
+      const tip = await advance(content);
+      expect(await originMain()).not.toBe(tip);
+      const woken = await service.ensureWorktree(input(reused));
+      expect(woken).toMatchObject({
+        worktree_path: placed.worktree_path,
+        branch: placed.branch,
+        base_sha: original,
+        baseline: { ref: "origin/main", sha: tip },
+      });
+      expect(await originMain()).toBe(tip);
+      expect(
+        (await git(["-C", placed.worktree_path, "rev-parse", "HEAD"])).trim(),
+      ).toBe(original);
+    }
+  });
   test("Agent baseline push honors the transfer timeout and names its configuration", async () => {
     const limited = new AgentGitTransport(
       config,

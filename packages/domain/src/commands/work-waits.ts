@@ -211,11 +211,12 @@ export function validateResumeCondition(
       valid =
         item.kind === "produce" &&
         /^[a-f0-9]{40}$/u.test(c.target_id) &&
-        d
+        (d
           .list("assignments")
           .some(
             (a) => a.id === item.assignment_id && a.base_sha === c.target_id,
-          );
+          ) ||
+          c.target_id === advancedBaselineTarget(d, item));
       break;
     case "decision_resolved":
       valid = d.list("decisions").some((q) => q.id === c.target_id);
@@ -231,14 +232,9 @@ export function validateResumeCondition(
   );
 }
 
-/** A repeated report after automatic recovery needs PM, including coalesced/recovered Run triggers. */
-export function autoResumeUsed(
-  d: CommandDraft,
-  item: WorkItem,
-  c?: RunWait["condition"],
-) {
-  // An inline delivery that settled a wait consumes that condition as well.
-  const automatic = d.state.events.filter(
+/** System wake-ups of this item's waits; an inline delivery that settled a wait counts too. */
+function automaticResumes(d: CommandDraft, item: WorkItem) {
+  return d.state.events.filter(
     (e) =>
       e.card_id === item.card_id &&
       e.actor.project_id === d.state.project_id &&
@@ -248,6 +244,60 @@ export function autoResumeUsed(
         payload(e).automatic_wait === true) ||
         e.type === BLOCKER_WAIT_DELIVERED),
   );
+}
+const latestEpisodeResume = (automatic: readonly Event[]) =>
+  automatic
+    .filter((e) => payload(e).standby !== true)
+    .toSorted((a, b) => b.seq - a.seq)[0];
+
+/**
+ * C-1080: the baseline a new `baseline_updated` wait is measured against when
+ * the central baseline moved again after the latest automatic baseline wake.
+ * That wake's evidence is the baseline its dispatch refreshed the worktree
+ * to; a trusted precheck of the current owner admitted afterwards on another
+ * baseline proves the mainline advanced past it. The registered
+ * `assignment.base_sha` only moves on a fresh placement, so without this the
+ * second advance reads as the already-consumed first one. Undefined when the
+ * baseline has not moved since that wake: the existing throttle applies.
+ */
+export function advancedBaselineTarget(
+  d: CommandDraft,
+  item: WorkItem,
+): string | undefined {
+  const latest = latestEpisodeResume(automaticResumes(d, item));
+  if (
+    latest?.type !== "work_item_resume_requested" ||
+    (payload(latest).condition as RunWait["condition"] | undefined)?.kind !==
+      "baseline_updated"
+  )
+    return undefined;
+  const woken = payload(latest).evidence;
+  if (typeof woken !== "string" || !/^[a-f0-9]{40}$/u.test(woken))
+    return undefined;
+  const advanced = trusted(d, ["precheck_started", "precheck_finished"]).some(
+    (e) => {
+      const p = payload(e);
+      return (
+        e.card_id === item.card_id &&
+        e.seq > latest.seq &&
+        p.work_item_id === item.id &&
+        p.assignment_id === item.assignment_id &&
+        typeof p.base_sha === "string" &&
+        /^[a-f0-9]{40}$/u.test(p.base_sha) &&
+        p.base_sha !== woken
+      );
+    },
+  );
+  return advanced ? woken : undefined;
+}
+
+/** A repeated report after automatic recovery needs PM, including coalesced/recovered Run triggers. */
+export function autoResumeUsed(
+  d: CommandDraft,
+  item: WorkItem,
+  c?: RunWait["condition"],
+) {
+  const automatic = automaticResumes(d, item);
   // C-789: a standby wake (delivered/accepted, state unchanged) only spends
   // its own condition while the item still waits that way. It never opens an
   // episode, so a later rework starts with a fresh allowance.
@@ -261,10 +311,15 @@ export function autoResumeUsed(
     )
   )
     return true;
-  const latest = automatic
-    .filter((e) => payload(e).standby !== true)
-    .toSorted((a, b) => b.seq - a.seq)[0];
+  const latest = latestEpisodeResume(automatic);
   if (!latest) return false;
+  // C-1080: the mainline really advanced after the last baseline wake; a
+  // wait for the next one is new, not a repeat (consumed once, as above).
+  if (
+    c?.kind === "baseline_updated" &&
+    c.target_id === advancedBaselineTarget(d, item)
+  )
+    return false;
   // A successful new delivery or explicit PM clearance starts a new episode,
   // but never restores the already-consumed allowance for the same condition.
   return !d.state.events.some(

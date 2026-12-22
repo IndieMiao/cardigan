@@ -23,6 +23,7 @@ import {
   standbyStatus,
 } from "./standby-waits.js";
 import {
+  advancedBaselineTarget,
   autoResumeUsed,
   pendingBaselineConflict,
   validateResumeCondition,
@@ -143,10 +144,12 @@ export function finishRun(
         );
         wait = { condition: { ...p.wait_for } };
       } else if (p.wait_for.kind === "baseline_updated") {
+        // C-1080: after a further mainline advance, measure against the
+        // baseline the last wake delivered, not the original placement.
         const sha =
           run.pending_finish?.wait_for?.condition.kind === "baseline_updated"
             ? run.pending_finish.wait_for.condition.target_id
-            : assignment.base_sha;
+            : (advancedBaselineTarget(d, item) ?? assignment.base_sha);
         ensure(
           sha && /^[a-f0-9]{40}$/u.test(sha),
           "validation_failed",
