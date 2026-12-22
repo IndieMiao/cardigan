@@ -209,6 +209,11 @@ const stagingEntries = () =>
 const fresher = (op: string) =>
   `KEY_${op.replaceAll("-", "").slice(0, 8).toUpperCase()}`;
 
+/**
+ * C-1082: process starts in the current test. Each start loads every module
+ * again (about 250 ms idle, seconds on a busy runner), so a test keeps to two.
+ */
+let starts = 0;
 /** One confirmation in a child process; resolves with its messages and exit code. */
 async function child(
   mode: string,
@@ -216,6 +221,7 @@ async function child(
   values: Record<string, string> = {},
   replay?: unknown,
 ) {
+  starts += 1;
   const proc = fork(
     fileURLToPath(
       new URL("../../test-support/launch-secrets-crash.mjs", import.meta.url),
@@ -315,6 +321,7 @@ beforeEach(async () => {
   faults.filesStampCalls = 0;
   faults.renameCheckReadFails = false;
   faults.published = [];
+  starts = 0;
   dir = mkdtempSync(join(tmpdir(), "launch-matrix-"));
   file = join(dir, "launch.yaml");
   writeFileSync(file, config, { mode: 0o600 });
@@ -348,6 +355,7 @@ afterEach(async () => {
   await h?.close();
   vi.restoreAllMocks();
   rmSync(dir, { force: true, recursive: true });
+  expect(starts).toBeLessThanOrEqual(2);
 });
 
 // A2 (V-2727:1): fresh names stay distinct within one change; each value
@@ -697,21 +705,39 @@ test("E3: a reader never settles a live writer paused between its steps", async 
 });
 
 // H1': replay identity is the session + idempotency key + preview + version.
+// C-1082: four process starts one after another (the crash, then one per
+// replay) outran the 5 s limit on a busy runner. The replaying process starts
+// alongside the crashing one; each replay opens a new store and manager, as a
+// restarted host would.
 test("H1: after a restart, a different preview or session never gets the original result", async () => {
-  const preview = await crashed("exit-after-rename", REPLACE, { KEY: fresh });
-  await reread();
-  const text = readFileSync(secretsFile(), "utf8");
-  expect(
-    await replayIn(preview, {
-      preview_id: "71f8db4b-e973-4bf8-9f87-cbb0915e83da",
-    }),
-  ).toEqual({ code: "idempotency_conflict" });
-  expect(await replayIn(preview, { version: "0".repeat(64) })).toEqual({
-    code: "idempotency_conflict",
-  });
-  const other = await replayIn(preview, { session: "another-session" });
-  expect(other.ok).toBeUndefined();
-  expect(readFileSync(secretsFile(), "utf8")).toBe(text);
+  const replays = await child("replay-later", null);
+  const ready = once(replays.proc, "message");
+  try {
+    const preview = await crashed("exit-after-rename", REPLACE, {
+      KEY: fresh,
+    });
+    await reread();
+    const text = readFileSync(secretsFile(), "utf8");
+    expect((await ready)[0]).toEqual({ ready: true });
+    replays.proc.send(
+      [
+        { preview_id: "71f8db4b-e973-4bf8-9f87-cbb0915e83da" },
+        { version: "0".repeat(64) },
+        { session: "another-session" },
+      ].map((override) => ({ ...preview, key: "child-key", ...override })),
+    );
+    const { code, stderr } = await replays.exited;
+    expect(code, stderr).toBe(0);
+    const [otherPreview, otherVersion, other] = replays.messages.slice(1);
+    expect(otherPreview).toEqual({ code: "idempotency_conflict" });
+    expect(otherVersion).toEqual({ code: "idempotency_conflict" });
+    expect(other).toBeDefined();
+    expect(other?.ok).toBeUndefined();
+    expect(readFileSync(secretsFile(), "utf8")).toBe(text);
+  } finally {
+    // A failed step must not leave the replaying process waiting.
+    if (replays.proc.exitCode === null) replays.proc.kill();
+  }
 });
 
 // H2': unconfirmed, then settled by the same running process.
