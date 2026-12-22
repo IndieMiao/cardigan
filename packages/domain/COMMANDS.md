@@ -111,7 +111,7 @@ S24：`pauseStandingAssignment` 是只允许同项目 human 的主机命令，�
 
 `update_card.deadline`：省略保留原值，日期字符串设置截止日期，`null` 清除字段并在时间线注明。人用 `cardigan card update <C-n> --deadline <YYYY-MM-DD>|none`。
 
-C-954：`update_card.design_outcome` 只用于设计卡（`design` 模板或设计角色产出的 `artifact` 卡），不能与其它字段混用：`followups` 整组替换后续去向（至少一项：实现卡、项目记忆、设计文档、“不做”加理由），`options` 整组替换完成验收里的方案（`null` 清除）。C-1077 起不再有 `reask`：所有者在完成验收选“其他”后，由 PM Office 用 `record_decision` 的 `other_reading` 按原话落实（详见 docs/plans/C-1077.md）。设计卡缺后续去向时完成申请被拒，系统也不汇总完成申请。详见 docs/plans/C-954.md。
+C-954：`update_card.design_outcome` 只用于设计卡（`design` 模板或设计角色产出的 `artifact` 卡），不能与其它字段混用：`followups` 整组替换后续去向（至少一项：实现卡、项目记忆、设计文档、“不做”加理由），`options` 整组替换完成验收里的方案（`null` 清除）。C-1077 起不再有 `reask`：所有者在完成验收选“其他”后，由 PM Office 用 `record_decision` 的 `other_reading` 按原话落实（详见 docs/plans/C-1077.md）。C-1078：同一份交付的完成验收拍板还没被回答（open 或 snoozed）时改 `options`，系统就地更新这个拍板（同一编号，刷新 question/options/recommended 和附件，失效的建议去掉），发 `decision_revised` 并在时间线记“Q-n 的选项已更新”，不新开拍板、不再推送；已回答的拍板不变。设计卡缺后续去向时完成申请被拒，系统也不汇总完成申请。详见 docs/plans/C-954.md。
 
 C-958：“提炼成规范”。`requestDistillation`（只有人，Workbench `POST /cards/<C-n>/distill`）在卡上登记提炼项，同一张卡同时只有一个进行中的；PM Office 用 `post_comment.distillation` 提交草稿（`step=draft`，依据的记忆提议须需所有者确认、未处理、分组未委托）和界面类的设计核对（`step=design_check`，设计总监在本卡或子卡上、晚于草稿的通过审核）；`decideDistillation`（只有人，`POST /cards/<C-n>/distillation-decision`）确认、退回或放弃，确认时主机在同一事务里把草稿的记忆提议设为生效。详见 docs/plans/C-958.md。
 

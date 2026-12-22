@@ -65,6 +65,41 @@ export function requestHumanCompletionReview(
     (q) => PENDING.includes(q.status) && reviewShape(q) === shape,
   );
   if (pending) return pending;
+  // C-1078: the same delivery's unanswered review takes the new content in
+  // place (same number, no new push) instead of being replaced.
+  const unanswered = sameDelivery.find((q) =>
+    ["open", "snoozed"].includes(q.status),
+  );
+  if (unanswered) {
+    const {
+      suggestion,
+      attachment_ids: _ids,
+      attachments_omitted: _omitted,
+      ...kept
+    } = unanswered;
+    const updated: Decision = {
+      ...kept,
+      question,
+      options,
+      recommended,
+      ...deliveryDecisionAttachments(d, card, delivery),
+      ...(suggestion && options.some((o) => o.key === suggestion.option)
+        ? { suggestion }
+        : {}),
+    };
+    d.put("decisions", updated);
+    d.emit(
+      "decision_revised",
+      card.id,
+      { decision_id: updated.id, delivery_id: delivery.id },
+      {
+        type: "status_change",
+        body: `${updated.id} 的选项已更新：${options.map((o) => `${o.key} ${o.description}`).join("；")}`,
+        decision_id: updated.id,
+      },
+    );
+    return updated;
+  }
   // C-1077: after a free-text "其他" the answer is carried out by PM Office
   // (record_decision other_reading), never by asking the same question again.
   const last = sameDelivery.at(-1);
