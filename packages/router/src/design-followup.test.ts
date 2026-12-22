@@ -166,3 +166,35 @@ test("C-1077: a returned completion wakes its author with the owner's words; a r
   expect(revised.map((n) => n.recipient.kind)).toEqual(["assignment"]);
   expect(revised[0]?.summary).toContain("退回已撤回");
 });
+
+test("C-1078: schemes updated on the unanswered review ring nobody again, so the owner is pushed once", () => {
+  const pending = decision({
+    ...review,
+    id: "Q-68",
+    status: "open",
+    decider: "human",
+    resolution: undefined,
+    options: [
+      { key: "A", description: "方案 A（见图 A-2）", impact: "验收通过" },
+      { key: "reject", description: "需要修改", impact: "退回设计" },
+    ],
+  });
+  const state = snapshot({
+    cards: [card({ status: "review" })],
+    decisions: [pending],
+  });
+  const asked = routeEvent({
+    event: event("decision_requested", { decision_id: "Q-68" }),
+    snapshot: state,
+  }).notifications;
+  expect(asked.filter((n) => n.recipient.kind === "needs_you")).toHaveLength(1);
+  expect(
+    routeEvent({
+      event: event("decision_revised", {
+        decision_id: "Q-68",
+        delivery_id: "D-145",
+      }),
+      snapshot: state,
+    }).notifications,
+  ).toEqual([]);
+});

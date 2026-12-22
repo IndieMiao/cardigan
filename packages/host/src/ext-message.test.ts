@@ -2343,3 +2343,34 @@ test("C-580 a saved filter is hot-loaded by the live sender within one tick", as
   expect(sentKinds().sort()).toEqual(["human_action", "notice"]);
   await live.stop();
 });
+
+test("C-1078 a decision revised in place before or after its push is sent once, with the current content", async () => {
+  config = { ...config, policy: { ...config.policy, max_per_minute: 100 } };
+  sender().recordStatus();
+  addDecision(1);
+  const revise = (question: string) =>
+    store.uow.run((tx) => {
+      const q = tx.decisions.get(project_id, "Q-1") as Decision;
+      tx.decisions.put(project_id, { ...q, question });
+      tx.events.append(project_id, {
+        id: tx.ids.nextEventId(),
+        card_id: "C-1",
+        seq: tx.ids.nextEventSequence(project_id, "C-1"),
+        type: "decision_revised",
+        actor: { kind: "system", project_id },
+        payload: { decision_id: "Q-1", delivery_id: "D-1" },
+        created_at: now,
+      });
+    });
+  revise("Revised before the push");
+  await sender().tick();
+  expect(fake.messages).toHaveLength(1);
+  expect(JSON.stringify(fake.messages[0])).toContain("Revised before the push");
+  advance(120_000);
+  revise("Revised after the push");
+  await sender().tick();
+  advance(120_000);
+  await sender().tick();
+  expect(fake.messages).toHaveLength(1);
+  noFailureTrace();
+});

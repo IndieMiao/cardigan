@@ -12,6 +12,7 @@ import type {
   RoleReference,
   WorkItem,
 } from "../entities.js";
+import { extMessageItems } from "../ext-message.js";
 import type { AttachmentId, TimelineEntryId } from "../ids.js";
 import { ROLE_TOOL_ALLOWLISTS, type RoleKind } from "../role.js";
 import { artifactCardTemplate, designCardTemplate } from "../templates.js";
@@ -513,15 +514,15 @@ describe("C-954 schemes in the completion review", () => {
     expect(f.card().design_outcome?.conclusion?.option).toBe("A");
   });
 
-  test("changing the schemes under an open review re-raises it; scheme keys are validated", async () => {
+  test("changing the schemes under an open review updates it in place (C-1078); scheme keys are validated", async () => {
     const f = await passedDesign();
     f.outcome({ followups: [{ kind: "none", reason: "x" }], options: schemes });
     f.state = apply(f.state, value(await f.complete()));
     const before = f.openReview();
     f.outcome({ options: [schemes[1] as (typeof schemes)[number]] });
-    expect(f.state.decisions.find((q) => q.id === before.id)?.status).toBe(
-      "superseded",
-    );
+    expect(f.reviews()).toHaveLength(1);
+    expect(f.openReview().id).toBe(before.id);
+    expect(f.openReview().recommended).toBe("B");
     expect(f.openReview().options.map((o) => o.key)).toEqual([
       "B",
       "keep_current",
@@ -857,6 +858,120 @@ describe("C-1077 其他 on a completion review is carried out, not asked again",
       error: { code: "illegal_transition" },
     });
     if (!refused.ok) expect(refused.error.message).toContain("不能原样重发");
+  });
+
+  // FEY-C-69 Q-68/Q-69: PM Office swaps the image numbers in the schemes
+  // seconds after the system raised the review.
+  const redrawn = schemes.map((o) => ({
+    ...o,
+    description: `${o.description}（见图 ${o.key}-2）`,
+  }));
+
+  test("C-1078 FEY-C-69 replay 00:57:46~56: new schemes on the unanswered review keep one decision, pushed once, showing the new schemes", async () => {
+    const { f } = await fey();
+    const q = f.openReview();
+    const requested = () =>
+      f.state.events.filter(
+        (e) => e.type === "decision_requested" && e.card_id === f.card_id,
+      );
+    expect(requested()).toHaveLength(1);
+    const effect = f.outcome({ options: redrawn });
+    expect(effect.events.map((e) => e.type)).toEqual([
+      "design_outcome_updated",
+      "decision_revised",
+    ]);
+    expect(effect.events[1]?.payload).toMatchObject({ decision_id: q.id });
+    expect(effect.timeline.find((t) => t.decision_id === q.id)?.body).toContain(
+      `${q.id} 的选项已更新`,
+    );
+    expect(f.reviews()).toHaveLength(1);
+    expect(f.openReview()).toMatchObject({
+      id: q.id,
+      status: "open",
+      question: q.question,
+      recommended: "A",
+    });
+    expect(f.openReview().options.map((o) => o.description)).toEqual([
+      "方案 A：卡片式布局（见图 A-2）",
+      "方案 B：列表布局（见图 B-2）",
+      "维持现状",
+      "需要修改",
+    ]);
+    expect(requested()).toHaveLength(1);
+    // One Needs You item, so one push; its content is read when sent.
+    expect(
+      extMessageItems(f.state, f.state.project_id)
+        .filter((i) => i.card_id === f.card_id && !i.handled)
+        .map((i) => i.item_id),
+    ).toEqual([q.id]);
+    // The same schemes again change nothing.
+    expect(f.outcome({ options: redrawn }).events.map((e) => e.type)).toEqual([
+      "design_outcome_updated",
+    ]);
+    f.decide("B");
+    expect(f.card()).toMatchObject({
+      status: "done",
+      design_outcome: {
+        conclusion: {
+          option: "B",
+          description: "方案 B：列表布局（见图 B-2）",
+          decision_id: q.id,
+        },
+      },
+    });
+  });
+
+  test("C-1078: a snoozed review is updated in place and stays snoozed; a suggestion on a scheme that is gone is dropped", async () => {
+    const { f } = await fey();
+    const q = f.openReview();
+    const snooze = {
+      reason: "晚点看",
+      until: "2099-01-01T00:00:00.000Z",
+      at: "2026-01-01T00:00:00.000Z",
+      by: "human" as const,
+    };
+    f.state = {
+      ...f.state,
+      decisions: f.state.decisions.map((d) =>
+        d.id === q.id
+          ? {
+              ...d,
+              status: "snoozed" as const,
+              snooze,
+              suggestion: {
+                option: "A",
+                rationale: "A 更清楚",
+                by: "human" as const,
+                at: "2026-01-01T00:00:00.000Z",
+                basis: "x",
+              },
+            }
+          : d,
+      ),
+    };
+    f.outcome({ options: [redrawn[1] as (typeof redrawn)[number]] });
+    const after = f.reviews();
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: q.id, status: "snoozed", snooze });
+    expect(after[0]?.options.map((o) => o.key)).toEqual([
+      "B",
+      "keep_current",
+      "reject",
+    ]);
+    expect(after[0]?.suggestion).toBeUndefined();
+  });
+
+  test("C-1078: a review already answered is left as it was when the schemes change", async () => {
+    const { f } = await fey();
+    const q = f.openReview();
+    f.decide(DECISION_OTHER_OPTION, WORDS);
+    const answered = f.state.decisions.find((d) => d.id === q.id);
+    const effect = f.outcome({ options: redrawn });
+    expect(effect.events.map((e) => e.type)).toEqual([
+      "design_outcome_updated",
+    ]);
+    expect(f.state.decisions.find((d) => d.id === q.id)).toEqual(answered);
+    expect(f.reviews()).toHaveLength(1);
   });
 });
 

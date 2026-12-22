@@ -214,7 +214,7 @@ export function applyDesignOutcome(
       ].join("\n"),
     },
   );
-  // Schemes changed under an open review: re-raise it with the new options.
+  // Schemes changed under an open review: C-1078 refreshes it in place.
   if (
     input.options !== undefined &&
     JSON.stringify(options ?? null) !==
