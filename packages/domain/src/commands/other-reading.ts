@@ -9,6 +9,7 @@ import type {
 import { appendEvents, eventsOfType } from "../event-index.js";
 import { adminAuthored, isHumanAuthor } from "../human-identity.js";
 import type { TimelineEntryId } from "../ids.js";
+import { mergeBatches } from "../merge-batch.js";
 import { transition } from "../transitions.js";
 import { decisionAdminOnlyReason } from "./admin-only.js";
 import { type CommandDraft, ensure, unwrap } from "./core.js";
@@ -272,7 +273,13 @@ function reopenPassed(
     card.status === "awaiting_merge" &&
       delivery.status === "accepted" &&
       !eventsOfType(events, "card_merged").some((e) => e.card_id === card.id) &&
-      latestMergeCheck(events, card.id, delivery.id)?.status !== "running",
+      latestMergeCheck(events, card.id, delivery.id)?.status !== "running" &&
+      !mergeBatches(events).some(
+        (b) =>
+          (b.status === "publishing" || b.check?.status === "running") &&
+          !["published", "aborted", "resolved"].includes(b.status) &&
+          b.members.some((m) => m.card_id === card.id),
+      ),
     "illegal_transition",
     card.status === "done"
       ? "卡片已完成，不能再退回；需要修改请另开卡"
@@ -286,10 +293,15 @@ function reopenPassed(
   d.put("cards", {
     ...current,
     status: unwrap(transition("card", current.status, "request_changes")),
+    // The conclusion it recorded (and a missing implementation card it
+    // flagged) no longer stands.
     ...(current.design_outcome?.conclusion?.decision_id === decision.id
       ? {
-          design_outcome: (({ conclusion: _, ...rest }) => ({
+          design_outcome: (({ conclusion: _, undecided, ...rest }) => ({
             ...rest,
+            ...(undecided && undecided.decision_id !== decision.id
+              ? { undecided }
+              : {}),
             updated_by: d.author,
             updated_at: d.now,
           }))(current.design_outcome),

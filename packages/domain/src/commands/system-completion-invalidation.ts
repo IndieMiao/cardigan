@@ -1,5 +1,6 @@
 import { deriveCardStatus } from "../derived.js";
 import type { Card, Delivery } from "../entities.js";
+import { appendEvents, eventsOfType } from "../event-index.js";
 import { transition } from "../transitions.js";
 import { systemCompletionCurrent } from "./completion-binding.js";
 import { type CommandDraft, unwrap } from "./core.js";
@@ -23,12 +24,12 @@ export function invalidateSystemCompletions(
   );
   if (cardId) affected.add(cardId);
   for (const target of d.list("deliveries")) {
-    // C-1077: a returned completion revokes nothing and stays on record; the
+    // C-1077: a completion the human returned stays on record; the
     // aggregator replaces it only once the products themselves are new.
     if (
       !target.system_completion ||
       target.status === "superseded" ||
-      target.status === "rejected"
+      returnedByHuman(d, target)
     )
       continue;
     const card = d.get(
@@ -43,6 +44,20 @@ export function invalidateSystemCompletions(
       continue;
     invalidateCompletion(d, card, target);
   }
+}
+
+/** C-1077: a system completion the human returned in its completion review. */
+export function returnedByHuman(d: CommandDraft, target: Delivery): boolean {
+  return (
+    target.status === "rejected" &&
+    eventsOfType(
+      appendEvents(d.state.events, d.events),
+      "completion_reviewed",
+    ).some((e) => {
+      const p = e.payload as Record<string, unknown>;
+      return p.delivery_id === target.id && p.verdict === "reject";
+    })
+  );
 }
 
 /** Revoke a completion and its downstream authority in the same transaction. */

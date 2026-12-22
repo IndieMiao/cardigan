@@ -936,6 +936,19 @@ test("B3a: a rejected completion is not automatically resubmitted", async () => 
   expect(
     f.state.deliveries.filter((v) => v.kind === "card_completion"),
   ).toHaveLength(1);
+  // C-1077: only a human return waits for new output; a verifier's rejection
+  // is still rebuilt once its sources change.
+  f.commit(
+    value(
+      updateCard(
+        f.state,
+        human,
+        { card_id: id("card", 1), acceptance_criteria: ["Evidence attached"] },
+        f.io,
+      ),
+    ),
+  );
+  expect(present(f.complete()).id).not.toBe(completion.id);
 });
 
 test.each(["accepted", "cancelled"] as const)(

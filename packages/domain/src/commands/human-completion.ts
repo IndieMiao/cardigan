@@ -23,7 +23,7 @@ const reviewShape = (
 ) =>
   JSON.stringify([
     q.question,
-    q.options.map((o) => [o.key, o.description]),
+    q.options.map((o) => [o.key, o.description, o.impact]),
     q.recommended,
   ]);
 

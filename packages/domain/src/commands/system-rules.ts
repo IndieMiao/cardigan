@@ -849,7 +849,13 @@ export function systemRuleAttention(d: CommandDraft, now: string) {
       card?.status !== "review" ||
       delivery?.status !== "submitted" ||
       card.design_outcome?.undecided?.decision_id === q.id ||
-      !resolved
+      !resolved ||
+      state.decisions.some(
+        (n) =>
+          n.card_id === q.card_id &&
+          n.trigger === "completion_review" &&
+          Number(n.id.slice(2)) > Number(q.id.slice(2)),
+      )
     )
       return [];
     return [

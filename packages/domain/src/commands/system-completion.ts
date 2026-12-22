@@ -27,6 +27,7 @@ import { screenshotCheckEnforced } from "./screenshot-check.js";
 import {
   invalidateCompletion,
   invalidateSystemCompletions,
+  returnedByHuman,
 } from "./system-completion-invalidation.js";
 import { commandWithReadyVerifiers as command } from "./system-rules.js";
 import { resolveCardTemplate } from "./templates.js";
@@ -187,9 +188,9 @@ function aggregateCompletion(d: CommandDraft, cardId: CardId): Delivery | null {
         items.some((w) => w.id === v.work_item_id),
     );
   // A rejection is actionable; never resubmit it in a polling loop.
-  if (existing && existing.status !== "rejected") return null;
+  if (existing && !returnedByHuman(d, existing)) return null;
   const ready = attempt(() => completionSources(d, card));
-  // C-1077 (FEY-C-69): a returned completion is rebuilt only from new
+  // C-1077 (FEY-C-69): a completion the human returned is rebuilt only from new
   // products; card or design edits alone never send the same output again.
   if (existing) {
     const returned = new Set(
