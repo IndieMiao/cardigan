@@ -15,6 +15,12 @@ export type StoryReply =
     }
   | { readonly action: "accept_defaults"; readonly group_id: TimelineEntryId }
   | {
+      /** C-1074: the human explicitly takes one question's recommendation. */
+      readonly action: "accept_recommended";
+      readonly group_id: TimelineEntryId;
+      readonly number: number;
+    }
+  | {
       /**
        * C-715: the whole checklist in one entry. Every open question not in
        * `answers` takes its recommended default, as with "accept_defaults".
@@ -89,6 +95,11 @@ export interface StoryQuestionGroup {
   readonly id: TimelineEntryId;
   readonly questions: readonly (StoryQuestion & {
     readonly resolution?: {
+      /**
+       * `proposal_default` is legacy: before C-1074 a proposal settled open
+       * questions with their recommendation. It is not a human answer, so
+       * such a question still waits for one.
+       */
       readonly source: "answer" | "accepted_default" | "proposal_default";
       readonly value: string;
       readonly entry_id: TimelineEntryId;
@@ -119,21 +130,36 @@ export function storyDiscussionRounds(story: StoryState) {
 }
 
 /**
- * C-937: checklist questions still waiting for an answer. Any resolution
- * (a typed answer, accepting the recommendation or the whole group's
- * defaults, or a proposal's default) closes the question.
+ * C-1074: only the human closes a question, by a typed answer or by
+ * explicitly taking the recommendation (one question or the whole group).
  */
-export function storyOpenQuestions(story: StoryState | undefined): number {
-  return (story?.question_groups ?? []).reduce(
-    (n, group) => n + group.questions.filter((q) => !q.resolution).length,
-    0,
+export function storyQuestionOpen(
+  q: StoryQuestionGroup["questions"][number],
+): boolean {
+  return !q.resolution || q.resolution.source === "proposal_default";
+}
+
+/** Questions still waiting for the human, in checklist order; numbers are 1-based. */
+export function storyUnansweredQuestions(story: StoryState | undefined) {
+  return (story?.question_groups ?? []).flatMap((group) =>
+    group.questions.flatMap((q, i) =>
+      storyQuestionOpen(q)
+        ? [{ group_id: group.id, number: i + 1, question: q.question }]
+        : [],
+    ),
   );
+}
+
+/** C-937: the number of checklist questions still waiting for the human. */
+export function storyOpenQuestions(story: StoryState | undefined): number {
+  return storyUnansweredQuestions(story).length;
 }
 
 /**
  * The card-level conditions under which the current proposal may be confirmed
  * (dependency start is checked separately). Shared by the command, Needs You
- * and the Web so none offers an action the server will refuse.
+ * and the Web so none offers an action the server will refuse. C-1074: every
+ * checklist question must be answered or explicitly taken as recommended.
  */
 export function storyProposalConfirmable(card: {
   readonly status: string;
@@ -145,6 +171,7 @@ export function storyProposalConfirmable(card: {
     !!proposal &&
     !proposal.confirmed &&
     !card.hold &&
-    !["backlog", "done", "cancelled"].includes(card.status)
+    !["backlog", "done", "cancelled"].includes(card.status) &&
+    storyOpenQuestions(card.story) === 0
   );
 }

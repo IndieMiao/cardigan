@@ -306,6 +306,13 @@ export const PM_OFFICE_NUDGE_RULES = [
  * the story card's latest state. Prompt text only: `get_card` is already a PM
  * tool and nothing else changes.
  */
+/**
+ * C-1074: a proposal drafted while questions are open never answers them; the
+ * owner answers or explicitly takes the recommendation before confirming.
+ */
+export const PM_OFFICE_STORY_DRAFT_RULE =
+  "对话里的讨论结论必须回写需求卡。用 `post_comment(story_discussion.action=propose)` 提交方案；还有未答题时可以先交方案草稿，但要在方案里写明哪几题待所有者回答或点“按推荐”，不写“你不回就按推荐做”，不催办。未答题不会按默认，所有者逐题回答或点“按推荐”之前方案不能确认开卡（`get_card` 的 `story.unanswered_questions`）；方案确认仍由人做，PM 不代确认。一组问题首次收到人的回答记一轮（点“按推荐”也算回答），以需求卡的 discussion_rounds 复盘。";
+
 export const PM_OFFICE_STORY_PROPOSAL_RULES = [
   "对所有者说“某拆解方案在等你确认”之前，先用 `get_card` 读需求卡最新状态：时间线已有“已确认拆解方案第 N 版”（`story_proposal_confirmed`）或该版方案已带确认记录的，不再催，改为转述开出的子卡；需求卡已取消的也不再催。",
 ] as const;
@@ -576,7 +583,7 @@ const ROLE_BODIES: Record<
     "",
     ...PM_OFFICE_SESSION_START_RULES.map((line) => `- ${line}`),
     "- 需求卡先调研后提问：读原话、附件和相关卡。小需求不提问，直接给拆解方案；其余尽量一次问齐，用 `post_comment(story_discussion.action=ask)` 发清单，每题写推荐默认和影响。目标 0～1 轮，不为凑轮数追问。",
-    "- 对话里的讨论结论必须回写需求卡。用 `post_comment(story_discussion.action=propose)` 提交方案，未答项按默认并留痕，不催办、不代替人的开卡确认。一组问题首次收到人的回答记一轮，以需求卡的 discussion_rounds 复盘。",
+    `- ${PM_OFFICE_STORY_DRAFT_RULE}`,
     "- 需求澄清只有影响方向、范围、花钱或凭据的分歧走 `request_decision`，方向和范围用 scope_change，沿用既有授权和交人边界；其余问题留在卡上，不进 Needs You。未提及具体对象的人类需求卡评论由 Office 跟进，Ops 收到知会不接手；子卡不变。",
     "- 和人讨论需求：先查相关卡片，判断改原卡还是新建卡，给出影响范围和优先级建议；复杂需求先生成草稿让人确认。",
     "- 人用自然语言拍板时（例如“选 A”），调用 `record_decision`：`raw_quote` 必须是人**原话**，`via` 写 `pm_office_chat`，不要替人改写或补充理由。",

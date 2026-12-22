@@ -6,6 +6,7 @@ import {
   type CardId,
   type CommandState,
   completeHumanAction,
+  confirmStoryProposal,
   createHostOpsAssignment,
   createHumanCard,
   createWorkItem,
@@ -27,6 +28,7 @@ import {
   parseCardPriority,
   parseId,
   parseRuntimeUnknownGraceMs,
+  postComment,
   projectPreferences,
   projectSnapshot,
   qualifyId,
@@ -34,12 +36,14 @@ import {
   reassignHumanAction,
   replacePrimaryWorkItem,
   runtimeUnknownDeferred,
+  type StoryReply,
   saveMachine,
   selectStandingEmployee,
   setCardSensitive,
   setHumanActionMergeBlocking,
   standingTools,
   supersedeCard,
+  type TimelineEntryId,
   type UiStateAndSave,
   updateCard,
   updateWorkItem,
@@ -129,6 +133,9 @@ const USAGE = [
   "  cardigan card merge-shadow <C-n> [--project <p>]  查询分类确认、影子记录与实际决定对照",
   "  cardigan card update <C-n> --merge-classification <JSON>  对当前交付记录分类结论",
   "  cardigan card sensitive <C-n> on|off [--project <p>]   标记或取消敏感：被标记卡片的合并确认一律由你亲自处理",
+  "  cardigan card story <C-n> answer --group <C-n#m> --number <n> --text <回答> [--project <p>]  回答需求卡的一道澄清题",
+  "  cardigan card story <C-n> recommend --group <C-n#m> [--number <n>] [--project <p>]  按推荐：给题号只答该题，不给则整组未答题都按推荐",
+  "  cardigan card story <C-n> confirm --version <n> [--project <p>]  确认拆解方案并开出子卡；还有未答题时拒绝并列出",
   "  cardigan assign <W-n> --role <角色> [--employee <E-n 或名字>] [--machine <机器编号>] [--recovery-source main|backup] [--confirm-same-machine] [--os <系统>] [--arch <架构>] [--tags <逗号分隔标签>] [--start] [--project <p>]",
   "  cardigan machine register|update <编号> --label <名称> --os <系统> --arch <架构> [--tags <逗号分隔标签>] [--status online|degraded|offline|draining] [--project <p>]",
   "    update 的 label/os/arch 同步到该物理机器的所有已登记项目；tags/status 只修改当前项目。",
@@ -315,8 +322,9 @@ function cardCommand(
   if (sub === "merge-shadow") return cardMergeShadow(rest, io);
   if (sub === "sensitive") return cardSensitive(rest, io);
   if (sub === "high-risk") return cardHighRisk(rest, io);
+  if (sub === "story") return cardStory(rest, io);
   throw new CliError(
-    "用法：cardigan card create|update|sensitive|high-risk ...",
+    "用法：cardigan card create|update|sensitive|high-risk|story ...",
     EXIT.usage,
     [USAGE],
   );
@@ -380,6 +388,124 @@ function cardHighRisk(args: readonly string[], io: CliIo): number {
         ),
     });
     io.stdout(`高危标记：${enabled}`);
+    return EXIT.ok;
+  } finally {
+    store.close();
+  }
+}
+
+const CARD_STORY_USAGE =
+  "用法：cardigan card story <C-n> answer --group <C-n#m> --number <n> --text <回答> | recommend --group <C-n#m> [--number <n>] | confirm --version <n>";
+
+/**
+ * C-1074: the human's story replies and proposal confirmation, as in the
+ * Workbench. Taking the recommendation is an explicit answer; confirmation is
+ * refused while any question waits.
+ */
+async function cardStory(args: readonly string[], io: CliIo): Promise<number> {
+  const { flags, positionals } = parseArgs(args, []);
+  const parsedId = parseId("card", positionals[0]);
+  const action = positionals[1];
+  const allowed: Record<string, readonly string[]> = {
+    answer: ["group", "number", "text"],
+    recommend: ["group", "number"],
+    confirm: ["version"],
+  };
+  const own = action === undefined ? undefined : allowed[action];
+  if (!parsedId.ok || positionals.length !== 2 || !own)
+    throw new CliError(CARD_STORY_USAGE, EXIT.usage, [USAGE]);
+  for (const name of Object.keys(flags))
+    if (![...own, "project", "data-dir"].includes(name))
+      throw new CliError(`不认识的选项：--${name}`, EXIT.usage, [
+        CARD_STORY_USAGE,
+      ]);
+  const card_id = parsedId.value.id;
+  const positive = (name: string) => {
+    const raw = required(flags, name);
+    const value = Number(raw);
+    if (!/^[1-9][0-9]*$/u.test(raw) || !Number.isSafeInteger(value))
+      throw new CliError(`--${name} 须为正整数`, EXIT.usage, [
+        CARD_STORY_USAGE,
+      ]);
+    return value;
+  };
+  const group = () => {
+    const raw = required(flags, "group");
+    if (!/^C-[1-9][0-9]*#[1-9][0-9]*$/u.test(raw))
+      throw new CliError(
+        "--group 须为问题清单的条目编号，如 C-12#3",
+        EXIT.usage,
+        [CARD_STORY_USAGE],
+      );
+    return raw as TimelineEntryId;
+  };
+  let reply: StoryReply | undefined;
+  if (action === "answer")
+    reply = {
+      action: "answer",
+      group_id: group(),
+      number: positive("number"),
+      answer: required(flags, "text"),
+    };
+  else if (action === "recommend")
+    reply =
+      flags.number === undefined
+        ? { action: "accept_defaults", group_id: group() }
+        : {
+            action: "accept_recommended",
+            group_id: group(),
+            number: positive("number"),
+          };
+  const version = action === "confirm" ? positive("version") : undefined;
+  // Confirmation opens child cards, whose first producers are placed at once.
+  const store = reply
+    ? openStoreFrom(io, flags)
+    : await openPlacementStore(io, flags);
+  try {
+    const project_id = resolveProject(store, io, optional(flags, "project"));
+    const actor = resolveActor(io, project_id, store);
+    if (reply) {
+      const story_discussion = reply;
+      runCommand(store, {
+        operation: "回答需求澄清",
+        target: card_id,
+        project_id,
+        actor,
+        reduce: (state, a, ports) =>
+          postComment(
+            state,
+            a,
+            {
+              card_id,
+              body:
+                story_discussion.action === "answer" ? "提交回答" : "按推荐",
+              story_discussion,
+            },
+            ports,
+          ),
+      });
+      io.stdout(`已记入 ${card_id} 的澄清回答`);
+      return EXIT.ok;
+    }
+    const repositories = projectRepositories(store, project_id);
+    const result = runCommand(store, {
+      operation: "确认拆解方案",
+      target: card_id,
+      project_id,
+      actor,
+      reduce: (state, a, ports) =>
+        confirmStoryProposal(
+          state,
+          a,
+          { card_id, version: version as number },
+          { ...ports, project_repositories: repositories },
+        ),
+    });
+    io.stdout(
+      result.replayed
+        ? `${card_id} 拆解方案第 ${result.version} 版此前已确认：${result.card_ids.join("、")}`
+        : `已确认 ${card_id} 拆解方案第 ${result.version} 版，开出 ${result.card_ids.join("、")}`,
+    );
     return EXIT.ok;
   } finally {
     store.close();

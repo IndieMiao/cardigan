@@ -36,6 +36,7 @@ import {
   sharedMustFixes,
   storyDiscussionRounds,
   storyProgress,
+  storyUnansweredQuestions,
   verificationActivity,
 } from "@cardigan/domain";
 import { z } from "zod";
@@ -390,6 +391,7 @@ export const getCardTool = defineTool({
               story: {
                 ...card.story,
                 discussion_rounds: storyDiscussionRounds(card.story),
+                unanswered_questions: storyUnansweredQuestions(card.story),
               },
               story_progress,
             }

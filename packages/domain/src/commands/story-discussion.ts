@@ -9,6 +9,7 @@ import {
   type StoryProposalChild,
   type StoryProposalChildInput,
   type StoryQuestionGroup,
+  storyQuestionOpen,
 } from "../story-discussion.js";
 import {
   requireCardDependencyStart,
@@ -17,18 +18,24 @@ import {
 import { attempt, type CommandDraft, ensure, text } from "./core.js";
 import { type CreateCardParams, prepareCardCreation } from "./pm.js";
 
-/** Called inside the proposal transaction. Human answers are never overwritten. */
-export function settleStoryQuestionDefaults(
+/** The human takes every open recommendation; human answers are never overwritten. */
+function acceptStoryQuestionDefaults(
   group: StoryQuestionGroup,
   entry_id: TimelineEntryId,
-  source: "accepted_default" | "proposal_default",
 ): StoryQuestionGroup {
   return {
     ...group,
     questions: group.questions.map((q) =>
-      q.resolution
-        ? q
-        : { ...q, resolution: { source, value: q.recommended, entry_id } },
+      storyQuestionOpen(q)
+        ? {
+            ...q,
+            resolution: {
+              source: "accepted_default",
+              value: q.recommended,
+              entry_id,
+            },
+          }
+        : q,
     ),
   };
 }
@@ -197,7 +204,20 @@ export function storyProposalOrder(
 
 function defaultLines(group: StoryQuestionGroup) {
   return group.questions.flatMap((q, i) =>
-    q.resolution ? [] : [`${group.id} 第 ${i + 1} 题按默认：${q.recommended}`],
+    storyQuestionOpen(q)
+      ? [`${group.id} 第 ${i + 1} 题按默认：${q.recommended}`]
+      : [],
+  );
+}
+
+/** C-1074: a proposal never answers for the human; it names what still waits. */
+function pendingLines(group: StoryQuestionGroup) {
+  return group.questions.flatMap((q, i) =>
+    storyQuestionOpen(q)
+      ? [
+          `${group.id} 第 ${i + 1} 题待你回答（方案暂按推荐写：${q.recommended}）`,
+        ]
+      : [],
   );
 }
 
@@ -266,16 +286,13 @@ export function storyDiscussionChange(
               .map((c, i) => `${i + 1}. ${c.title}`)
               .join("\n")}`
           : "拆解方案",
-        ...groups.flatMap(defaultLines),
+        ...groups.flatMap(pendingLines),
       ],
       apply: (id: TimelineEntryId) =>
         d.put("cards", {
           ...card,
           story: {
             ...story,
-            question_groups: groups.map((g) =>
-              settleStoryQuestionDefaults(g, id, "proposal_default"),
-            ),
             ...(children
               ? {
                   proposals: [
@@ -295,19 +312,19 @@ export function storyDiscussionChange(
     save(groups.map((g) => (g.id === next.id ? next : g)));
   if (action.action === "accept_defaults") {
     ensure(
-      group.questions.some((q) => !q.resolution),
+      group.questions.some(storyQuestionOpen),
       "illegal_transition",
       "该清单已全部回答或按默认处理",
     );
     return {
       lines: defaultLines(group),
       apply: (id: TimelineEntryId) =>
-        update(settleStoryQuestionDefaults(group, id, "accepted_default")),
+        update(acceptStoryQuestionDefaults(group, id)),
     };
   }
   if (action.action === "submit_answers") {
     ensure(
-      group.questions.some((q) => !q.resolution),
+      group.questions.some(storyQuestionOpen),
       "illegal_transition",
       "该清单已全部回答或按默认处理",
     );
@@ -326,7 +343,7 @@ export function storyDiscussionChange(
       );
       ensure(!answers.has(number), "validation_failed", `第 ${number} 题重复`);
       ensure(
-        !question.resolution,
+        storyQuestionOpen(question),
         "illegal_transition",
         `第 ${number} 题已回答或按默认处理`,
       );
@@ -335,7 +352,7 @@ export function storyDiscussionChange(
     }
     return {
       lines: group.questions.flatMap((q, i) => {
-        if (q.resolution) return [];
+        if (!storyQuestionOpen(q)) return [];
         const answer = answers.get(i + 1);
         return [
           answer === undefined
@@ -347,7 +364,7 @@ export function storyDiscussionChange(
         update({
           ...group,
           questions: group.questions.map((q, i) => {
-            if (q.resolution) return q;
+            if (!storyQuestionOpen(q)) return q;
             const answer = answers.get(i + 1);
             return {
               ...q,
@@ -365,33 +382,33 @@ export function storyDiscussionChange(
     };
   }
   const index = action.number - 1;
+  const question = group.questions[index];
   ensure(
-    Number.isSafeInteger(index) && group.questions[index],
+    Number.isSafeInteger(index) && question,
     "validation_failed",
     "题号不存在",
   );
   ensure(
-    !group.questions[index].resolution,
+    storyQuestionOpen(question),
     "illegal_transition",
     "该题已回答或按默认处理",
   );
-  text(action.answer, "answer");
+  const resolution =
+    action.action === "accept_recommended"
+      ? { source: "accepted_default" as const, value: question.recommended }
+      : { source: "answer" as const, value: action.answer };
+  if (action.action === "answer") text(action.answer, "answer");
   return {
-    lines: [`${group.id} 第 ${action.number} 题：${action.answer}`],
+    lines: [
+      action.action === "accept_recommended"
+        ? `${group.id} 第 ${action.number} 题按推荐：${question.recommended}`
+        : `${group.id} 第 ${action.number} 题：${action.answer}`,
+    ],
     apply: (entry_id: TimelineEntryId) =>
       update({
         ...group,
         questions: group.questions.map((q, i) =>
-          i === index
-            ? {
-                ...q,
-                resolution: {
-                  source: "answer",
-                  value: action.answer,
-                  entry_id,
-                },
-              }
-            : q,
+          i === index ? { ...q, resolution: { ...resolution, entry_id } } : q,
         ),
       }),
   };

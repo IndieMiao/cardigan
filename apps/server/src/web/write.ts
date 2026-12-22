@@ -218,6 +218,13 @@ const cardComment = comment.extend({
         .strict(),
       z
         .object({
+          action: z.literal("accept_recommended"),
+          group_id: entryId,
+          number: z.number().int().positive(),
+        })
+        .strict(),
+      z
+        .object({
           action: z.literal("submit_answers"),
           group_id: entryId,
           answers: z.array(

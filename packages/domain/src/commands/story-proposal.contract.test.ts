@@ -3,7 +3,12 @@ import type { Actor, Card } from "../entities.js";
 import type { Result } from "../errors.js";
 import {
   STORY_PROPOSAL_MAX_CHILDREN,
+  type StoryDiscussion,
   type StoryProposalChildInput,
+  storyDiscussionRounds,
+  storyOpenQuestions,
+  storyProposalConfirmable,
+  storyUnansweredQuestions,
 } from "../story-discussion.js";
 import { postComment } from "./coordination.js";
 import type { CommandEffect, CommandPorts, CommandState } from "./core.js";
@@ -750,4 +755,195 @@ test("C-733: children with prerequisites wait for them by default; an explicit f
   expect(
     f.propose([child("Bad", { wait_for_dependencies: "yes" as never })]).ok,
   ).toBe(false);
+});
+
+function discuss(
+  f: ReturnType<typeof setup>,
+  by: Actor,
+  story_discussion: StoryDiscussion,
+) {
+  const entry = f.commit(
+    postComment(
+      f.state,
+      by,
+      { card_id: f.story.id, body: "澄清", story_discussion },
+      f.p,
+    ),
+  );
+  if (!entry) throw new Error("missing discussion entry");
+  return entry;
+}
+
+const questions = [
+  { question: "布局？", recommended: "单列", impact: "便于阅读" },
+  { question: "顺序？", recommended: "按时间", impact: "新内容排在后面" },
+];
+
+test("C-1074: a proposal leaves open questions open and confirmation lists every one of them", () => {
+  const f = setup();
+  const first = discuss(f, office, { action: "ask", questions }).id;
+  const second = discuss(f, office, {
+    action: "ask",
+    questions: [questions[0] as (typeof questions)[number]],
+  }).id;
+  discuss(f, human, {
+    action: "answer",
+    group_id: first,
+    number: 1,
+    answer: "两列",
+  });
+  const plan = f.commit(f.propose([child("A")]));
+  expect(plan?.body).toContain(
+    `${first} 第 2 题待你回答（方案暂按推荐写：按时间）`,
+  );
+  expect(plan?.body).toContain(`${second} 第 1 题待你回答`);
+  expect(plan?.body).not.toContain("按默认");
+  expect(
+    f
+      .current()
+      .story?.question_groups?.map((g) =>
+        g.questions.map((q) => q.resolution?.source),
+      ),
+  ).toEqual([["answer", undefined], [undefined]]);
+  expect(storyUnansweredQuestions(f.current().story)).toEqual([
+    { group_id: first, number: 2, question: "顺序？" },
+    { group_id: second, number: 1, question: "布局？" },
+  ]);
+  expect(storyProposalConfirmable(f.current())).toBe(false);
+  expect(
+    value(listNeedsYou(f.state, human, clock)).data.story_proposals,
+  ).toEqual([]);
+  const refused = f.confirm(1);
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "illegal_transition",
+      details: {
+        unanswered_questions: [
+          { group_id: first, number: 2 },
+          { group_id: second, number: 1 },
+        ],
+      },
+    },
+  });
+  if (refused.ok) throw new Error("confirmed");
+  expect(refused.error.message).toBe(
+    `还有 2 道澄清题待你回答，请回答或选“按推荐”后再确认：${first} 第 2 题「顺序？」；${second} 第 1 题「布局？」`,
+  );
+  expect(f.children()).toEqual([]);
+  expect(f.current().story?.proposals?.[0]?.confirmed).toBeUndefined();
+});
+
+test("C-1074: taking the recommendation per question or for the whole group is an answer with a trail that counts as a round", () => {
+  const f = setup();
+  const first = discuss(f, office, { action: "ask", questions }).id;
+  const second = discuss(f, office, { action: "ask", questions }).id;
+  f.commit(f.propose([child("A")]));
+  // Only the human takes a recommendation, and only for a real open question.
+  const one = {
+    action: "accept_recommended",
+    group_id: first,
+    number: 2,
+  } as const;
+  const refusedBy = (by: Actor, action: StoryDiscussion) =>
+    expect(
+      postComment(
+        f.state,
+        by,
+        { card_id: f.story.id, body: "澄清", story_discussion: action },
+        f.p,
+      ).ok,
+    ).toBe(false);
+  refusedBy(office, one);
+  refusedBy(human, { ...one, number: 3 });
+  refusedBy(human, { ...one, number: 0 });
+  expect(storyDiscussionRounds(f.current().story ?? {})).toBe(0);
+
+  const single = discuss(f, human, one);
+  expect(single.body).toBe(`澄清\n\n${first} 第 2 题按推荐：按时间`);
+  refusedBy(human, one);
+  expect(storyDiscussionRounds(f.current().story ?? {})).toBe(1);
+  expect(f.confirm(1).ok).toBe(false);
+
+  discuss(f, human, {
+    action: "answer",
+    group_id: first,
+    number: 1,
+    answer: "两列",
+  });
+  const group = discuss(f, human, {
+    action: "accept_defaults",
+    group_id: second,
+  });
+  expect(
+    f
+      .current()
+      .story?.question_groups?.map((g) => g.questions.map((q) => q.resolution)),
+  ).toEqual([
+    [
+      expect.objectContaining({ source: "answer", value: "两列" }),
+      { source: "accepted_default", value: "按时间", entry_id: single.id },
+    ],
+    ["单列", "按时间"].map((value) => ({
+      source: "accepted_default",
+      value,
+      entry_id: group.id,
+    })),
+  ]);
+  expect(storyDiscussionRounds(f.current().story ?? {})).toBe(2);
+  expect(storyProposalConfirmable(f.current())).toBe(true);
+  expect(
+    value(listNeedsYou(f.state, human, clock)).data.story_proposals,
+  ).toMatchObject([{ card_id: f.story.id, version: 1 }]);
+  const confirmed = value(f.confirm(1));
+  f.state = apply(f.state, confirmed);
+  expect(confirmed.data.replayed).toBe(false);
+  expect(f.children()).toHaveLength(1);
+});
+
+test("C-1074: a legacy proposal default is not an answer; the human answers it before confirming", () => {
+  const f = setup();
+  const group_id = discuss(f, office, { action: "ask", questions }).id;
+  const plan = f.commit(f.propose([child("A")]));
+  if (!plan) throw new Error("missing plan");
+  // Stored before C-1074: the proposal settled both questions by default.
+  f.state = {
+    ...f.state,
+    cards: f.state.cards.map((c) =>
+      c.id === f.story.id && c.story
+        ? {
+            ...c,
+            story: {
+              ...c.story,
+              question_groups: (c.story.question_groups ?? []).map((g) => ({
+                ...g,
+                questions: g.questions.map((q) => ({
+                  ...q,
+                  resolution: {
+                    source: "proposal_default" as const,
+                    value: q.recommended,
+                    entry_id: plan.id,
+                  },
+                })),
+              })),
+            },
+          }
+        : c,
+    ),
+  };
+  expect(storyOpenQuestions(f.current().story)).toBe(2);
+  expect(f.confirm(1).ok).toBe(false);
+  discuss(f, human, {
+    action: "submit_answers",
+    group_id,
+    answers: [{ number: 1, answer: "两列" }],
+  });
+  expect(
+    f
+      .current()
+      .story?.question_groups?.[0]?.questions.map((q) => q.resolution?.source),
+  ).toEqual(["answer", "accepted_default"]);
+  expect(storyDiscussionRounds(f.current().story ?? {})).toBe(1);
+  f.state = apply(f.state, value(f.confirm(1)));
+  expect(f.children()).toHaveLength(1);
 });

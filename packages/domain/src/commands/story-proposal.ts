@@ -4,6 +4,7 @@ import { storyTerminal } from "../story.js";
 import {
   currentStoryProposal,
   type StoryProposal,
+  storyUnansweredQuestions,
 } from "../story-discussion.js";
 import { requireCardDependencyStart } from "./card-dependencies.js";
 import { type CommandPorts, type CommandState, ensure } from "./core.js";
@@ -79,6 +80,22 @@ export function confirmStoryProposal(
         "需求卡尚未排期或已暂停",
       );
       requireCardDependencyStart(d, story);
+      // C-1074: a proposal drafted before the human replied never confirms
+      // those questions for them.
+      const unanswered = storyUnansweredQuestions(story.story);
+      ensure(
+        unanswered.length === 0,
+        "illegal_transition",
+        `还有 ${unanswered.length} 道澄清题待你回答，请回答或选“按推荐”后再确认：${unanswered
+          .map((q) => `${q.group_id} 第 ${q.number} 题「${q.question}」`)
+          .join("；")}`,
+        {
+          unanswered_questions: unanswered.map(({ group_id, number }) => ({
+            group_id,
+            number,
+          })),
+        },
+      );
       const created = openChildren(d, story, current);
       const card_ids = created.map((c) => c.id);
       const latest = d.card(story.id);
