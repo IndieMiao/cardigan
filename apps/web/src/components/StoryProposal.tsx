@@ -1,5 +1,9 @@
-import { type StoryProposal, storyProposalConfirmable } from "@cardigan/domain";
-import { useEffect, useRef, useState } from "react";
+import {
+  type StoryProposal,
+  storyProposalConfirmable,
+  storyUnansweredQuestions,
+} from "@cardigan/domain";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   ApiError,
   type CardDetail,
@@ -14,11 +18,13 @@ import {
   ChecklistAlert,
   ChecklistDetails,
   ChecklistItem,
+  ChecklistNote,
   ChecklistPanel,
 } from "./layout/ChecklistLayout.js";
 import { Markdown, MarkdownBody } from "./Operations.js";
 import { PRIORITY_LEVELS } from "./Priority.js";
 import { RequestFeedback } from "./RequestFeedback.js";
+import { STORY_WAITING_LABEL } from "./StoryDiscussion.js";
 import { Button } from "./ui/button.js";
 import { Textarea } from "./ui/textarea.js";
 import { useDraftLeaveGuard } from "./useDraftLeaveGuard.js";
@@ -64,10 +70,15 @@ export function StoryProposalSection({
   cardId: string;
   onSaved: () => void;
 }) {
-  const proposals = detail.card.story?.proposals ?? [];
+  const card = detail.card;
+  const proposals = card.story?.proposals ?? [];
   const current = proposals.at(-1);
   // C-699: an empty section does not render.
   if (!current) return null;
+  // C-1075: the questions still waiting keep the button visible but off; any
+  // other reason the server would refuse hides it, as before.
+  const unanswered = storyUnansweredQuestions(card.story);
+  const groups = new Set(unanswered.map((q) => q.group_id));
   return (
     <section className="card-purpose" aria-label="拆解方案">
       <h2>拆解方案</h2>
@@ -75,14 +86,26 @@ export function StoryProposalSection({
         // A new version starts with fresh confirmation state.
         key={current.version}
         proposal={current}
-        closed={["done", "cancelled"].includes(detail.card.status)}
-        // The same condition the server and Needs You use.
+        closed={["done", "cancelled"].includes(card.status)}
+        // The same condition the server and Needs You use, questions aside.
         confirmable={
-          storyProposalConfirmable(detail.card) &&
+          storyProposalConfirmable({
+            ...card,
+            story: { ...card.story, question_groups: [] },
+          }) &&
           // Unmet prerequisites without an early start: the server refuses.
-          (!!detail.card.early_start ||
-            !detail.card.dependency?.waiting_on.length)
+          (!!card.early_start || !card.dependency?.waiting_on.length)
         }
+        waiting={unanswered.map((q) => ({
+          label: `${groups.size > 1 ? `${q.group_id} ` : ""}第 ${q.number} 题`,
+          question: q.question,
+          href: routeHash({
+            kind: "card",
+            projectId,
+            cardId,
+            anchor: `entry-${q.group_id}`,
+          }),
+        }))}
         client={client}
         projectId={projectId}
         cardId={cardId}
@@ -96,6 +119,7 @@ function ProposalPanel({
   proposal,
   closed,
   confirmable,
+  waiting,
   client,
   projectId,
   cardId,
@@ -104,6 +128,12 @@ function ProposalPanel({
   proposal: StoryProposal;
   closed: boolean;
   confirmable: boolean;
+  /** C-1075: the questions to answer before confirming, in checklist order. */
+  waiting: readonly {
+    readonly label: string;
+    readonly question: string;
+    readonly href: string;
+  }[];
   client: CardiganClient;
   projectId: string;
   cardId: string;
@@ -122,6 +152,7 @@ function ProposalPanel({
   // One key per version: a retry after a lost reply cannot open cards twice.
   const key = useRef(crypto.randomUUID());
   const confirmed = proposal.confirmed;
+  const waitingId = useId();
   const entryHref = routeHash({
     kind: "card",
     projectId,
@@ -197,12 +228,28 @@ function ProposalPanel({
                     ref={confirmButton}
                     variant="primary"
                     aria-disabled={busy || undefined}
-                    disabled={refusal?.stale}
+                    disabled={refusal?.stale || waiting.length > 0}
+                    aria-describedby={waiting.length ? waitingId : undefined}
                     onClick={() => void confirm()}
                     aria-label={`确认开卡：拆解方案第 ${proposal.version} 版`}
                   >
                     确认开卡
                   </Button>
+                )}
+                {confirmable && waiting.length > 0 && (
+                  <ChecklistNote>
+                    <span id={waitingId}>
+                      {STORY_WAITING_LABEL}：
+                      {waiting.map((q, i) => (
+                        <span key={q.href + q.label}>
+                          {i > 0 && "、"}
+                          <a href={q.href} title={q.question}>
+                            {q.label}
+                          </a>
+                        </span>
+                      ))}
+                    </span>
+                  </ChecklistNote>
                 )}
                 {!commenting && (
                   <Button variant="outline" onClick={() => setCommenting(true)}>

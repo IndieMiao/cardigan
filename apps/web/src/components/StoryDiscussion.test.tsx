@@ -37,102 +37,50 @@ const props = (addComment = vi.fn(), reload = vi.fn()) => ({
 });
 const field = (n: number) =>
   screen.getByRole("textbox", { name: `第 ${n} 题回答` }) as HTMLInputElement;
-const choice = (n: number, name: "按推荐" | "自己填写") =>
-  within(screen.getByRole("radiogroup", { name: `第 ${n} 题` })).getByRole(
-    "radio",
-    { name },
-  ) as HTMLInputElement;
-const own = (n: number) => fireEvent.click(choice(n, "自己填写"));
+const question = (n: number) =>
+  screen.getAllByRole("listitem")[n - 1] as HTMLElement;
+const recommend = (n: number) =>
+  screen.getByRole("button", { name: `第 ${n} 题按推荐` });
+const submitOf = (n: number) =>
+  within(screen.getByRole("form", { name: `第 ${n} 题` })).getByRole("button", {
+    name: "提交",
+  });
 
-test("C-938: every open question starts on its recommendation with no input; a plain submit sends no answers so each takes its recommended value", async () => {
-  const addComment = vi.fn().mockResolvedValue({ id: "C-1#3" }),
-    reload = vi.fn();
-  render(<StoryDiscussion {...props(addComment, reload)} />);
+test("C-1075: every open question waits for the human with its own answer field, 提交 and 按推荐; 全部按推荐 heads the checklist", () => {
+  render(<StoryDiscussion {...props()} />);
+  expect(screen.getAllByText("待你回答")).toHaveLength(3);
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+    "全部按推荐",
+    "提交",
+    "按推荐",
+    "提交",
+    "按推荐",
+    "提交",
+    "按推荐",
+  ]);
   for (const n of [1, 2, 3]) {
-    expect(choice(n, "按推荐").checked).toBe(true);
-    expect(choice(n, "自己填写").checked).toBe(false);
+    expect(field(n).value).toBe("");
+    expect(within(question(n)).getByText("待你回答")).toBeDefined();
   }
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.getByText(/推荐：一列/)).toBeDefined();
-  expect(screen.getByText("3 题按推荐")).toBeDefined();
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
-  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-  expect(addComment).toHaveBeenCalledWith(
-    "p",
-    "C-1",
-    {
-      body: "提交回答",
-      story_discussion: { action: "submit_answers", group_id, answers: [] },
-    },
-    expect.any(String),
-  );
+  // Without a proposal nothing is drafted on the recommendation yet.
+  expect(screen.queryByText("未答：方案暂按推荐写，你回答后会改")).toBeNull();
 });
 
-test("C-938: choosing 自己填写 opens and focuses that question's input; switching back hides it and leaves its text out; a blank own answer is refused before sending", async () => {
-  const addComment = vi.fn().mockResolvedValue({ id: "C-1#3" }),
-    reload = vi.fn();
-  render(<StoryDiscussion {...props(addComment, reload)} />);
-  own(2);
-  expect(document.activeElement).toBe(field(2));
-  expect(screen.getAllByRole("textbox")).toHaveLength(1);
-  expect(screen.getByText("2 题按推荐")).toBeDefined();
-  fireEvent.change(field(2), { target: { value: "倒序" } });
-  fireEvent.click(choice(2, "按推荐"));
-  expect(screen.queryByRole("textbox")).toBeNull();
-  // The typed text comes back with the choice.
-  own(2);
-  expect(field(2).value).toBe("倒序");
-  own(3);
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "第 3 题未填写",
-  );
-  expect(document.activeElement).toBe(field(3));
-  expect(addComment).not.toHaveBeenCalled();
-  fireEvent.click(choice(3, "按推荐"));
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
-  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
-  expect(addComment).toHaveBeenCalledWith(
-    "p",
-    "C-1",
-    expect.objectContaining({
-      story_discussion: {
-        action: "submit_answers",
-        group_id,
-        answers: [{ number: 2, answer: "倒序" }],
-      },
-    }),
-    expect.any(String),
-  );
-});
-
-test("C-715: one submit for the whole checklist; a failed submit keeps every choice, draft and its idempotency key", async () => {
+test("C-1075: 按推荐 writes that question at once; a failure shows the reason under it and keeps typed text and the retry key", async () => {
   const addComment = vi
       .fn()
       .mockRejectedValueOnce(new TypeError())
       .mockResolvedValue({ id: "C-1#3" }),
     reload = vi.fn();
   render(<StoryDiscussion {...props(addComment, reload)} />);
-  expect(screen.queryByRole("button", { name: "回答" })).toBeNull();
-  expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
-    "提交",
-    "整组按默认",
-  ]);
-  expect(screen.getByText("3 题按推荐")).toBeDefined();
-  own(1);
-  fireEvent.change(field(1), { target: { value: " 两列 " } });
-  own(3);
   fireEvent.change(field(3), { target: { value: "蓝" } });
-  expect(screen.getByText("1 题按推荐")).toBeDefined();
-  // Typing writes nothing: no entry, no Office wake until "提交".
-  fireEvent.keyDown(field(3), { key: "Enter" });
-  expect(addComment).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
-  await screen.findByRole("alert");
-  expect([field(1).value, field(3).value]).toEqual([" 两列 ", "蓝"]);
-  expect(choice(2, "按推荐").checked).toBe(true);
+  fireEvent.click(recommend(2));
+  const alert = await screen.findByRole("alert");
+  expect(question(2).contains(alert)).toBe(true);
+  expect(field(3).value).toBe("蓝");
   expect(reload).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
+  fireEvent.click(recommend(2));
   await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   expect(addComment).toHaveBeenCalledTimes(2);
   expect(addComment.mock.calls[1]).toEqual(addComment.mock.calls[0]);
@@ -140,122 +88,155 @@ test("C-715: one submit for the whole checklist; a failed submit keeps every cho
     "p",
     "C-1",
     {
+      body: "按推荐",
+      story_discussion: { action: "accept_recommended", group_id, number: 2 },
+    },
+    expect.any(String),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  // No optimistic update: that question stays locked until the reload.
+  fireEvent.click(recommend(2));
+  expect(addComment).toHaveBeenCalledTimes(2);
+  expect(recommend(2).getAttribute("aria-disabled")).toBe("true");
+  expect(field(3).value).toBe("蓝");
+});
+
+test("C-1075: 提交 sends only that question's typed answer; Enter submits it, a blank answer is refused under the question", async () => {
+  const addComment = vi.fn().mockResolvedValue({ id: "C-1#3" }),
+    reload = vi.fn();
+  render(<StoryDiscussion {...props(addComment, reload)} />);
+  fireEvent.click(submitOf(1));
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toBe("请先填写回答");
+  expect(question(1).contains(alert)).toBe(true);
+  expect(document.activeElement).toBe(field(1));
+  expect(addComment).not.toHaveBeenCalled();
+  fireEvent.change(field(1), { target: { value: " 两列 " } });
+  fireEvent.change(field(3), { target: { value: "蓝" } });
+  fireEvent.submit(screen.getByRole("form", { name: "第 1 题" }));
+  await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  expect(addComment).toHaveBeenCalledTimes(1);
+  expect(addComment).toHaveBeenCalledWith(
+    "p",
+    "C-1",
+    {
       body: "提交回答",
       story_discussion: {
-        action: "submit_answers",
+        action: "answer",
         group_id,
-        answers: [
-          { number: 1, answer: "两列" },
-          { number: 3, answer: "蓝" },
-        ],
+        number: 1,
+        answer: "两列",
       },
     },
     expect.any(String),
   );
-  // No optimistic update: locked on the old state until the reload arrives.
-  expect(field(1).closest("fieldset")?.disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "提交" }));
-  expect(addComment).toHaveBeenCalledTimes(2);
+  // The other questions are untouched and still writable.
+  expect(field(3).value).toBe("蓝");
+  expect(recommend(3).getAttribute("aria-disabled")).toBeNull();
 });
 
-test("C-715: accept-all targets the displayed group, asks before dropping typed answers, and closed or settled checklists offer no inputs", async () => {
+test("C-1075: 全部按推荐 targets the displayed group without asking; closed checklists offer no inputs", async () => {
   const addComment = vi.fn().mockResolvedValue({ id: "C-1#3" }),
     reload = vi.fn();
-  const view = render(<StoryDiscussion {...props(addComment, reload)} />);
-  fireEvent.click(screen.getByRole("button", { name: "整组按默认" }));
+  render(<StoryDiscussion {...props(addComment, reload)} />);
+  fireEvent.change(field(2), { target: { value: "倒序" } });
+  fireEvent.click(screen.getByRole("button", { name: "全部按推荐" }));
   await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(addComment).toHaveBeenLastCalledWith(
     "p",
     "C-1",
-    expect.objectContaining({
-      body: "清单按默认",
+    {
+      body: "全部按推荐",
       story_discussion: { action: "accept_defaults", group_id },
-    }),
+    },
     expect.any(String),
   );
-  view.unmount();
-  render(<StoryDiscussion {...props(addComment, reload)} />);
-  own(2);
-  fireEvent.change(field(2), { target: { value: "倒序" } });
-  fireEvent.click(screen.getByRole("button", { name: "整组按默认" }));
-  await screen.findByRole("dialog", { name: "放弃未提交的回答？" });
-  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(field(2).value).toBe("倒序");
-  expect(addComment).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "整组按默认" }));
-  fireEvent.click(await screen.findByRole("button", { name: "放弃修改" }));
-  await waitFor(() => expect(addComment).toHaveBeenCalledTimes(2));
+  expect(recommend(1).getAttribute("aria-disabled")).toBe("true");
   cleanup();
-  const closed = render(
-    <StoryDiscussion {...props(addComment, reload)} closed />,
-  );
+  render(<StoryDiscussion {...props(addComment, reload)} closed />);
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.queryByRole("radio")).toBeNull();
-  closed.unmount();
+  expect(screen.getAllByText("待你回答")).toHaveLength(3);
 });
 
-test("C-715: typed answers ask before the tab or the page is left and survive an unguarded way out", async () => {
+test("C-1075: typed answers are not kept when the page is left and nothing asks first", () => {
   const view = render(<StoryDiscussion {...props()} />);
   const unload = () => {
     const event = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  expect(unload()).toBe(false);
-  own(1);
-  expect(unload()).toBe(false);
   fireEvent.change(field(1), { target: { value: "两列" } });
-  expect(unload()).toBe(true);
-  const link = document.createElement("a");
-  link.href = "#/p/p/cards";
-  link.textContent = "卡片";
-  document.body.append(link);
-  fireEvent.click(link);
-  await screen.findByRole("dialog", { name: "放弃未提交的回答？" });
-  fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
-  link.remove();
-  // Browser back/forward cannot be intercepted; the draft comes back.
+  expect(unload()).toBe(false);
   view.unmount();
   render(<StoryDiscussion {...props()} />);
-  expect(choice(1, "自己填写").checked).toBe(true);
-  expect(field(1).value).toBe("两列");
-  fireEvent.click(choice(1, "按推荐"));
-  expect(unload()).toBe(false);
+  expect(field(1).value).toBe("");
 });
 
-test("labels human answers, human-accepted defaults and unanswered proposal defaults separately", () => {
+test("C-1075: settled questions show how; a legacy proposal default and any open question under an unconfirmed proposal wait for the human", () => {
   const sources = ["answer", "accepted_default", "proposal_default"] as const;
-  render(
+  const proposal = {
+    version: 1,
+    entry_id: "C-1#9" as TimelineEntryId,
+    submitted_at: "2026-01-01T00:00:00.000Z",
+    children: [],
+  };
+  const view = render(
     <StoryDiscussion
-      client={fakeClient({})}
-      projectId="p"
-      cardId="C-1"
-      reload={vi.fn()}
-      closed
+      {...props()}
       story={{
         discussion_rounds: 1,
+        proposals: [proposal],
         question_groups: [
           {
             id: group_id,
-            questions: sources.map((source, i) => ({
-              question: `问题 ${i + 1}`,
-              recommended: "一列",
-              impact: "容易阅读",
-              resolution: { source, value: "一列", entry_id: group_id },
-            })),
+            questions: [
+              ...sources.map((source, i) => ({
+                question: `问题 ${i + 1}`,
+                recommended: "一列",
+                impact: "容易阅读",
+                resolution: { source, value: "一列", entry_id: group_id },
+              })),
+              { question: "问题 4", recommended: "灰", impact: "沿用主题" },
+            ],
           },
         ],
       }}
     />,
   );
-  for (const label of ["已回答", "已接受默认", "未答，方案按默认"]) {
-    expect(screen.getByText(`${label}：一列`)).toBeDefined();
+  expect(within(question(1)).getByText("已回答：一列")).toBeDefined();
+  expect(within(question(2)).getByText("已按推荐：一列")).toBeDefined();
+  for (const n of [3, 4]) {
+    expect(within(question(n)).getByText("待你回答")).toBeDefined();
+    expect(
+      within(question(n)).getByText("未答：方案暂按推荐写，你回答后会改"),
+    ).toBeDefined();
+    expect(field(n)).toBeDefined();
   }
+  expect(within(question(1)).queryByText("待你回答")).toBeNull();
   expect(
     screen.getByRole("heading", { name: "需求澄清 · 1 轮" }),
   ).toBeDefined();
-  expect(screen.queryByRole("textbox")).toBeNull();
-  expect(screen.queryByRole("radio")).toBeNull();
+  view.unmount();
+  // A confirmed proposal no longer stands on the recommendation.
+  render(
+    <StoryDiscussion
+      {...props()}
+      story={{
+        ...story,
+        proposals: [
+          {
+            ...proposal,
+            confirmed: {
+              at: proposal.submitted_at,
+              entry_id: proposal.entry_id,
+              card_ids: [],
+            },
+          },
+        ],
+      }}
+    />,
+  );
+  expect(screen.queryByText("未答：方案暂按推荐写，你回答后会改")).toBeNull();
 });

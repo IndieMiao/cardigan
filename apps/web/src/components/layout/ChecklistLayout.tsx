@@ -24,18 +24,30 @@ export function ChecklistPanel({
   disabled,
   children,
   actions,
+  headActions,
 }: {
   title: ReactNode;
   disabled: boolean;
   children: ReactNode;
   actions: ReactNode;
+  /** C-1075: buttons for the whole panel, at the end of the title row. */
+  headActions?: ReactNode;
 }) {
   const id = useId();
   return (
     <fieldset className={styles.panel} disabled={disabled} aria-labelledby={id}>
-      <div id={id} className={styles.title}>
-        {title}
-      </div>
+      {headActions ? (
+        <div className={styles.head}>
+          <div id={id} className={styles.title}>
+            {title}
+          </div>
+          <div className={styles.headActions}>{headActions}</div>
+        </div>
+      ) : (
+        <div id={id} className={styles.title}>
+          {title}
+        </div>
+      )}
       <ol>{children}</ol>
       {actions}
     </fieldset>
@@ -44,16 +56,26 @@ export function ChecklistPanel({
 
 export function ChecklistItem({
   title,
+  tag,
   context,
   children,
 }: {
   title: ReactNode;
+  /** C-1075: a status tag after the title, e.g. “待你回答”. */
+  tag?: ReactNode;
   context: ReactNode;
   children: ReactNode;
 }) {
   return (
     <li>
-      <strong>{title}</strong>
+      {tag ? (
+        <div className={styles.heading}>
+          <strong>{title}</strong>
+          {tag}
+        </div>
+      ) : (
+        <strong>{title}</strong>
+      )}
       <p className={styles.context}>{context}</p>
       {children}
     </li>
@@ -104,6 +126,33 @@ export function ChecklistChoices({
 /** C-715: one item's full-width input under its context line. */
 export function ChecklistField({ children }: { children: ReactNode }) {
   return <div className={styles.field}>{children}</div>;
+}
+
+/**
+ * C-1075: one item's own answer: a growing input, then its buttons, in one
+ * row that wraps on narrow screens. A form, so Enter submits that item only.
+ */
+export function ChecklistAnswer({
+  label,
+  onSubmit,
+  children,
+}: {
+  label: string;
+  onSubmit: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <form
+      aria-label={label}
+      className={styles.answer}
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit();
+      }}
+    >
+      {children}
+    </form>
+  );
 }
 
 /** C-503: a refusal shown where the action was taken, with what to do next. */
