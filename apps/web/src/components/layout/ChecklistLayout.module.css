@@ -19,6 +19,34 @@
     border: var(--ui-stroke) solid var(--border);
     border-radius: var(--ui-panel-radius);
   }
+  .head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+  }
+  .headActions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    margin-inline-start: auto;
+  }
+  .heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: var(--ui-space-2);
+  }
+  .answer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--ui-space-2);
+    margin: var(--ui-space-2) 0 0;
+  }
+  .answer > :first-child {
+    flex: 1 1 0;
+    min-width: min(var(--ui-search-min), 100%);
+  }
   .title {
     display: flex;
     align-items: center;

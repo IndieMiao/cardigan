@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { TimelineEntryId } from "@cardigan/domain";
 import {
   act,
   cleanup,
@@ -282,8 +283,9 @@ test("several checklists list their questions apart, each numbered from 1", asyn
         .map((item) => item.textContent),
     ),
   ).toEqual([
-    ["格式？已接受默认：CSV"],
-    ["要表头吗？建议：要", "文件名？未答，方案按默认：按日期"],
+    ["格式？已按推荐：CSV"],
+    // C-1075: a legacy proposal default is still open.
+    ["要表头吗？建议：要", "文件名？建议：按日期"],
   ]);
 });
 
@@ -837,6 +839,101 @@ test("V-2625: a stale version disables confirmation and focus moves to 刷新", 
   expect((button as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(button);
   expect(confirm).toHaveBeenCalledTimes(1);
+});
+
+test("C-1075: open questions keep 确认开卡 visible but off and list each one beside it; answering them all turns it on", async () => {
+  const question = (q: string, answered?: boolean) => ({
+    question: q,
+    recommended: "CSV",
+    impact: "通用",
+    ...(answered
+      ? {
+          resolution: {
+            source: "accepted_default" as const,
+            value: "CSV",
+            entry_id: "C-1#5" as TimelineEntryId,
+          },
+        }
+      : {}),
+  });
+  const withQuestions = (answered: boolean) =>
+    storyDetail({
+      children: [],
+      story: {
+        discussion_rounds: 0,
+        proposals: [proposal(1)],
+        question_groups: [
+          {
+            id: "C-1#3" as TimelineEntryId,
+            questions: [question("格式？", true), question("编码？", answered)],
+          },
+          {
+            id: "C-1#7" as TimelineEntryId,
+            questions: [question("表头？", answered)],
+          },
+        ],
+      },
+    });
+  let detail = withQuestions(false);
+  const confirm = vi.fn();
+  const view = render(
+    <CardDetailPage
+      client={fakeClient({
+        card: async () => detail,
+        confirmStoryProposal: confirm,
+      })}
+      projectId="p-1"
+      cardId="C-1"
+    />,
+  );
+  const plan = await screen.findByRole("region", { name: "拆解方案" });
+  const button = within(plan).getByRole("button", { name: /确认开卡/ });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  const waiting = document.getElementById(
+    button.getAttribute("aria-describedby") ?? "",
+  );
+  expect(waiting?.textContent).toBe("待你回答：C-1#3 第 2 题、C-1#7 第 1 题");
+  const links = within(waiting as HTMLElement).getAllByRole("link");
+  expect(links.map((a) => a.getAttribute("title"))).toEqual([
+    "编码？",
+    "表头？",
+  ]);
+  expect(links[1]?.getAttribute("href")).toBe(
+    routeHash({
+      kind: "card",
+      projectId: "p-1",
+      cardId: "C-1",
+      anchor: "entry-C-1#7",
+    }),
+  );
+  fireEvent.click(button);
+  expect(confirm).not.toHaveBeenCalled();
+  // The overview's checklist says the proposal stands on the recommendation.
+  const questions = within(
+    screen.getByRole("region", { name: "问题清单" }),
+  ).getAllByRole("listitem");
+  expect(questions.map((li) => li.textContent)).toEqual([
+    "格式？已按推荐：CSV",
+    "编码？未答：方案暂按推荐写，你回答后会改",
+    "表头？未答：方案暂按推荐写，你回答后会改",
+  ]);
+  view.unmount();
+  detail = withQuestions(true);
+  render(
+    <CardDetailPage
+      client={fakeClient({
+        card: async () => detail,
+        confirmStoryProposal: confirm,
+      })}
+      projectId="p-1"
+      cardId="C-1"
+    />,
+  );
+  const ready = await screen.findByRole("region", { name: "拆解方案" });
+  const enabled = within(ready).getByRole("button", { name: /确认开卡/ });
+  expect((enabled as HTMLButtonElement).disabled).toBe(false);
+  expect(enabled.getAttribute("aria-describedby")).toBeNull();
+  expect(within(ready).queryByText(/待你回答/)).toBeNull();
 });
 
 test("V-2625: a paused or unscheduled story offers change requests but no confirmation", async () => {

@@ -1605,7 +1605,17 @@ test("a story with open questions asks for answers; marking done is secondary", 
               id: "C-1#3",
               questions: [
                 { question: "格式？", recommended: "CSV", impact: "" },
-                { question: "范围？", recommended: "全部", impact: "" },
+                // C-1075: a legacy proposal default still waits.
+                {
+                  question: "范围？",
+                  recommended: "全部",
+                  impact: "",
+                  resolution: {
+                    source: "proposal_default",
+                    value: "全部",
+                    entry_id: "C-1#4",
+                  },
+                },
               ],
             },
           ],
@@ -1833,7 +1843,7 @@ test.each([
   [false, "第 1 题"],
   [true, "第 2 题"],
 ])(
-  "C-695 V-3335: 回答问题 focuses the first open question's choice, not the comment box (first answered: %s)",
+  "C-695 V-3335 C-1075: 回答问题 focuses the first open question's answer field, not the comment box (first answered: %s)",
   async (answered, label) => {
     vi.stubGlobal(
       "ResizeObserver",
@@ -1854,10 +1864,7 @@ test.each([
     fireEvent.click(within(next).getByRole("button", { name: "回答问题" }));
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        within(screen.getByRole("radiogroup", { name: label })).getByRole(
-          "radio",
-          { name: "按推荐" },
-        ),
+        screen.getByRole("textbox", { name: `${label}回答` }),
       ),
     );
     expect(
