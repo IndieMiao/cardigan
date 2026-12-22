@@ -7,10 +7,12 @@ import {
 } from "../design-outcome.js";
 import type {
   Assignment,
+  Attachment,
   DesignFollowup,
   RoleReference,
   WorkItem,
 } from "../entities.js";
+import type { AttachmentId, TimelineEntryId } from "../ids.js";
 import { ROLE_TOOL_ALLOWLISTS, type RoleKind } from "../role.js";
 import { artifactCardTemplate, designCardTemplate } from "../templates.js";
 import { postComment, recordDecision } from "./coordination.js";
@@ -856,4 +858,100 @@ describe("C-1077 其他 on a completion review is carried out, not asked again",
     });
     if (!refused.ok) expect(refused.error.message).toContain("不能原样重发");
   });
+});
+
+describe("C-1079 the first system completion review shows the product's files", () => {
+  const schemes = [
+    { key: "A", description: "方案 A", requires_implementation: false },
+    { key: "B", description: "方案 B", requires_implementation: false },
+  ];
+  /** Eight images on the design card, the first six shown (C-809 limit). */
+  const images = (card_id: string, attach_to: Attachment["attach_to"]) =>
+    Array.from(
+      { length: 8 },
+      (_, i) =>
+        ({
+          id: `attachment-${837 + i}` as AttachmentId,
+          sha256: String(837 + i).padStart(64, "0"),
+          mime: "image/png",
+          size: 10,
+          card_id,
+          uploaded_by: "human",
+          storage_path: `blobs/${837 + i}`,
+          attach_to,
+          kind: "evidence",
+        }) as Attachment,
+    );
+  const shown = Array.from({ length: 6 }, (_, i) => `attachment-${837 + i}`);
+
+  /** FEY-C-69 D-152→D-153: a flow-5 design card whose draft carries images. */
+  async function designWithImages(listed: boolean) {
+    const f = await passedDesign();
+    const draft = f.state.deliveries.find(
+      (v) => v.work_item_id === f.production.id && v.kind === "design",
+    );
+    if (!draft) throw new Error("Missing design delivery");
+    const files = images(
+      f.card_id,
+      listed
+        ? { kind: "timeline_entry", id: `${f.card_id}#1` as TimelineEntryId }
+        : { kind: "delivery", id: draft.id },
+    );
+    f.state = {
+      ...f.state,
+      attachments: [...f.state.attachments, ...files],
+      cards: f.state.cards.map((c) =>
+        c.id === f.card_id ? { ...c, flow_version: 5 } : c,
+      ),
+      // Q-63: the draft lists its files; D-150/D-152: it lists none.
+      deliveries: f.state.deliveries.map((v) =>
+        v.id === draft.id
+          ? { ...v, attachments: listed ? files.map((a) => a.id) : [] }
+          : v,
+      ),
+    };
+    // Q-70: the schemes were set before the director passed; nothing re-raises.
+    f.outcome({
+      followups: [{ kind: "doc", ref: "settings.md" }],
+      options: schemes,
+    });
+    return { f, draft };
+  }
+
+  test.each([
+    ["uploaded onto the product delivery (FEY-C-69 Q-70)", false],
+    ["listed on the product delivery (Q-63)", true],
+  ])(
+    "files %s are on the first review, and the same after a re-raise",
+    async (_label, listed) => {
+      const { f, draft } = await designWithImages(listed);
+      const effect = f.commit(
+        value(systemCompleteCard(f.state, system, { card_id: f.card_id }, f.p)),
+      );
+      const completion = effect.data;
+      expect(completion?.system_completion?.products).toEqual([
+        expect.objectContaining({ delivery_id: draft.id }),
+      ]);
+      // Exactly one review was raised, and it carries the files from the start.
+      expect(
+        effect.events.filter((e) => e.type === "decision_requested"),
+      ).toHaveLength(1);
+      const first = f.openReview();
+      expect(first).toMatchObject({
+        target: { delivery_id: completion?.id },
+        attachment_ids: shown,
+        attachments_omitted: 2,
+      });
+      // PM changes the schemes under the open review (Q-68→Q-69): same files.
+      f.outcome({ options: schemes.slice(0, 1) });
+      const again = f.openReview();
+      expect(again.options.map((o) => o.key)).toEqual([
+        "A",
+        "keep_current",
+        "reject",
+      ]);
+      expect(again.attachment_ids).toEqual(first.attachment_ids);
+      expect(again.attachments_omitted).toBe(first.attachments_omitted);
+    },
+  );
 });
