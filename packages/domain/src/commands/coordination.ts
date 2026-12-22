@@ -169,6 +169,7 @@ import {
 } from "./system-merge-policy.js";
 import { commandWithReadyVerifiers as command } from "./system-rules.js";
 import {
+  advancedBaselineTarget,
   autoResumeUsed,
   baselineBlockerReason,
   pendingBaselineConflict,
@@ -587,8 +588,17 @@ export function reportBlocker(
     );
     const conflict = pendingBaselineConflict(d, item);
     const registeredBase = d.assignment?.base_sha;
+    // C-1080: a wait for the registered baseline after the mainline moved past
+    // the last baseline wake is measured against that wake's baseline.
+    const advancedBase = advancedBaselineTarget(d, item);
+    const requested =
+      p.resume_when?.kind === "baseline_updated" &&
+      advancedBase &&
+      p.resume_when.target_id === registeredBase
+        ? { kind: "baseline_updated" as const, target_id: advancedBase }
+        : p.resume_when;
     const condition =
-      p.resume_when ??
+      requested ??
       (conflict &&
       registeredBase &&
       p.needs === "role" &&
