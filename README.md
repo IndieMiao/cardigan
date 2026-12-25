@@ -1,217 +1,153 @@
 # Cardigan
 
-> Your agent office — 以卡片为中心的多 Agent 协作开发系统。
+**English** | [简体中文](README.zh-CN.md)
 
-你和 PM Agent 讨论需求、查看进展、拍板；PM 分配任务、跟进进度；产品、设计、开发、测试等岗位 Agent 负责执行。所有协作都围绕"卡片 + 时间线"展开。
+> Your agent office: a card-and-timeline system where many AI coding agents build software together.
 
-## 架构一句话
+You talk with a PM agent about what you want, watch progress and make the calls that need a human. The PM plans the work and keeps it moving; role agents (developer, reviewer, designer, tester, host operator and others) do it. Every piece of collaboration happens on a **card** and its **timeline**, so the state of a project is always written down instead of living in someone's chat history.
 
-自研控制面（唯一事实来源，含看板） + [Herdr](https://github.com/herdrdev/herdr)（Agent 运行时和人工接管层） + 可插拔的 Agent CLI（Claude Code / Codex / OpenCode / Pi 等）。
+Cardigan is under active development, and Cardigan itself is built with Cardigan: its cards, reviews and merges run through the system described here.
 
-- Agent 通过 Card MCP 读写事实。
-- Herdr 只负责"按门铃"唤醒 Agent。
-- 所有 Git 网络操作由主机发起，Agent 不持有任何 Git 凭据。
+## How it works
 
-## 状态
+A self-built control plane (the single source of truth, including the board) + [Herdr](https://github.com/herdrdev/herdr) (the agent runtime and human takeover layer, `hc`) + pluggable agent CLIs (Claude Code, Codex, Pi).
 
-Phase 0（预研与零代码验证）。技术栈已确定：TypeScript + pnpm workspace + SQLite + React（见开发方案 §15 D2）。
+- Agents read and write facts only through the **Card MCP** endpoint, each with its own scoped token.
+- Herdr only "rings the doorbell" to wake an agent; the doorbell carries IDs, and the agent reads the details over MCP.
+- All Git network operations are done by the host. Agents work in their own worktrees, commit locally and never hold Git credentials or push.
+- Agents run under dedicated OS accounts, separate from the host account; on workers every project gets its own account.
 
-## 文档
+## Core concepts
 
-- [开发方案](docs/development-plan.md)：选型、架构、领域模型、协议、部署、路线图、待定决策
-- [AGENTS.md](AGENTS.md)：参与开发的 Agent 必须遵守的规则
-- [接入一个新项目](docs/project-onboarding.md)：19 类步骤、哪些要重启，`cardigan project doctor` 逐项检查
-- [接入一台 Linux worker](docs/linux-worker.md)：人专属接入命令、私有配置与逐步检查
-- [接入一台 macOS worker](docs/macos-worker.md)、[接入 SteamOS 设备](docs/steamos-worker.md)
+- **Cards and timelines.** A card holds a goal and acceptance criteria. Its work items say which role must produce or verify what; deliveries, reviews, decisions, comments and status changes are all entries on the card's timeline. A story card can be split into child cards that the human confirms.
+- **Roles and employees.** A role defines an agent's instructions, allowed tools, capabilities and which harness and launch profile it uses. Default role packages (pm, coder, frontend engineer, reviewer, independent reviewer, designer, UI/UX designer, design director, tester, host_ops) ship with Cardigan and upgrade automatically when you have not edited them. Employees are named personas with a role, title and avatar; each assignment of work to an employee gets its own session and worktree.
+- **PM Office and PM Ops.** Each project has two standing PM sessions. PM Office is the one you talk to: it discusses requirements, creates and edits cards, explains blockers and presents decisions. PM Ops works in the background: it plans cards, picks owners and handles exceptions. A standing **host operator** (host_ops) diagnoses machine and environment problems.
+- **Needs You.** Anything that needs a human (a decision, a merge confirmation, an action only you can do) lands in Needs You in the Workbench, optionally also pushed to Feishu. By default only five kinds always come to you: spending money, credentials and accounts, deleting real data, publishing externally, and cards you mark as sensitive. You can delegate each kind to the PM per project.
+- **Merge gate and auto-merge.** A delivery is a commit SHA. Before merging, the host runs the project's checks on the candidate tree (on GitHub Actions or another configured executor), and every required review must pass for that exact SHA. Changes touching high-risk paths also need an independent reviewer who is not the author. With auto-merge on, the system merges cards that pass every gate and tells you; otherwise you or the PM confirm.
+- **Multi-machine workers.** Agent sessions can run on the control host or on paired Linux, macOS and SteamOS workers. Machines report capabilities (tools, SDKs, devices such as Android phones), and work items that require a capability are scheduled only onto machines that have it.
 
-## 快速上手：接入一台 worker 设备
+## Install and deploy
 
-在新设备上用普通账号运行一行命令（不要 sudo），`<Workbench>` 换成你的 Workbench 地址：
+Cardigan runs on one **control host** that holds the database, the Workbench, the Card MCP endpoint, the central Git repositories and the standing PM sessions. Workers are optional and are added later.
+
+### Requirements
+
+- Linux control host (x64 is what Cardigan itself runs on)
+- Node.js 24 and pnpm 11.7.0 (pnpm downloads Node 24 for the repository automatically)
+- Git (2.40 or newer recommended), Python 3, OpenSSH, and sudo for the one-time account setup
+- Herdr core (`hc`) at the version pinned in [`deploy/hc-version.json`](deploy/hc-version.json)
+- GitHub CLI (`gh`) logged in with repo scope, and a GitHub App for merge checks
+- At least one agent CLI: Claude Code, Codex or Pi
+
+### Steps
+
+1. **Build.** Clone the repository as the host user and build it:
+
+   ```sh
+   git clone <repository URL> cardigan && cd cardigan
+   pnpm install --frozen-lockfile
+   pnpm build
+   ```
+
+2. **Install the `cardigan` command** (no sudo; writes `~/.local/bin/cardigan`):
+
+   ```sh
+   deploy/install-cli.sh --dry-run
+   deploy/install-cli.sh
+   cardigan --help
+   ```
+
+3. **Create the isolated agent account** (needs sudo; run `--dry-run` and `--check` first). See [deploy/README.md](deploy/README.md) for prerequisites and what the script changes.
+
+   ```sh
+   sudo python3 deploy/install-agent.py --host-user <host user> \
+     --data-dir <data dir> --agent-root <agent root>
+   ```
+
+4. **Create the database and the Workbench password:**
+
+   ```sh
+   cardigan init
+   cardigan web set-password
+   ```
+
+5. **Configure launch profiles** in `~/.config/cardigan/launch.yaml`, with API keys in `~/.config/cardigan/secrets.env` (both mode 0600, never in a repository). The built-in project template expects profiles named `claude-opus` and `codex-astra`. Check them with:
+
+   ```sh
+   cardigan launch --list
+   cardigan launch check
+   ```
+
+   The file format is described in [Local development and launch profiles](docs/local-development.md#启动配置与-cardigan-launch).
+
+6. **Run the server.** It is two processes from the same build with the same environment: `apps/server/dist/bin.js` serves the Workbench and the Card MCP endpoint, and `apps/server/dist/background-bin.js` runs dispatch, patrols, merges, checks, backups and notifications. Run both under your service manager with the environment written by the agent installer. The Cardigan host itself runs them under `cardigan self-deploy watch`, a supervisor that also deploys every merged commit of its own `main`; see §12.9 of the [development plan](docs/development-plan.md).
+
+7. **Open the Workbench.** It listens only on `127.0.0.1:7781` (Card MCP on `127.0.0.1:3004`). From another device use an SSH tunnel such as `ssh -L 7781:127.0.0.1:7781 <control host>`, or put it behind an HTTPS reverse proxy and list that origin in `CARDIGAN_WEB_PUBLIC_ORIGINS`.
+
+Use `cardigan config check` after editing host configuration files such as `merge-gate.yaml`.
+
+## Onboard your first project
+
+On the control host, as the account that runs the server (no sudo):
+
+```sh
+cardigan project new <project name>                                          # creates a private GitHub repo under the gh account
+cardigan project new <project name> --repo git@github.com:<owner>/<repo>.git # or connects an existing one
+```
+
+One command creates the project and its code, applies the default roles and recommended flow settings, sets up the GitHub repository, deploy key and check workflow, clones it to the host, writes the merge gate, adds employees, starts PM Office, PM Ops and the host operator, and opens a kickoff story card. If it stops, fix the reported cause and run the same command again; finished steps are skipped. At most once, Needs You will ask you to install the GitHub App on the repository.
+
+`project new` needs `gh` logged in, launch profiles for the template's roles, and at least one GitHub executor in `merge-gate.yaml` whose App identity the new project can reuse. For the very first project, write that executor with `cardigan config merge-gate add` and an explicit App identity; see the [project onboarding guide](docs/project-onboarding.md) (in Chinese) for the full step list.
+
+Then:
+
+- Run `cardigan project doctor --project <p>` at any time to list missing setup.
+- In the Workbench, open the kickoff card and talk to PM Office, or create a new story card. Answer what shows up in Needs You.
+- Authorization settings are yours to set per project, for example `cardigan preference set auto-merge on --project <p>`.
+
+## Add a worker device
+
+On the new device, as a normal user (no sudo), run one command and replace `<Workbench>` with your Workbench address:
 
 ```sh
 curl -fsS https://<Workbench>/pair-device.py | python3 - https://<Workbench>
 ```
 
-1. **设备**显示配对码、二维码，以及控制主机 `worker-known-hosts` 需要的一行主机公钥。把这一行加进控制主机的私有配置（不要 sudo）。
-2. **Workbench** 扫码，或在“设置 → 机器”点“新设备接入（配对码）”输入配对码；选项目和名额，点“确认接入”，核对后“确认写入配置”。
-3. **设备**列出一次性初始化要做的操作，输入 `yes` 和 sudo 密码后建专用账号和目录（**要 sudo**）。
-4. **设备**管理员按手册装 hc、helper 和基础工具、配资源限额（**要 sudo**）；Workbench 自动复查九项检查。
-5. 检查通过后看体检报告，在向导最后一步开启远程派发，再在控制主机运行 `cardigan machine update <机器> --project <项目> --status online` 上线（不要 sudo）。
-6. 之后用到哪个工具，在机器详情的“能力”表点“安装”，复制命令到设备上执行，再点“复查”。
+1. **Device:** shows a pairing code, a QR code and one host-key line for the control host's `worker-known-hosts`. Add that line to the control host's private configuration (no sudo).
+2. **Workbench:** scan the code, or open Settings → Machines and choose the pairing-code option. Pick projects and slots, confirm, then confirm writing the configuration.
+3. **Device:** lists the one-time setup steps. Type `yes` and the sudo password to create the dedicated accounts and directories (**sudo**).
+4. **Device:** the administrator installs `hc`, the helpers and basic tools and sets resource limits by following the guide (**sudo**). The Workbench rechecks the nine readiness checks automatically.
+5. When the checks pass, read the health report, turn on remote dispatch in the last wizard step, then bring the machine online on the control host (no sudo): `cardigan machine update <machine> --project <p> --status online`.
+6. Later, when a tool is needed, click Install in the machine's Capabilities table, run the copied command on the device, then click Recheck.
 
-每一步的细节、哪一步要 sudo、出错怎么办，见 [Linux](docs/linux-worker.md#快速上手一行命令配对接入)、[macOS](docs/macos-worker.md#快速上手一行命令配对接入)、[SteamOS](docs/steamos-worker.md) 手册。不走配对的手工接入和排障在各手册的“进阶/排障：手工接入”。
+Details, which steps need sudo and troubleshooting are in the [Linux](docs/linux-worker.md), [macOS](docs/macos-worker.md) and [SteamOS](docs/steamos-worker.md) guides (in Chinese). Manual onboarding without pairing, and troubleshooting, are in the "advanced / troubleshooting" part of each guide.
 
-## 本地开发
+## Documentation
 
-使用 pnpm 11.7.0。项目通过 `devEngines.runtime` 自动下载并使用 Node 24，
-不需要修改系统 Node；运行工具时使用 `pnpm run` 或 `pnpm exec`。
+Most documentation is written in Chinese.
 
-```bash
-pnpm install
-pnpm exec node -v
+- [Development plan](docs/development-plan.md): architecture, domain model, state machines and invariants, protocols, security model and roadmap
+- [Architecture decision records](docs/adr/) and task plans in [docs/plans](docs/plans/)
+- [AGENTS.md](AGENTS.md): rules every agent working on Cardigan must follow
+- [Local development and launch profiles](docs/local-development.md): building, testing, a throwaway local setup, and `launch.yaml` / `cardigan launch` in full
+- [Host install and operations](deploy/README.md): agent accounts, the `cardigan` command, attachment limits, isolated mode, publishing checks, Feishu notifications
+- [Onboard a project](docs/project-onboarding.md): what `cardigan project new` does, step by step, and `cardigan project doctor`
+- Workers: [Linux](docs/linux-worker.md), [macOS](docs/macos-worker.md), [SteamOS / Steam Deck](docs/steamos-worker.md)
+- Devices and capabilities: [machine capability checks](docs/machine-capabilities.md), [Android devices over USB](docs/android-device.md), [adding a device provider](docs/device-providers.md)
+- [Feishu notifications](docs/feishu-app.md), [synthetic data for UI review](docs/synthetic-ui-fixtures.md), [Workbench UI guidelines](docs/design/ui-guidelines.md)
+
+## Development
+
+```sh
+pnpm install --frozen-lockfile
 pnpm build
 pnpm test
 pnpm lint
 pnpm check:deps
 ```
 
-`pnpm --filter @cardigan/web dev` 启动标题页。当前仅有 Phase 0 的包骨架，
-尚未实现服务端、数据库、领域模型或看板功能。
+TypeScript, a pnpm workspace, SQLite and React. Read [AGENTS.md](AGENTS.md) and [Local development](docs/local-development.md) before contributing.
 
-根 `tsconfig.json` 用 project references 构建所有包。包间暂时没有依赖；
-后续增加依赖时，在调用方声明 `workspace:*` 和对应的 TypeScript reference。
-`pnpm check:deps` 检查生产源码，只允许引用更低层的内部包，并禁止领域包
-引入外部包或 Node IO 模块。测试文件不受生产源码的依赖规则约束。
+## License
 
-## 本地启动（M1 控制面）
-
-单机跑通一条卡片流程需要三个进程：数据库、控制面 server、Agent。数据库和 Token
-都在主机侧（你自己的终端）管理，Agent 只拿到 Token。
-
-```bash
-pnpm build
-
-# 1. 数据库、项目、角色（角色定义 allowed_tools 和 capabilities）
-pnpm --filter @cardigan/cli exec cardigan init
-pnpm --filter @cardigan/cli exec cardigan project create p-demo --code DEM
-pnpm --filter @cardigan/cli exec cardigan role add p-demo pm \
-  --allowed-tools create_card,update_card,create_work_item,update_work_item,assign,submit_review,record_decision,post_comment,request_decision,request_human_action,project_snapshot,list_needs_you,get_card,get_updates,ack_events,whoami,heartbeat,finish_run \
-  --capabilities manage
-pnpm --filter @cardigan/cli exec cardigan role add p-demo coder \
-  --allowed-tools submit_delivery,post_comment,request_decision,report_blocker,get_card,get_updates,ack_events,whoami,heartbeat,finish_run \
-  --capabilities code
-pnpm --filter @cardigan/cli exec cardigan role add p-demo reviewer \
-  --allowed-tools submit_review,post_comment,get_card,get_updates,ack_events,whoami,heartbeat,finish_run \
-  --capabilities review
-
-# 2. 常驻 PM（--office 可记录拍板；--ops 的 Token 不含 record_decision）
-pnpm --filter @cardigan/cli exec cardigan pm create --office   # 打印 Token，只显示一次
-
-# 3. 建卡、指派、签发 Token（Token 只在终端打印一次，数据库只存哈希）
-#    人默认只能开需求卡（story），先放开 dev 模板才能直接开开发卡
-pnpm --filter @cardigan/cli exec cardigan preference set human-card-templates dev on
-pnpm --filter @cardigan/cli exec cardigan card create --template dev \
-  --title "示例卡" --goal "跑通一条流程" --acceptance "测试通过" --repo example/repo
-pnpm --filter @cardigan/cli exec cardigan assign W-1 --role coder
-pnpm --filter @cardigan/cli exec cardigan token issue A-1   # 已有 Token 会先作废
-
-# 4. 启动 MCP 端点（只监听 127.0.0.1，默认 3004）
-pnpm --filter @cardigan/server exec cardigan-server
-# 或者：CARDIGAN_DATA_DIR=.data CARDIGAN_MCP_PORT=3004 node apps/server/dist/bin.js
-```
-
-Agent 侧把 MCP 端点指到 `http://127.0.0.1:3004/mcp`，用 `Authorization: Bearer <Token>`
-认证；`whoami` 可以确认身份与允许的工具。`cardigan human-action done h(n) --text "结果"`
-用来代替 M5 之前的 Needs You 界面。
-
-`--project` 省略时取 `CARDIGAN_PROJECT`，再取数据库里唯一的项目；`--data-dir` 省略时取
-`CARDIGAN_DATA_DIR`，再取 `.data`。Token 不写文件、不进日志、不进幂等缓存，只在签发时
-打印一次，丢了就用 `cardigan token issue <A-n>` 重新签发（旧 Token 立即作废）。
-
-## 启动配置与 `cardigan launch`（替代 shell 别名）
-
-人和 Agent 用同一套配置启动 Agent CLI：接入点（Provider）描述 Harness 和地址，
-启动配置（Launch Profile）描述具体用哪个接入点、模型和参数。配置不进仓库，
-也不进数据库（开发方案 §10.2、§14）。
-
-| 文件 | 内容 | 权限 |
-|---|---|---|
-| `~/.config/cardigan/launch.yaml` | 接入点和启动配置，不含密钥 | 0600 |
-| `~/.config/cardigan/secrets.env` | 每行一个 `KEY=VALUE`，权限必须是 600 | 0600 |
-
-用 `CARDIGAN_CONFIG_DIR` 可以换配置目录（做实验时用临时目录，别动真实配置）。
-`launch.yaml` 的字段：
-
-```yaml
-providers:
-  of:
-    harness: claude-code          # claude-code | codex | pi
-    env:                          # 明文环境变量
-      ANTHROPIC_BASE_URL: https://example.invalid
-    secret_env:                   # 变量名 → secrets.env 里的键（只写名字）
-      ANTHROPIC_AUTH_TOKEN: OF_AUTH_TOKEN
-profiles:
-  claude-of:
-    harness: claude-code
-    provider: of
-    model: opus
-    permission_mode: bypassPermissions   # 仅 claude-code
-    auto_update: false                   # 仅 claude-code；false 时设 DISABLE_AUTOUPDATER=1
-    args: ["--effort", "low"]           # 追加在 Cardigan 生成的参数之后
-  codex-yolo:
-    harness: codex
-    provider: cx
-    model: gpt-6-astra
-    config:                              # 仅 codex：展开成 -c key=value
-      model_reasoning_effort: low
-    args: ["--yolo", "--no-alt-screen"]
-  pi-deepseek:
-    harness: pi
-    provider_flag: deepseek              # 仅 pi：展开成 --provider
-    model: deepseek-flash
-    agent_dir: /srv/cardigan/pi-home     # 仅 pi：设 PI_CODING_AGENT_DIR
-```
-
-字段放错 Harness（例如给 codex 写 `permission_mode`）会被拒绝，避免静默失效。
-`auto_update` 只在 claude-code 上有作用：写 `false` 会设 `DISABLE_AUTOUPDATER=1`，
-不写则不动 CLI 自己的更新设置；M2 接 Agent 时用的配置应显式写 `false`。
-
-### 命令
-
-```bash
-pnpm --filter @cardigan/cli build          # 先构建，生成 apps/cli/dist/bin.js
-cardigan launch --list                     # 列出启动配置
-cardigan launch claude-of --print          # 只打印实际命令、环境变量和临时文件（密钥显示 ***）
-cardigan launch check claude-of            # 检查 CLI 是否安装、版本、密钥是否齐全、密钥文件权限
-cardigan launch claude-of                  # 在当前终端启动，标准输入输出和退出码原样传递
-cardigan launch claude-of --cwd ~/projects/x -- --resume
-cardigan launch import-claude-settings ~/.claude/settings.json --provider of
-```
-
-`cardigan` 目前只实现了 `launch`；`init`、`project`、`role`、`card`、`assign`
-等命令在 M1 的后续任务里加入。想从源码目录直接跑：
-
-```bash
-export CARDIGAN_CONFIG_DIR="$HOME/.config/cardigan"
-alias cardigan="node /path/to/cardigan/apps/cli/dist/bin.js"
-```
-
-### 各 Harness 生成什么
-
-| Harness | 生成方式 |
-|---|---|
-| Claude Code | 在 `$XDG_RUNTIME_DIR/cardigan/`（没有就用 `~/.cache/cardigan/run/`）生成 `cardigan-<pid>-<随机8位>.<启动配置>.claude-settings.json`，权限 600，用 `--settings` 传入，CLI 退出后删除。接入点的 `env` 和解析后的密钥写进该文件的 `env`，不放进进程环境 |
-| Codex | 只拼参数：`--profile <接入点>`、`-c key=value`（来自 `config`）、`-m <模型>`、`args`、`--` 之后的参数；不改 `~/.codex` |
-| Pi | 拼 `--provider`、`--model`、`args`；需要时设 `PI_CODING_AGENT_DIR`；不改 `~/.pi` |
-
-`cardigan launch` 从不写 `~/.claude`、`~/.codex`、`~/.pi`，也不改 shell 配置、
-不写数据库、不注入 MCP 配置（后者在 M2）。
-
-### 信号、并发与残留文件
-
-- 文件名带 pid 和随机后缀，同一个启动配置并发启动多次不会互相覆盖，也不会删掉对方正在用的文件。
-- CLI 运行期间父进程忽略 `SIGINT`/`SIGQUIT`（Ctrl+C、Ctrl+\ 由终端同时发给 CLI 自己），收到
-  `SIGTERM`/`SIGHUP` 时转发给 CLI；CLI 退出后父进程才删除临时文件，并原样返回 CLI 的退出码。
-  所以 Ctrl+C 只打断 CLI，不会让 shell 提前拿回提示符。
-- 每次 `launch` 开始前会清理运行目录里属主进程已经不存在的临时文件（例如上次被 `SIGKILL`）；
-  `cardigan launch check <启动配置>` 会报告残留文件数量。
-
-### 从现有的 shell 别名迁移
-
-迁移由你自己执行，Agent 不碰你的真实配置：
-
-1. 用 `cardigan launch import-claude-settings <原来的 settings.json> --provider <名字>`
-   把现有 Claude Code 网关配置转成接入点。名字里含 `TOKEN`、`KEY`、`SECRET` 的变量
-   进 `secrets.env`，其余进 `launch.yaml`；命令只打印变量名，不打印值。
-2. 按原来的别名补 `profiles` 条目（模型、权限模式、额外参数）。
-3. 用 `cardigan launch <启动配置> --print` 核对命令与参数，再 `cardigan launch check`
-   确认 CLI 版本和密钥齐全。
-4. 确认无误后，从 shell 配置里删掉对应别名，改用 `cardigan launch <启动配置>`。
-5. `secrets.env` 若是从旧文件复制来的，执行 `chmod 600 ~/.config/cardigan/secrets.env`。
-
-`launch.yaml` 和 `secrets.env` 都放在 `~/.config/cardigan/`（或用私有的
-`cardigan-deploy` 管理），永远不要提交进仓库。
-
-## 仓库结构
-
-见开发方案 §20。
+[Apache License 2.0](LICENSE)
