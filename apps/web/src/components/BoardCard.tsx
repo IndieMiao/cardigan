@@ -215,7 +215,8 @@ export const BoardCard = memo(function BoardCard({
             source={card}
             className={boardCardStyles.favorite}
           />
-          <CardStatusTip card={card} />
+          {/* C-1086: on a done card its ending stands in for “已完成”. */}
+          {!card.outcome && <CardStatusTip card={card} />}
           <CardOutcomeTag card={card} info={card.template_info} />
         </span>
         <Tooltip content={card.title}>

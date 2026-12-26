@@ -142,7 +142,7 @@ try {
       };
       const tiles = Object.fromEntries(
         [...document.querySelectorAll(".board-card")]
-          .filter((t) => t.getClientRects().length)
+          .filter((t) => t.checkVisibility())
           .map((t) => {
             const head = t.querySelector(".card-tile-head");
             return [
