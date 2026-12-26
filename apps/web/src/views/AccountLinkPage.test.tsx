@@ -15,6 +15,7 @@ import { ApiError, type CardiganClient } from "../api.js";
 import { changeControl } from "../testing/controls.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { AccountLinkPage, accountLinkKind } from "./AccountLinkPage.js";
+import { LoginPage } from "./LoginPage.js";
 
 afterEach(() => {
   cleanup();
@@ -111,4 +112,35 @@ test("the login page passes a login name when one is typed", async () => {
   await waitFor(() =>
     expect(login).toHaveBeenCalledWith("correct horse battery", "alice"),
   );
+});
+
+test("C-1085: the login, invitation and reset pages carry no access-route note", () => {
+  const pages = [
+    <LoginPage
+      key="login"
+      client={client()}
+      passwordConfigured
+      onLoggedIn={() => {}}
+    />,
+    <AccountLinkPage
+      key="invite"
+      client={client()}
+      kind="invite"
+      token="tok"
+      onDone={() => {}}
+    />,
+    <AccountLinkPage
+      key="reset"
+      client={client()}
+      kind="reset"
+      token="tok"
+      onDone={() => {}}
+    />,
+  ];
+  for (const page of pages) {
+    const { container, unmount } = render(page);
+    expect(container.querySelector("form")).toBeTruthy();
+    expect(container.textContent).not.toMatch(/回环|ssh|隧道/iu);
+    unmount();
+  }
 });

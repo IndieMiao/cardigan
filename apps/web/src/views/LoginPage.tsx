@@ -87,9 +87,6 @@ export function LoginPage({
         pendingMessage="登录中…"
         error={error}
       />
-      <p className="hint">
-        这个页面只在本机回环地址上提供；从别的设备访问请用 ssh -L 隧道。
-      </p>
     </main>
   );
 }
