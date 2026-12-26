@@ -47,6 +47,7 @@ import {
   validationFailed,
   watchCard,
   withdrawDecision,
+  withdrawStoryProposal,
   writeReleaseNote,
 } from "@cardigan/domain";
 import { z } from "zod";
@@ -248,12 +249,18 @@ const schemas = {
               .describe(
                 "带版本的拆解方案：每项一张子卡。修订即提交新版本，人只能确认最新版本；省略时为纯正文方案",
               ),
+            append: z
+              .boolean()
+              .optional()
+              .describe(
+                "已有确认版本后必须为 true：只列要新开的子卡（可用 depends_on_cards 引用已开子卡），确认时只开这些；与已开子卡同名被拒。整套重拆被拒，要调整已开的子卡请直接改卡",
+              ),
           })
           .strict(),
       ])
       .optional()
       .describe(
-        "常驻 Office 在需求卡发问题清单（ask），或提交拆解方案（propose）。未答题不会按默认，方案里列为“待你回答”；人逐题回答或选“按推荐”之前不能确认开卡（get_card 的 story.unanswered_questions）。带 children 时生成可由人一键确认开卡的新版本，不代替确认。",
+        "常驻 Office 在需求卡发问题清单（ask），或提交拆解方案（propose）。未答题不会按默认，方案里列为“待你回答”；人逐题回答或选“按推荐”之前不能确认开卡（get_card 的 story.unanswered_questions）。带 children 时生成可由人一键确认开卡的新版本，不代替确认。交方案前先看 get_card 的 story.proposals：已有带 confirmed 的版本时只能交追加方案（append=true）；未确认、不再需要的版本用 withdraw_story_proposal 撤回。",
       ),
     story_summary: z
       .boolean()
@@ -451,6 +458,17 @@ const schemas = {
       .describe(
         "Another decision on the same card that replaces it; omit to withdraw",
       ),
+  },
+  withdraw_story_proposal: {
+    card_id: id("card").describe("The story card"),
+    version: z
+      .number()
+      .int()
+      .positive()
+      .describe("Unconfirmed proposal version to withdraw"),
+    reason: text.describe(
+      "Why it is withdrawn; shown on the timeline as 第 N 版已撤回：原因",
+    ),
   },
   resolve_delegated_decision: {
     pause_plan: pausePlan,
@@ -744,6 +762,16 @@ const schemas = {
       .optional(),
     out_of_scope: z.array(text).optional(),
     related_cards: z.array(id("card")).optional(),
+    adopt_experiment: z
+      .object({
+        card_id: id("card"),
+        mode: z.enum(["redo", "promote"]),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "采纳已完成的实验卡：redo 从主线重做；promote 直接转正，新卡须是会合并的卡、与实验同仓库，产出项分支从实验固定提交开始，作者变基到最新基线后照常预检、审核和合并检查。两种都会双向关联并把实验卡标为已采纳",
+      ),
     priority: z
       .enum([
         "none",
@@ -1282,6 +1310,11 @@ export function managementTools(
       withdrawDecision,
     ),
     wire(
+      "withdraw_story_proposal",
+      "Standing PM (Office or Ops): withdraw an unconfirmed story proposal version that should not be confirmed, e.g. one drafted before the owner confirmed an earlier version; reason required. It leaves the owner's Needs You, the confirm button disappears and confirming it is refused; the timeline records 第 N 版已撤回：原因. Confirmed and already withdrawn versions are refused; confirmed versions and the cards they opened are untouched.",
+      withdrawStoryProposal,
+    ),
+    wire(
       "triage_human_action",
       "Triage an action as PM Ops. For done, record work actually completed within your existing authority. For host/human, supply title, todo (one line: what to do), summary (what this is), why_human, instructions (numbered steps), expected_outcome, expected_return, and rationale in plain language; for host also host_operator, and for external the exact host_assignment_id. Set ready_when when it cannot be done yet; release shows a deferred action. You may clarify an open handoff without completing it.",
       triageHumanAction,
@@ -1373,6 +1406,7 @@ export function managementTools(
               dependency_reason,
               out_of_scope,
               related_cards,
+              adopt_experiment,
               parent_card_id,
               priority,
               deadline,
@@ -1409,6 +1443,9 @@ export function managementTools(
                   ...(base_branch == null ? {} : { base_branch }),
                   ...(out_of_scope === undefined ? {} : { out_of_scope }),
                   ...(related_cards === undefined ? {} : { related_cards }),
+                  ...(adopt_experiment === undefined
+                    ? {}
+                    : { adopt_experiment }),
                   ...(priority === undefined ? {} : { priority }),
                   ...(deadline === undefined ? {} : { deadline }),
                   ...(template === undefined ? {} : { template }),

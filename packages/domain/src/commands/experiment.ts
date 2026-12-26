@@ -65,11 +65,12 @@ function checkCapture(
   c: ExperimentCapture,
   assignment: Assignment,
   ref: string,
+  origin: string | undefined,
 ): string | undefined {
   if (!fullSha(c.start_sha) || !fullSha(c.head_sha))
     return "实验提交不是完整的提交号";
-  if (assignment.base_sha && c.start_sha !== assignment.base_sha)
-    return "实验起点与工作区登记的起点不一致";
+  const start = origin ?? assignment.base_sha;
+  if (start && c.start_sha !== start) return "实验起点与工作区登记的起点不一致";
   if (!Number.isSafeInteger(c.commits) || c.commits < 0)
     return "实验提交数不合法";
   const fresh = c.head_sha !== c.start_sha;
@@ -99,6 +100,8 @@ export async function prepareExperiment(
   store: AttachmentStore | undefined,
   /** C-1088: the previous report's commit, which this one must continue. */
   previous?: string,
+  /** C-1088: the first report's start, the base of every version's patch. */
+  origin?: string,
 ): Promise<Result<PreparedExperiment | undefined>> {
   if (!verifier.captureExperiment)
     return failed("本主机不能读取实验工作区，实验报告暂时无法交付");
@@ -109,6 +112,7 @@ export async function prepareExperiment(
       card_id: card.id,
       work_item_id: item.id,
       ...(previous ? { previous_head_sha: previous } : {}),
+      ...(origin ? { origin_sha: origin } : {}),
     });
   } catch {
     return failed("读取实验工作区的提交失败，请稍后重新提交");
@@ -117,7 +121,7 @@ export async function prepareExperiment(
   const c = captured.value;
   if (c === undefined) return { ok: true, value: undefined };
   const ref = experimentRef(card.id, item.id);
-  const invalid = checkCapture(c, assignment, ref);
+  const invalid = checkCapture(c, assignment, ref, origin);
   if (invalid) return failed(invalid);
   let patch: StoredAttachment | undefined;
   if (c.patch) {
@@ -295,6 +299,24 @@ export function latestExperimentHead(
     .findLast((sha) => sha !== undefined);
 }
 
+/**
+ * C-1088: the start of this work item's first report. Every version's commit
+ * count and patch run from it, so a version holds the whole experiment even
+ * when a new producer continued from the previous version's commit.
+ */
+export function experimentOrigin(
+  deliveries: readonly Delivery[],
+  work_item_id: WorkItem["id"],
+): string | undefined {
+  return deliveries
+    .filter(
+      (v) => v.work_item_id === work_item_id && v.kind !== "card_completion",
+    )
+    .sort(byNumber)
+    .map((v) => experimentEvidence(v)?.start_sha)
+    .find((sha) => sha !== undefined);
+}
+
 /** C-1088: the owner's answers on an experiment version. */
 export const EXPERIMENT_ADOPT_REDO = "adopt_redo";
 export const EXPERIMENT_ADOPT_PROMOTE = "adopt_promote";
@@ -311,7 +333,7 @@ export const EXPERIMENT_REVIEW_OPTIONS: Decision["options"] = [
     key: EXPERIMENT_ADOPT_PROMOTE,
     description: "采纳：直接转正",
     impact:
-      "验收通过，实验卡完成；PM 开开发卡，把这一版的补丁应用到主线，照常审核合并",
+      "验收通过，实验卡完成；PM 开开发卡，从这一版的提交继续，变基到最新主线后照常审核合并",
   },
   {
     key: EXPERIMENT_ITERATE,

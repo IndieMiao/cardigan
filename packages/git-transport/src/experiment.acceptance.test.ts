@@ -156,7 +156,7 @@ async function placed(n: number, card: Partial<Card> = {}, item?: string) {
     worktree_path: result.worktree_path,
     base_sha: result.base_sha,
   } as Assignment;
-  const capture = async (previous?: string) => {
+  const capture = async (previous?: string, origin?: string) => {
     const exposed = await service().exposeExperimentHead({
       project_id: "p",
       assignment,
@@ -165,7 +165,14 @@ async function placed(n: number, card: Partial<Card> = {}, item?: string) {
     const staged = await new GitDeliveryVerifier(
       central(),
       project(),
-    ).prepareExperiment(assignment, "C-1", work_item_id, exposed, previous);
+    ).prepareExperiment(
+      assignment,
+      "C-1",
+      work_item_id,
+      exposed,
+      previous,
+      origin,
+    );
     return "value" in staged ? staged.value : staged.publish();
   };
   return { result, path: result.worktree_path, assignment, capture };
@@ -273,7 +280,7 @@ test("C-1088: each version continues the previous one; a rewrite is refused and 
   expect(await git(centralPath(), "rev-parse", ref)).toBe(v2);
   // Rewriting v2 away (reset to v1, new commit) does not continue v2.
   await git(f.path, "reset", "-q", "--hard", v1);
-  await commit(f.path, "other.ts", "x\n");
+  const other = await commit(f.path, "other.ts", "x\n");
   const rewritten = await f.capture(v2);
   expect(rewritten?.ok).toBe(false);
   expect(rewritten?.ok ? "" : rewritten?.error.message).toContain(v2);
@@ -290,8 +297,20 @@ test("C-1088: each version continues the previous one; a rewrite is refused and 
   });
   expect(await git(next.path, "rev-parse", "HEAD")).toBe(v2);
   const v3 = await commit(next.path, "v3.ts", "3\n");
-  expect(await next.capture(v2)).toMatchObject({
+  // Its version still counts and patches from the experiment's first start,
+  // so v3's patch holds every version's changes.
+  const origin = f.result.base_sha;
+  const third = await next.capture(v2, origin);
+  expect(third).toMatchObject({
     ok: true,
-    value: { start_sha: v2, head_sha: v3, commits: 1, ref },
+    value: { start_sha: origin, head_sha: v3, commits: 3, ref },
   });
+  const patch = new TextDecoder().decode(
+    third?.ok ? third.value.patch?.content : undefined,
+  );
+  for (const file of ["v1.ts", "v2.ts", "v3.ts"])
+    expect(patch).toContain(`b/${file}`);
+  expect(patch).not.toContain("other.ts");
+  // An origin the version does not descend from is refused.
+  expect((await next.capture(v2, other))?.ok).toBe(false);
 });

@@ -21,7 +21,8 @@ const linkLabel = (text: string) => text.replace(/[[\]\\]/gu, "\\$&");
 /**
  * C-947: a story that adopts a finished experiment: its conclusion (the report
  * the PM accepted), the system's patch attachment and a link back. C-1088:
- * when the owner chose to promote it, a development card applying the patch.
+ * when the owner chose to promote it, a development card promoted from the
+ * last version (C-1087 `mode=promote`).
  */
 export function experimentAdoptionDraft(
   {
@@ -62,7 +63,7 @@ export function experimentAdoptionDraft(
       ...(patches.length
         ? [
             promote
-              ? `在主线上应用补丁附件 ${patchIds}，照常审核合并`
+              ? `分支从实验最后一版的固定提交开始，变基到最新主线后照常审核合并（补丁附件：${patchIds}）`
               : `补丁附件：${patchIds}`,
           ]
         : []),
@@ -70,6 +71,7 @@ export function experimentAdoptionDraft(
     ].join("\n\n"),
     related_cards: [card.id],
     ...(promote ? { template_id: "dev" } : {}),
+    adopt_experiment: { card_id: card.id, mode: promote ? "promote" : "redo" },
   };
 }
 

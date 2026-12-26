@@ -3426,9 +3426,9 @@ export function routeEvent(input: RouteInput): RouteResult {
         typeof payload?.version === "number" ? `第 ${payload.version} 版` : "";
       const summary =
         option === "adopt_redo"
-          ? `所有者采纳了实验 ${subject(input)}${which}，从主线重做：请本轮用“按实验开需求”或 create_card 开需求卡，关联本卡，照常审核合并。`
+          ? `所有者采纳了实验 ${subject(input)}${which}，从主线重做：请本轮用“按实验开需求”或 create_card 开需求卡，带 adopt_experiment 的 mode=redo，照常审核合并。`
           : option === "adopt_promote"
-            ? `所有者采纳了实验 ${subject(input)}${which}，直接转正：请本轮开开发卡，关联本卡，让实现方在主线上应用这一版的补丁附件后照常审核合并。`
+            ? `所有者采纳了实验 ${subject(input)}${which}，直接转正：请本轮用 create_card 开开发卡，带 adopt_experiment 的 mode=promote，分支从这一版的提交开始，变基到最新主线后照常审核合并。`
             : undefined;
       if (summary)
         note(

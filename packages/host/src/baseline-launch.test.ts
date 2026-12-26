@@ -334,6 +334,57 @@ test("C-948: only an experiment card's producer gets the report guidance on star
   }
 });
 
+test("C-1087: only a promoted card's producer is told to rebase the experiment branch onto the latest baseline", async () => {
+  const s = await fixture();
+  try {
+    vi.spyOn(AgentGitTransport.prototype, "fetch").mockResolvedValue();
+    const dev = await prepareRoleWorktree(s.host, project, s.assignment.id);
+    expect(dev?.promotion).toBeUndefined();
+    expect(worktreeBaselinePrompt(dev)).not.toContain("转正");
+    const head = "e".repeat(40);
+    const promote = (producer: string) =>
+      s.host.store.uow.run((tx) => {
+        const card = tx.cards.get(project, "C-1" as Card["id"]);
+        if (!card) throw new Error("missing card");
+        tx.cards.put(project, {
+          ...card,
+          merge_policy: "confirm",
+          promoted_from: {
+            card_id: "C-9" as Card["id"],
+            work_item_id: "W-90" as never,
+            delivery_id: "D-90" as never,
+            head_sha: head,
+            start_sha: original,
+            ref: "refs/cardigan/experiments/C-9/W-90",
+            producer_work_item_id: producer as never,
+          },
+        });
+      });
+    promote(s.assignment.work_item_id);
+    const worktree = await prepareRoleWorktree(
+      s.host,
+      project,
+      s.assignment.id,
+    );
+    expect(worktree).toMatchObject({
+      branch: s.assignment.branch,
+      promotion: { experiment_card_id: "C-9", head_sha: head },
+    });
+    const prompt = worktreeBaselinePrompt(worktree) ?? "";
+    expect(prompt).toContain(
+      `本卡转正自实验卡 C-9：分支从实验提交 ${head} 开始`,
+    );
+    expect(prompt).toContain("git rebase origin/main");
+    expect(prompt).toContain("相对主线的完整差异");
+    // Another producer of the same card is not the promoted one.
+    promote("W-99");
+    const other = await prepareRoleWorktree(s.host, project, s.assignment.id);
+    expect(other?.promotion).toBeUndefined();
+  } finally {
+    await s.close();
+  }
+});
+
 test("C-888: identity keys removed from the shared clone become a system finding on the card", async () => {
   const s = await fixture();
   try {

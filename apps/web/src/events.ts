@@ -78,6 +78,7 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   decision_provisionally_resolved: "暂定了拍板结果",
   decision_withdrawn: "撤回了拍板",
   decision_superseded: "标记拍板已被取代",
+  story_proposal_withdrawn: "撤回了拆解方案",
   human_action_requested: "请求你执行操作",
   human_action_cancelled: "关闭了待办（未记为完成）",
   human_action_completed: "回报了执行结果",

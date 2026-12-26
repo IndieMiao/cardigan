@@ -99,7 +99,7 @@ test("C-1088: the detail lists v1…v3 with commits, PM acceptance, the owner's 
   ).toBeTruthy();
 });
 
-test("C-1088: a card without versions shows nothing; promoting drafts a development card applying the patch", () => {
+test("C-1088: a card without versions shows nothing; promoting drafts a development card promoted from the last version", () => {
   const { container } = render(
     <ExperimentVersions
       detail={detail({ experiment_versions: { versions: [] } })}
@@ -139,8 +139,10 @@ test("C-1088: a card without versions shows nothing; promoting drafts a developm
     title: `转正实验 C-1：${card.title}`,
     template_id: "dev",
     related_cards: ["C-1"],
+    // C-1087: the development card starts from the last version's commit.
+    adopt_experiment: { card_id: "C-1", mode: "promote" },
   });
   expect(draft.goal).toContain(
-    "在主线上应用补丁附件 attachment-31，照常审核合并",
+    "分支从实验最后一版的固定提交开始，变基到最新主线后照常审核合并（补丁附件：attachment-31）",
   );
 });

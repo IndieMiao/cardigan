@@ -1,16 +1,25 @@
 import type { Actor, Card } from "../entities.js";
 import type { CardId } from "../ids.js";
+import { isRoleActive } from "../role.js";
 import { storyTerminal } from "../story.js";
 import {
   currentStoryProposal,
   type StoryProposal,
+  storyConfirmedProposals,
   storyUnansweredQuestions,
 } from "../story-discussion.js";
 import { requireCardDependencyStart } from "./card-dependencies.js";
-import { type CommandPorts, type CommandState, ensure } from "./core.js";
+import {
+  type CommandPorts,
+  type CommandState,
+  ensure,
+  command as plainCommand,
+  text,
+} from "./core.js";
 import { createCardInDraft } from "./pm.js";
 import {
   checkStoryChild,
+  openedLine,
   storyChildForm,
   storyProposalOrder,
 } from "./story-discussion.js";
@@ -69,6 +78,11 @@ export function confirmStoryProposal(
           card_ids: current.confirmed.card_ids,
           replayed: true,
         };
+      ensure(
+        !current.withdrawn,
+        "illegal_transition",
+        `拆解方案第 ${current.version} 版已撤回，不能确认`,
+      );
       ensure(
         !storyTerminal(story),
         "illegal_transition",
@@ -192,4 +206,95 @@ function openChildren(
     ensure(card, "invariant_violation", "拆解方案子卡缺失");
     return card;
   });
+}
+
+export interface WithdrawStoryProposalParams {
+  readonly card_id: CardId;
+  readonly version: number;
+  /** Required; shown on the timeline as "第 N 版已撤回：原因". */
+  readonly reason: string;
+}
+
+/**
+ * C-1090: the standing PM (Office or Ops) or the human takes back a version
+ * nobody confirmed. It leaves Needs You and can no longer be confirmed;
+ * confirmed versions and the cards they opened are untouched.
+ */
+export function withdrawStoryProposal(
+  state: CommandState,
+  actor: Actor,
+  p: WithdrawStoryProposalParams,
+  ports: CommandPorts,
+) {
+  return plainCommand(
+    state,
+    actor,
+    "withdraw_story_proposal",
+    ports,
+    (d): StoryProposal => {
+      const a = d.assignment;
+      ensure(
+        d.actor.kind === "human" ||
+          (a?.scope === "standing" &&
+            a.role_id === "pm" &&
+            (a.standing_mode === "office" || a.standing_mode === "ops") &&
+            isRoleActive(d.state.roles, "pm")),
+        "unauthorized",
+        "只有常驻 PM（Office 或 Ops）或人能撤回拆解方案",
+      );
+      text(p.reason, "reason");
+      const story = d.card(p.card_id);
+      ensure(story.story, "validation_failed", "只有需求卡有拆解方案");
+      const proposals = story.story.proposals ?? [];
+      const proposal = proposals.find((v) => v.version === p.version);
+      ensure(
+        Number.isSafeInteger(p.version) && proposal,
+        "not_found",
+        `需求卡没有拆解方案第 ${p.version} 版`,
+      );
+      ensure(
+        !proposal.confirmed,
+        "illegal_transition",
+        `拆解方案第 ${proposal.version} 版已确认（${openedLine(
+          storyConfirmedProposals(story.story).filter(
+            (c) => c.version === proposal.version,
+          ),
+        )}），不能撤回；要调整请直接改已开的卡`,
+      );
+      ensure(
+        !proposal.withdrawn,
+        "illegal_transition",
+        `拆解方案第 ${proposal.version} 版已撤回`,
+      );
+      const reason = p.reason.trim();
+      const event = d.emit(
+        "story_proposal_withdrawn",
+        story.id,
+        { version: proposal.version, reason, by: d.author },
+        {
+          type: "system",
+          body: `拆解方案第 ${proposal.version} 版已撤回：${reason}`,
+          refs: [{ kind: "timeline_entry", id: proposal.entry_id }],
+        },
+      );
+      const entry = d.timeline.find(
+        (e) => e.card_id === story.id && e.event_seq === event.seq,
+      );
+      ensure(entry, "invariant_violation", "缺少撤回记录");
+      const next: StoryProposal = {
+        ...proposal,
+        withdrawn: { at: d.now, entry_id: entry.id, by: d.author, reason },
+      };
+      d.put("cards", {
+        ...story,
+        story: {
+          ...story.story,
+          proposals: proposals.map((v) =>
+            v.version === proposal.version ? next : v,
+          ),
+        },
+      });
+      return next;
+    },
+  );
 }

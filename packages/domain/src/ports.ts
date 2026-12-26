@@ -89,6 +89,11 @@ export interface DeliveryVerifier {
      * it, so every version continues the last one.
      */
     readonly previous_head_sha?: string;
+    /**
+     * C-1088: the first report's start. A later producer's worktree starts
+     * at the previous version, but its count and patch still run from here.
+     */
+    readonly origin_sha?: string;
   }): Promise<Result<ExperimentCapture | undefined>>;
 }
 export interface AttachmentStore {

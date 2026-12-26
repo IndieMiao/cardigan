@@ -51,7 +51,7 @@ const REPLY_BODIES: Record<StoryReply["action"], string> = {
 /** Whether open questions currently stand on a proposal's recommendation. */
 export function storyDrafted(story: CardView["story"]): boolean {
   const proposal = currentStoryProposal(story);
-  return !!proposal && !proposal.confirmed;
+  return !!proposal && !proposal.confirmed && !proposal.withdrawn;
 }
 
 export function StoryDiscussion({

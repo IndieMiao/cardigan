@@ -179,6 +179,8 @@ test("the draft carries the accepted report, its system patch and a link back", 
       "实验卡：[C-1 用 \\[WASM\\] 解析补丁](#/p/p-1/cards/C-1)",
     ].join("\n\n"),
     related_cards: ["C-1"],
+    // C-1087: the experiment is marked adopted by the new card (redo).
+    adopt_experiment: { card_id: "C-1", mode: "redo" },
   });
   // No report and no patch (no new commits): only the link remains.
   expect(
@@ -216,6 +218,7 @@ test("a finished experiment shows its tag and opens a prefilled, editable story 
     goal: goal.value,
     template_id: "story",
     related_cards: ["C-1"],
+    adopt_experiment: { card_id: "C-1", mode: "redo" },
     acceptance_criteria: [],
   });
   await waitFor(() => expect(window.location.hash).toBe("#/p/p-1/cards/C-9"));
@@ -325,4 +328,65 @@ test("board cards tag builtin experiments only", () => {
       ?.textContent,
   ).toBe("实验");
   expect(generalTile?.querySelector("[data-template-tag]")).toBeNull();
+});
+
+test("C-1087: an adopted experiment names the card that adopted it in its detail", async () => {
+  const adopted = experiment();
+  page({
+    ...adopted,
+    card: { ...adopted.card, adoption: { card_id: "C-12", mode: "promote" } },
+  });
+  const link = await screen.findByRole("link", { name: "已采纳→C-12" });
+  expect(link.getAttribute("href")).toBe("#/p/p-1/cards/C-12");
+  cleanup();
+  page(experiment());
+  await screen.findByRole("region", { name: "卡片状态" });
+  expect(screen.queryByText(/已采纳/u)).toBeNull();
+});
+
+test("C-1088: a promoted version opens a development card promoted from it, or a redo story when people may not open one", async () => {
+  const promoted = experiment({
+    experiment_versions: {
+      versions: [],
+      conclusion: {
+        option: "adopt_promote",
+        choice: "采纳：直接转正",
+        decision_id: "Q-3",
+      },
+    },
+  });
+  const devTemplate = view("dev", "开发", { merge: "review" });
+  const open = async (allowed: string[]) => {
+    const { createCard } = page(promoted, {
+      templates: async () => ({
+        templates: [storyTemplate, experimentTemplate, devTemplate],
+      }),
+      preferences: async () => ({
+        auto_merge_after_minutes: null,
+        merge_gate_enabled: false,
+        review_max_rounds_ceiling: 20,
+        human_card_templates: allowed,
+      }),
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "按实验开开发卡" }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    const create = dialog.getByRole("button", { name: "创建" });
+    await waitFor(() =>
+      expect((create as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(create);
+    await waitFor(() => expect(createCard).toHaveBeenCalledTimes(1));
+    cleanup();
+    return createCard.mock.calls[0]?.[1];
+  };
+  expect(await open(["story", "dev"])).toMatchObject({
+    template_id: "dev",
+    adopt_experiment: { card_id: "C-1", mode: "promote" },
+  });
+  expect(await open(["story"])).toMatchObject({
+    template_id: "story",
+    adopt_experiment: { card_id: "C-1", mode: "redo" },
+  });
 });

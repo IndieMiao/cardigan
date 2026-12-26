@@ -9,6 +9,7 @@ import {
   type StoryProposalChild,
   type StoryProposalChildInput,
   type StoryQuestionGroup,
+  storyConfirmedProposals,
   storyQuestionOpen,
 } from "../story-discussion.js";
 import {
@@ -202,6 +203,60 @@ export function storyProposalOrder(
   return order;
 }
 
+type ConfirmedProposals = ReturnType<typeof storyConfirmedProposals>;
+
+/** "第 1 版 C-99、C-100；第 3 版 C-110": what the confirmed versions opened. */
+export function openedLine(confirmed: ConfirmedProposals): string {
+  return confirmed
+    .map((p) => `第 ${p.version} 版 ${p.card_ids.join("、")}`)
+    .join("；");
+}
+
+const sameTitle = (title: string) =>
+  title.trim().replace(/\s+/gu, " ").toLowerCase();
+
+/**
+ * C-1090: after a confirmation the story only grows. A full proposal is
+ * refused with what was already opened, so one drafted before the owner
+ * confirmed cannot open the same work twice; an append proposal lists only
+ * new children and none may repeat an opened child.
+ */
+function checkAppendMode(confirmed: ConfirmedProposals, append: boolean) {
+  const latest = confirmed.at(-1);
+  ensure(
+    !latest || append,
+    "illegal_transition",
+    `拆解方案已确认（${openedLine(confirmed)}），不能再交整套方案：要调整已开的子卡请直接改卡；要补新子卡请交追加方案（append=true），只列要新开的子卡，可用 depends_on_cards 引用已开子卡`,
+    { confirmed },
+  );
+  ensure(
+    latest || !append,
+    "illegal_transition",
+    "还没有已确认的拆解方案，不能交追加方案；请交完整方案",
+  );
+}
+
+function checkAppendChildren(
+  d: CommandDraft,
+  confirmed: ConfirmedProposals,
+  children: readonly StoryProposalChild[],
+) {
+  const opened = new Map<string, CardId>();
+  for (const id of confirmed.flatMap((p) => p.card_ids)) {
+    const card = d.list("cards").find((c) => c.id === id);
+    if (card) opened.set(sameTitle(card.title), id);
+  }
+  children.forEach((c, i) => {
+    const repeated = opened.get(sameTitle(c.title));
+    ensure(
+      !repeated,
+      "validation_failed",
+      `第 ${i + 1} 张子卡「${c.title}」与已开的 ${repeated} 重复：要调整请直接改 ${repeated}，追加方案只列要新开的子卡`,
+      { child: i + 1, card_id: repeated },
+    );
+  });
+}
+
 function defaultLines(group: StoryQuestionGroup) {
   return group.questions.flatMap((q, i) =>
     storyQuestionOpen(q)
@@ -273,19 +328,34 @@ export function storyDiscussionChange(
       "需求卡尚未排期或已暂停",
     );
     requireCardDependencyStart(d, card);
+    const append = action.append === true;
+    ensure(
+      action.append === undefined || typeof action.append === "boolean",
+      "validation_failed",
+      "追加标记必须为布尔值",
+    );
+    ensure(
+      !append || action.children !== undefined,
+      "validation_failed",
+      "追加方案须列出要新开的子卡",
+    );
+    const confirmed = storyConfirmedProposals(story);
+    if (action.children !== undefined) checkAppendMode(confirmed, append);
     const children =
       action.children === undefined
         ? undefined
         : proposalChildren(d, card, action.children);
+    if (children && append) checkAppendChildren(d, confirmed, children);
     const proposals = story.proposals ?? [];
     const version = (proposals.at(-1)?.version ?? 0) + 1;
     return {
       lines: [
         children
-          ? `拆解方案第 ${version} 版（${children.length} 张子卡）\n${children
+          ? `拆解方案第 ${version} 版（${append ? "追加 " : ""}${children.length} 张子卡）\n${children
               .map((c, i) => `${i + 1}. ${c.title}`)
               .join("\n")}`
           : "拆解方案",
+        ...(children && append ? [`已开：${openedLine(confirmed)}`] : []),
         ...groups.flatMap(pendingLines),
       ],
       apply: (id: TimelineEntryId) =>
@@ -297,7 +367,13 @@ export function storyDiscussionChange(
               ? {
                   proposals: [
                     ...proposals,
-                    { version, entry_id: id, submitted_at: d.now, children },
+                    {
+                      version,
+                      entry_id: id,
+                      submitted_at: d.now,
+                      children,
+                      ...(append ? { append: true as const } : {}),
+                    },
                   ],
                 }
               : {}),

@@ -235,6 +235,11 @@ export interface CreateCardInput {
   parent_card_id?: string;
   /** C-947: linked from both ends (adopting an experiment). */
   related_cards?: string[];
+  /** C-1087: the experiment this card adopts, linked and marked adopted. */
+  adopt_experiment?: {
+    card_id: string;
+    mode: import("@cardigan/domain").ExperimentAdoptionMode;
+  };
   state_and_save?: import("@cardigan/domain").UiStateAndSave;
 }
 export interface CardView {
@@ -283,6 +288,11 @@ export interface CardView {
   readonly status: CardStatus;
   readonly resolution?: "done" | "superseded" | "duplicate" | "wontdo";
   readonly superseded_by?: string;
+  /** C-1087: on an experiment card, the card that adopted it. */
+  readonly adoption?: {
+    readonly card_id: string;
+    readonly mode: import("@cardigan/domain").ExperimentAdoptionMode;
+  };
   /** C-65: human-only flag; its merge confirmation always goes to the human. */
   readonly sensitive?: boolean;
   /** C-188: PM-set risk tags; the Web only displays them (C-197). */

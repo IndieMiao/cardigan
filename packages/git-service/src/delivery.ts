@@ -206,7 +206,9 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
    * build the start..head patch. `publish` pins it at
    * `refs/cardigan/experiments/<card>/<item>` (moving with later reports).
    * C-1088: a later report must also descend from the previous report's
-   * commit, so each version continues the last one.
+   * commit, so each version continues the last one. `origin` is the first
+   * report's start: a later producer's worktree starts at the previous
+   * version, yet the count and patch still cover the whole experiment.
    */
   async prepareExperiment(
     a: Assignment,
@@ -218,6 +220,7 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
       readonly dirty: boolean;
     },
     previous?: string,
+    origin?: string,
   ): Promise<StagedDeliverySource<Result<ExperimentCapture>>> {
     if (
       !parseId("assignment", a.id).ok ||
@@ -229,11 +232,16 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
       !isAbsolute(a.worktree_path)
     )
       throw new Error("Experiment capture requires a detached worktree");
-    const start = a.base_sha;
-    if (!start || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(start))
+    if (
+      origin !== undefined &&
+      !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(origin)
+    )
+      throw new Error("Experiment origin commit must be a full SHA");
+    if (!a.base_sha || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(a.base_sha))
       return {
         value: validationFailed("实验工作区没有登记起点提交，无法固定实验提交"),
       };
+    const start = origin ?? a.base_sha;
     if (
       previous !== undefined &&
       !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(previous)

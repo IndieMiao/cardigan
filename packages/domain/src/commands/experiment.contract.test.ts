@@ -34,6 +34,7 @@ import {
   assignment,
   fixture,
   human,
+  id,
   ports,
   run,
   value,
@@ -579,11 +580,13 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
       // v2 and v3 must continue the previous version's commit.
       expect(verifier.calls).toEqual([
         expect.objectContaining(
-          n === 1 ? {} : { previous_head_sha: heads[n - 2] },
+          n === 1 ? {} : { previous_head_sha: heads[n - 2], origin_sha: start },
         ),
       ]);
-      if (n === 1)
+      if (n === 1) {
         expect(verifier.calls[0]).not.toHaveProperty("previous_head_sha");
+        expect(verifier.calls[0]).not.toHaveProperty("origin_sha");
+      }
       expect(experimentEvidence(delivery)).toEqual({
         start_sha: start,
         head_sha: heads[n - 1],
@@ -715,6 +718,85 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
       option: "abandon",
       choice: "放弃",
     });
+  });
+
+  test("promoting the third version opens a development card that starts at that version's commit (C-1087)", async () => {
+    const f = await experimentCard(2);
+    for (const n of [1, 2, 3]) {
+      const { delivery } = await deliver(f, n);
+      accept(f, delivery.id);
+      answer(f, n < 3 ? "reject" : "adopt_promote", `第 ${n} 版意见`);
+    }
+    expect(f.state.cards[0]).toMatchObject({ status: "done" });
+    expect(experimentVersions(f.state, f.card).conclusion).toMatchObject({
+      option: "adopt_promote",
+      choice: "采纳：直接转正",
+    });
+    const promoted = value(
+      createCard(
+        f.state,
+        human,
+        {
+          template_id: "dev",
+          title: "转正实验：新解析器",
+          goal: "把第 3 版合进主线",
+          repo: "example/repo",
+          base_branch: "main",
+          acceptance_criteria: ["解析器合进主线"],
+          source: { kind: "quote", text: "直接转正" },
+          adopt_experiment: { card_id: f.card.id, mode: "promote" },
+        },
+        f.io,
+      ),
+    );
+    const card = apply(f.state, promoted).cards.find(
+      (c) => c.id === promoted.data.id,
+    );
+    expect(card?.promoted_from).toMatchObject({
+      card_id: f.card.id,
+      work_item_id: f.producer.id,
+      head_sha: heads[2],
+      start_sha: start,
+    });
+  });
+
+  test("a new producer continuing from v1 still counts and patches from the experiment's first start", async () => {
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1);
+    accept(f, delivery.id);
+    answer(f, "reject", "再改一版");
+    // The next producer's worktree starts at v1's commit.
+    f.state = {
+      ...f.state,
+      assignments: f.state.assignments.map((x) =>
+        x.id === id("assignment", 1)
+          ? { ...x, base_sha: heads[0] as string }
+          : x,
+      ),
+    };
+    const { delivery: second } = await deliver(f, 2);
+    expect(experimentEvidence(second)).toMatchObject({
+      start_sha: start,
+      head_sha: heads[1],
+      commits: 2,
+      previous_head_sha: heads[0],
+    });
+    // A host reporting the producer's own start (only the increment) is refused.
+    const increment = await prepareDelivery(
+      f.state,
+      actor(1),
+      f.params,
+      capturing({
+        start_sha: heads[1] as string,
+        head_sha: heads[2] as string,
+        commits: 1,
+        ref: experimentRef(f.card.id, f.producer.id),
+      }),
+      memoryStore().store,
+    );
+    expect(increment.ok ? "" : increment.error.message).toBe(
+      "实验起点与工作区登记的起点不一致",
+    );
   });
 
   test("a card pinned to v1 still completes on PM acceptance alone, without an owner review", async () => {

@@ -94,8 +94,8 @@ test("C-1088: three versions ring the owner once each, each return wakes the pro
       snapshot: done,
     }).notifications;
   for (const [option, words] of [
-    ["adopt_redo", "按实验开需求"],
-    ["adopt_promote", "补丁附件"],
+    ["adopt_redo", "mode=redo"],
+    ["adopt_promote", "mode=promote"],
   ] as const) {
     const notes = conclude(option);
     expect(notes.map((x) => x.recipient.kind)).toEqual(["pm_office"]);
