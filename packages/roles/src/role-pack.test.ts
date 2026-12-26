@@ -25,6 +25,7 @@ import {
   NO_DEVICE_EMULATOR_RULE,
   PM_DECISION_SUGGESTION_RULE,
   PM_EXPERIMENT_TEMPLATE_RULE,
+  PM_HANDS_ON_EXPERIMENT_RULE,
   PM_HOST_MATTERS_RULE,
   PM_OFFICE_MENTION_FIRST_LINE_RULE,
   PM_OFFICE_MENTION_RULES,
@@ -776,6 +777,44 @@ test("C-948: pm picks the experiment template, adds a tester and restarts adopte
       role,
     ).toBe(role === "pm");
   expect(corePromptFor("pm")).toContain(`- ${PM_EXPERIMENT_TEMPLATE_RULE}`);
+});
+
+test("C-1089: pm starts hands-on requirements as an experiment card and keeps merge and security rules", () => {
+  for (const phrase of [
+    // 1. what counts as hands-on, and iteration on the same card
+    "界面观感、玩法、手感、美术效果、动效",
+    "即使最终要进主线，也默认先拆实验卡（实验模板 `experiment`）",
+    "退回作者在同一张实验卡上接着上一版改出下一版",
+    "同卡做不到时才开下一版实验卡，并在目标里写明接续哪一张",
+    "所有者满意后再按上一条采纳",
+    // 2. migration, permission, security, production data and release stay normal
+    "且不涉及数据迁移、权限、安全、正式服数据或对外发布的",
+    "涉及数据迁移、权限、安全、正式服数据或发布的，即使要手测，也按正常开发卡走",
+    // 3. installable or openable output and screenshots on every version
+    "每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图",
+    "验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物",
+    // no rule is relaxed
+    "采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核",
+    "实验阶段不合并，不因此放宽任何审核、合并或安全规则",
+  ])
+    expect(PM_HANDS_ON_EXPERIMENT_RULE).toContain(phrase);
+  // Adoption defers to the C-948 rule, which still restarts from mainline.
+  expect(PM_EXPERIMENT_TEMPLATE_RULE).toContain(
+    "不直接合并或摘取实验提交进主线",
+  );
+  for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
+    expect(
+      instructionsFor(role).includes(PM_HANDS_ON_EXPERIMENT_RULE),
+      role,
+    ).toBe(role === "pm");
+  const pm = corePromptFor("pm");
+  // Right after the experiment template rule it refers to as 上一条.
+  expect(pm).toContain(
+    `- ${PM_EXPERIMENT_TEMPLATE_RULE}\n- ${PM_HANDS_ON_EXPERIMENT_RULE}`,
+  );
+  expect(pm.indexOf(PM_HANDS_ON_EXPERIMENT_RULE)).toBeLessThan(
+    pm.indexOf("## 设计卡收尾"),
+  );
 });
 
 test("C-948: the experiment report guidance names four parts and stays out of every Core Prompt", () => {
