@@ -5,8 +5,9 @@
 // - board-*: the board, 完成 lane at the left edge, replaced versions folded;
 // - board-open-*: the same with “已被取代 · 3 张” opened;
 // - board-pending-*: the 实验 filter set to 实验待决定;
-// - detail-pending-* / detail-adopted-* / detail-superseded-*: C-113, C-120
-//   and C-112's detail pages.
+// - detail-pending-* / detail-abandoned-* / detail-adopted-* /
+//   detail-superseded-*: C-113, C-122, C-120 and C-112's detail pages; the
+//   ending tag must show in full and no status fact may wrap per word.
 // c1086-measurements.json: tags, head rows and page scroll widths.
 //
 // node apps/web/test-support/c1086-capture.mjs <new dir>
@@ -171,6 +172,19 @@ try {
         tiles,
         detail: row && {
           tag: box(row.querySelector("[data-template-tag]")),
+          // The ending shows in full and no fact breaks a word per line.
+          tagTruncated: [
+            ...row.querySelectorAll(
+              "[data-template-tag], [data-template-tag] *",
+            ),
+          ].some((el) => el.scrollWidth > el.clientWidth),
+          wrappedFacts: [...row.firstElementChild.children]
+            .filter(
+              (el) =>
+                el.getBoundingClientRect().height >
+                1.5 * parseFloat(getComputedStyle(row).lineHeight),
+            )
+            .map((el) => el.textContent.trim()),
           buttons: [...row.querySelectorAll("button")]
             .filter((b) => b.getClientRects().length)
             .map((b) => b.getAttribute("aria-label") || b.textContent.trim()),
@@ -187,6 +201,12 @@ try {
     if (metrics.pageOverflow) problems.push(`${name}: page scrolls sideways`);
     for (const [id, tile] of Object.entries(metrics.tiles))
       if (tile.headOverflow) problems.push(`${name}: ${id} head row overflows`);
+    if (metrics.detail?.tagTruncated)
+      problems.push(`${name}: the ending tag is cut off`);
+    if (metrics.detail?.wrappedFacts.length)
+      problems.push(
+        `${name}: ${metrics.detail.wrappedFacts.join(" / ")} wrap per word`,
+      );
     report.scenes[name] = metrics;
     const { data } = await send("Page.captureScreenshot", {
       format: "png",
@@ -242,6 +262,10 @@ try {
       assert.equal(detail.detail.tag?.text, "实验·待你决定");
       assert(detail.detail.buttons.includes("放弃实验"));
       assert(detail.detail.buttons.includes("按实验开需求"));
+      await open("cards/C-122", detailReady, theme);
+      const abandoned = await keep(`detail-abandoned-${t}`);
+      assert.equal(abandoned.detail.tag?.text, "实验·已放弃");
+      assert(abandoned.detail.buttons.includes("撤销放弃"));
       await open("cards/C-120", detailReady, theme);
       const adopted = await keep(`detail-adopted-${t}`);
       assert.equal(adopted.detail.tag?.text, "实验·已采纳→C-121");
@@ -261,3 +285,4 @@ await writeFile(
   `${JSON.stringify(report, null, 2)}\n`,
 );
 console.log(problems.length ? problems.join("\n") : "No layout problems");
+assert.deepEqual(problems, []);

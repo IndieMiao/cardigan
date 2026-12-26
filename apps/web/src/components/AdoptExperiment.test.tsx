@@ -487,3 +487,22 @@ test("C-1088: a promoted version opens a development card promoted from it, or a
     adopt_experiment: { card_id: "C-1", mode: "redo" },
   });
 });
+
+test("C-1086: a failed give-up names what failed and keeps the ending", async () => {
+  const setExperimentAbandoned = vi.fn<
+    NonNullable<CardiganClient["setExperimentAbandoned"]>
+  >(async () => {
+    throw new Error("模拟写入失败");
+  });
+  const pending = experiment();
+  page(
+    {
+      ...pending,
+      card: { ...pending.card, outcome: { kind: "experiment_pending" } },
+    },
+    { setExperimentAbandoned },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "放弃实验" }));
+  expect(await screen.findByText(/未能放弃实验：.*模拟写入失败/u)).toBeTruthy();
+  expect(screen.getByText("实验·待你决定")).toBeTruthy();
+});

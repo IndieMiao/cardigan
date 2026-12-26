@@ -331,6 +331,18 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  /* C-1086: a done card's ending reads in full. When facts and buttons do
+     not fit one line (390), the buttons move to the next line instead of
+     squeezing the facts into a word per line. */
+  .statusRow:has([data-outcome]) {
+    flex-wrap: wrap;
+  }
+  .statusRow:has([data-outcome]) > .statusFacts {
+    flex: 1 1 auto;
+  }
+  .statusRow > .statusFacts > [data-outcome] {
+    flex: none;
+  }
   .statusActions {
     flex: none;
     align-self: flex-start;

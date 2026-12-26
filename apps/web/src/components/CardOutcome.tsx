@@ -135,7 +135,9 @@ export function AbandonExperimentButton({
             await client.setExperimentAbandoned?.(projectId, card.id, abandon);
             onSaved();
           } catch (cause) {
-            setError(describeError(cause));
+            setError(
+              `${abandon ? "未能放弃实验" : "未能撤销放弃"}：${describeError(cause)}`,
+            );
           } finally {
             setPending(false);
           }
@@ -143,7 +145,12 @@ export function AbandonExperimentButton({
       >
         {abandon ? "放弃实验" : "撤销放弃"}
       </Button>
-      <RequestFeedback interactive pending={pending} error={error} />
+      <RequestFeedback
+        interactive
+        pending={pending}
+        pendingMessage="保存中…"
+        error={error}
+      />
     </>
   );
 }
