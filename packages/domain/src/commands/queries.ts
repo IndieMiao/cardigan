@@ -29,6 +29,11 @@ import type {
   WorkItem,
 } from "../entities.js";
 import { eventsForDecision, eventsOfType } from "../event-index.js";
+import {
+  cardMerged,
+  cardOutcome,
+  isBuiltinExperiment,
+} from "../experiment-series.js";
 import { cardFlowVersion } from "../flow.js";
 import { humanActionHandler } from "../human-action-executor.js";
 import { isHumanDecider } from "../human-identity.js";
@@ -206,13 +211,14 @@ function cardView(
     .filter((v) => v.kind === "card_completion" && v.status !== "superseded")
     .sort((a, b) => Number(b.id.slice(2)) - Number(a.id.slice(2)))[0];
   const status = deriveCardStatus(card.status, items, completion);
+  const template = resolveCardTemplate(d, card);
   const merge_check = completion
     ? latestMergeCheck(d.state.events, id, completion.id)
     : undefined;
   const blockers = mergeCheckBlockers(d.state, id);
   const fields = deriveCardFields({
     card,
-    template: resolveCardTemplate(d, card),
+    template,
     work_items: items,
     assignments: d.list("assignments"),
     runs: d.list("runs"),
@@ -223,6 +229,13 @@ function cardView(
     human_actions: actions,
     status,
   });
+  const outcome = cardOutcome(
+    { ...card, status },
+    {
+      experiment: isBuiltinExperiment(card, template),
+      merged: status === "done" && cardMerged(d.state.events, card),
+    },
+  );
   const classification = mergeClassificationView(d.state, card);
   const merge_stage = mergeStage(d.state, card);
   const dependency =
@@ -246,6 +259,7 @@ function cardView(
     ...(merge_check ? { merge_check } : {}),
     ...(merge_stage ? { merge_stage } : {}),
     ...(blockers.length ? { merge_check_blockers: blockers } : {}),
+    ...(outcome ? { outcome } : {}),
     ...fields,
   };
 }

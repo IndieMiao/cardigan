@@ -74,6 +74,7 @@ export interface RequestLogTags {
 }
 
 const CARD_FILTER_PARAMS = [
+  "experiment",
   "next",
   "overview",
   "parent",
@@ -198,7 +199,7 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   // Project writes.
   `${P}/notices/read`,
   `${P}/work-items/:id/(manual-assign|replace-primary|cancel)`,
-  `${P}/(cards|decisions|human-actions)/:id/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)`,
+  `${P}/(cards|decisions|human-actions)/:id/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|experiment-abandon|distill|distillation-decision|source-unrelated)`,
 ];
 
 /** One template: the regex for a path, and how to print the match. */

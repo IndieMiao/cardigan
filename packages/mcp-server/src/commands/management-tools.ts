@@ -744,6 +744,14 @@ const schemas = {
       .optional(),
     out_of_scope: z.array(text).optional(),
     related_cards: z.array(id("card")).optional(),
+    continues: id("card")
+      .optional()
+      .describe(
+        "实验卡专用：本卡接续的上一版实验（须已结束），上一版自动标为被本卡取代并在完成栏收起",
+      ),
+    adopts: id("card")
+      .optional()
+      .describe("采纳一张正常完成的实验卡；该实验显示“已采纳”，不再待决定"),
     priority: z
       .enum([
         "none",
@@ -763,6 +771,14 @@ const schemas = {
     template_id: text.optional(),
   },
   update_card: {
+    continues: id("card")
+      .optional()
+      .describe(
+        "实验卡补登记接续的上一版实验（须已结束）；上一版标为被本卡取代。只能设一次，不能与其它字段混用",
+      ),
+    adopts: id("card")
+      .optional()
+      .describe("补登记本卡采纳的已完成实验；只能设一次，不能与其它字段混用"),
     is_ui_framework: z
       .boolean()
       .optional()
@@ -1373,6 +1389,8 @@ export function managementTools(
               dependency_reason,
               out_of_scope,
               related_cards,
+              continues,
+              adopts,
               parent_card_id,
               priority,
               deadline,
@@ -1409,6 +1427,8 @@ export function managementTools(
                   ...(base_branch == null ? {} : { base_branch }),
                   ...(out_of_scope === undefined ? {} : { out_of_scope }),
                   ...(related_cards === undefined ? {} : { related_cards }),
+                  ...(continues === undefined ? {} : { continues }),
+                  ...(adopts === undefined ? {} : { adopts }),
                   ...(priority === undefined ? {} : { priority }),
                   ...(deadline === undefined ? {} : { deadline }),
                   ...(template === undefined ? {} : { template }),

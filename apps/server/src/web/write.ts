@@ -52,6 +52,7 @@ import {
   runLimitMaximumMessage,
   type SystemReminderPolicy,
   setCardSensitive,
+  setExperimentAbandoned,
   setHumanActionMergeBlocking,
   setMergeSolo,
   setMergeWindow,
@@ -282,6 +283,8 @@ const cardCancel = z
   })
   .strict();
 const cardSupersede = z.object({ superseded_by: id("card") }).strict();
+/** C-1086: the owner gives up a finished experiment, or takes that back. */
+const experimentAbandon = z.object({ abandoned: z.boolean() }).strict();
 /** C-955: “按设计开实现卡” links the new card as the design's follow-up. */
 const designFollowup = z.object({ implementation_card: id("card") }).strict();
 const primaryReplacement = z
@@ -862,7 +865,7 @@ async function serveRoleWrite(c: WriteContext, rest: string): Promise<boolean> {
   return true;
 }
 const routes =
-  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|distill|distillation-decision|source-unrelated)$/u;
+  /^\/(cards|decisions|human-actions)\/([^/]+)\/(comments|comment-edit|instructions|attachments|resolve|complete|update|cancel|reassign|merge-blocking|supersede|recheck-merge|mark-done|story-confirm|sensitive|merge-solo|merge-window|design-followup|experiment-abandon|distill|distillation-decision|source-unrelated)$/u;
 /** Returns false for read routes, leaving M5.1's handlers and method checks intact. */
 export async function serveWrite(
   admin: WriteContext,
@@ -971,6 +974,8 @@ export async function serveWrite(
           acceptance_criteria: z.array(text).optional(),
           parent_card_id: id("card").optional(),
           related_cards: z.array(id("card")).max(20).optional(),
+          /** C-1086: “按实验开需求” records the adoption. */
+          adopts: id("card").optional(),
           state_and_save: z
             .union([
               z.literal("无写入"),
@@ -1020,6 +1025,7 @@ export async function serveWrite(
             ...(input.related_cards?.length
               ? { related_cards: input.related_cards }
               : {}),
+            ...(input.adopts ? { adopts: input.adopts } : {}),
             ...(input.state_and_save
               ? { state_and_save: input.state_and_save }
               : {}),
@@ -1522,6 +1528,7 @@ export async function serveWrite(
           "merge-solo",
           "merge-window",
           "design-followup",
+          "experiment-abandon",
           "distill",
           "distillation-decision",
         ]
@@ -1875,6 +1882,11 @@ export async function serveWrite(
       );
       output = run(context, (s, a, ports) =>
         cardResult(supersedeCard(s, a, { ...p, card_id }, ports), "supersede"),
+      );
+    } else if (operation === "experiment-abandon") {
+      const p = parsed(experimentAbandon, body);
+      output = run(context, (s, a, ports) =>
+        setExperimentAbandoned(s, a, { ...p, card_id }, ports),
       );
     } else if (operation === "comments") {
       const p = defined(parsed(cardComment, body));

@@ -74,6 +74,12 @@ import {
   applyDesignOutcome,
   type DesignOutcomeInput,
 } from "./design-outcome.js";
+import {
+  applyExperimentLink,
+  checkNewCardExperimentLinks,
+  type ExperimentLinkInput,
+  recordNewCardExperimentLinks,
+} from "./experiment-series.js";
 import { recordFrameworkLinks } from "./framework-dependencies.js";
 import { cancelCardHumanActions } from "./human-action-lifecycle.js";
 import { bindRequiredVerifier } from "./late-verifier.js";
@@ -121,7 +127,8 @@ export type CreateCardParams = Pick<
       | "state_and_save"
     >
   > &
-  CardDependencyInput & {
+  CardDependencyInput &
+  ExperimentLinkInput & {
     readonly template_id?: string;
     readonly work_item_requirements?: Readonly<
       Record<string, WorkItemRequirements>
@@ -336,6 +343,7 @@ export function prepareCardCreation(
   const priority = parseCardPriority(p.priority === undefined ? 0 : p.priority);
   ensure(priority !== undefined, "validation_failed", "Invalid priority");
   for (const id of p.related_cards ?? []) d.card(id);
+  checkNewCardExperimentLinks(d, template, p);
   const flow_version = projectFlowVersion(projectPreferences(state));
   ensure(
     validFlowVersion(flow_version),
@@ -556,6 +564,7 @@ export function createCardInDraft(
         ),
       },
     );
+    card = recordNewCardExperimentLinks(d, card, p);
     if (card.parent_card_id)
       d.emit(
         "story_child_added",
@@ -692,7 +701,8 @@ export function updateCard(
     /** C-954: a design card's follow-ups, schemes or re-raised review; not mixed with other edits. */
     design_outcome?: DesignOutcomeInput;
     merge_classification?: MergeClassificationInput;
-  } & CardRepositoryInput,
+  } & CardRepositoryInput &
+    ExperimentLinkInput,
   ports: CommandPorts,
 ) {
   return command(state, actor, "update_card", ports, (d) => {
@@ -763,6 +773,16 @@ export function updateCard(
         "分类确认不能与其他卡片修改混用",
       );
       return applyMergeClassification(d, card, p.merge_classification);
+    }
+    if (p.continues !== undefined || p.adopts !== undefined) {
+      ensure(
+        Object.keys(p).every((key) =>
+          ["card_id", "continues", "adopts"].includes(key),
+        ),
+        "validation_failed",
+        "实验接续和采纳不能与其他卡片修改混用",
+      );
+      return applyExperimentLink(d, card, p);
     }
     if (p.pre_merge_check !== undefined) {
       ensure(

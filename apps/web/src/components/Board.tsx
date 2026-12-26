@@ -23,6 +23,7 @@ const BATCH_SIZE = 10;
 type RemoteLane = {
   total: number;
   held_total?: number;
+  superseded_total?: number;
   next_cursor: string | null;
 };
 type RemoteBoard = {
@@ -30,6 +31,13 @@ type RemoteBoard = {
   pending: boolean;
   load: (status: string) => void;
 };
+
+/**
+ * C-1086: a replaced experiment version folds under its lane, so each series
+ * shows only its latest version. Held cards stay in their own group.
+ */
+const folded = (card: CardListItem) =>
+  !card.hold && card.outcome?.kind === "experiment_superseded";
 
 /** Board lane settings: true = folded, false = unfolded; missing = default. */
 export type BoardLanes = Readonly<Record<string, boolean>>;
@@ -261,6 +269,9 @@ export function Board({
               heldCount =
                 remote?.lanes[status]?.held_total ??
                 column.filter((c) => c.hold).length,
+              foldedCount =
+                remote?.lanes[status]?.superseded_total ??
+                column.filter(folded).length,
               activeCount =
                 (remote?.lanes[status]?.total ?? column.length) - heldCount,
               label = cardStatusLabel(status),
@@ -354,7 +365,9 @@ export function Board({
                       <>
                         <ul className="board-list">
                           {groupBatchCards(
-                            visibleCards.filter((card) => !card.hold),
+                            visibleCards.filter(
+                              (card) => !card.hold && !folded(card),
+                            ),
                           ).map((card, index, group) => (
                             <li key={card.id}>
                               {card.merge_stage?.batch_id &&
@@ -379,6 +392,25 @@ export function Board({
                             </li>
                           ))}
                         </ul>
+                        {foldedCount > 0 && (
+                          <details className="board-held">
+                            <summary>已被取代 · {foldedCount} 张</summary>
+                            <ul className="board-list">
+                              {visibleCards.filter(folded).map((card) => (
+                                <li key={card.id}>
+                                  <BoardCard
+                                    card={card}
+                                    projectId={projectId}
+                                    display={display}
+                                    onOpenCard={onOpenCard}
+                                    storyFilter={storyFilter}
+                                    onFilterStory={onFilterStory}
+                                  />
+                                </li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
                         {heldCount > 0 && (
                           <details className="board-held">
                             <summary>已暂停 · {heldCount} 张</summary>

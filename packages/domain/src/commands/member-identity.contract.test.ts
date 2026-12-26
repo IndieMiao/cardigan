@@ -298,6 +298,7 @@ describe("tier table (ADR 0013 §7.1)", () => {
     "set_project_preferences",
     "set_card_sensitive",
     "supersede_card",
+    "set_experiment_abandoned",
     "upgrade_card_flow",
     "manage_templates",
     "manage_machines",

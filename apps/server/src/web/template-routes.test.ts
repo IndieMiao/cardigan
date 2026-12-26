@@ -839,3 +839,78 @@ test("C-947: a card opened from the Web with related cards is linked from both e
     ).status,
   ).toBe(400);
 });
+
+test("C-1086: “按实验开需求” records the adoption and the owner can give up an experiment", async () => {
+  // A story's decomposition role, as in the C-947 case above.
+  h.store.uow.run((tx) => {
+    const pm = tx.roles.get(project, { role_id: "pm", role_version: 1 });
+    if (!pm) throw new Error("Missing fixture PM");
+    tx.roles.put(project, {
+      ...pm,
+      role_version: 2,
+      allowed_tools: ["post_comment"],
+      capabilities: ["verify"],
+    });
+  });
+  const finishedExperiment = () => {
+    const created = makeCard();
+    h.store.uow.run((tx) =>
+      tx.cards.put(project, {
+        ...created,
+        template: "experiment",
+        template_version: 1,
+        merge_policy: "none",
+        status: "done",
+        resolution: "done",
+      }),
+    );
+    return created.id;
+  };
+  const outcome = async (cardId: string) =>
+    (await read(`/cards/${cardId}?section=overview`)).json.card.outcome ?? null;
+  const adopted = finishedExperiment();
+  const story = await write("/cards", {
+    title: `采纳实验 ${adopted}：Template test`,
+    goal: "实验结论",
+    template_id: "story",
+    related_cards: [adopted],
+    adopts: adopted,
+  });
+  expect(story.status).toBe(201);
+  expect(await outcome(adopted)).toEqual({
+    kind: "experiment_adopted",
+    card_id: story.json.id,
+  });
+  // Already decided: a second adoption and giving it up are refused.
+  expect(
+    (
+      await write("/cards", {
+        title: "Again",
+        goal: "Again",
+        template_id: "story",
+        adopts: adopted,
+      })
+    ).status,
+  ).toBe(409);
+  expect(
+    (await write(`/cards/${adopted}/experiment-abandon`, { abandoned: true }))
+      .status,
+  ).toBe(409);
+
+  const other = finishedExperiment();
+  expect(await outcome(other)).toEqual({ kind: "experiment_pending" });
+  const given = await write(`/cards/${other}/experiment-abandon`, {
+    abandoned: true,
+  });
+  expect(given.status).toBe(200);
+  expect(await outcome(other)).toEqual({ kind: "experiment_abandoned" });
+  expect(
+    (await write(`/cards/${other}/experiment-abandon`, { abandoned: false }))
+      .status,
+  ).toBe(200);
+  expect(await outcome(other)).toEqual({ kind: "experiment_pending" });
+  expect(
+    (await write(`/cards/${other}/experiment-abandon`, { abandoned: "yes" }))
+      .status,
+  ).toBe(400);
+});

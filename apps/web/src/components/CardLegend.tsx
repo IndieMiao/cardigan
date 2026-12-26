@@ -8,6 +8,7 @@ import {
   BoardCardIcon,
   ProgressPie,
 } from "./BoardCard.js";
+import { cardOutcomeLabel } from "./CardOutcome.js";
 import { StatusTag } from "./Foundation.js";
 import { IdBadge } from "./IdTag.js";
 import {
@@ -193,6 +194,49 @@ export const CARD_LEGEND_GROUPS: readonly {
         when: "内置实验卡在看板和详情页始终显示；完成后详情页可“按实验开需求”。",
         selectors: ["[data-template-tag]"],
       },
+      ...(
+        [
+          {
+            kind: "merged",
+            meaning: "完成且有合并记录。",
+            when: "完成的卡合并后。",
+          },
+          {
+            kind: "experiment_pending",
+            meaning: "实验系列的最新一版做完了，等你采纳或放弃。",
+            when: "完成的实验没有被采纳、放弃或被后一版取代；可按“实验待决定”筛选。",
+          },
+          {
+            kind: "experiment_adopted",
+            meaning: "实验已有采纳它的卡，箭头后是那张卡。",
+            when: "从实验“按实验开需求”建卡后。",
+          },
+          {
+            kind: "experiment_abandoned",
+            meaning: "你已放弃这次实验，不再算待决定。",
+            when: "在实验详情点“放弃实验”后；可撤销。",
+          },
+          {
+            kind: "experiment_superseded",
+            meaning: "后一版实验接续了这一版。",
+            when: "旧版在完成栏默认收进“已被取代”，展开可看。",
+          },
+        ] as const
+      ).map(({ kind, meaning, when }) => ({
+        id: `outcome-${kind}`,
+        element: (
+          <TemplateTag outcome={kind}>
+            {cardOutcomeLabel(
+              kind === "experiment_adopted" || kind === "experiment_superseded"
+                ? { kind, card_id: "C-n" }
+                : { kind },
+            )}
+          </TemplateTag>
+        ),
+        meaning,
+        when,
+        selectors: [`[data-outcome="${kind}"]`],
+      })),
     ],
   },
   {

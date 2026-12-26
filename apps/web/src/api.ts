@@ -235,6 +235,8 @@ export interface CreateCardInput {
   parent_card_id?: string;
   /** C-947: linked from both ends (adopting an experiment). */
   related_cards?: string[];
+  /** C-1086: the finished experiment this card adopts. */
+  adopts?: string;
   state_and_save?: import("@cardigan/domain").UiStateAndSave;
 }
 export interface CardView {
@@ -283,6 +285,15 @@ export interface CardView {
   readonly status: CardStatus;
   readonly resolution?: "done" | "superseded" | "duplicate" | "wontdo";
   readonly superseded_by?: string;
+  /** C-1086: how a done card ended (merged, or an experiment's decision). */
+  readonly outcome?: CardOutcomeView;
+  /** C-1086: the earlier experiment version this one continues. */
+  readonly continues?: string;
+  /** C-1086: the experiment this card adopts, and an experiment's adopter. */
+  readonly adopts?: string;
+  readonly adopted_by?: string;
+  /** C-1086: the owner gave up this finished experiment. */
+  readonly abandoned?: { readonly by: string; readonly at: string };
   /** C-65: human-only flag; its merge confirmation always goes to the human. */
   readonly sensitive?: boolean;
   /** C-188: PM-set risk tags; the Web only displays them (C-197). */
@@ -307,6 +318,14 @@ export interface CardView {
     | { readonly kind: "quote"; readonly text: string }
     | { readonly kind: "decision"; readonly decision_id: string };
 }
+
+/** C-1086: the server's `CardOutcome`, with plain card numbers. */
+export type CardOutcomeView =
+  | { readonly kind: "merged" }
+  | { readonly kind: "experiment_pending" }
+  | { readonly kind: "experiment_adopted"; readonly card_id: string }
+  | { readonly kind: "experiment_abandoned" }
+  | { readonly kind: "experiment_superseded"; readonly card_id: string };
 
 export interface CardChecking {
   readonly precheck?: {
@@ -1082,6 +1101,8 @@ export interface CardPage {
       {
         readonly total: number;
         readonly held_total?: number;
+        /** C-1086: replaced experiment versions the board folds. */
+        readonly superseded_total?: number;
         readonly next_cursor: string | null;
       }
     >
@@ -3320,6 +3341,13 @@ export interface CardiganClient {
     projectId: string,
     cardId: string,
     supersededBy: string,
+    idempotencyKey?: string,
+  ): Promise<void>;
+  /** C-1086: the owner gives up a finished experiment, or takes it back. */
+  setExperimentAbandoned?(
+    projectId: string,
+    cardId: string,
+    abandoned: boolean,
     idempotencyKey?: string,
   ): Promise<void>;
   mergeBatch(
@@ -5589,6 +5617,19 @@ export class HttpCardiganClient implements CardiganClient {
       projectId,
       `cards/${encodeURIComponent(cardId)}/supersede`,
       { superseded_by: supersededBy },
+      idempotencyKey,
+    );
+  }
+  async setExperimentAbandoned(
+    projectId: string,
+    cardId: string,
+    abandoned: boolean,
+    idempotencyKey = crypto.randomUUID(),
+  ): Promise<void> {
+    await this.write(
+      projectId,
+      `cards/${encodeURIComponent(cardId)}/experiment-abandon`,
+      { abandoned },
       idempotencyKey,
     );
   }
