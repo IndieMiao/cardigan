@@ -358,6 +358,13 @@ export interface Card {
   readonly resolution?: "done" | "superseded" | "duplicate" | "wontdo";
   /** The replacement card, distinct from other related cards. */
   readonly superseded_by?: CardId;
+  /**
+   * C-1086: the earlier version of the same experiment this experiment
+   * continues; that card is `superseded_by` this one.
+   */
+  readonly continues?: CardId;
+  /** C-1086: the owner gave up a finished experiment; no longer undecided. */
+  readonly abandoned?: { readonly by: Author; readonly at: Timestamp };
   readonly template: string;
   readonly template_version?: number;
   /** Fixed at creation; legacy cards without this field use flow version 1. */
@@ -630,6 +637,8 @@ export interface CardView extends Card {
   readonly prechecks?: readonly PrecheckView[];
   readonly merge_check?: MergeCheckView;
   readonly merge_check_blockers?: readonly MergeCheckBlocker[];
+  /** C-1086: how a done card ended; see `cardOutcome` in `experiment-series.ts`. */
+  readonly outcome?: CardOutcome;
   /** Derived by `deriveWaitingOn` in `card-derived.ts`. */
   readonly waiting_on: readonly WaitingOnItem[];
   /** Derived by `deriveNextOwners` in `card-derived.ts`. */
@@ -650,6 +659,17 @@ export interface CardView extends Card {
   }[];
   readonly why: string;
 }
+/**
+ * C-1086: a done card's ending: merged, or for a builtin experiment whether
+ * the owner still has to decide, adopted it, gave it up or a later version
+ * replaced it.
+ */
+export type CardOutcome =
+  | { readonly kind: "merged" }
+  | { readonly kind: "experiment_pending" }
+  | { readonly kind: "experiment_adopted"; readonly card_id: CardId }
+  | { readonly kind: "experiment_abandoned" }
+  | { readonly kind: "experiment_superseded"; readonly card_id: CardId };
 /** One continuous, host-observed prerequisite that prevents preparation. */
 export interface MergeCheckBlocker {
   readonly key: string;

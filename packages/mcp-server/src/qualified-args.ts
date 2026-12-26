@@ -18,6 +18,7 @@ const ID_LISTS = new Set([
   "attachments",
   "basis",
   "blocked_work_items",
+  "continues",
   "depends_on",
   "depends_on_cards",
   "mentions",

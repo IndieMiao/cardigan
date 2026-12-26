@@ -8,6 +8,7 @@ import {
 import type { CardDisplay } from "../card-display.js";
 import { routeHash } from "../route.js";
 import { nextOwnersLabel } from "../status.js";
+import { CardOutcomeTag } from "./CardOutcome.js";
 import { CardHoldTip, CardMergeTip, CardStatusTip } from "./CardStatusTip.js";
 import { DetailsTip } from "./DetailsTip.js";
 import { ProduceOwners } from "./EmployeeIdentity.js";
@@ -24,7 +25,7 @@ import { highlightBatch } from "./MergeBatch.js";
 import { PriorityBadge } from "./Priority.js";
 import { StatusIcon } from "./StatusIcon.js";
 import { StoryFilterButton } from "./StoryFilterButton.js";
-import { TemplateMarker, TemplateTagFor } from "./TemplateMarker.js";
+import { TemplateMarker } from "./TemplateMarker.js";
 import { DeferredTooltips, Tooltip } from "./Tooltip.js";
 
 const paths = {
@@ -165,8 +166,10 @@ export const BoardCard = memo(function BoardCard({
   const queuedAhead = card.queued_runs?.length
     ? Math.min(...card.queued_runs.map((run) => run.ahead))
     : null;
+  // C-1086: a replaced experiment version already says so in its head row.
   const superseded =
-    card.resolution === "superseded"
+    card.resolution === "superseded" &&
+    card.outcome?.kind !== "experiment_superseded"
       ? card.superseded_by
         ? `已被 ${card.superseded_by} 取代`
         : "已被取代"
@@ -195,7 +198,7 @@ export const BoardCard = memo(function BoardCard({
       data-card-id={card.id}
       onMouseEnter={(e) => highlightBatch(e.currentTarget, true)}
       onMouseLeave={(e) => highlightBatch(e.currentTarget, false)}
-      className={`${boardCardStyles.card} card-tile board-card ui-surface-card${superseded ? " card-superseded" : ""}`}
+      className={`${boardCardStyles.card} card-tile board-card ui-surface-card${card.resolution === "superseded" ? " card-superseded" : ""}`}
     >
       {/* C-1010: its ~8 tooltips mount on first hover or focus. */}
       <DeferredTooltips>
@@ -212,8 +215,9 @@ export const BoardCard = memo(function BoardCard({
             source={card}
             className={boardCardStyles.favorite}
           />
-          <CardStatusTip card={card} />
-          <TemplateTagFor card={card} info={card.template_info} />
+          {/* C-1086: on a done card its ending stands in for “已完成”. */}
+          {!card.outcome && <CardStatusTip card={card} />}
+          <CardOutcomeTag card={card} info={card.template_info} />
         </span>
         <Tooltip content={card.title}>
           <a className="card-tile-link" href={href} onClick={openCard}>

@@ -19,6 +19,10 @@ import {
 import { favoriteMarks } from "../card-favorites.js";
 import { Board } from "../components/Board.js";
 import {
+  EXPERIMENT_FILTERS,
+  inExperimentFilter,
+} from "../components/CardOutcome.js";
+import {
   CardHoldTip,
   CardStatusTip,
   CardSupersededTip,
@@ -130,6 +134,7 @@ function filteredCards(
   const selected = new Set(view === "list" ? statusesOf(filters.status) : []),
     q = (filters.q ?? "").trim().toLocaleLowerCase(),
     template = filters.template ?? "",
+    experiment = filters.experiment ?? "",
     parent = filters[STORY_FILTER] ?? "";
   const matched = cards.filter(
     (card) =>
@@ -138,6 +143,7 @@ function filteredCards(
       inSnapshotGroup(card, filters.overview ?? "", role) &&
       (template === "" ||
         templateFilterOption(card, card.template_info).value === template) &&
+      inExperimentFilter(card, experiment) &&
       `${card.id} ${card.title}`.toLocaleLowerCase().includes(q),
   );
   return [...matched].sort((left, right) => {
@@ -155,8 +161,16 @@ function filteredCards(
 /** Old links may still carry `next`/`role` (and `status` on the board). */
 const filterKeys = (view: "board" | "list") =>
   view === "list"
-    ? ["status", "q", "template", "sort", "overview", STORY_FILTER]
-    : ["q", "template", "sort", "overview", STORY_FILTER];
+    ? [
+        "status",
+        "q",
+        "template",
+        "experiment",
+        "sort",
+        "overview",
+        STORY_FILTER,
+      ]
+    : ["q", "template", "experiment", "sort", "overview", STORY_FILTER];
 function readRefresh(key: string) {
   try {
     const raw = localStorage.getItem(key);
@@ -656,6 +670,19 @@ export function CardListPage({
               />
             ),
           },
+          {
+            key: "experiment",
+            label: "实验",
+            options: EXPERIMENT_FILTERS,
+            render: (value, setValue) => (
+              <FilterSelect
+                label="实验"
+                value={value}
+                options={EXPERIMENT_FILTERS}
+                onChange={setValue}
+              />
+            ),
+          },
           ...(view === "list"
             ? [
                 {
@@ -765,6 +792,8 @@ export function CardListPage({
         (view === "board" ? (
           boardLanes.ready && (
             <Board
+              // C-1086: asked for replaced versions, show them unfolded.
+              foldSuperseded={filters.experiment !== "superseded"}
               resetKey={JSON.stringify([
                 projectId,
                 ...filterKeys(view).map((key) => filters[key] ?? ""),

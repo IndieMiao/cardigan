@@ -32,6 +32,10 @@ import {
   CardNextStep,
   type NextStepTarget,
 } from "../components/CardNextStep.js";
+import {
+  AbandonExperimentButton,
+  CardOutcomeTag,
+} from "../components/CardOutcome.js";
 import { CardRecords } from "../components/CardRecords.js";
 import { CardSectionNav } from "../components/CardSectionNav.js";
 import { CardOverviewFacts, CardWorkItems } from "../components/CardSidebar.js";
@@ -76,7 +80,6 @@ import { StoryDiscussion } from "../components/StoryDiscussion.js";
 import { StoryOverview } from "../components/StoryOverview.js";
 import {
   TemplateMarker,
-  TemplateTagFor,
   templateIdentity,
 } from "../components/TemplateMarker.js";
 import { Timeline } from "../components/Timeline.js";
@@ -940,6 +943,7 @@ function CardContent({
                 <>
                   {card.status === "done" &&
                   (card.resolution ?? "done") === "done" &&
+                  !card.adoption &&
                   templateIdentity(card, detail.template).experiment ? (
                     <AdoptExperimentButton
                       detail={detail}
@@ -968,6 +972,15 @@ function CardContent({
                     )
                   )}
                   {role === "owner" && (
+                    <AbandonExperimentButton
+                      card={card}
+                      client={client}
+                      projectId={projectId}
+                      disabled={!!activeAction}
+                      onSaved={reload}
+                    />
+                  )}
+                  {role === "owner" && (
                     <DistillAction
                       card={card}
                       client={client}
@@ -983,14 +996,22 @@ function CardContent({
           }
         >
           <StatusTag status={card.status} />
-          <TemplateTagFor card={card} info={detail.template} />
+          <CardOutcomeTag
+            card={card}
+            info={detail.template}
+            projectId={projectId}
+          />
           <span>
             更新于 <Time value={detail.updated_at ?? card.created_at} />
           </span>
           <CardRiskTags tags={card.risk_tags} />
         </DetailStatusRow>
-        <CardSuperseded card={card} projectId={projectId} />
-        <CardAdopted card={card} projectId={projectId} />
+        {card.outcome?.kind !== "experiment_superseded" && (
+          <CardSuperseded card={card} projectId={projectId} />
+        )}
+        {card.outcome?.kind !== "experiment_adopted" && (
+          <CardAdopted card={card} projectId={projectId} />
+        )}
         <CardNextStep
           detail={detail}
           client={client}

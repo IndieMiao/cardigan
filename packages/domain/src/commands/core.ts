@@ -222,6 +222,7 @@ export type CommandName =
   | "record_merge_check_wait"
   | "recheck_merge"
   | "supersede_card"
+  | "set_experiment_abandoned"
   | "manage_machines"
   | "manage_templates"
   | "mark_card_done"
@@ -456,6 +457,11 @@ export class CommandDraft {
       tool !== "supersede_card" || isAdminActor(actor),
       "forbidden_tool",
       "Only the human can supersede a card",
+    );
+    ensure(
+      tool !== "set_experiment_abandoned" || isAdminActor(actor),
+      "forbidden_tool",
+      "只有所有者能把实验标为放弃",
     );
     ensure(
       tool !== "create_host_ops_assignment" || isAdminActor(actor),

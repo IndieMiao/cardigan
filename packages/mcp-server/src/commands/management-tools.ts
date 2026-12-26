@@ -762,6 +762,11 @@ const schemas = {
       .optional(),
     out_of_scope: z.array(text).optional(),
     related_cards: z.array(id("card")).optional(),
+    continues: id("card")
+      .optional()
+      .describe(
+        "实验卡专用：本卡接续的上一版实验（须已结束），上一版自动标为被本卡取代并在完成栏收起",
+      ),
     adopt_experiment: z
       .object({
         card_id: id("card"),
@@ -791,6 +796,11 @@ const schemas = {
     template_id: text.optional(),
   },
   update_card: {
+    continues: id("card")
+      .optional()
+      .describe(
+        "实验卡补登记接续的上一版实验（须已结束）；上一版标为被本卡取代。只能设一次，不能与其它字段混用",
+      ),
     is_ui_framework: z
       .boolean()
       .optional()
@@ -1406,6 +1416,7 @@ export function managementTools(
               dependency_reason,
               out_of_scope,
               related_cards,
+              continues,
               adopt_experiment,
               parent_card_id,
               priority,
@@ -1443,6 +1454,7 @@ export function managementTools(
                   ...(base_branch == null ? {} : { base_branch }),
                   ...(out_of_scope === undefined ? {} : { out_of_scope }),
                   ...(related_cards === undefined ? {} : { related_cards }),
+                  ...(continues === undefined ? {} : { continues }),
                   ...(adopt_experiment === undefined
                     ? {}
                     : { adopt_experiment }),

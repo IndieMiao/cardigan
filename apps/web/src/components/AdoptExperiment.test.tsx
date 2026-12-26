@@ -344,6 +344,103 @@ test("C-1087: an adopted experiment names the card that adopted it in its detail
   expect(screen.queryByText(/已采纳/u)).toBeNull();
 });
 
+test("C-1086: the detail names the experiment's ending; the owner gives it up or takes that back", async () => {
+  const setExperimentAbandoned = vi.fn<
+    NonNullable<CardiganClient["setExperimentAbandoned"]>
+  >(async () => undefined);
+  const pending = experiment();
+  page(
+    {
+      ...pending,
+      card: { ...pending.card, outcome: { kind: "experiment_pending" } },
+    },
+    { setExperimentAbandoned },
+  );
+  const row = await screen.findByRole("region", { name: "卡片状态" });
+  expect(row.querySelector("[data-template-tag]")?.textContent).toBe(
+    "实验·待你决定",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "放弃实验" }));
+  await waitFor(() =>
+    expect(setExperimentAbandoned).toHaveBeenCalledWith("p-1", "C-1", true),
+  );
+  cleanup();
+
+  page(
+    {
+      ...pending,
+      card: {
+        ...pending.card,
+        abandoned: { by: "human:M-1", at: "2026-12-27T00:00:00.000Z" },
+        outcome: { kind: "experiment_abandoned" },
+      },
+    },
+    { setExperimentAbandoned },
+  );
+  await screen.findByText("实验·已放弃");
+  fireEvent.click(screen.getByRole("button", { name: "撤销放弃" }));
+  await waitFor(() =>
+    expect(setExperimentAbandoned).toHaveBeenLastCalledWith(
+      "p-1",
+      "C-1",
+      false,
+    ),
+  );
+  cleanup();
+
+  // C-1088: given up through the version review (不再做): nothing to undo here.
+  page(
+    {
+      ...pending,
+      card: {
+        ...pending.card,
+        resolution: "wontdo",
+        outcome: { kind: "experiment_abandoned" },
+      },
+    },
+    { setExperimentAbandoned },
+  );
+  await screen.findByText("实验·已放弃");
+  expect(screen.queryByRole("button", { name: "撤销放弃" })).toBeNull();
+  cleanup();
+
+  // Adopted: the tag links the adopting card; nothing left to adopt or give up.
+  page({
+    ...pending,
+    card: {
+      ...pending.card,
+      adoption: { card_id: "C-9", mode: "redo" },
+      outcome: { kind: "experiment_adopted", card_id: "C-9" },
+    },
+  });
+  const adopted = await screen.findByRole("region", { name: "卡片状态" });
+  const tag = adopted.querySelector("[data-template-tag]");
+  expect(tag?.textContent).toBe("实验·已采纳→C-9");
+  expect(tag?.querySelector("a")?.getAttribute("href")).toBe(
+    "#/p/p-1/cards/C-9",
+  );
+  expect(screen.queryByRole("button", { name: "按实验开需求" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "放弃实验" })).toBeNull();
+  cleanup();
+
+  // Replaced by a later version: said once, in the status row.
+  page({
+    ...pending,
+    card: {
+      ...pending.card,
+      resolution: "superseded",
+      superseded_by: "C-5",
+      outcome: { kind: "experiment_superseded", card_id: "C-5" },
+    },
+  });
+  const replaced = await screen.findByRole("region", { name: "卡片状态" });
+  expect(replaced.querySelector("[data-template-tag]")?.textContent).toBe(
+    "已被 C-5 取代",
+  );
+  expect(document.querySelector(".card-superseded-notice")).toBeNull();
+  expect(screen.queryByRole("button", { name: "放弃实验" })).toBeNull();
+});
+
 test("C-1088: a promoted version opens a development card promoted from it, or a redo story when people may not open one", async () => {
   const promoted = experiment({
     experiment_versions: {
@@ -389,4 +486,23 @@ test("C-1088: a promoted version opens a development card promoted from it, or a
     template_id: "story",
     adopt_experiment: { card_id: "C-1", mode: "redo" },
   });
+});
+
+test("C-1086: a failed give-up names what failed and keeps the ending", async () => {
+  const setExperimentAbandoned = vi.fn<
+    NonNullable<CardiganClient["setExperimentAbandoned"]>
+  >(async () => {
+    throw new Error("模拟写入失败");
+  });
+  const pending = experiment();
+  page(
+    {
+      ...pending,
+      card: { ...pending.card, outcome: { kind: "experiment_pending" } },
+    },
+    { setExperimentAbandoned },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "放弃实验" }));
+  expect(await screen.findByText(/未能放弃实验：.*模拟写入失败/u)).toBeTruthy();
+  expect(screen.getByText("实验·待你决定")).toBeTruthy();
 });

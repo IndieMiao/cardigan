@@ -1,6 +1,7 @@
 import type { SQLInputValue } from "node:sqlite";
 import {
   cardTemplate,
+  EXPERIMENT_TEMPLATE_ID,
   type ProjectId,
   storyOpenQuestions,
 } from "@cardigan/domain";
@@ -166,6 +167,7 @@ export function cardSummary(
     status,
     resolution,
     superseded_by,
+    outcome,
     sensitive,
     risk_tags,
     priority,
@@ -219,6 +221,7 @@ export function cardSummary(
     progress,
     updated_at,
     roles,
+    ...(outcome ? { outcome } : {}),
     ...(parent_card_id ? { parent_card_id } : {}),
     ...(dependency ? { dependency } : {}),
     ...(early_start ? { early_start } : {}),
@@ -304,6 +307,7 @@ export function readCardsPage(
       params.get("overview") || "",
       params.get("template") || "",
       params.get("parent") || "",
+      params.get("experiment") || "",
     ]);
   const scope = makeScope(selectedStatuses);
   const cursor = decodeCursor(params.get("cursor"), scope);
@@ -351,6 +355,29 @@ export function readCardsPage(
     if (template) {
       where.push(inIds(templateKeySql));
       args.push(JSON.stringify(templateIndex.keys.get(template) ?? []));
+    }
+    // C-1086: done builtin experiments by ending, as `cardOutcome` reads them.
+    const doc = (path: string) => `json_extract(c.doc, '$.${path}')`;
+    const finishedExperiment = `(${effectiveStatus} = 'done' AND ${inIds(templateKeySql)})`;
+    const notAdopted = `json_type(c.doc, '$.adoption') IS NULL`;
+    const normallyDone = `COALESCE(${doc("resolution")}, 'done') = 'done'`;
+    const supersededExperiment = `(${finishedExperiment} AND ${notAdopted} AND ${doc("resolution")} = 'superseded' AND ${doc("superseded_by")} IS NOT NULL)`;
+    const experimentOutcomes: Record<string, string> = {
+      pending: `(${finishedExperiment} AND ${notAdopted} AND ${normallyDone} AND json_type(c.doc, '$.abandoned') IS NULL)`,
+      adopted: `(${finishedExperiment} AND json_type(c.doc, '$.adoption') = 'object')`,
+      abandoned: `(${finishedExperiment} AND ${notAdopted} AND ((${normallyDone} AND json_type(c.doc, '$.abandoned') = 'object') OR ${doc("resolution")} = 'wontdo'))`,
+      superseded: supersededExperiment,
+    };
+    const experimentKeys = JSON.stringify(
+      templateIndex.keys.get(EXPERIMENT_TEMPLATE_ID) ?? [],
+    );
+    const experiment = params.get("experiment") || "";
+    if (experiment) {
+      const condition = experimentOutcomes[experiment];
+      if (!condition)
+        throw new HttpRejection(400, "validation_failed", "实验筛选条件无效");
+      where.push(condition);
+      args.push(experimentKeys);
     }
     const role = params.get("role");
     if (role) {
@@ -428,21 +455,30 @@ export function readCardsPage(
       agent: Number(countRow?.agent ?? 0),
     };
     const predicate = where.join(" AND ");
-    const totalsSql = `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`;
+    // C-1086: the board folds replaced experiment versions (not held ones).
+    const totalsSql = `${withDerived}SELECT ${cardLane} AS status, count(*) AS n, sum(CASE WHEN json_type(c.doc, '$.hold') = 'object' THEN 1 ELSE 0 END) AS held, sum(CASE WHEN json_type(c.doc, '$.hold') IS NOT 'object' AND ${supersededExperiment} THEN 1 ELSE 0 END) AS superseded FROM ${fromCards} WHERE ${predicate} GROUP BY ${cardLane}`;
     // The role filter reads work items too.
     const totals = time("read_query_lanes", () =>
       perLists(
         tx,
         () => [tx.cards.list(project), tx.work_items.list(project)],
-        [totalsSql, derived, args],
-        () => store.database.prepare(totalsSql).all(derived, ...args),
+        [totalsSql, derived, experimentKeys, args],
+        () =>
+          store.database
+            .prepare(totalsSql)
+            .all(derived, experimentKeys, ...args),
       ),
     );
     const total = totals.reduce((n, r) => n + Number(r.n), 0);
     const page = Math.min(requestedPage, Math.max(1, Math.ceil(total / limit)));
     const lanes: Record<
       string,
-      { total: number; held_total: number; next_cursor: string | null }
+      {
+        total: number;
+        held_total: number;
+        superseded_total: number;
+        next_cursor: string | null;
+      }
     > = {};
     const selected: {
       id: string;
@@ -503,6 +539,9 @@ export function readCardsPage(
         lanes[lane] = {
           total: Number(totals.find((r) => r.status === lane)?.n ?? 0),
           held_total: Number(totals.find((r) => r.status === lane)?.held ?? 0),
+          superseded_total: Number(
+            totals.find((r) => r.status === lane)?.superseded ?? 0,
+          ),
           next_cursor:
             rows.length > limit && last
               ? encodeCursor(makeScope([lane]), [last.key, last.number])

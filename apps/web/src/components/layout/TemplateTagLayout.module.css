@@ -7,4 +7,16 @@
     color: var(--text-muted);
     white-space: nowrap;
   }
+  .tag[data-outcome] {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  /* The owner still has to decide: the text reads at full strength. */
+  .tag[data-outcome="experiment_pending"] {
+    color: var(--text);
+  }
+  .text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
