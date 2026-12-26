@@ -23,6 +23,7 @@ import {
   effectiveStartPoint,
   normalizeStartPoint,
   parseId,
+  promotionStart,
 } from "@cardigan/domain";
 
 export {
@@ -84,6 +85,11 @@ export interface WorktreePlacement {
   readonly baseline?: { readonly ref: string; readonly sha: string };
   /** C-728: the no-merge start point checked out detached, and its commit. */
   readonly start_point?: { readonly point: string; readonly sha: string };
+  /**
+   * C-1087: a promoted card's new branch was created at the experiment
+   * commit; `base_sha` is the baseline commit it forked from.
+   */
+  readonly promotion?: { readonly head_sha: string; readonly base_sha: string };
   /** Present only when a new writable worktree synchronizes its baseline. */
   readonly source_sync?: SourceSync;
   /** C-888: commit identity keys just removed from the shared clone's config. */
@@ -322,6 +328,12 @@ export class GitWorktreeService {
         : normalizeStartPoint(requestedStart);
     if (requestedStart !== undefined && start === undefined)
       throw new Error("Invalid start point");
+    // C-1087: a promoted card's producer branch starts at the experiment
+    // commit; a recovery backup of an earlier Assignment still wins.
+    const promotion =
+      readonly || a.branch || start || a.recovery?.source === "backup"
+        ? undefined
+        : promotionStart(card, item);
     const path = join(this.worktrees, input.project_id, a.id),
       repository = join(this.repositories, input.project_id);
     const branch =
@@ -353,6 +365,7 @@ export class GitWorktreeService {
           baselineRef,
           ...(branch ? { branch } : {}),
           ...(start ? { start } : {}),
+          ...(promotion ? { promotion: promotion.sha } : {}),
         });
         // C-888: an Agent's `git config user.*` in a worktree lands in the
         // clone's shared config and would name every later Assignment here.
@@ -374,9 +387,19 @@ export class GitWorktreeService {
       readonly baselineRef: string;
       readonly branch?: string;
       readonly start?: string;
+      /** C-1087: the pinned experiment commit a promoted branch starts at. */
+      readonly promotion?: string;
     },
   ): Promise<WorktreePlacement> {
-    const { path, repository, readonly, baselineRef, branch, start } = target,
+    const {
+        path,
+        repository,
+        readonly,
+        baselineRef,
+        branch,
+        start,
+        promotion,
+      } = target,
       a = input.assignment,
       card = input.card as Card;
     // The card's branch may exist only in the source so far.
@@ -446,6 +469,29 @@ export class GitWorktreeService {
         worktree_path: path,
         base_sha,
         start_point: { point: start, sha: base_sha },
+      };
+    }
+    if (promotion && branch) {
+      const source_sync = await this.central.syncFromSource(project);
+      const pinned = await this.central.pinPromotion(project, promotion, a.id);
+      await this.git.fetch(repository, central);
+      const head = await this.git.resolveCommit(repository, pinned.head_sha);
+      if (head.toLowerCase() !== pinned.head_sha.toLowerCase())
+        throw new Error("Experiment commit did not reach the base clone");
+      await this.git.addWorktree(repository, path, head, branch);
+      return {
+        worktree_path: path,
+        branch,
+        base_sha: pinned.base_sha,
+        baseline: {
+          ref: baselineRef,
+          sha: await this.git.resolveCommit(
+            repository,
+            `refs/remotes/${baselineRef}`,
+          ),
+        },
+        promotion: { head_sha: head, base_sha: pinned.base_sha },
+        ...(source_sync ? { source_sync } : {}),
       };
     }
     const recovery =

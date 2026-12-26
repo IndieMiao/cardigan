@@ -839,3 +839,55 @@ test("C-947: a card opened from the Web with related cards is linked from both e
     ).status,
   ).toBe(400);
 });
+
+test("C-1087: a Web card adopting a finished experiment marks it adopted; a bad mode is refused", async () => {
+  // Same story decomposition setup as C-947 above.
+  h.store.uow.run((tx) => {
+    const pm = tx.roles.get(project, { role_id: "pm", role_version: 1 });
+    if (!pm) throw new Error("Missing fixture PM");
+    tx.roles.put(project, {
+      ...pm,
+      role_version: 2,
+      allowed_tools: ["post_comment"],
+      capabilities: ["verify"],
+    });
+  });
+  const opened = makeCard();
+  // Stand-in for a finished builtin experiment (C-946 completes it directly).
+  h.store.uow.run((tx) => {
+    const card = tx.cards.get(project, opened.id);
+    if (!card) throw new Error("missing card");
+    tx.cards.put(project, {
+      ...card,
+      template: "experiment",
+      template_version: 1,
+      merge_policy: "none",
+      status: "done",
+      resolution: "done",
+    });
+  });
+  const bad = await write("/cards", {
+    title: "Unknown",
+    goal: "Unknown",
+    template_id: "story",
+    adopt_experiment: { card_id: opened.id, mode: "merge" },
+  });
+  expect(bad.status).toBe(400);
+  const created = await write("/cards", {
+    title: `采纳实验 ${opened.id}：Template test`,
+    goal: "实验结论",
+    template_id: "story",
+    related_cards: [opened.id],
+    adopt_experiment: { card_id: opened.id, mode: "redo" },
+  });
+  expect(created.status).toBe(201);
+  const experiment = h.store.uow.read((tx) => tx.cards.get(project, opened.id));
+  expect(experiment).toMatchObject({
+    status: "done",
+    related_cards: [created.json.id],
+    adoption: { card_id: created.json.id, mode: "redo" },
+  });
+  expect(
+    (await read(`/cards/${opened.id}?section=overview`)).json.card.adoption,
+  ).toMatchObject({ card_id: created.json.id, mode: "redo" });
+});

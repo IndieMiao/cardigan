@@ -971,6 +971,13 @@ export async function serveWrite(
           acceptance_criteria: z.array(text).optional(),
           parent_card_id: id("card").optional(),
           related_cards: z.array(id("card")).max(20).optional(),
+          adopt_experiment: z
+            .object({
+              card_id: id("card"),
+              mode: z.enum(["redo", "promote"]),
+            })
+            .strict()
+            .optional(),
           state_and_save: z
             .union([
               z.literal("无写入"),
@@ -1019,6 +1026,9 @@ export async function serveWrite(
               : {}),
             ...(input.related_cards?.length
               ? { related_cards: input.related_cards }
+              : {}),
+            ...(input.adopt_experiment
+              ? { adopt_experiment: input.adopt_experiment }
               : {}),
             ...(input.state_and_save
               ? { state_and_save: input.state_and_save }

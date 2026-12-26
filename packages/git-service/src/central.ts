@@ -864,6 +864,56 @@ export class CentralRepositoryService {
       await this.git.compareAndSwapRef(repository, ref, sha, current ?? null);
     return sha;
   }
+  /**
+   * C-1087: a promoted card's producer branch starts at the experiment's
+   * pinned commit. Pin it at `refs/cardigan/candidates/promote/<assignment>`
+   * (distributed like every candidate) and return the newest baseline commit
+   * it contains: the unique merge base with the card's baseline branch. That
+   * base, not the experiment commit, is the Assignment's recorded base, so
+   * delivery inventories cover the whole change against the baseline.
+   */
+  async pinPromotion(
+    project: CentralProject,
+    head_sha: string,
+    assignment_id: string,
+  ): Promise<{ readonly head_sha: string; readonly base_sha: string }> {
+    if (!parseId("assignment", assignment_id).ok)
+      throw new Error("Invalid Assignment id");
+    if (!fullSha.test(head_sha))
+      throw new Error("Promotion commit must be a full commit id");
+    const repository = await this.ensureCentral(project);
+    if (
+      head_sha.length !==
+        ((await this.git.objectFormat(repository)) === "sha1" ? 40 : 64) ||
+      (await this.git.objectType(repository, head_sha)) !== "commit"
+    )
+      throw new Error(
+        `Experiment commit ${head_sha} is no longer in the central repository`,
+      );
+    const baseline = await this.git.readRef(
+      repository,
+      `refs/heads/${project.base_branch}`,
+    );
+    if (!baseline)
+      throw new Error(`Baseline branch ${project.base_branch} is missing`);
+    const bases =
+      (await this.git.mergeBases?.(repository, head_sha, baseline)) ?? [];
+    const base_sha = bases.length === 1 ? bases[0] : undefined;
+    if (!base_sha)
+      throw new Error(
+        `Experiment commit ${head_sha} has no single common commit with ${project.base_branch}`,
+      );
+    const ref = `refs/cardigan/candidates/promote/${assignment_id}`;
+    const current = await this.git.readRef(repository, ref);
+    if (current !== head_sha)
+      await this.git.compareAndSwapRef(
+        repository,
+        ref,
+        head_sha,
+        current ?? null,
+      );
+    return { head_sha, base_sha };
+  }
   /** Only creates; same SHA is an idempotent success, including concurrent creation. */
   async createRef(repository: string, ref: string, sha: string) {
     const current = await this.git.readRef(repository, ref);

@@ -30,3 +30,27 @@ export function CardSuperseded({
     </span>
   );
 }
+
+/** C-1087: “已采纳→C-n” on an experiment card another card adopted. */
+export function CardAdopted({
+  card,
+  projectId,
+}: {
+  card: Pick<CardView, "adoption">;
+  projectId?: string;
+}) {
+  const adopted = card.adoption?.card_id;
+  if (!adopted) return null;
+  const label = `已采纳→${adopted}`;
+  return (
+    <span className="card-superseded-notice">
+      {projectId ? (
+        <a href={routeHash({ kind: "card", projectId, cardId: adopted })}>
+          {label}
+        </a>
+      ) : (
+        label
+      )}
+    </span>
+  );
+}

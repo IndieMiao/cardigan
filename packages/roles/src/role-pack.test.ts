@@ -767,7 +767,15 @@ test("C-948: pm picks the experiment template, adds a tester and restarts adopte
     "`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项",
     "“按实验开需求”或直接开需求卡",
     "从主线重新做",
-    "不直接合并或摘取实验提交进主线",
+    // C-1087: promotion is the one way an experiment commit reaches mainline.
+    "除直接转正外，不直接合并或摘取实验提交进主线",
+    "实验代码质量可接受、范围清楚时",
+    "实验是原型代码、范围变了或要换做法时",
+    "`mode=promote`",
+    "`mode=redo`",
+    "变基到最新主线后照常预检、代码审核和合并检查",
+    "审核看相对主线的完整差异",
+    "命中高危路径照常配独立复核",
   ])
     expect(PM_EXPERIMENT_TEMPLATE_RULE).toContain(phrase);
   for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])

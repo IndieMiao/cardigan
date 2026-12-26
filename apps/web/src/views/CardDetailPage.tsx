@@ -35,7 +35,7 @@ import {
 import { CardRecords } from "../components/CardRecords.js";
 import { CardSectionNav } from "../components/CardSectionNav.js";
 import { CardOverviewFacts, CardWorkItems } from "../components/CardSidebar.js";
-import { CardSuperseded } from "../components/CardSuperseded.js";
+import { CardAdopted, CardSuperseded } from "../components/CardSuperseded.js";
 import { CardTemplate } from "../components/CardTemplate.js";
 import { CommentBox } from "../components/CommentBox.js";
 import {
@@ -989,6 +989,7 @@ function CardContent({
           <CardRiskTags tags={card.risk_tags} />
         </DetailStatusRow>
         <CardSuperseded card={card} projectId={projectId} />
+        <CardAdopted card={card} projectId={projectId} />
         <CardNextStep
           detail={detail}
           client={client}
