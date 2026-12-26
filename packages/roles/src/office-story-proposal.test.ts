@@ -7,6 +7,7 @@ import {
   type DefaultRoleId,
   PM_OFFICE_STORY_DRAFT_RULE,
   PM_OFFICE_STORY_PROPOSAL_RULES,
+  PM_OFFICE_STORY_REVISION_RULE,
 } from "./index.js";
 
 const OFFICE = "## PM Office（前台）";
@@ -68,5 +69,26 @@ test("C-1074: a draft proposal names the open questions and never defaults them 
     ...PM_OFFICE_STORY_DRAFT_RULE.matchAll(/`([a-z_]+)[`(]/g),
   ].map((m) => m[1]);
   expect(referenced).toEqual(["post_comment", "get_card"]);
+  for (const tool of referenced) expect(known.has(tool as string)).toBe(true);
+});
+
+test("C-1090: Office appends after a confirmation and withdraws a version instead of displacing it", () => {
+  expect(pm.split(PM_OFFICE_STORY_REVISION_RULE)).toHaveLength(2);
+  expect(officeSection).toContain(`- ${PM_OFFICE_STORY_REVISION_RULE}`);
+  expect(pm.slice(pm.indexOf(OPS))).not.toContain(
+    PM_OFFICE_STORY_REVISION_RULE,
+  );
+  for (const phrase of [
+    "确认后只能追加",
+    "直接改卡",
+    "只列要新开的子卡",
+    "写明原因",
+  ])
+    expect(PM_OFFICE_STORY_REVISION_RULE).toContain(phrase);
+  const known = new Set<string>(toolNames);
+  const referenced = [
+    ...PM_OFFICE_STORY_REVISION_RULE.matchAll(/`([a-z_]+)`/g),
+  ].map((m) => m[1]);
+  expect(referenced).toEqual(["get_card", "withdraw_story_proposal"]);
   for (const tool of referenced) expect(known.has(tool as string)).toBe(true);
 });

@@ -72,7 +72,11 @@ export function StoryProposalSection({
 }) {
   const card = detail.card;
   const proposals = card.story?.proposals ?? [];
-  const current = proposals.at(-1);
+  const latest = proposals.at(-1);
+  // C-1090: after a withdrawal the last confirmed version is what stands.
+  const current = latest?.withdrawn
+    ? (proposals.findLast((p) => p.confirmed) ?? latest)
+    : latest;
   // C-699: an empty section does not render.
   if (!current) return null;
   // C-1075: the questions still waiting keep the button visible but off; any
@@ -152,6 +156,7 @@ function ProposalPanel({
   // One key per version: a retry after a lost reply cannot open cards twice.
   const key = useRef(crypto.randomUUID());
   const confirmed = proposal.confirmed;
+  const settled = !!confirmed || !!proposal.withdrawn;
   const waitingId = useId();
   const entryHref = routeHash({
     kind: "card",
@@ -196,13 +201,15 @@ function ProposalPanel({
             <IdTag id={proposal.entry_id} label="" href={entryHref} />
             {confirmed ? (
               <StatusTag status="resolved" label="已开卡" />
+            ) : proposal.withdrawn ? (
+              <StatusTag status="withdrawn" label="已撤回" />
             ) : (
               <StatusTag status="open" label="待确认" />
             )}
           </>
         }
         actions={
-          !confirmed &&
+          !settled &&
           !closed && (
             <>
               {refusal && (
@@ -315,7 +322,7 @@ function ProposalPanel({
           );
         })}
       </ChecklistPanel>
-      {commenting && !confirmed && !closed && (
+      {commenting && !settled && !closed && (
         <ChangeRequest
           proposal={proposal}
           client={client}

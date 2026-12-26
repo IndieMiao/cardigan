@@ -615,6 +615,44 @@ test("the current proposal lists each child, folds its goal and confirms the ver
   ).toBeNull();
 });
 
+test("C-1090: a withdrawn version offers no confirmation; the last confirmed version stands in its place", async () => {
+  const withdrawn = (version: number) => ({
+    ...proposal(version),
+    withdrawn: {
+      at: "2026-01-02T00:00:00.000Z",
+      entry_id: "C-1#30",
+      by: "assignment:A-4" as const,
+      reason: "改动已直接改在已开的卡上",
+    },
+  });
+  // Replay FEY-C-98: version 1 opened cards, version 2 waited, then withdrawn.
+  for (const [proposals, shown, tag] of [
+    [[proposal(1, ["C-5", "C-6"]), proposal(2)], "第 2 版", "待确认"],
+    [[proposal(1, ["C-5", "C-6"]), withdrawn(2)], "第 1 版", "已开卡"],
+    [[withdrawn(1)], "第 1 版", "已撤回"],
+  ] as const) {
+    const detail = proposalDetail([...proposals]);
+    render(
+      <CardDetailPage
+        client={fakeClient({ card: async () => detail })}
+        projectId="p-1"
+        cardId="C-1"
+      />,
+    );
+    const plan = await screen.findByRole("region", { name: "拆解方案" });
+    expect(within(plan).getByText(new RegExp(shown))).toBeTruthy();
+    expect(within(plan).getByText(tag)).toBeTruthy();
+    const open = tag === "待确认";
+    expect(!!within(plan).queryByRole("button", { name: /确认开卡/ })).toBe(
+      open,
+    );
+    expect(!!within(plan).queryByRole("button", { name: "提修改意见" })).toBe(
+      open,
+    );
+    cleanup();
+  }
+});
+
 test("a stale version says to refresh in place; other refusals keep the reason and the same key", async () => {
   let fail: Error = new ApiError(409, "stale_target", "已更新");
   const confirm = vi.fn(async () => {

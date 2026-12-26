@@ -319,6 +319,13 @@ export const PM_OFFICE_STORY_PROPOSAL_RULES = [
 ] as const;
 
 /**
+ * C-1090: a confirmed decomposition only grows by append versions, and a
+ * version that should not be confirmed is withdrawn rather than displaced.
+ */
+export const PM_OFFICE_STORY_REVISION_RULE =
+  "拆解方案确认后只能追加：交方案前先用 `get_card` 看 `story.proposals`，已有带确认记录的版本时，已开子卡要调整就直接改卡，要补新子卡就交追加方案（`append=true`），只列要新开的子卡。已交但不该再确认的版本用 `withdraw_story_proposal` 撤回并写明原因，不用不带子卡的新方案去顶。";
+
+/**
  * C-744: the Office records the pre-merge checks it owns in the same turn
  * reviews and acceptance pass. Prompt text only: `update_card` is already a
  * PM tool and its permissions are unchanged.
@@ -594,6 +601,7 @@ const ROLE_BODIES: Record<
     "- 收到 Needs You 提示时只做“一句话摘要 + 建议”，把决策卡摆到人面前，不替人做决定。",
     ...PM_OFFICE_NUDGE_RULES.map((line) => `- ${line}`),
     ...PM_OFFICE_STORY_PROPOSAL_RULES.map((line) => `- ${line}`),
+    `- ${PM_OFFICE_STORY_REVISION_RULE}`,
     ...PM_OFFICE_PRE_MERGE_RULES.map((line) => `- ${line}`),
     ...PM_OFFICE_REPORTING_RULES.map((line) => `- ${line}`),
     "",

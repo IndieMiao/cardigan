@@ -47,6 +47,7 @@ import {
   validationFailed,
   watchCard,
   withdrawDecision,
+  withdrawStoryProposal,
   writeReleaseNote,
 } from "@cardigan/domain";
 import { z } from "zod";
@@ -248,12 +249,18 @@ const schemas = {
               .describe(
                 "带版本的拆解方案：每项一张子卡。修订即提交新版本，人只能确认最新版本；省略时为纯正文方案",
               ),
+            append: z
+              .boolean()
+              .optional()
+              .describe(
+                "已有确认版本后必须为 true：只列要新开的子卡（可用 depends_on_cards 引用已开子卡），确认时只开这些；与已开子卡同名被拒。整套重拆被拒，要调整已开的子卡请直接改卡",
+              ),
           })
           .strict(),
       ])
       .optional()
       .describe(
-        "常驻 Office 在需求卡发问题清单（ask），或提交拆解方案（propose）。未答题不会按默认，方案里列为“待你回答”；人逐题回答或选“按推荐”之前不能确认开卡（get_card 的 story.unanswered_questions）。带 children 时生成可由人一键确认开卡的新版本，不代替确认。",
+        "常驻 Office 在需求卡发问题清单（ask），或提交拆解方案（propose）。未答题不会按默认，方案里列为“待你回答”；人逐题回答或选“按推荐”之前不能确认开卡（get_card 的 story.unanswered_questions）。带 children 时生成可由人一键确认开卡的新版本，不代替确认。交方案前先看 get_card 的 story.proposals：已有带 confirmed 的版本时只能交追加方案（append=true）；未确认、不再需要的版本用 withdraw_story_proposal 撤回。",
       ),
     story_summary: z
       .boolean()
@@ -451,6 +458,17 @@ const schemas = {
       .describe(
         "Another decision on the same card that replaces it; omit to withdraw",
       ),
+  },
+  withdraw_story_proposal: {
+    card_id: id("card").describe("The story card"),
+    version: z
+      .number()
+      .int()
+      .positive()
+      .describe("Unconfirmed proposal version to withdraw"),
+    reason: text.describe(
+      "Why it is withdrawn; shown on the timeline as 第 N 版已撤回：原因",
+    ),
   },
   resolve_delegated_decision: {
     pause_plan: pausePlan,
@@ -1280,6 +1298,11 @@ export function managementTools(
       "withdraw_decision",
       "Standing PM: withdraw a still-open decision that no longer needs an answer, or with superseded_by mark it as replaced by another decision on the same card; reason required. Answered, withdrawn, superseded and system-raised decisions (merge confirmations, review limits, acceptance and other control-plane questions) are refused. It leaves Needs You and the card's open decisions; the timeline records who, why and the replacement, and work it blocked resumes unless another open decision still holds it.",
       withdrawDecision,
+    ),
+    wire(
+      "withdraw_story_proposal",
+      "Standing PM (Office or Ops): withdraw an unconfirmed story proposal version that should not be confirmed, e.g. one drafted before the owner confirmed an earlier version; reason required. It leaves the owner's Needs You, the confirm button disappears and confirming it is refused; the timeline records 第 N 版已撤回：原因. Confirmed and already withdrawn versions are refused; confirmed versions and the cards they opened are untouched.",
+      withdrawStoryProposal,
     ),
     wire(
       "triage_human_action",
