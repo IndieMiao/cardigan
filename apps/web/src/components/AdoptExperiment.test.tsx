@@ -179,6 +179,8 @@ test("the draft carries the accepted report, its system patch and a link back", 
       "实验卡：[C-1 用 \\[WASM\\] 解析补丁](#/p/p-1/cards/C-1)",
     ].join("\n\n"),
     related_cards: ["C-1"],
+    // C-1087: the experiment is marked adopted by the new card (redo).
+    adopt_experiment: { card_id: "C-1", mode: "redo" },
   });
   // No report and no patch (no new commits): only the link remains.
   expect(
@@ -216,6 +218,7 @@ test("a finished experiment shows its tag and opens a prefilled, editable story 
     goal: goal.value,
     template_id: "story",
     related_cards: ["C-1"],
+    adopt_experiment: { card_id: "C-1", mode: "redo" },
     acceptance_criteria: [],
   });
   await waitFor(() => expect(window.location.hash).toBe("#/p/p-1/cards/C-9"));
@@ -325,4 +328,18 @@ test("board cards tag builtin experiments only", () => {
       ?.textContent,
   ).toBe("实验");
   expect(generalTile?.querySelector("[data-template-tag]")).toBeNull();
+});
+
+test("C-1087: an adopted experiment names the card that adopted it in its detail", async () => {
+  const adopted = experiment();
+  page({
+    ...adopted,
+    card: { ...adopted.card, adoption: { card_id: "C-12", mode: "promote" } },
+  });
+  const link = await screen.findByRole("link", { name: "已采纳→C-12" });
+  expect(link.getAttribute("href")).toBe("#/p/p-1/cards/C-12");
+  cleanup();
+  page(experiment());
+  await screen.findByRole("region", { name: "卡片状态" });
+  expect(screen.queryByText(/已采纳/u)).toBeNull();
 });

@@ -762,6 +762,16 @@ const schemas = {
       .optional(),
     out_of_scope: z.array(text).optional(),
     related_cards: z.array(id("card")).optional(),
+    adopt_experiment: z
+      .object({
+        card_id: id("card"),
+        mode: z.enum(["redo", "promote"]),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "采纳已完成的实验卡：redo 从主线重做；promote 直接转正，新卡须是会合并的卡、与实验同仓库，产出项分支从实验固定提交开始，作者变基到最新基线后照常预检、审核和合并检查。两种都会双向关联并把实验卡标为已采纳",
+      ),
     priority: z
       .enum([
         "none",
@@ -1396,6 +1406,7 @@ export function managementTools(
               dependency_reason,
               out_of_scope,
               related_cards,
+              adopt_experiment,
               parent_card_id,
               priority,
               deadline,
@@ -1432,6 +1443,9 @@ export function managementTools(
                   ...(base_branch == null ? {} : { base_branch }),
                   ...(out_of_scope === undefined ? {} : { out_of_scope }),
                   ...(related_cards === undefined ? {} : { related_cards }),
+                  ...(adopt_experiment === undefined
+                    ? {}
+                    : { adopt_experiment }),
                   ...(priority === undefined ? {} : { priority }),
                   ...(deadline === undefined ? {} : { deadline }),
                   ...(template === undefined ? {} : { template }),

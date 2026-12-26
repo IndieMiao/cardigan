@@ -84,7 +84,7 @@ export const SHELL_TEMP_CLEANUP_RULE =
  * a tester, and how an adopted experiment becomes mainline work.
  */
 export const PM_EXPERIMENT_TEMPLATE_RULE =
-  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁，默认只有 PM 验收报告）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。所有者要采纳结论时，用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），照常审核合并；不直接合并或摘取实验提交进主线。";
+  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁，默认只有 PM 验收报告）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。所有者要采纳结论时二选一。重做：用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），`create_card` 带 `adopt_experiment` 的 `mode=redo`；实验是原型代码、范围变了或要换做法时选它。直接转正：实验代码质量可接受、范围清楚时，用 `create_card` 开会合并的开发卡（与实验同仓库），带 `adopt_experiment` 的 `mode=promote`；产出项分支从实验固定提交开始，作者变基到最新主线后照常预检、代码审核和合并检查，审核看相对主线的完整差异，命中高危路径照常配独立复核。两种都会让两张卡互相关联、实验卡显示已采纳；除直接转正外，不直接合并或摘取实验提交进主线。";
 
 /**
  * C-1089 (KES-C-106): requirements the owner judges by trying them out start

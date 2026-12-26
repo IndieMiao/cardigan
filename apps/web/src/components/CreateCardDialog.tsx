@@ -57,6 +57,8 @@ export interface CreateCardDraft {
   readonly template_id?: string;
   /** C-955: carried over from the design card when the template asks for it. */
   readonly state_and_save?: UiStateAndSave;
+  /** C-1087: the finished experiment this card adopts. */
+  readonly adopt_experiment?: NonNullable<CreateCardInput["adopt_experiment"]>;
 }
 
 const isStory = (t: TemplateView) => t.builtin && (t.story || t.id === "story");
@@ -304,6 +306,9 @@ export function CreateCardDialog({
               ...(parent ? { parent_card_id: parent } : {}),
               ...(draft?.related_cards.length
                 ? { related_cards: [...draft.related_cards] }
+                : {}),
+              ...(draft?.adopt_experiment
+                ? { adopt_experiment: { ...draft.adopt_experiment } }
                 : {}),
               acceptance_criteria: field("criteria")
                 .split("\n")
