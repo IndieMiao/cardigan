@@ -218,3 +218,23 @@ test("the board's 实验 filter asks the server for undecided experiments and li
     filters: { view: "board", experiment: "pending" },
   });
 });
+
+test("asked for the replaced versions themselves, the board does not fold them", () => {
+  render(
+    <Board
+      cards={DONE.slice(0, 3)}
+      projectId="p-1"
+      lanes={{}}
+      onLaneChange={() => undefined}
+      display={DEFAULT_CARD_DISPLAY}
+      foldSuperseded={false}
+    />,
+  );
+  const lane = screen.getByRole("region", { name: "已完成" });
+  expect(lane.querySelector("details")).toBeNull();
+  expect(
+    [...lane.querySelectorAll(".board-card")].map((tile) =>
+      tile.getAttribute("data-card-id"),
+    ),
+  ).toEqual(["C-107", "C-111", "C-112"]);
+});

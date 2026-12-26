@@ -69,12 +69,16 @@ function checkContinues(
     "illegal_transition",
     `上一版实验 ${previous.id} 已被 ${previous.adopted_by} 采纳`,
   );
-  // A later version cannot become its own predecessor.
+  // An earlier version cannot become a later one: follow what replaced the
+  // successor (by `continues` or the owner's supersede) forward.
   const seen = new Set<CardId>();
-  for (let id = previous.continues; id && !seen.has(id); ) {
-    ensure(id !== successor.id, "validation_failed", "接续关系不能成环");
+  const after = successor.id
+    ? d.get("cards", successor.id).superseded_by
+    : undefined;
+  for (let id = after; id && !seen.has(id); ) {
+    ensure(id !== previous.id, "validation_failed", "接续关系不能成环");
     seen.add(id);
-    id = d.get("cards", id).continues;
+    id = d.get("cards", id).superseded_by;
   }
   return previous;
 }

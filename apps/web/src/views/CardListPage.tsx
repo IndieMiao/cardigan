@@ -792,6 +792,8 @@ export function CardListPage({
         (view === "board" ? (
           boardLanes.ready && (
             <Board
+              // C-1086: asked for replaced versions, show them unfolded.
+              foldSuperseded={filters.experiment !== "superseded"}
               resetKey={JSON.stringify([
                 projectId,
                 ...filterKeys(view).map((key) => filters[key] ?? ""),

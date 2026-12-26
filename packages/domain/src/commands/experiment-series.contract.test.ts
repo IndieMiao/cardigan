@@ -419,3 +419,32 @@ test("C-1086: the owner's own supersede on an experiment reads as replaced too",
     card_id: b,
   });
 });
+
+test("C-1086: links made by the owner's supersede count too; a continued version keeps its successor", () => {
+  const io = ports();
+  let state = flowFive();
+  const created: CardId[] = [];
+  for (const title of ["a", "b", "c"]) {
+    const effect = value(createCard(state, pm, experimentParams(title), io));
+    state = finished(apply(state, effect), effect.data.id);
+    created.push(effect.data.id);
+  }
+  const [a, b, c] = created as [CardId, CardId, CardId];
+  // The owner marked a as replaced by b: a cannot continue b the other way.
+  state = apply(
+    state,
+    value(supersedeCard(state, human, { card_id: a, superseded_by: b }, io)),
+  );
+  expect(updateCard(state, pm, { card_id: a, continues: b }, io)).toMatchObject(
+    { ok: false, error: { message: "接续关系不能成环" } },
+  );
+  // c continues b; the owner cannot then point b at another card.
+  state = apply(
+    state,
+    value(updateCard(state, pm, { card_id: c, continues: b }, io)),
+  );
+  expect(
+    supersedeCard(state, human, { card_id: b, superseded_by: a }, io),
+  ).toMatchObject({ ok: false, error: { code: "illegal_transition" } });
+  expect(cardOf(state, b).superseded_by).toBe(c);
+});

@@ -1004,6 +1004,15 @@ export function supersedeCard(
       card.superseded_by === replacement.id
     )
       return card;
+    // C-1086: a later experiment version that continues it stays its successor.
+    const successor = card.superseded_by
+      ? d.get("cards", card.superseded_by)
+      : undefined;
+    ensure(
+      successor?.continues !== card.id,
+      "illegal_transition",
+      `已被后一版实验 ${successor?.id} 接续`,
+    );
     const result: Card = {
       ...card,
       resolution: "superseded",

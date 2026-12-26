@@ -36,8 +36,9 @@ type RemoteBoard = {
  * C-1086: a replaced experiment version folds under its lane, so each series
  * shows only its latest version. Held cards stay in their own group.
  */
-const folded = (card: CardListItem) =>
+const supersededVersion = (card: CardListItem) =>
   !card.hold && card.outcome?.kind === "experiment_superseded";
+const never = () => false;
 
 /** Board lane settings: true = folded, false = unfolded; missing = default. */
 export type BoardLanes = Readonly<Record<string, boolean>>;
@@ -174,6 +175,7 @@ export function Board({
   onFilterStory,
   resetKey = "",
   remote,
+  foldSuperseded = true,
 }: {
   cards: readonly CardListItem[];
   projectId: string;
@@ -188,7 +190,10 @@ export function Board({
   /** Only filtering/sorting resets batches, not live refresh or the drawer. */
   resetKey?: string;
   remote?: RemoteBoard | undefined;
+  /** C-1086: false when the page asks for the replaced versions themselves. */
+  foldSuperseded?: boolean;
 }) {
+  const folded = foldSuperseded ? supersededVersion : never;
   const id = useId();
   const [announcement, setAnnouncement] = useState("");
   // The toggled control is replaced by its counterpart; keep focus on it.
@@ -269,9 +274,10 @@ export function Board({
               heldCount =
                 remote?.lanes[status]?.held_total ??
                 column.filter((c) => c.hold).length,
-              foldedCount =
-                remote?.lanes[status]?.superseded_total ??
-                column.filter(folded).length,
+              foldedCount = foldSuperseded
+                ? (remote?.lanes[status]?.superseded_total ??
+                  column.filter(folded).length)
+                : 0,
               activeCount =
                 (remote?.lanes[status]?.total ?? column.length) - heldCount,
               label = cardStatusLabel(status),
