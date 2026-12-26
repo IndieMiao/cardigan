@@ -34,6 +34,8 @@ const TRANSIENT_CATEGORIES: readonly string[] = [
   "git_lock_conflict",
   "git_network",
   "git_timeout",
+  /** C-1091: the host database was briefly locked (e.g. during a deployment restart). */
+  "database_busy",
 ];
 /** C-738: other failures retry on the long schedule, then go to PM. */
 const SLOW_CATEGORIES: readonly string[] = [

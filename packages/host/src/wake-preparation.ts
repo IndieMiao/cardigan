@@ -8,6 +8,8 @@ export interface PreparationFailure {
     | "git_lock_conflict"
     | "git_network"
     | "git_timeout"
+    /** C-1091: the host's own SQLite database was briefly locked. */
+    | "database_busy"
     | "git_failed"
     | "runtime_failed"
     | "prepare_failed"
@@ -25,6 +27,22 @@ const LOCK_CONFLICT =
   /\.lock'?:? File exists|cannot lock ref|Unable to create '[^']*\.lock'|could not lock|failed to lock|another git process seems to be running|\.lock'?[:：]\s*文件已存在|无法锁定|另一个 git 进程/iu;
 const NETWORK =
   /Could not resolve host|Connection (?:refused|reset|timed out|closed)|early EOF|remote end hung up|unable to access|RPC failed|Network is unreachable|ssh: connect to host|Broken pipe|Temporary failure in name resolution|远程意外挂断|无法访问/iu;
+
+/** C-1091: SQLITE_BUSY (5) or SQLITE_LOCKED (6) from the host's own store, anywhere in the cause chain. */
+function hostSqliteBusy(error: unknown): boolean {
+  for (
+    let e = error, depth = 0;
+    e && typeof e === "object" && depth < 8;
+    depth++
+  ) {
+    const code = (e as { errcode?: unknown }).errcode;
+    if (typeof code === "number" && [5, 6].includes(code & 0xff)) return true;
+    e = (e as { cause?: unknown }).cause;
+  }
+  return false;
+}
+const DATABASE_LOCKED =
+  /\bdatabase (?:table )?is locked\b|\bSQLITE_(?:BUSY|LOCKED)\b/u;
 
 /** Host configuration the launch cannot repair by trying again. */
 const CONFIG_ERROR =
@@ -120,6 +138,8 @@ export function describePreparationFailure(error: unknown): PreparationFailure {
   });
   if (e.code === "repository_lock_timeout")
     return shape("repository_lock_timeout", true);
+  if (hostSqliteBusy(error) || DATABASE_LOCKED.test(text))
+    return shape("database_busy", true);
   if (
     ["EACCES", "EPERM"].includes(String(e.code)) ||
     /permission denied|authentication failed|host key verification failed|unsafe|dubious ownership|路径不安全|权限不足/iu.test(
@@ -162,6 +182,8 @@ export function preparationExecutionExited(error: unknown): boolean {
     e.code === "preparation_queue_timeout" ||
     e.code === "runtime_queue_timeout" ||
     e.code === "repository_lock_timeout" ||
+    // C-1091: raised by the host's own database, not by a remote process.
+    hostSqliteBusy(error) ||
     e.executionExited === true
   );
 }

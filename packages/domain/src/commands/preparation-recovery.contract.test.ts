@@ -1,6 +1,9 @@
 import { beforeEach, expect, test } from "vitest";
 import {
   abortDispatch,
+  acknowledgeRun,
+  assign,
+  createCard,
   preparationAwaitsDeployment,
   preparationRetryWaiting,
   type Run,
@@ -19,7 +22,7 @@ import {
   setup,
   system,
 } from "./launch/test-fixtures.js";
-import { ownerActor } from "./test-fixtures.js";
+import { human, ownerActor } from "./test-fixtures.js";
 
 let run: Run;
 let now: number;
@@ -412,4 +415,156 @@ test("a human stop after the stall defeats the after-deployment retry", () => {
   now += 1000;
   expect(afterDeploy("c".repeat(40))).toEqual({ expedited: [], queued: [] });
   expect(f.state.runs).toHaveLength(2);
+});
+
+// C-1091: a deployment restart briefly locks the host database.
+test("a locked database retries with the short backoff and opens no human action", () => {
+  const next = commit(
+    recover({ category: "database_busy", message: "database is locked" }),
+  );
+  expect(next?.preparation_retry).toEqual({
+    source_run_id: run.id,
+    ready_at: new Date(now + 5000).toISOString(),
+  });
+  expect(f.state.human_actions).toHaveLength(0);
+  expect(
+    f.state.events.find((e) => e.type === "run_preparation_recovered")?.payload,
+  ).toMatchObject({
+    category: "database_busy",
+    message: "database is locked",
+    attempt: 1,
+    max_retries: 3,
+  });
+});
+
+const startedEvent = (r: Run) =>
+  f.state.events.find(
+    (e) =>
+      e.type === "run_started" &&
+      (e.payload as { run_id?: string }).run_id === r.id,
+  );
+
+test.each([
+  {
+    name: "unsafe failure handed to a person",
+    fail: () =>
+      commit(
+        recover({
+          category: "prepare_failed",
+          message: "database is locked",
+          execution_exited: false,
+        }),
+      ),
+    triage: "human",
+  },
+  {
+    name: "used-up retries handed to PM",
+    fail: () => {
+      let last = run;
+      for (let i = 0; i < 3; i++) {
+        const next = commit(
+          recover({ category: "prepare_failed", run_id: last.id }),
+        );
+        if (!next) throw new Error("Missing successor");
+        commit(
+          abortDispatch(
+            f.state,
+            system,
+            { run_id: next.id, reason: "directory preparation failed" },
+            f.io,
+          ),
+        );
+        last = next;
+      }
+      commit(recover({ category: "prepare_failed", run_id: last.id }));
+    },
+    triage: "pm_ops",
+  },
+])(
+  "a later Run of the same Assignment starting closes the $name, citing its start",
+  ({ fail, triage }) => {
+    fail();
+    expect(f.state.human_actions).toHaveLength(1);
+    const action = f.state.human_actions[0];
+    expect(action).toMatchObject({ status: "open", triage });
+    // The system (or a person) queues the Assignment again; dispatch alone settles nothing.
+    now += 3_600_000;
+    const next = commit(queue());
+    commit(dispatch(next));
+    expect(f.state.human_actions[0]?.status).toBe("open");
+    commit(acknowledgeRun(f.state, actor(), { run_id: next.id }, f.io));
+    const started = startedEvent(next);
+    if (!started) throw new Error("Missing run_started");
+    expect(f.state.human_actions[0]).toMatchObject({
+      id: action?.id,
+      status: "done",
+      result: { text: expect.stringContaining(started.id) },
+    });
+    const completed = f.state.events.filter(
+      (e) => e.type === "human_action_completed",
+    );
+    expect(completed).toHaveLength(1);
+    expect(completed[0]?.actor).toEqual(system);
+    expect(completed[0]?.payload).toMatchObject({
+      human_action_id: action?.id,
+      basis: "preparation_recovered",
+      recovered_run_id: next.id,
+      recovery_event_id: started.id,
+      resume_work_items: [],
+    });
+    expect(
+      f.state.timeline.find(
+        (t) =>
+          t.type === "human_action" &&
+          t.author === "system" &&
+          t.body.includes(started.id),
+      ),
+    ).toBeDefined();
+  },
+);
+
+test("another Assignment starting leaves the preparation action open", () => {
+  commit(
+    recover({
+      category: "prepare_failed",
+      message: "database is locked",
+      execution_exited: false,
+    }),
+  );
+  const card = commit(
+    createCard(
+      f.state,
+      human,
+      {
+        title: "Other",
+        goal: "Ship",
+        acceptance_criteria: ["Pass"],
+        source: { kind: "quote", text: "Build" },
+        repo: "example/repo",
+        base_branch: "main",
+      },
+      f.io,
+    ),
+  );
+  const coder = commit(
+    assign(
+      f.state,
+      human,
+      {
+        work_item_id: f.state.work_items.find(
+          (w) => w.card_id === card.id && w.role_id === "coder",
+        )?.id as never,
+        role_id: "coder",
+      },
+      f.io,
+    ),
+  );
+  const other = commit(queue(coder));
+  commit(dispatch(other));
+  commit(acknowledgeRun(f.state, actor(coder), { run_id: other.id }, f.io));
+  expect(startedEvent(other)).toBeDefined();
+  expect(f.state.human_actions[0]?.status).toBe("open");
+  expect(f.state.events.some((e) => e.type === "human_action_completed")).toBe(
+    false,
+  );
 });
