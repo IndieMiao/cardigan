@@ -53,6 +53,7 @@ import {
   unwrap,
 } from "./core.js";
 import { dropWaitingRetirement } from "./idle-session-retirement.js";
+import { settleRecoveredPreparationActions } from "./preparation-handoff.js";
 import { currentReviewTarget, reviewRound } from "./review-round.js";
 import { restartStandingSession, resumeStanding } from "./standing.js";
 import { recordHumanStart } from "./stop-state.js";
@@ -965,7 +966,7 @@ export function acknowledgeRun(
       if (active.status !== item.status) d.put("work_items", active);
     }
     providerStarted(d, run);
-    d.emit("run_started", cardId(d, assignment), {
+    const startedEvent = d.emit("run_started", cardId(d, assignment), {
       run_id: run.id,
       assignment_id: assignment.id,
       ...(dependencyWait
@@ -980,6 +981,7 @@ export function acknowledgeRun(
         ? { recovery_root_run_id: run.recovery_policy.root_run_id }
         : {}),
     });
+    settleRecoveredPreparationActions(d, next, startedEvent);
     return next;
   });
 }
@@ -1097,7 +1099,7 @@ export function startDependencyReadyRun(
     d.put("work_items", work);
     providerStarted(d, run);
     const body = `${assignment.id}（${run.id}）的前置已完成，会话此前已连上 Card 工具但启动确认被拒；系统已补做启动确认，${item.id} 开工。`;
-    d.emit(
+    const startedEvent = d.emit(
       "run_started",
       item.card_id,
       {
@@ -1107,6 +1109,7 @@ export function startDependencyReadyRun(
       },
       { type: "system", body, run_id: run.id },
     );
+    settleRecoveredPreparationActions(d, next, startedEvent);
     return next;
   });
 }
