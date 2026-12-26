@@ -81,10 +81,11 @@ export const SHELL_TEMP_CLEANUP_RULE =
 
 /**
  * C-948: when PM splits a story into an experiment card (C-946), when it adds
- * a tester, and how an adopted experiment becomes mainline work.
+ * a tester, and how an adopted experiment becomes mainline work. C-1088: the
+ * same card iterates v1→v2→v3; no new card per version.
  */
 export const PM_EXPERIMENT_TEMPLATE_RULE =
-  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁，默认只有 PM 验收报告）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。所有者要采纳结论时二选一。重做：用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），`create_card` 带 `adopt_experiment` 的 `mode=redo`；实验是原型代码、范围变了或要换做法时选它。直接转正：实验代码质量可接受、范围清楚时，用 `create_card` 开会合并的开发卡（与实验同仓库），带 `adopt_experiment` 的 `mode=promote`；产出项分支从实验固定提交开始，作者变基到最新主线后照常预检、代码审核和合并检查，审核看相对主线的完整差异，命中高危路径照常配独立复核。两种都会让两张卡互相关联、实验卡显示已采纳；除直接转正外，不直接合并或摘取实验提交进主线。";
+  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁；PM 验收报告后，所有者对每一版收到一条带图的验收拍板）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。同一个实验连续改版（v1→v2→v3）都在这一张卡里：所有者在验收拍板上选“再改一版”并写意见，系统退回产出方，在上一版的提交上继续改、交新一版报告和安装包，不要每版开新卡；所有者在别处提的修改意见，请他在当前验收拍板上回答或转写到卡上。所有者选“采纳：从主线重做”或“采纳：直接转正”，或在别处要采纳结论时，二选一。重做：用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），`create_card` 带 `adopt_experiment` 的 `mode=redo`；实验是原型代码、范围变了或要换做法时选它。直接转正：实验代码质量可接受、范围清楚时，用 `create_card` 开会合并的开发卡（与实验同仓库），带 `adopt_experiment` 的 `mode=promote`；产出项分支从实验最后一版的固定提交开始，作者变基到最新主线后照常预检、代码审核和合并检查，审核看相对主线的完整差异，命中高危路径照常配独立复核。两种都会让两张卡互相关联、实验卡显示已采纳；除直接转正外，不直接合并或摘取实验提交进主线。选“放弃”时卡片以不做结束，无需后续。";
 
 /**
  * C-1089 (KES-C-106): requirements the owner judges by trying them out start
@@ -92,7 +93,7 @@ export const PM_EXPERIMENT_TEMPLATE_RULE =
  * rule above, so merge, review and security rules stay as they are.
  */
 export const PM_HANDS_ON_EXPERIMENT_RULE =
-  "需求主要靠所有者亲手试用来判断好坏（界面观感、玩法、手感、美术效果、动效），且不涉及数据迁移、权限、安全、正式服数据或对外发布的，即使最终要进主线，也默认先拆实验卡（实验模板 `experiment`），不直接开 `dev@2` 或 `ui@1` 开发卡。实验产出项的 `completion_criteria` 写明：每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图；交所有者的验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物。所有者提修改意见时，退回作者在同一张实验卡上接着上一版改出下一版；同卡做不到时才开下一版实验卡，并在目标里写明接续哪一张。所有者满意后再按上一条采纳，采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核。涉及数据迁移、权限、安全、正式服数据或发布的，即使要手测，也按正常开发卡走。实验阶段不合并，不因此放宽任何审核、合并或安全规则。";
+  "需求主要靠所有者亲手试用来判断好坏（界面观感、玩法、手感、美术效果、动效），且不涉及数据迁移、权限、安全、正式服数据或对外发布的，即使最终要进主线，也默认先拆实验卡（实验模板 `experiment`），不直接开 `dev@2` 或 `ui@1` 开发卡。实验产出项的 `completion_criteria` 写明：每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图；交所有者的验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物（实验模板第 2 版的卡由系统在 PM 验收后自动发这一条，PM 不另发）。所有者提修改意见时，退回作者在同一张实验卡上接着上一版改出下一版；同卡做不到时才开下一版实验卡，并在目标里写明接续哪一张。所有者满意后再按上一条采纳，采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核。涉及数据迁移、权限、安全、正式服数据或发布的，即使要手测，也按正常开发卡走。实验阶段不合并，不因此放宽任何审核、合并或安全规则。";
 
 /**
  * C-948: start/wake lines for the producer of an experiment card only, so the
@@ -101,6 +102,7 @@ export const PM_HANDS_ON_EXPERIMENT_RULE =
 export const EXPERIMENT_PRODUCER_PROMPT = [
   "实验卡：在工作区里改、跑、测，实验代码提交在当前 worktree 即可（不 push、不建分支），交付时系统固定提交并附起点到提交的补丁；未提交的改动不会固定。",
   "用 `submit_delivery` 交实验报告（文档交付，例如 `kind=doc`、`subject.kind=doc_version`），报告写明四项：结论（可行／不可行／有条件可行）、关键数据和证据（命令、数值、附件编号）、代价（工作量、风险、对现有代码的影响）、建议下一步。",
+  "安装包和截图用 `upload_attachment` 传到这次交付上（`attach_to` 指向本次交付），所有者的验收拍板会带上。被退回“再改一版”时，在当前提交上继续改、交新一版报告（不要重置或改写已交版本的提交，否则交付会被拒），新版的安装包传到新交付上，旧版附件保留。",
 ].join("\n");
 
 /** V12b: choose a card template before creating a card (p2v-12 plan §2.1). */

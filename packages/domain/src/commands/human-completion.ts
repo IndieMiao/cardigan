@@ -9,6 +9,10 @@ import {
   designReviewOptions,
   recordDesignConclusion,
 } from "./design-review.js";
+import {
+  experimentReviewOptions,
+  recordExperimentConclusion,
+} from "./experiment.js";
 import { completionPassed } from "./merge.js";
 import { resolveCardTemplate } from "./templates.js";
 
@@ -41,14 +45,20 @@ export function requestHumanCompletionReview(
     return undefined;
   // C-954: a design card's review carries its schemes; the choice is the conclusion.
   const design = designReviewOptions(d, card);
+  // C-1088: an experiment version is adopted, iterated on or abandoned.
+  const experiment = design
+    ? undefined
+    : experimentReviewOptions(d, card, delivery);
   const question = design
     ? `验收 ${card.id} 的完成申请 ${delivery.id}，并选定设计方案`
-    : `验收 ${card.id} 的完成申请 ${delivery.id}`;
-  const options = design?.options ?? [
-    { key: "approve", description: "验收通过", impact: "进入合并或完成" },
-    { key: "reject", description: "退回修改", impact: "重新提交完成申请" },
-  ];
-  const recommended = design?.recommended ?? "approve";
+    : (experiment?.question ?? `验收 ${card.id} 的完成申请 ${delivery.id}`);
+  const options = design?.options ??
+    experiment?.options ?? [
+      { key: "approve", description: "验收通过", impact: "进入合并或完成" },
+      { key: "reject", description: "退回修改", impact: "重新提交完成申请" },
+    ];
+  const recommended =
+    design?.recommended ?? experiment?.recommended ?? "approve";
   const shape = reviewShape({ question, options, recommended });
   const reviews = d
     .list("decisions")
@@ -251,6 +261,7 @@ export function resolveHumanCompletionReview(
       recordDesignConclusion(d, card, decision, option),
       delivery,
     );
+    recordExperimentConclusion(d, card, decision, option);
     return;
   }
   d.put("cards", {

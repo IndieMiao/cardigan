@@ -3416,6 +3416,31 @@ export function routeEvent(input: RouteInput): RouteResult {
         );
       break;
     }
+    // C-1088: the owner adopted an experiment version; PM Office opens the
+    // card that takes it to mainline in the same round.
+    case "experiment_concluded": {
+      if (input.event.actor.kind === "assignment") break;
+      const option = payloadString(input.event.payload, "option");
+      const payload = input.event.payload as { version?: unknown } | null;
+      const which =
+        typeof payload?.version === "number" ? `第 ${payload.version} 版` : "";
+      const summary =
+        option === "adopt_redo"
+          ? `所有者采纳了实验 ${subject(input)}${which}，从主线重做：请本轮用“按实验开需求”或 create_card 开需求卡，带 adopt_experiment 的 mode=redo，照常审核合并。`
+          : option === "adopt_promote"
+            ? `所有者采纳了实验 ${subject(input)}${which}，直接转正：请本轮用 create_card 开开发卡，带 adopt_experiment 的 mode=promote，分支从这一版的提交开始，变基到最新主线后照常审核合并。`
+            : undefined;
+      if (summary)
+        note(
+          input,
+          draft,
+          recipient.pm_office(),
+          "completion",
+          "C-1088/experiment adopted",
+          summary,
+        );
+      break;
+    }
     // C-1077: the owner sees how their "其他" was carried out and can revise
     // it; an author whose return was withdrawn stops reworking.
     case "other_answer_read": {

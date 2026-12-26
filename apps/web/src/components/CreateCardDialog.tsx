@@ -308,7 +308,16 @@ export function CreateCardDialog({
                 ? { related_cards: [...draft.related_cards] }
                 : {}),
               ...(draft?.adopt_experiment
-                ? { adopt_experiment: { ...draft.adopt_experiment } }
+                ? {
+                    adopt_experiment: {
+                      ...draft.adopt_experiment,
+                      // C-1088: promotion needs the drafted merge template;
+                      // any other choice adopts by redoing from mainline.
+                      ...(selected.id === draft.template_id
+                        ? {}
+                        : { mode: "redo" as const }),
+                    },
+                  }
                 : {}),
               acceptance_criteria: field("criteria")
                 .split("\n")

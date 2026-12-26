@@ -1,4 +1,7 @@
-import { EXPERIMENT_PATCH_MIME } from "@cardigan/domain";
+import {
+  EXPERIMENT_ADOPT_PROMOTE,
+  EXPERIMENT_PATCH_MIME,
+} from "@cardigan/domain";
 import { useRef, useState } from "react";
 import { type CardDetail, type CardiganClient, describeError } from "../api.js";
 import { routeHash } from "../route.js";
@@ -10,16 +13,25 @@ import { Button } from "./ui/button.js";
 export type DraftRecords = Pick<
   CardDetail,
   "card" | "work_items" | "deliveries" | "attachments"
->;
+> &
+  Partial<Pick<CardDetail, "experiment_versions">>;
 
 const linkLabel = (text: string) => text.replace(/[[\]\\]/gu, "\\$&");
 
 /**
  * C-947: a story that adopts a finished experiment: its conclusion (the report
- * the PM accepted), the system's patch attachment and a link back.
+ * the PM accepted), the system's patch attachment and a link back. C-1088:
+ * when the owner chose to promote it, a development card promoted from the
+ * last version (C-1087 `mode=promote`).
  */
 export function experimentAdoptionDraft(
-  { card, work_items, deliveries, attachments }: DraftRecords,
+  {
+    card,
+    work_items,
+    deliveries,
+    attachments,
+    experiment_versions,
+  }: DraftRecords,
   projectId: string,
 ): CreateCardDraft {
   const producers = new Set(
@@ -41,17 +53,25 @@ export function experimentAdoptionDraft(
       )
     : [];
   const href = routeHash({ kind: "card", projectId, cardId: card.id });
+  const promote =
+    experiment_versions?.conclusion?.option === EXPERIMENT_ADOPT_PROMOTE;
+  const patchIds = patches.map((a) => a.id).join("、");
   return {
-    title: `采纳实验 ${card.id}：${card.title}`,
+    title: `${promote ? "转正" : "采纳"}实验 ${card.id}：${card.title}`,
     goal: [
       ...(report ? [`实验结论：${report.summary}`] : []),
       ...(patches.length
-        ? [`补丁附件：${patches.map((a) => a.id).join("、")}`]
+        ? [
+            promote
+              ? `分支从实验最后一版的固定提交开始，变基到最新主线后照常审核合并（补丁附件：${patchIds}）`
+              : `补丁附件：${patchIds}`,
+          ]
         : []),
       `实验卡：[${card.id} ${linkLabel(card.title)}](${href})`,
     ].join("\n\n"),
     related_cards: [card.id],
-    adopt_experiment: { card_id: card.id, mode: "redo" },
+    ...(promote ? { template_id: "dev" } : {}),
+    adopt_experiment: { card_id: card.id, mode: promote ? "promote" : "redo" },
   };
 }
 
@@ -66,7 +86,12 @@ export function AdoptExperimentButton(props: {
   return (
     <DraftCardButton
       {...props}
-      label="按实验开需求"
+      label={
+        props.detail.experiment_versions?.conclusion?.option ===
+        EXPERIMENT_ADOPT_PROMOTE
+          ? "按实验开开发卡"
+          : "按实验开需求"
+      }
       makeDraft={experimentAdoptionDraft}
     />
   );
