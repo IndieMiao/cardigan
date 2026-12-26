@@ -1,4 +1,6 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
+import type { Attachment } from "../entities.js";
+import type { AttachmentId, DecisionId } from "../ids.js";
 import type {
   AttachmentStore,
   DeliveryVerifier,
@@ -12,10 +14,16 @@ import {
   cardTemplate,
   EXPERIMENT_TEMPLATE_ID,
   experimentCardTemplate,
+  experimentCardTemplateV2,
 } from "../templates.js";
+import { recordDecision } from "./coordination.js";
 import type { CommandState } from "./core.js";
 import { prepareDelivery, submitDelivery, submitReview } from "./delivery.js";
-import { experimentEvidence, experimentRef } from "./experiment.js";
+import {
+  experimentEvidence,
+  experimentRef,
+  experimentVersions,
+} from "./experiment.js";
 import { mergePlan } from "./merge.js";
 import { createCard } from "./pm.js";
 import { systemCompleteCard } from "./system-completion.js";
@@ -35,7 +43,7 @@ const start = "1".repeat(40),
   head = "2".repeat(40),
   patchSha = "3".repeat(64);
 
-test("experiment is a flow-5 builtin that never merges and is accepted by PM on the report", () => {
+test("experiment is a flow-5 builtin that never merges and is accepted by PM on the report; C-1088: v2 adds the owner's review per version", () => {
   expect(experimentCardTemplate).toMatchObject({
     id: EXPERIMENT_TEMPLATE_ID,
     title: "实验",
@@ -56,13 +64,27 @@ test("experiment is a flow-5 builtin that never merges and is accepted by PM on 
     ["experiment", "produce", "coder", true, undefined],
     ["pm_acceptance", "verify", "pm", true, "experiment"],
   ]);
-  expect(builtinCardTemplatesForFlow(5)).toContain(experimentCardTemplate);
+  // C-1088: new cards take v2 (same work items, the owner reviews each
+  // version); cards pinned to v1 keep resolving v1.
+  expect(experimentCardTemplateV2).toMatchObject({
+    id: EXPERIMENT_TEMPLATE_ID,
+    version: 2,
+    merge: "none",
+    completion: { mode: "review", reviewer: "human" },
+    work_items: experimentCardTemplate.work_items,
+  });
+  expect(builtinCardTemplatesForFlow(5)).toContain(experimentCardTemplateV2);
+  expect(builtinCardTemplatesForFlow(5)).not.toContain(experimentCardTemplate);
   expect(builtinCardTemplatesForFlow(4)).not.toContain(experimentCardTemplate);
   expect(builtinCardTemplates).not.toContain(experimentCardTemplate);
   expect(builtinCardTemplateVersions).toContain(experimentCardTemplate);
+  expect(builtinCardTemplateVersions).toContain(experimentCardTemplateV2);
   expect(
     cardTemplate({ template: EXPERIMENT_TEMPLATE_ID, template_version: 1 }),
   ).toBe(experimentCardTemplate);
+  expect(
+    cardTemplate({ template: EXPERIMENT_TEMPLATE_ID, template_version: 2 }),
+  ).toBe(experimentCardTemplateV2);
 });
 
 test("an experiment producer starts at its baseline branch unless a start point is set", () => {
@@ -126,7 +148,8 @@ function capturing(
   };
 }
 
-async function experimentCard() {
+/** An experiment card; `version: 1` is a card pinned before C-1088. */
+async function experimentCard(version: 1 | 2 = 1) {
   const io = ports();
   const future = futurePreferences(fixture());
   let state: CommandState = {
@@ -167,6 +190,13 @@ async function experimentCard() {
     ),
   );
   state = apply(state, created);
+  expect(state.cards[0]?.template_version).toBe(2);
+  // v1 and v2 have the same work items; a v1 card differs only in its pin.
+  if (version === 1)
+    state = {
+      ...state,
+      cards: state.cards.map((c) => ({ ...c, template_version: 1 })),
+    };
   const card = state.cards[0];
   const producer = state.work_items.find((w) => w.kind === "produce");
   const acceptance = state.work_items.find((w) => w.kind === "verify");
@@ -388,4 +418,317 @@ test("an experiment report fails closed when the commit cannot be pinned", async
       )
     ).ok,
   ).toBe(false);
+});
+
+describe("C-1088 one experiment card iterates v1→v2→v3", () => {
+  const heads = ["5", "6", "7"].map((c) => c.repeat(40));
+  const file = (
+    n: number,
+    card_id: string,
+    delivery_id: string,
+    mime: string,
+    name: string,
+  ) =>
+    ({
+      id: `attachment-${900 + n}` as AttachmentId,
+      sha256: String(900 + n).padStart(64, "0"),
+      mime,
+      size: 10,
+      card_id,
+      original_filename: name,
+      uploaded_by: "assignment:A-1",
+      storage_path: `blobs/${900 + n}`,
+      attach_to: { kind: "delivery", id: delivery_id },
+      kind: "artifact",
+    }) as unknown as Attachment;
+
+  /** Deliver version `n` (1-based) with its install package and screenshot. */
+  async function deliver(
+    f: Awaited<ReturnType<typeof experimentCard>>,
+    n: number,
+  ) {
+    const ref = experimentRef(f.card.id, f.producer.id);
+    const verifier = capturing({
+      start_sha: start,
+      head_sha: heads[n - 1] as string,
+      commits: n,
+      ref,
+      patch: {
+        sha256: String(n).repeat(64),
+        content: new TextEncoder().encode(`diff v${n}`),
+      },
+    });
+    const { store } = memoryStore();
+    const params = {
+      ...f.params,
+      summary: `实验报告第 ${n} 版`,
+      subject: { kind: "doc_version" as const, value: `report-${n}` },
+    };
+    const proof = value(
+      await prepareDelivery(f.state, actor(1), params, verifier, store),
+    );
+    const delivered = value(
+      submitDelivery(f.state, actor(1), params, proof, f.io),
+    );
+    f.state = apply(f.state, delivered);
+    const delivery = delivered.data;
+    // The producer uploads this version's install package and screenshot.
+    f.state = {
+      ...f.state,
+      attachments: [
+        ...f.state.attachments,
+        file(
+          n * 2,
+          f.card.id,
+          delivery.id,
+          "application/vnd.android.package-archive",
+          `app-v${n}.apk`,
+        ),
+        file(
+          n * 2 + 1,
+          f.card.id,
+          delivery.id,
+          "image/png",
+          `screen-v${n}.png`,
+        ),
+      ],
+    };
+    return { delivery, verifier };
+  }
+
+  /** PM accepts the report; the system sums it up for the owner. */
+  function accept(f: Awaited<ReturnType<typeof experimentCard>>, id: string) {
+    const delivery = f.state.deliveries.find((v) => v.id === id);
+    if (!delivery) throw new Error("Missing delivery");
+    // One review per Run: each version is reviewed in a new PM Run.
+    const pmRun = run(10 + f.state.runs.length, 2);
+    f.state = {
+      ...f.state,
+      runs: [
+        ...f.state.runs.map((r) =>
+          r.assignment_id === pmRun.assignment_id
+            ? { ...r, status: "completed" as const }
+            : r,
+        ),
+        pmRun,
+      ],
+    };
+    f.state = apply(
+      f.state,
+      value(
+        submitReview(
+          f.state,
+          actor(2, "pm"),
+          {
+            delivery_id: delivery.id,
+            target_sha: delivery.subject.value,
+            kind: "product",
+            issues: [],
+          },
+          f.io,
+        ),
+      ),
+    );
+    const before = f.state.events.length;
+    const completion = value(
+      systemCompleteCard(f.state, system, { card_id: f.card.id }, f.io),
+    );
+    f.state = apply(f.state, completion);
+    return {
+      completion: completion.data,
+      asked: f.state.events
+        .slice(before)
+        .filter((e) => e.type === "decision_requested"),
+    };
+  }
+
+  function answer(
+    f: Awaited<ReturnType<typeof experimentCard>>,
+    option: string,
+    words: string,
+  ) {
+    const open = f.state.decisions.filter(
+      (q) => q.trigger === "completion_review" && q.status === "open",
+    );
+    expect(open).toHaveLength(1);
+    f.state = apply(
+      f.state,
+      value(
+        recordDecision(
+          f.state,
+          human,
+          {
+            decision_id: open[0]?.id as DecisionId,
+            option,
+            rationale: words,
+            raw_quote: words,
+          },
+          f.io,
+        ),
+      ),
+    );
+    return open[0];
+  }
+
+  test("each version continues the last commit, carries its install package, and the owner gets exactly one review with its files per version", async () => {
+    const f = await experimentCard(2);
+    const words = ["按钮再大一点", "颜色改深一些", "可以，从主线重做"];
+    const reviews = [];
+    for (const n of [1, 2, 3]) {
+      const { delivery, verifier } = await deliver(f, n);
+      // v2 and v3 must continue the previous version's commit.
+      expect(verifier.calls).toEqual([
+        expect.objectContaining(
+          n === 1 ? {} : { previous_head_sha: heads[n - 2] },
+        ),
+      ]);
+      if (n === 1)
+        expect(verifier.calls[0]).not.toHaveProperty("previous_head_sha");
+      expect(experimentEvidence(delivery)).toEqual({
+        start_sha: start,
+        head_sha: heads[n - 1],
+        commits: n,
+        ref: experimentRef(f.card.id, f.producer.id),
+        ...(n > 1 ? { previous_head_sha: heads[n - 2] } : {}),
+      });
+      const { completion, asked } = accept(f, delivery.id);
+      // The owner reviews; nothing completes before they answer.
+      expect(completion?.status).toBe("submitted");
+      expect(f.state.cards[0]?.status).toBe("review");
+      expect(asked).toHaveLength(1);
+      const review = f.state.decisions.find(
+        (q) =>
+          q.id ===
+          (asked[0]?.payload as { decision_id?: string } | undefined)
+            ?.decision_id,
+      );
+      const patch = f.state.attachments.find(
+        (a) => a.sha256 === String(n).repeat(64),
+      );
+      expect(review).toMatchObject({
+        decider: "human",
+        target: { delivery_id: completion?.id },
+        question: `验收 ${f.card.id} 的实验第 ${n} 版（完成申请 ${completion?.id}）`,
+        recommended: "adopt_redo",
+        // This version's patch, install package and screenshot; no older files.
+        attachment_ids: [
+          patch?.id,
+          `attachment-${900 + n * 2}`,
+          `attachment-${900 + n * 2 + 1}`,
+        ],
+      });
+      expect(review?.options.map((o) => o.key)).toEqual([
+        "adopt_redo",
+        "adopt_promote",
+        "reject",
+        "abandon",
+      ]);
+      reviews.push(
+        answer(f, n < 3 ? "reject" : "adopt_redo", words[n - 1] as string),
+      );
+      if (n < 3) {
+        // Another version: back to the producer with the owner's words.
+        expect(f.state.cards[0]?.status).toBe("in_progress");
+        expect(
+          f.state.work_items.find((w) => w.id === f.producer.id)?.status,
+        ).toBe("changes_requested");
+        expect(
+          f.state.events.findLast((e) => e.type === "completion_reviewed")
+            ?.payload,
+        ).toMatchObject({ verdict: "reject", rework_note: words[n - 1] });
+      }
+    }
+    expect(new Set(reviews.map((q) => q?.id)).size).toBe(3);
+    expect(f.state.cards[0]).toMatchObject({
+      status: "done",
+      resolution: "done",
+    });
+    const concluded = f.state.events.filter(
+      (e) => e.type === "experiment_concluded",
+    );
+    expect(concluded.map((e) => e.payload)).toEqual([
+      expect.objectContaining({ option: "adopt_redo", version: 3 }),
+    ]);
+    expect(
+      f.state.timeline.find((t) => t.body.startsWith("实验结论"))?.body,
+    ).toContain("采纳：从主线重做");
+    // Nothing merges, ever.
+    expect(
+      f.state.events.some((e) =>
+        ["merge_check_queued", "card_merged"].includes(e.type),
+      ),
+    ).toBe(false);
+
+    // The detail's version list: v1…v3, each with its files and the owner's words.
+    const view = experimentVersions(f.state, f.card);
+    expect(
+      view.versions.map((v) => [
+        v.version,
+        v.head_sha,
+        v.previous_head_sha,
+        v.attachment_ids.length,
+        v.review?.verdict,
+        v.owner?.option,
+        v.owner?.words,
+      ]),
+    ).toEqual([
+      [1, heads[0], undefined, 3, "pass", "reject", words[0]],
+      [2, heads[1], heads[0], 3, "pass", "reject", words[1]],
+      [3, heads[2], heads[1], 3, "pass", "adopt_redo", words[2]],
+    ]);
+    expect(view.versions[0]?.owner?.choice).toBe("再改一版");
+    expect(view.conclusion).toMatchObject({
+      option: "adopt_redo",
+      choice: "采纳：从主线重做",
+    });
+    // Old versions' files are kept.
+    for (const n of [1, 2, 3])
+      expect(
+        f.state.attachments.some(
+          (a) => a.original_filename === `app-v${n}.apk`,
+        ),
+      ).toBe(true);
+  });
+
+  test("a version that does not continue the previous commit is refused by the host check; abandoning ends the card as not done", async () => {
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1);
+    accept(f, delivery.id);
+    answer(f, "reject", "再试一次");
+    // The host refuses a head that is not on top of v1 (git-service).
+    const refused = await prepareDelivery(
+      f.state,
+      actor(1),
+      f.params,
+      capturing(new Error("不在上一版的提交之后")),
+      memoryStore().store,
+    );
+    expect(refused.ok).toBe(false);
+    const second = await deliver(f, 2);
+    accept(f, second.delivery.id);
+    answer(f, "abandon", "不做了");
+    expect(f.state.cards[0]).toMatchObject({
+      status: "done",
+      resolution: "wontdo",
+    });
+    expect(experimentVersions(f.state, f.card).conclusion).toMatchObject({
+      option: "abandon",
+      choice: "放弃",
+    });
+  });
+
+  test("a card pinned to v1 still completes on PM acceptance alone, without an owner review", async () => {
+    const f = await experimentCard(1);
+    const { delivery } = await deliver(f, 1);
+    const { completion, asked } = accept(f, delivery.id);
+    expect(asked).toHaveLength(0);
+    expect(completion?.status).toBe("accepted");
+    expect(f.state.cards[0]).toMatchObject({
+      status: "done",
+      resolution: "done",
+    });
+    expect(
+      f.state.decisions.some((q) => q.trigger === "completion_review"),
+    ).toBe(false);
+  });
 });

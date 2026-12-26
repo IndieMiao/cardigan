@@ -84,6 +84,11 @@ export interface DeliveryVerifier {
     readonly assignment: Assignment;
     readonly card_id: CardId;
     readonly work_item_id: WorkItemId;
+    /**
+     * C-1088: the previous report's commit; the new one must descend from
+     * it, so every version continues the last one.
+     */
+    readonly previous_head_sha?: string;
   }): Promise<Result<ExperimentCapture | undefined>>;
 }
 export interface AttachmentStore {

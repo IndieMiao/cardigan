@@ -48,6 +48,7 @@ import {
   DistillAction,
   DistillationProgress,
 } from "../components/Distillation.js";
+import { ExperimentVersions } from "../components/ExperimentVersions.js";
 import { FavoriteButton } from "../components/FavoriteButton.js";
 import {
   EmptyState,
@@ -1151,6 +1152,7 @@ function CardContent({
                   projectId={projectId}
                   link={designLink}
                 />
+                <ExperimentVersions detail={detail} />
               </>
             )}
             <DistillationProgress card={card} projectId={projectId} />

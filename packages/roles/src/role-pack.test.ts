@@ -768,6 +768,13 @@ test("C-948: pm picks the experiment template, adds a tester and restarts adopte
     "“按实验开需求”或直接开需求卡",
     "从主线重新做",
     "不直接合并或摘取实验提交进主线",
+    // C-1088: one card per experiment, however many versions.
+    "都在这一张卡里",
+    "“再改一版”",
+    "不要每版开新卡",
+    "“采纳：直接转正”",
+    "应用最后一版的补丁附件",
+    "“放弃”",
   ])
     expect(PM_EXPERIMENT_TEMPLATE_RULE).toContain(phrase);
   for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
@@ -786,6 +793,9 @@ test("C-948: the experiment report guidance names four parts and stays out of ev
     "关键数据和证据",
     "代价",
     "建议下一步",
+    // C-1088: each version's install package, on top of the last version.
+    "安装包和截图用 `upload_attachment` 传到这次交付上",
+    "在当前提交上继续改",
   ])
     expect(EXPERIMENT_PRODUCER_PROMPT).toContain(phrase);
   // Delivered only on an experiment producer's start or wake (host worktree).

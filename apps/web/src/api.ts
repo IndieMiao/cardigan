@@ -903,6 +903,34 @@ export interface TimelineLookupsAnswer
   /** The requested entries this card has; the others are not its. */
   readonly lookup_entries: readonly string[];
 }
+/** C-1088: one report of an experiment card, as the owner reviewed it. */
+export interface ExperimentVersionView {
+  readonly version: number;
+  readonly delivery_id: string;
+  readonly summary: string;
+  readonly status: string;
+  readonly head_sha?: string;
+  readonly previous_head_sha?: string;
+  readonly commits?: number;
+  readonly attachment_ids: readonly string[];
+  readonly attachments: readonly AttachmentView[];
+  readonly review?: { readonly id: string; readonly verdict: string };
+  readonly owner?: {
+    readonly decision_id: string;
+    readonly status: string;
+    readonly option?: string;
+    readonly choice?: string;
+    readonly words?: string;
+  };
+}
+export interface ExperimentVersionsView {
+  readonly versions: readonly ExperimentVersionView[];
+  readonly conclusion?: {
+    readonly option: string;
+    readonly choice: string;
+    readonly decision_id: string;
+  };
+}
 export interface CardDetail {
   readonly overview?: {
     work_count: number;
@@ -943,6 +971,8 @@ export interface CardDetail {
   } | null;
   readonly updated_at?: string;
   readonly recent_conclusions?: readonly TimelineEntryView[];
+  /** C-1088: an experiment card's versions, v1…vN, with their files. */
+  readonly experiment_versions?: ExperimentVersionsView;
   readonly project_id: string;
   readonly card: CardView;
   readonly work_items: readonly WorkItemView[];

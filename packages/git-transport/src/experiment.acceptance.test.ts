@@ -135,9 +135,20 @@ const project = () => ({
   base_branch: "main",
 });
 
-/** Place the experiment worktree; the Assignment then records it like the host. */
-async function placed(n: number, card: Partial<Card> = {}) {
-  const request = input(n, card);
+/**
+ * Place the experiment worktree; the Assignment then records it like the host.
+ * `item` puts a later Assignment on an earlier one's work item (C-1088).
+ */
+async function placed(n: number, card: Partial<Card> = {}, item?: string) {
+  const plain = input(n, card);
+  const request = item
+    ? {
+        ...plain,
+        work_item: { ...plain.work_item, id: item } as WorkItem,
+        assignment: { ...plain.assignment, work_item_id: item } as Assignment,
+      }
+    : plain;
+  const work_item_id = item ?? `W-${n}`;
   const result = await service().ensureWorktree(request);
   if (!result) throw new Error("No worktree");
   const assignment = {
@@ -145,7 +156,7 @@ async function placed(n: number, card: Partial<Card> = {}) {
     worktree_path: result.worktree_path,
     base_sha: result.base_sha,
   } as Assignment;
-  const capture = async () => {
+  const capture = async (previous?: string) => {
     const exposed = await service().exposeExperimentHead({
       project_id: "p",
       assignment,
@@ -154,7 +165,7 @@ async function placed(n: number, card: Partial<Card> = {}) {
     const staged = await new GitDeliveryVerifier(
       central(),
       project(),
-    ).prepareExperiment(assignment, "C-1", `W-${n}`, exposed);
+    ).prepareExperiment(assignment, "C-1", work_item_id, exposed, previous);
     return "value" in staged ? staged.value : staged.publish();
   };
   return { result, path: result.worktree_path, assignment, capture };
@@ -249,4 +260,38 @@ test("a worktree moved off its start point is refused, not pinned", async () => 
       "refs/cardigan/experiments/C-1/W-1",
     ),
   ).rejects.toThrow();
+});
+
+test("C-1088: each version continues the previous one; a rewrite is refused and a new producer starts at the last version", async () => {
+  const f = await placed(1);
+  const ref = "refs/cardigan/experiments/C-1/W-1";
+  const v1 = await commit(f.path, "v1.ts", "1\n");
+  expect((await f.capture())?.ok).toBe(true);
+  const v2 = await commit(f.path, "v2.ts", "2\n");
+  const second = await f.capture(v1);
+  expect(second).toMatchObject({ ok: true, value: { head_sha: v2, ref } });
+  expect(await git(centralPath(), "rev-parse", ref)).toBe(v2);
+  // Rewriting v2 away (reset to v1, new commit) does not continue v2.
+  await git(f.path, "reset", "-q", "--hard", v1);
+  await commit(f.path, "other.ts", "x\n");
+  const rewritten = await f.capture(v2);
+  expect(rewritten?.ok).toBe(false);
+  expect(rewritten?.ok ? "" : rewritten?.error.message).toContain(v2);
+  expect(await git(centralPath(), "rev-parse", ref)).toBe(v2);
+  // Back at the start with nothing new is no continuation of v2 either.
+  await git(f.path, "reset", "-q", "--hard", f.result.base_sha);
+  expect((await f.capture(v2))?.ok).toBe(false);
+  // Another producer on the same work item starts at v2, not at mainline.
+  await commit(source, "MAINLINE", "moved\n");
+  const next = await placed(2, {}, "W-1");
+  expect(next.result).toMatchObject({
+    base_sha: v2,
+    start_point: { point: v2, sha: v2 },
+  });
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(v2);
+  const v3 = await commit(next.path, "v3.ts", "3\n");
+  expect(await next.capture(v2)).toMatchObject({
+    ok: true,
+    value: { start_sha: v2, head_sha: v3, commits: 1, ref },
+  });
 });

@@ -205,6 +205,8 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
    * repository, check it descends from the Assignment's start point, and
    * build the start..head patch. `publish` pins it at
    * `refs/cardigan/experiments/<card>/<item>` (moving with later reports).
+   * C-1088: a later report must also descend from the previous report's
+   * commit, so each version continues the last one.
    */
   async prepareExperiment(
     a: Assignment,
@@ -215,6 +217,7 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
       readonly head: string;
       readonly dirty: boolean;
     },
+    previous?: string,
   ): Promise<StagedDeliverySource<Result<ExperimentCapture>>> {
     if (
       !parseId("assignment", a.id).ok ||
@@ -231,15 +234,34 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
       return {
         value: validationFailed("实验工作区没有登记起点提交，无法固定实验提交"),
       };
+    if (
+      previous !== undefined &&
+      !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(previous)
+    )
+      throw new Error("Previous experiment commit must be a full SHA");
     const base = {
       start_sha: start,
       ...(exposed.dirty ? { uncommitted_changes: true } : {}),
     };
-    if (exposed.head === start)
+    const git = this.central.git;
+    const continues = async (repository: string, head: string) =>
+      !previous ||
+      previous === head ||
+      (await git.isAncestor(repository, previous, head));
+    const notContinued = (head: string) =>
+      validationFailed(
+        `实验工作区当前提交 ${head} 不在上一版的提交 ${previous} 之后；每一版要在上一版的提交上继续改，请在它之上提交后再交实验报告`,
+      );
+    if (exposed.head === start) {
+      if (previous && previous !== start) {
+        const repository = await this.central.ensureCentral(this.project);
+        if (!(await continues(repository, start)))
+          return { value: notContinued(start) };
+      }
       return {
         value: { ok: true, value: { ...base, head_sha: start, commits: 0 } },
       };
-    const git = this.central.git;
+    }
     if (!git.fetchExperimentHead)
       throw new Error("Experiment fetch is not supported here");
     const repository = await this.central.ensureCentral(this.project);
@@ -263,6 +285,8 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
           `实验工作区当前提交 ${head} 不在起点 ${start} 之后；请在起点之上提交后再交实验报告`,
         ),
       };
+    if (!(await continues(repository, head)))
+      return { value: notContinued(head) };
     const commits = await git.countCommits(repository, start, head);
     const content = git.experimentPatch
       ? await git.experimentPatch(repository, start, head)

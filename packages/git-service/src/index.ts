@@ -21,6 +21,8 @@ import type {
 } from "@cardigan/domain";
 import {
   effectiveStartPoint,
+  experimentRef,
+  isExperimentCard,
   normalizeStartPoint,
   parseId,
 } from "@cardigan/domain";
@@ -436,7 +438,18 @@ export class GitWorktreeService {
       };
     }
     if (start) {
-      const sha = await this.central.pinStartPoint(project, start, a.id);
+      // C-1088: a new producer of an experiment that already has a version
+      // continues from that version's pinned commit, not from mainline.
+      const item = input.work_item;
+      const previous =
+        isExperimentCard(card) && item
+          ? await this.central.git.readRef(
+              central,
+              experimentRef(card.id, item.id),
+            )
+          : undefined;
+      const point = previous ?? start;
+      const sha = await this.central.pinStartPoint(project, point, a.id);
       await this.git.fetch(repository, central);
       const base_sha = await this.git.resolveCommit(repository, sha);
       if (base_sha.toLowerCase() !== sha.toLowerCase())
@@ -445,7 +458,7 @@ export class GitWorktreeService {
       return {
         worktree_path: path,
         base_sha,
-        start_point: { point: start, sha: base_sha },
+        start_point: { point, sha: base_sha },
       };
     }
     const recovery =
