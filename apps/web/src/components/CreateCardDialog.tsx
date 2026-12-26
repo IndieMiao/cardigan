@@ -53,8 +53,6 @@ export interface CreateCardDraft {
   readonly goal: string;
   /** Linked from both ends once the card is created. */
   readonly related_cards: readonly string[];
-  /** C-1086: the finished experiment the new card adopts. */
-  readonly adopts?: string;
   /** C-955: preselected when the project lets people open it. */
   readonly template_id?: string;
   /** C-955: carried over from the design card when the template asks for it. */
@@ -310,7 +308,16 @@ export function CreateCardDialog({
                 ? { related_cards: [...draft.related_cards] }
                 : {}),
               ...(draft?.adopt_experiment
-                ? { adopt_experiment: { ...draft.adopt_experiment } }
+                ? {
+                    adopt_experiment: {
+                      ...draft.adopt_experiment,
+                      // C-1088: promotion needs the drafted merge template;
+                      // any other choice adopts by redoing from mainline.
+                      ...(selected.id === draft.template_id
+                        ? {}
+                        : { mode: "redo" as const }),
+                    },
+                  }
                 : {}),
               acceptance_criteria: field("criteria")
                 .split("\n")

@@ -209,12 +209,12 @@ export const CARD_LEGEND_GROUPS: readonly {
           {
             kind: "experiment_adopted",
             meaning: "实验已有采纳它的卡，箭头后是那张卡。",
-            when: "从实验“按实验开需求”建卡后。",
+            when: "按实验开需求或开发卡（重做或直接转正）建卡后。",
           },
           {
             kind: "experiment_abandoned",
             meaning: "你已放弃这次实验，不再算待决定。",
-            when: "在实验详情点“放弃实验”后；可撤销。",
+            when: "在实验详情点“放弃实验”（可撤销），或验收实验版本时选“放弃”后。",
           },
           {
             kind: "experiment_superseded",

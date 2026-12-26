@@ -53,6 +53,8 @@ import {
   attachExperimentPatch,
   emitExperimentPinned,
   experimentDelivery,
+  experimentOrigin,
+  latestExperimentHead,
   type PreparedExperiment,
   prepareExperiment,
 } from "./experiment.js";
@@ -434,6 +436,8 @@ export async function prepareDelivery(
         a,
         verifier,
         attachments,
+        latestExperimentHead(d.list("deliveries"), item.id),
+        experimentOrigin(d.list("deliveries"), item.id),
       );
       if (!prepared.ok) return prepared;
       experiment = prepared.value;

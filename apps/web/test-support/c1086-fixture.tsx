@@ -94,7 +94,13 @@ const cards: CardListItem[] = [
     { kind: "experiment_adopted", card_id: "C-121" },
     { adoption: { card_id: "C-121", mode: "redo" } },
   ),
-  item("C-122", "增量索引原型", "done", { kind: "experiment_abandoned" }),
+  item(
+    "C-122",
+    "增量索引原型",
+    "done",
+    { kind: "experiment_abandoned" },
+    { abandoned: { by: "human:M-1", at: "2026-12-27T00:00:00.000Z" } },
+  ),
   item("C-123", "图片懒加载实验", "in_progress"),
   item(
     "C-124",

@@ -365,7 +365,7 @@ export function readCardsPage(
     const experimentOutcomes: Record<string, string> = {
       pending: `(${finishedExperiment} AND ${notAdopted} AND ${normallyDone} AND json_type(c.doc, '$.abandoned') IS NULL)`,
       adopted: `(${finishedExperiment} AND json_type(c.doc, '$.adoption') = 'object')`,
-      abandoned: `(${finishedExperiment} AND ${notAdopted} AND ${normallyDone} AND json_type(c.doc, '$.abandoned') = 'object')`,
+      abandoned: `(${finishedExperiment} AND ${notAdopted} AND ((${normallyDone} AND json_type(c.doc, '$.abandoned') = 'object') OR ${doc("resolution")} = 'wontdo'))`,
       superseded: supersededExperiment,
     };
     const experimentKeys = JSON.stringify(

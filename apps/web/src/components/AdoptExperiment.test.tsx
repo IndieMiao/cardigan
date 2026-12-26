@@ -369,7 +369,11 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
   page(
     {
       ...pending,
-      card: { ...pending.card, outcome: { kind: "experiment_abandoned" } },
+      card: {
+        ...pending.card,
+        abandoned: { by: "human:M-1", at: "2026-12-27T00:00:00.000Z" },
+        outcome: { kind: "experiment_abandoned" },
+      },
     },
     { setExperimentAbandoned },
   );
@@ -382,6 +386,22 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
       false,
     ),
   );
+  cleanup();
+
+  // C-1088: given up through the version review (不再做): nothing to undo here.
+  page(
+    {
+      ...pending,
+      card: {
+        ...pending.card,
+        resolution: "wontdo",
+        outcome: { kind: "experiment_abandoned" },
+      },
+    },
+    { setExperimentAbandoned },
+  );
+  await screen.findByText("实验·已放弃");
+  expect(screen.queryByRole("button", { name: "撤销放弃" })).toBeNull();
   cleanup();
 
   // Adopted: the tag links the adopting card; nothing left to adopt or give up.
@@ -419,4 +439,51 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
   );
   expect(document.querySelector(".card-superseded-notice")).toBeNull();
   expect(screen.queryByRole("button", { name: "放弃实验" })).toBeNull();
+});
+
+test("C-1088: a promoted version opens a development card promoted from it, or a redo story when people may not open one", async () => {
+  const promoted = experiment({
+    experiment_versions: {
+      versions: [],
+      conclusion: {
+        option: "adopt_promote",
+        choice: "采纳：直接转正",
+        decision_id: "Q-3",
+      },
+    },
+  });
+  const devTemplate = view("dev", "开发", { merge: "review" });
+  const open = async (allowed: string[]) => {
+    const { createCard } = page(promoted, {
+      templates: async () => ({
+        templates: [storyTemplate, experimentTemplate, devTemplate],
+      }),
+      preferences: async () => ({
+        auto_merge_after_minutes: null,
+        merge_gate_enabled: false,
+        review_max_rounds_ceiling: 20,
+        human_card_templates: allowed,
+      }),
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "按实验开开发卡" }),
+    );
+    const dialog = within(await screen.findByRole("dialog"));
+    const create = dialog.getByRole("button", { name: "创建" });
+    await waitFor(() =>
+      expect((create as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(create);
+    await waitFor(() => expect(createCard).toHaveBeenCalledTimes(1));
+    cleanup();
+    return createCard.mock.calls[0]?.[1];
+  };
+  expect(await open(["story", "dev"])).toMatchObject({
+    template_id: "dev",
+    adopt_experiment: { card_id: "C-1", mode: "promote" },
+  });
+  expect(await open(["story"])).toMatchObject({
+    template_id: "story",
+    adopt_experiment: { card_id: "C-1", mode: "redo" },
+  });
 });

@@ -5,6 +5,7 @@ import type {
   Attachment,
   AudioMetadata,
   Author,
+  Card,
   CardId,
   CardTemplateIcon,
   CardView,
@@ -50,6 +51,7 @@ import {
   effectivePreMergeChecks,
   eventById,
   eventsOfType,
+  experimentVersions,
   extractQualifiedReferences,
   extractReferences,
   hasVerifiedMergeNoop,
@@ -59,6 +61,7 @@ import {
   INDEPENDENT_REVIEW_DELEGATION_MAX,
   INLINE_IMAGE_MIME_TYPES,
   isDesignCard,
+  isExperimentCard,
   isHumanAuthor,
   isHumanDecider,
   isMergePrerequisite,
@@ -868,6 +871,23 @@ export function attachmentViews(
     .map(attachmentViewMapper(state));
 }
 
+/** C-1088: the versions of an experiment card, each with its files. */
+function experimentVersionsView(state: CommandState, card: Pick<Card, "id">) {
+  const read = experimentVersions(state, card);
+  const view = attachmentViewMapper(state);
+  const files = new Map(state.attachments.map((a) => [a.id, a]));
+  return {
+    ...read,
+    versions: read.versions.map((v) => ({
+      ...v,
+      attachments: v.attachment_ids.flatMap((id) => {
+        const attachment = files.get(id);
+        return attachment ? [view(attachment)] : [];
+      }),
+    })),
+  };
+}
+
 /** Attachments a decision references, in the order the requester chose (§6). */
 export function decisionAttachmentViews(
   state: CommandState,
@@ -1513,6 +1533,10 @@ export function cardDetail(
         (entry) =>
           entry.review_id || decisions.some((d) => d.id === entry.decision_id),
       ),
+    // C-1088: an experiment card's versions, v1…vN, with their files.
+    ...(isExperimentCard(card)
+      ? { experiment_versions: experimentVersionsView(state, card) }
+      : {}),
     deliveries: deliveries.map((d) => ({
       ...d,
       ...(d.system_completion

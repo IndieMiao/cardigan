@@ -385,7 +385,7 @@ test("C-1086: a done card with a trusted merge record reads merged; others have 
   expect(outcomes(state([merged(card().id, "system")]))[card().id]).toBeNull();
 });
 
-test("C-1086: the outcome order — adopted, replaced, closed another way, given up, undecided", () => {
+test("C-1086: the outcome order — adopted, replaced, given up, closed as duplicate, undecided", () => {
   const done = { status: "done" as const };
   const experiment = { experiment: true, merged: false };
   expect(
@@ -404,8 +404,12 @@ test("C-1086: the outcome order — adopted, replaced, closed another way, given
       experiment,
     ),
   ).toEqual({ kind: "experiment_adopted", card_id: "C-9" });
+  // C-1088: the owner's “放弃” answer closes it as 不再做; 重复 is no ending.
+  expect(cardOutcome({ ...done, resolution: "wontdo" }, experiment)).toEqual({
+    kind: "experiment_abandoned",
+  });
   expect(
-    cardOutcome({ ...done, resolution: "wontdo" }, experiment),
+    cardOutcome({ ...done, resolution: "duplicate" }, experiment),
   ).toBeUndefined();
   expect(
     cardOutcome(

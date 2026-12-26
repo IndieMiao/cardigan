@@ -45,7 +45,8 @@ export function cardMerged(
  * C-1086: how a done card ended. A builtin experiment is adopted, replaced by
  * the later version that continues it, given up, or still waits for the
  * owner; only the latest version of a series is undecided. Other cards show
- * their merge record. Closed another way (不再做, 重复) is not an outcome.
+ * their merge record. An experiment closed as 不再做 (C-1088's “放弃”
+ * answer) is given up too; closed as 重复 is not an outcome.
  */
 export function cardOutcome(
   card: Pick<
@@ -60,6 +61,7 @@ export function cardOutcome(
     return { kind: "experiment_adopted", card_id: card.adoption.card_id };
   if (card.resolution === "superseded" && card.superseded_by)
     return { kind: "experiment_superseded", card_id: card.superseded_by };
+  if (card.resolution === "wontdo") return { kind: "experiment_abandoned" };
   if ((card.resolution ?? "done") !== "done") return undefined;
   return card.abandoned
     ? { kind: "experiment_abandoned" }

@@ -768,6 +768,8 @@ export class ServerGit implements GitBinding {
         input.card_id,
         input.work_item_id,
         exposed,
+        input.previous_head_sha,
+        input.origin_sha,
       );
       if ("value" in staged) return staged.value;
       return await this.publishSource(

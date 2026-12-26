@@ -59,6 +59,9 @@ test("experiment filter, lane fold count and outcomes on summary rows", () => {
         resolution: "done",
         abandoned: { by: "human", at: "2026-12-27T00:00:00.000Z" },
       });
+      // C-1088: the owner answered “放弃” on the version review (不再做).
+      put(126, "done", { resolution: "wontdo" });
+      put(127, "done", { resolution: "duplicate" });
       // Still running: not an outcome yet. Not builtin: not an experiment.
       put(123, "in_progress");
       put(124, "done", { template: "dev", template_version: 2 });
@@ -83,7 +86,7 @@ test("experiment filter, lane fold count and outcomes on summary rows", () => {
 
     expect(ids("experiment=pending&limit=50")).toEqual(["C-113"]);
     expect(ids("experiment=adopted&limit=50")).toEqual(["C-120"]);
-    expect(ids("experiment=abandoned&limit=50")).toEqual(["C-122"]);
+    expect(ids("experiment=abandoned&limit=50")).toEqual(["C-122", "C-126"]);
     expect(ids("experiment=superseded&limit=50")).toEqual([
       "C-107",
       "C-111",
@@ -112,6 +115,8 @@ test("experiment filter, lane fold count and outcomes on summary rows", () => {
       card_id: "C-121",
     });
     expect(outcome("C-122")).toEqual({ kind: "experiment_abandoned" });
+    expect(outcome("C-126")).toEqual({ kind: "experiment_abandoned" });
+    expect(outcome("C-127")).toBeNull();
     expect(outcome("C-123")).toBeNull();
     expect(outcome("C-124")).toEqual({ kind: "merged" });
     expect(outcome("C-125")).toBeNull();

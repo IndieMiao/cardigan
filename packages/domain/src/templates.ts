@@ -381,6 +381,19 @@ export const experimentCardTemplate = {
     },
   ],
 } as const satisfies CardTemplate;
+/**
+ * C-1088: one experiment card iterates v1→v2→v3. After PM acceptance of each
+ * report the owner gets one completion review: another version (from the
+ * previous version's commit), adopt it (redo from mainline or promote), or
+ * abandon it. Cards pinned to v1 keep completing on PM acceptance alone.
+ */
+export const experimentCardTemplateV2 = {
+  ...experimentCardTemplate,
+  version: 2,
+  description:
+    "技术验证与原型：从起点开工作区，交实验报告，所有者逐版验收，不合并",
+  completion: { mode: "review", reviewer: "human" },
+} as const satisfies CardTemplate;
 /** C-946: whether a card uses the experiment template. */
 export function isExperimentCard(card: Pick<Card, "template">): boolean {
   return card.template === EXPERIMENT_TEMPLATE_ID;
@@ -409,7 +422,7 @@ export function builtinCardTemplatesForFlow(
         integrationCardTemplate,
         uiCardTemplate,
         releaseCardTemplate,
-        experimentCardTemplate,
+        experimentCardTemplateV2,
       ]
     : builtinCardTemplates;
 }
@@ -423,6 +436,7 @@ export const builtinCardTemplateVersions: readonly CardTemplate[] = [
   uiCardTemplate,
   releaseCardTemplate,
   experimentCardTemplate,
+  experimentCardTemplateV2,
 ];
 
 /** Creation-time input for UI implementations and design-first templates (including copies).

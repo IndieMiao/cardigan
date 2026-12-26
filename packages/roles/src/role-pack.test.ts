@@ -777,6 +777,13 @@ test("C-948: pm picks the experiment template, adds a tester and restarts adopte
     "变基到最新主线后照常预检、代码审核和合并检查",
     "审核看相对主线的完整差异",
     "命中高危路径照常配独立复核",
+    // C-1088: one card per experiment, however many versions.
+    "都在这一张卡里",
+    "“再改一版”",
+    "不要每版开新卡",
+    "“采纳：从主线重做”或“采纳：直接转正”",
+    "从实验最后一版的固定提交开始",
+    "“放弃”",
   ])
     expect(PM_EXPERIMENT_TEMPLATE_RULE).toContain(phrase);
   for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
@@ -801,6 +808,8 @@ test("C-1089: pm starts hands-on requirements as an experiment card and keeps me
     // 3. installable or openable output and screenshots on every version
     "每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图",
     "验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物",
+    // C-1088: experiment@2 raises that decision itself.
+    "实验模板第 2 版的卡由系统在 PM 验收后自动发这一条，PM 不另发",
     // no rule is relaxed
     "采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核",
     "实验阶段不合并，不因此放宽任何审核、合并或安全规则",
@@ -833,6 +842,9 @@ test("C-948: the experiment report guidance names four parts and stays out of ev
     "关键数据和证据",
     "代价",
     "建议下一步",
+    // C-1088: each version's install package, on top of the last version.
+    "安装包和截图用 `upload_attachment` 传到这次交付上",
+    "在当前提交上继续改",
   ])
     expect(EXPERIMENT_PRODUCER_PROMPT).toContain(phrase);
   // Delivered only on an experiment producer's start or wake (host worktree).

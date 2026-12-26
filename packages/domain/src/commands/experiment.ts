@@ -1,13 +1,16 @@
+import { isDecisionOther } from "../decision-other.js";
 import type {
   Assignment,
   Attachment,
   Card,
+  Decision,
   Delivery,
   DeliveryEvidence,
+  Review,
   WorkItem,
 } from "../entities.js";
 import type { Result } from "../errors.js";
-import type { AttachmentId } from "../ids.js";
+import type { AttachmentId, DecisionId, DeliveryId, ReviewId } from "../ids.js";
 import type {
   AttachmentStore,
   DeliveryVerifier,
@@ -62,11 +65,12 @@ function checkCapture(
   c: ExperimentCapture,
   assignment: Assignment,
   ref: string,
+  origin: string | undefined,
 ): string | undefined {
   if (!fullSha(c.start_sha) || !fullSha(c.head_sha))
     return "实验提交不是完整的提交号";
-  if (assignment.base_sha && c.start_sha !== assignment.base_sha)
-    return "实验起点与工作区登记的起点不一致";
+  const start = origin ?? assignment.base_sha;
+  if (start && c.start_sha !== start) return "实验起点与工作区登记的起点不一致";
   if (!Number.isSafeInteger(c.commits) || c.commits < 0)
     return "实验提交数不合法";
   const fresh = c.head_sha !== c.start_sha;
@@ -94,6 +98,10 @@ export async function prepareExperiment(
   assignment: Assignment,
   verifier: DeliveryVerifier,
   store: AttachmentStore | undefined,
+  /** C-1088: the previous report's commit, which this one must continue. */
+  previous?: string,
+  /** C-1088: the first report's start, the base of every version's patch. */
+  origin?: string,
 ): Promise<Result<PreparedExperiment | undefined>> {
   if (!verifier.captureExperiment)
     return failed("本主机不能读取实验工作区，实验报告暂时无法交付");
@@ -103,6 +111,8 @@ export async function prepareExperiment(
       assignment,
       card_id: card.id,
       work_item_id: item.id,
+      ...(previous ? { previous_head_sha: previous } : {}),
+      ...(origin ? { origin_sha: origin } : {}),
     });
   } catch {
     return failed("读取实验工作区的提交失败，请稍后重新提交");
@@ -111,7 +121,7 @@ export async function prepareExperiment(
   const c = captured.value;
   if (c === undefined) return { ok: true, value: undefined };
   const ref = experimentRef(card.id, item.id);
-  const invalid = checkCapture(c, assignment, ref);
+  const invalid = checkCapture(c, assignment, ref, origin);
   if (invalid) return failed(invalid);
   let patch: StoredAttachment | undefined;
   if (c.patch) {
@@ -136,6 +146,7 @@ export async function prepareExperiment(
         uncommitted_changes: c.uncommitted_changes === true,
         patch_sha256: patch?.sha256 ?? null,
         ...(c.patch_omitted ? { patch_omitted: c.patch_omitted } : {}),
+        ...(previous ? { previous_head_sha: previous } : {}),
       },
     },
   };
@@ -192,7 +203,11 @@ export function emitExperimentPinned(
     (experiment.evidence.details as { experiment?: { patch_omitted?: string } })
       .experiment?.patch_omitted === "too_large";
   const body = pinned.ref
-    ? `系统已固定实验提交 ${pinned.head_sha}（起点 ${pinned.start_sha} 之后 ${pinned.commits} 个提交）到 ${pinned.ref}；${
+    ? `系统已固定实验提交 ${pinned.head_sha}（起点 ${pinned.start_sha} 之后 ${pinned.commits} 个提交${
+        pinned.previous_head_sha && pinned.previous_head_sha !== pinned.head_sha
+          ? `，接着上一版 ${pinned.previous_head_sha}`
+          : ""
+      }）到 ${pinned.ref}；${
         patch
           ? `补丁见附件 ${patch}。`
           : omitted
@@ -229,6 +244,8 @@ export function experimentEvidence(delivery: Pick<Delivery, "evidence">):
       readonly head_sha: string;
       readonly commits: number;
       readonly ref: string | null;
+      /** C-1088: the previous report's commit this one continued. */
+      readonly previous_head_sha?: string;
     }
   | undefined {
   for (const e of delivery.evidence) {
@@ -254,7 +271,332 @@ export function experimentEvidence(delivery: Pick<Delivery, "evidence">):
         head_sha: v.head_sha,
         commits: v.commits,
         ref: v.ref as string | null,
+        ...(fullSha(v.previous_head_sha)
+          ? { previous_head_sha: v.previous_head_sha }
+          : {}),
       };
   }
   return undefined;
+}
+
+const byNumber = (a: { id: string }, b: { id: string }) =>
+  Number(a.id.replace(/^\D+/u, "")) - Number(b.id.replace(/^\D+/u, ""));
+
+/**
+ * C-1088: the commit of this work item's latest report. The next version
+ * continues from it, whatever happened to that report.
+ */
+export function latestExperimentHead(
+  deliveries: readonly Delivery[],
+  work_item_id: WorkItem["id"],
+): string | undefined {
+  return deliveries
+    .filter(
+      (v) => v.work_item_id === work_item_id && v.kind !== "card_completion",
+    )
+    .sort(byNumber)
+    .map((v) => experimentEvidence(v)?.head_sha)
+    .findLast((sha) => sha !== undefined);
+}
+
+/**
+ * C-1088: the start of this work item's first report. Every version's commit
+ * count and patch run from it, so a version holds the whole experiment even
+ * when a new producer continued from the previous version's commit.
+ */
+export function experimentOrigin(
+  deliveries: readonly Delivery[],
+  work_item_id: WorkItem["id"],
+): string | undefined {
+  return deliveries
+    .filter(
+      (v) => v.work_item_id === work_item_id && v.kind !== "card_completion",
+    )
+    .sort(byNumber)
+    .map((v) => experimentEvidence(v)?.start_sha)
+    .find((sha) => sha !== undefined);
+}
+
+/** C-1088: the owner's answers on an experiment version. */
+export const EXPERIMENT_ADOPT_REDO = "adopt_redo";
+export const EXPERIMENT_ADOPT_PROMOTE = "adopt_promote";
+export const EXPERIMENT_ABANDON = "abandon";
+/** Returns the version to its producer (`resolveHumanCompletionReview`). */
+export const EXPERIMENT_ITERATE = "reject";
+export const EXPERIMENT_REVIEW_OPTIONS: Decision["options"] = [
+  {
+    key: EXPERIMENT_ADOPT_REDO,
+    description: "采纳：从主线重做",
+    impact: "验收通过，实验卡完成；PM 按实验开需求，从主线重新做",
+  },
+  {
+    key: EXPERIMENT_ADOPT_PROMOTE,
+    description: "采纳：直接转正",
+    impact:
+      "验收通过，实验卡完成；PM 开开发卡，从这一版的提交继续，变基到最新主线后照常审核合并",
+  },
+  {
+    key: EXPERIMENT_ITERATE,
+    description: "再改一版",
+    impact: "退回产出方，在这一版的提交上继续改；修改意见写在说明里",
+  },
+  {
+    key: EXPERIMENT_ABANDON,
+    description: "放弃",
+    impact: "实验卡结束，不采纳",
+  },
+];
+
+/** The records an experiment's versions are read from. */
+export interface ExperimentRecords {
+  readonly work_items: readonly WorkItem[];
+  readonly deliveries: readonly Delivery[];
+  readonly reviews: readonly Review[];
+  readonly decisions: readonly Decision[];
+  readonly attachments: readonly Attachment[];
+}
+
+/** C-1088: one report of an experiment card, as the owner reviews it. */
+export interface ExperimentVersion {
+  /** 1-based, in submission order. */
+  readonly version: number;
+  readonly delivery_id: DeliveryId;
+  readonly summary: string;
+  readonly status: Delivery["status"];
+  readonly head_sha?: string;
+  readonly previous_head_sha?: string;
+  readonly commits?: number;
+  /** The files the report lists, then those uploaded onto it (C-809). */
+  readonly attachment_ids: readonly AttachmentId[];
+  /** The latest review of the report (PM acceptance). */
+  readonly review?: {
+    readonly id: ReviewId;
+    readonly verdict: Review["verdict"];
+  };
+  /** The owner's completion review of this version. */
+  readonly owner?: {
+    readonly decision_id: DecisionId;
+    readonly status: Decision["status"];
+    readonly option?: string;
+    readonly choice?: string;
+    readonly words?: string;
+  };
+}
+export interface ExperimentVersions {
+  readonly versions: readonly ExperimentVersion[];
+  /** The owner's passing answer that ended the card, if any. */
+  readonly conclusion?: {
+    readonly option: string;
+    readonly choice: string;
+    readonly decision_id: DecisionId;
+  };
+}
+
+/**
+ * C-1088: the versions of an experiment card, v1…vN. A version is a report
+ * that was reviewed or summed up for the owner, or the newest report; a
+ * report replaced before anyone looked at it is no version.
+ */
+export function experimentVersions(
+  records: ExperimentRecords,
+  card: Pick<Card, "id">,
+): ExperimentVersions {
+  const items = records.work_items.filter((w) => w.card_id === card.id);
+  const producers = new Set(
+    items.filter((w) => w.kind === "produce").map((w) => w.id),
+  );
+  const own = new Set(items.map((w) => w.id));
+  const completions = records.deliveries.filter(
+    (v) => v.kind === "card_completion" && own.has(v.work_item_id),
+  );
+  const summed = new Map<string, Delivery[]>();
+  for (const c of completions)
+    for (const p of c.system_completion?.products ?? [])
+      summed.set(p.delivery_id, [...(summed.get(p.delivery_id) ?? []), c]);
+  const reviewed = new Set(records.reviews.map((r) => r.delivery_id));
+  const reports = records.deliveries
+    .filter(
+      (v) => producers.has(v.work_item_id) && v.kind !== "card_completion",
+    )
+    .sort(byNumber);
+  const kept = reports.filter(
+    (v, i) =>
+      i === reports.length - 1 || reviewed.has(v.id) || summed.has(v.id),
+  );
+  const live = records.attachments.filter(
+    (a) => a.card_id === card.id && !a.streamed_artifact?.expired,
+  );
+  const liveIds = new Set(live.map((a) => a.id));
+  const reviewsOf = (ids: ReadonlySet<string>) =>
+    records.decisions
+      .filter(
+        (q) =>
+          q.trigger === "completion_review" &&
+          q.card_id === card.id &&
+          q.kind === "approve" &&
+          "delivery_id" in q.target &&
+          ids.has(q.target.delivery_id),
+      )
+      .sort(byNumber);
+  // C-1077: PM Office's reading of "其他" is the answer it carried out.
+  const answerOf = (q: Decision) =>
+    q.other_reading?.option ?? q.resolution?.option;
+  const choiceOf = (q: Decision, option: string) =>
+    isDecisionOther(option)
+      ? "其他"
+      : (q.options.find((o) => o.key === option)?.description ?? option);
+  const versions = kept.map((v, i): ExperimentVersion => {
+    const pinned = experimentEvidence(v);
+    const review = records.reviews
+      .filter((r) => r.delivery_id === v.id)
+      .sort(byNumber)
+      .at(-1);
+    const asked = reviewsOf(new Set((summed.get(v.id) ?? []).map((c) => c.id)));
+    const owner =
+      asked.findLast((q) => q.status !== "superseded") ?? asked.at(-1);
+    const option = owner && answerOf(owner);
+    const words = [owner?.resolution?.raw_quote, owner?.resolution?.rationale]
+      .map((w) => w?.trim())
+      .find((w) => w);
+    return {
+      version: i + 1,
+      delivery_id: v.id,
+      summary: v.summary,
+      status: v.status,
+      ...(pinned
+        ? {
+            head_sha: pinned.head_sha,
+            commits: pinned.commits,
+            ...(pinned.previous_head_sha
+              ? { previous_head_sha: pinned.previous_head_sha }
+              : {}),
+          }
+        : {}),
+      attachment_ids: [
+        ...new Set([
+          ...v.attachments,
+          ...live
+            .filter(
+              (a) => a.attach_to.kind === "delivery" && a.attach_to.id === v.id,
+            )
+            .map((a) => a.id),
+        ]),
+      ].filter((id) => liveIds.has(id)),
+      ...(review ? { review: { id: review.id, verdict: review.verdict } } : {}),
+      ...(owner
+        ? {
+            owner: {
+              decision_id: owner.id,
+              status: owner.status,
+              ...(option ? { option, choice: choiceOf(owner, option) } : {}),
+              ...(words ? { words } : {}),
+            },
+          }
+        : {}),
+    };
+  });
+  const last = reviewsOf(new Set(completions.map((c) => c.id))).findLast(
+    (q) => {
+      const answer = answerOf(q);
+      return (
+        q.status === "resolved" &&
+        !!answer &&
+        answer !== EXPERIMENT_ITERATE &&
+        !isDecisionOther(answer)
+      );
+    },
+  );
+  const option = last && answerOf(last);
+  return {
+    versions,
+    ...(last && option
+      ? {
+          conclusion: {
+            option,
+            choice: choiceOf(last, option),
+            decision_id: last.id,
+          },
+        }
+      : {}),
+  };
+}
+
+/** The version number of the report a completion request sums up. */
+export function experimentVersionOf(
+  records: ExperimentRecords,
+  card: Pick<Card, "id">,
+  completion: Pick<Delivery, "system_completion">,
+): number | undefined {
+  const products = new Set(
+    completion.system_completion?.products.map((p) => p.delivery_id) ?? [],
+  );
+  return experimentVersions(records, card).versions.findLast((v) =>
+    products.has(v.delivery_id),
+  )?.version;
+}
+
+const draftRecords = (d: CommandDraft): ExperimentRecords => ({
+  work_items: d.list("work_items"),
+  deliveries: d.list("deliveries"),
+  reviews: d.list("reviews"),
+  decisions: d.list("decisions"),
+  attachments: d.list("attachments"),
+});
+
+/** C-1088: what the owner is asked about an experiment version. */
+export function experimentReviewOptions(
+  d: CommandDraft,
+  card: Card,
+  completion: Delivery,
+):
+  | {
+      readonly question: string;
+      readonly options: Decision["options"];
+      readonly recommended: string;
+    }
+  | undefined {
+  if (!isExperimentCard(card)) return undefined;
+  const n = experimentVersionOf(draftRecords(d), card, completion);
+  return {
+    question: `验收 ${card.id} 的实验${n ? `第 ${n} 版` : ""}（完成申请 ${completion.id}）`,
+    options: EXPERIMENT_REVIEW_OPTIONS,
+    recommended: EXPERIMENT_ADOPT_REDO,
+  };
+}
+
+/**
+ * C-1088: the owner passed an experiment version. Say on the timeline what
+ * happens next and ring PM Office (adopting needs a follow-up card); an
+ * abandoned experiment ends as not done.
+ */
+export function recordExperimentConclusion(
+  d: CommandDraft,
+  card: Card,
+  decision: Decision,
+  option: string,
+): void {
+  if (!isExperimentCard(card)) return;
+  const chosen = EXPERIMENT_REVIEW_OPTIONS.find((o) => o.key === option);
+  if (!chosen) return;
+  const n =
+    decision.kind === "approve" && "delivery_id" in decision.target
+      ? experimentVersionOf(
+          draftRecords(d),
+          card,
+          d.get("deliveries", decision.target.delivery_id),
+        )
+      : undefined;
+  d.emit(
+    "experiment_concluded",
+    card.id,
+    { card_id: card.id, decision_id: decision.id, option, version: n ?? null },
+    {
+      type: "status_change",
+      decision_id: decision.id,
+      body: `实验结论（${decision.id}${n ? `，第 ${n} 版` : ""}）：${chosen.description}。${chosen.impact}。`,
+    },
+  );
+  const after = d.card(card.id);
+  if (option === EXPERIMENT_ABANDON && after.status === "done")
+    d.put("cards", { ...after, resolution: "wontdo" });
 }

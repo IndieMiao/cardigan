@@ -94,7 +94,8 @@ export function CardOutcomeTag({
 
 /**
  * C-1086: the owner gives up a finished, undecided experiment, or takes that
- * back. Adopted or replaced versions are already decided.
+ * back. Adopted or replaced versions are already decided, and so is one the
+ * owner closed with C-1088's “放弃” answer (no `abandoned` mark to undo).
  */
 export function AbandonExperimentButton({
   card,
@@ -103,7 +104,7 @@ export function AbandonExperimentButton({
   disabled = false,
   onSaved,
 }: {
-  card: Pick<CardView, "id" | "outcome">;
+  card: Pick<CardView, "id" | "outcome" | "abandoned">;
   client: CardiganClient;
   projectId: string;
   disabled?: boolean;
@@ -114,7 +115,8 @@ export function AbandonExperimentButton({
   const kind = card.outcome?.kind;
   if (
     !client.setExperimentAbandoned ||
-    (kind !== "experiment_pending" && kind !== "experiment_abandoned")
+    (kind !== "experiment_pending" &&
+      !(kind === "experiment_abandoned" && card.abandoned))
   )
     return null;
   const abandon = kind === "experiment_pending";

@@ -53,6 +53,47 @@ test("one-run recovery requires exit proof and refuses permission messages even 
   ).toMatchObject({ retryable: false, category: "permission_denied" });
 });
 
+// C-1091: a deployment restart briefly locks the host database; that is a
+// short-lived local error, so it retries with backoff instead of going to a person.
+test("a locked host database is a transient failure with exit proof", () => {
+  const busy = Object.assign(new Error("database is locked"), {
+    code: "ERR_SQLITE_ERROR",
+    errcode: 5,
+    errstr: "database is locked",
+  });
+  expect(describePreparationFailure(busy)).toMatchObject({
+    category: "database_busy",
+    retryable: true,
+    message: "database is locked",
+  });
+  expect(preparationExecutionExited(busy)).toBe(true);
+  // SQLITE_LOCKED and extended codes count too, also through a cause chain.
+  const locked = new Error("prepare", {
+    cause: Object.assign(new Error("database table is locked"), {
+      errcode: 6 | (1 << 8),
+    }),
+  });
+  expect(describePreparationFailure(locked).category).toBe("database_busy");
+  expect(preparationExecutionExited(locked)).toBe(true);
+  expect(
+    preparationExecutionExited(
+      new PreparationError(describePreparationFailure(busy), 1, {
+        cause: busy,
+      }),
+    ),
+  ).toBe(true);
+  // The message alone names the category but never proves a process exited.
+  const text = new Error("SQLITE_BUSY: database is locked");
+  expect(describePreparationFailure(text).category).toBe("database_busy");
+  expect(preparationExecutionExited(text)).toBe(false);
+  // Other SQLite failures are not treated as transient.
+  const corrupt = Object.assign(new Error("database disk image is malformed"), {
+    errcode: 11,
+  });
+  expect(describePreparationFailure(corrupt).category).toBe("prepare_failed");
+  expect(preparationExecutionExited(corrupt)).toBe(false);
+});
+
 // C-738: a failure raised before any command ran proves nothing still executes;
 // explicit permission and configuration errors are named so they are not retried.
 test("pre-execution failures carry exit proof; permission and config errors are named", () => {
