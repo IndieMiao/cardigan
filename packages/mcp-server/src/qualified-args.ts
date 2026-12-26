@@ -13,7 +13,6 @@ import {
  */
 const ID_KEY = /(?:^|_)ids?$/u;
 const ID_LISTS = new Set([
-  "adopts",
   "affected_cards",
   "affected_work_items",
   "attachments",

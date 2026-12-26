@@ -235,8 +235,11 @@ export interface CreateCardInput {
   parent_card_id?: string;
   /** C-947: linked from both ends (adopting an experiment). */
   related_cards?: string[];
-  /** C-1086: the finished experiment this card adopts. */
-  adopts?: string;
+  /** C-1087: the experiment this card adopts, linked and marked adopted. */
+  adopt_experiment?: {
+    card_id: string;
+    mode: import("@cardigan/domain").ExperimentAdoptionMode;
+  };
   state_and_save?: import("@cardigan/domain").UiStateAndSave;
 }
 export interface CardView {
@@ -289,11 +292,13 @@ export interface CardView {
   readonly outcome?: CardOutcomeView;
   /** C-1086: the earlier experiment version this one continues. */
   readonly continues?: string;
-  /** C-1086: the experiment this card adopts, and an experiment's adopter. */
-  readonly adopts?: string;
-  readonly adopted_by?: string;
   /** C-1086: the owner gave up this finished experiment. */
   readonly abandoned?: { readonly by: string; readonly at: string };
+  /** C-1087: on an experiment card, the card that adopted it. */
+  readonly adoption?: {
+    readonly card_id: string;
+    readonly mode: import("@cardigan/domain").ExperimentAdoptionMode;
+  };
   /** C-65: human-only flag; its merge confirmation always goes to the human. */
   readonly sensitive?: boolean;
   /** C-188: PM-set risk tags; the Web only displays them (C-197). */

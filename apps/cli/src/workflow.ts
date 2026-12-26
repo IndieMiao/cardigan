@@ -49,6 +49,7 @@ import {
   updateWorkItem,
   type WorkItemId,
   type WorkItemRequirements,
+  withdrawStoryProposal,
 } from "@cardigan/domain";
 import {
   AdbSlots,
@@ -136,6 +137,7 @@ const USAGE = [
   "  cardigan card story <C-n> answer --group <C-n#m> --number <n> --text <回答> [--project <p>]  回答需求卡的一道澄清题",
   "  cardigan card story <C-n> recommend --group <C-n#m> [--number <n>] [--project <p>]  按推荐：给题号只答该题，不给则整组未答题都按推荐",
   "  cardigan card story <C-n> confirm --version <n> [--project <p>]  确认拆解方案并开出子卡；还有未答题时拒绝并列出",
+  "  cardigan card story <C-n> withdraw --version <n> --reason <原因> [--project <p>]  撤回未确认的拆解方案版本，撤回后不能再确认",
   "  cardigan assign <W-n> --role <角色> [--employee <E-n 或名字>] [--machine <机器编号>] [--recovery-source main|backup] [--confirm-same-machine] [--os <系统>] [--arch <架构>] [--tags <逗号分隔标签>] [--start] [--project <p>]",
   "  cardigan machine register|update <编号> --label <名称> --os <系统> --arch <架构> [--tags <逗号分隔标签>] [--status online|degraded|offline|draining] [--project <p>]",
   "    update 的 label/os/arch 同步到该物理机器的所有已登记项目；tags/status 只修改当前项目。",
@@ -395,7 +397,7 @@ function cardHighRisk(args: readonly string[], io: CliIo): number {
 }
 
 const CARD_STORY_USAGE =
-  "用法：cardigan card story <C-n> answer --group <C-n#m> --number <n> --text <回答> | recommend --group <C-n#m> [--number <n>] | confirm --version <n>";
+  "用法：cardigan card story <C-n> answer --group <C-n#m> --number <n> --text <回答> | recommend --group <C-n#m> [--number <n>] | confirm --version <n> | withdraw --version <n> --reason <原因>";
 
 /**
  * C-1074: the human's story replies and proposal confirmation, as in the
@@ -410,6 +412,7 @@ async function cardStory(args: readonly string[], io: CliIo): Promise<number> {
     answer: ["group", "number", "text"],
     recommend: ["group", "number"],
     confirm: ["version"],
+    withdraw: ["version", "reason"],
   };
   const own = action === undefined ? undefined : allowed[action];
   if (!parsedId.ok || positionals.length !== 2 || !own)
@@ -456,11 +459,16 @@ async function cardStory(args: readonly string[], io: CliIo): Promise<number> {
             group_id: group(),
             number: positive("number"),
           };
-  const version = action === "confirm" ? positive("version") : undefined;
+  const version =
+    action === "confirm" || action === "withdraw"
+      ? positive("version")
+      : undefined;
+  const reason = action === "withdraw" ? required(flags, "reason") : undefined;
   // Confirmation opens child cards, whose first producers are placed at once.
-  const store = reply
-    ? openStoreFrom(io, flags)
-    : await openPlacementStore(io, flags);
+  const store =
+    reply || reason !== undefined
+      ? openStoreFrom(io, flags)
+      : await openPlacementStore(io, flags);
   try {
     const project_id = resolveProject(store, io, optional(flags, "project"));
     const actor = resolveActor(io, project_id, store);
@@ -485,6 +493,23 @@ async function cardStory(args: readonly string[], io: CliIo): Promise<number> {
           ),
       });
       io.stdout(`已记入 ${card_id} 的澄清回答`);
+      return EXIT.ok;
+    }
+    if (reason !== undefined) {
+      runCommand(store, {
+        operation: "撤回拆解方案",
+        target: card_id,
+        project_id,
+        actor,
+        reduce: (state, a, ports) =>
+          withdrawStoryProposal(
+            state,
+            a,
+            { card_id, version: version as number, reason },
+            ports,
+          ),
+      });
+      io.stdout(`已撤回 ${card_id} 拆解方案第 ${version} 版`);
       return EXIT.ok;
     }
     const repositories = projectRepositories(store, project_id);

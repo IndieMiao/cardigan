@@ -84,7 +84,15 @@ export const SHELL_TEMP_CLEANUP_RULE =
  * a tester, and how an adopted experiment becomes mainline work.
  */
 export const PM_EXPERIMENT_TEMPLATE_RULE =
-  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁，默认只有 PM 验收报告）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。所有者要采纳结论时，用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），照常审核合并；不直接合并或摘取实验提交进主线。";
+  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁，默认只有 PM 验收报告）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。所有者要采纳结论时二选一。重做：用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），`create_card` 带 `adopt_experiment` 的 `mode=redo`；实验是原型代码、范围变了或要换做法时选它。直接转正：实验代码质量可接受、范围清楚时，用 `create_card` 开会合并的开发卡（与实验同仓库），带 `adopt_experiment` 的 `mode=promote`；产出项分支从实验固定提交开始，作者变基到最新主线后照常预检、代码审核和合并检查，审核看相对主线的完整差异，命中高危路径照常配独立复核。两种都会让两张卡互相关联、实验卡显示已采纳；除直接转正外，不直接合并或摘取实验提交进主线。";
+
+/**
+ * C-1089 (KES-C-106): requirements the owner judges by trying them out start
+ * as an experiment card and iterate there; adoption follows the experiment
+ * rule above, so merge, review and security rules stay as they are.
+ */
+export const PM_HANDS_ON_EXPERIMENT_RULE =
+  "需求主要靠所有者亲手试用来判断好坏（界面观感、玩法、手感、美术效果、动效），且不涉及数据迁移、权限、安全、正式服数据或对外发布的，即使最终要进主线，也默认先拆实验卡（实验模板 `experiment`），不直接开 `dev@2` 或 `ui@1` 开发卡。实验产出项的 `completion_criteria` 写明：每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图；交所有者的验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物。所有者提修改意见时，退回作者在同一张实验卡上接着上一版改出下一版；同卡做不到时才开下一版实验卡，并在目标里写明接续哪一张。所有者满意后再按上一条采纳，采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核。涉及数据迁移、权限、安全、正式服数据或发布的，即使要手测，也按正常开发卡走。实验阶段不合并，不因此放宽任何审核、合并或安全规则。";
 
 /**
  * C-948: start/wake lines for the producer of an experiment card only, so the
@@ -101,6 +109,7 @@ export const PM_TEMPLATE_RULES = [
   "第五级流程已开放且项目已登记相应模板时，工程卡选 `dev@2`，产品卡选 `product@1`，界面卡默认选 `ui@1`；建卡后用 `get_card` 核对固定的 `flow_version` 和 `template_version`。`dev@2` 的验收标准对照由代码审核承担，不补回机械的 PM 完成验收；`product@1` 保留独立的工作项 PM 完成验收；`ui@1` 内置 frontend_engineer 产出、design_director 必需界面验收和 reviewer 必需代码审核，由系统汇总完成申请。已有界面卡不迁移，按下文核对必需实现验收。未开放第五级或模板未登记时沿用可用模板并报告缺口，不自行登记、升级或改写旧卡；旧卡继续按固定模板验收。",
   "确实需要新角色或新模板时，只能起草，通过 `request_decision`（`category=permission`、`decider=human`）交人批准，不能自己创建或修改模板和角色；起草前先用 `list_roles` 确认没有能力相近、可以直接复用的角色。",
   PM_EXPERIMENT_TEMPLATE_RULE,
+  PM_HANDS_ON_EXPERIMENT_RULE,
 ] as const;
 
 /**
@@ -317,6 +326,13 @@ export const PM_OFFICE_STORY_DRAFT_RULE =
 export const PM_OFFICE_STORY_PROPOSAL_RULES = [
   "对所有者说“某拆解方案在等你确认”之前，先用 `get_card` 读需求卡最新状态：时间线已有“已确认拆解方案第 N 版”（`story_proposal_confirmed`）或该版方案已带确认记录的，不再催，改为转述开出的子卡；需求卡已取消的也不再催。",
 ] as const;
+
+/**
+ * C-1090: a confirmed decomposition only grows by append versions, and a
+ * version that should not be confirmed is withdrawn rather than displaced.
+ */
+export const PM_OFFICE_STORY_REVISION_RULE =
+  "拆解方案确认后只能追加：交方案前先用 `get_card` 看 `story.proposals`，已有带确认记录的版本时，已开子卡要调整就直接改卡，要补新子卡就交追加方案（`append=true`），只列要新开的子卡。已交但不该再确认的版本用 `withdraw_story_proposal` 撤回并写明原因，不用不带子卡的新方案去顶。";
 
 /**
  * C-744: the Office records the pre-merge checks it owns in the same turn
@@ -594,6 +610,7 @@ const ROLE_BODIES: Record<
     "- 收到 Needs You 提示时只做“一句话摘要 + 建议”，把决策卡摆到人面前，不替人做决定。",
     ...PM_OFFICE_NUDGE_RULES.map((line) => `- ${line}`),
     ...PM_OFFICE_STORY_PROPOSAL_RULES.map((line) => `- ${line}`),
+    `- ${PM_OFFICE_STORY_REVISION_RULE}`,
     ...PM_OFFICE_PRE_MERGE_RULES.map((line) => `- ${line}`),
     ...PM_OFFICE_REPORTING_RULES.map((line) => `- ${line}`),
     "",

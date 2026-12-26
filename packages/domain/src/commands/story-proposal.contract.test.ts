@@ -14,7 +14,10 @@ import { postComment } from "./coordination.js";
 import type { CommandEffect, CommandPorts, CommandState } from "./core.js";
 import { createCard, updateCard } from "./pm.js";
 import { listNeedsYou, listNeedsYouCounts } from "./queries.js";
-import { confirmStoryProposal } from "./story-proposal.js";
+import {
+  confirmStoryProposal,
+  withdrawStoryProposal,
+} from "./story-proposal.js";
 import { markCardDone } from "./templates.js";
 import {
   actor,
@@ -24,6 +27,7 @@ import {
   ports,
   role,
   value,
+  withStandingHostOps,
 } from "./test-fixtures.js";
 
 const office = actor(4, "pm");
@@ -73,6 +77,7 @@ function setup(
     children: readonly StoryProposalChildInput[] | undefined,
     by: Actor = office,
     card_id = story.id,
+    append?: boolean,
   ) =>
     postComment(
       state,
@@ -83,6 +88,7 @@ function setup(
         story_discussion: {
           action: "propose",
           ...(children ? { children } : {}),
+          ...(append === undefined ? {} : { append }),
         },
       },
       p,
@@ -682,7 +688,7 @@ test("V-2625: completion against a summary requires that summary to be current a
       f.p,
     );
   // Another window opens a new child: the old summary no longer holds.
-  f.commit(f.propose([child("B")]));
+  f.commit(f.propose([child("B")], office, f.story.id, true));
   f.state = apply(f.state, value(f.confirm(2)));
   expect(f.current().story?.summary_entry_id).toBeUndefined();
   expect(done(summary.id)).toMatchObject({
@@ -946,4 +952,274 @@ test("C-1074: a legacy proposal default is not an answer; the human answers it b
   expect(storyDiscussionRounds(f.current().story ?? {})).toBe(1);
   f.state = apply(f.state, value(f.confirm(1)));
   expect(f.children()).toHaveLength(1);
+});
+
+const withdraw = (
+  f: ReturnType<typeof setup>,
+  version: number,
+  by: Actor = office,
+  reason = "已直接改在已开的卡上",
+  state = f.state,
+) =>
+  withdrawStoryProposal(
+    state,
+    by,
+    { card_id: f.story.id, version, reason },
+    f.p,
+  );
+
+const pending = (f: ReturnType<typeof setup>) =>
+  value(listNeedsYou(f.state, human, clock)).data.story_proposals;
+
+test("C-1090: an unconfirmed version can be withdrawn; it leaves Needs You and cannot be confirmed", () => {
+  const f = setup();
+  const plan = f.commit(f.propose([child("A"), child("B")]));
+  expect(pending(f)).toHaveLength(1);
+  const result = value(withdraw(f, 1));
+  f.state = apply(f.state, result);
+  const entry = f.state.timeline.find((e) =>
+    e.body.startsWith("拆解方案第 1 版已撤回"),
+  );
+  expect(entry).toMatchObject({
+    card_id: f.story.id,
+    body: "拆解方案第 1 版已撤回：已直接改在已开的卡上",
+    author: "assignment:A-4",
+    refs: [{ kind: "timeline_entry", id: plan?.id }],
+  });
+  expect(f.current().story?.proposals?.[0]?.withdrawn).toEqual({
+    at: clock.now(),
+    entry_id: entry?.id,
+    by: "assignment:A-4",
+    reason: "已直接改在已开的卡上",
+  });
+  expect(
+    f.state.events.filter((e) => e.type === "story_proposal_withdrawn"),
+  ).toMatchObject([{ card_id: f.story.id, payload: { version: 1 } }]);
+  expect(storyProposalConfirmable(f.current())).toBe(false);
+  expect(pending(f)).toEqual([]);
+  expect(
+    value(listNeedsYouCounts(f.state, human, clock)).data.tabs.decisions.count,
+  ).toBe(0);
+  expect(f.confirm(1)).toMatchObject({
+    ok: false,
+    error: {
+      code: "illegal_transition",
+      message: "拆解方案第 1 版已撤回，不能确认",
+    },
+  });
+  expect(f.children()).toEqual([]);
+  // Withdrawn once is final; a later version is confirmable as usual.
+  expect(withdraw(f, 1)).toMatchObject({
+    ok: false,
+    error: { code: "illegal_transition" },
+  });
+  f.commit(f.propose([child("A")]));
+  expect(pending(f)).toMatchObject([{ version: 2 }]);
+  f.state = apply(f.state, value(f.confirm(2)));
+  expect(f.children()).toHaveLength(1);
+});
+
+test("C-1090: PM Office, PM Ops and the human may withdraw; others, empty reasons and unknown versions are refused", () => {
+  const f = setup();
+  f.commit(f.propose([child("A")]));
+  const ops = {
+    ...f.state,
+    assignments: f.state.assignments.map((a) =>
+      a.scope === "standing" ? { ...a, standing_mode: "ops" as const } : a,
+    ),
+  };
+  const hostOps = withStandingHostOps(f.state);
+  for (const [state, by] of [
+    [f.state, actor(3, "pm")],
+    [f.state, actor(1, "coder")],
+    [hostOps, actor(11, "host_ops")],
+    [f.state, { kind: "system", project_id: human.project_id } as Actor],
+  ] as const)
+    expect(withdraw(f, 1, by, "原因", state)).toMatchObject({
+      ok: false,
+      error: {
+        code: expect.stringMatching(/^(unauthorized|forbidden_tool)$/u),
+      },
+    });
+  expect(withdraw(f, 1, office, " ")).toMatchObject({
+    ok: false,
+    error: { code: "validation_failed" },
+  });
+  expect(withdraw(f, 7)).toMatchObject({
+    ok: false,
+    error: { code: "not_found" },
+  });
+  expect(withdraw(f, 1, office, "原因", ops).ok).toBe(true);
+  expect(withdraw(f, 1, human).ok).toBe(true);
+  expect(f.current().story?.proposals?.[0]?.withdrawn).toBeUndefined();
+});
+
+test("C-1090: a confirmed version cannot be withdrawn, and withdrawing a later one keeps it and its cards", () => {
+  const f = setup();
+  f.commit(f.propose([child("A"), child("B")]));
+  f.state = apply(f.state, value(f.confirm(1)));
+  const opened = f.children().map((c) => c.id);
+  expect(withdraw(f, 1)).toMatchObject({
+    ok: false,
+    error: {
+      code: "illegal_transition",
+      message: expect.stringContaining(`第 1 版 ${opened.join("、")}`),
+    },
+  });
+  f.commit(f.propose([child("C")], office, f.story.id, true));
+  f.state = apply(f.state, value(withdraw(f, 2)));
+  expect(f.current().story?.proposals?.[0]?.confirmed?.card_ids).toEqual(
+    opened,
+  );
+  expect(f.current().story?.proposals?.[0]?.withdrawn).toBeUndefined();
+  expect(f.children().map((c) => [c.id, c.status])).toEqual(
+    opened.map((id) => [id, "todo"]),
+  );
+  expect(f.confirm(2).ok).toBe(false);
+  expect(pending(f)).toEqual([]);
+});
+
+test("C-1090: after a confirmation a full proposal is refused naming the cards already opened", () => {
+  const f = setup();
+  f.commit(f.propose([child("A"), child("B")]));
+  f.state = apply(f.state, value(f.confirm(1)));
+  const opened = f.children().map((c) => c.id);
+  // Drafted before the owner's confirmation landed: the rewrite of A and B.
+  const refused = f.propose([child("A"), child("B 改"), child("C")]);
+  expect(refused).toMatchObject({
+    ok: false,
+    error: {
+      code: "illegal_transition",
+      message: expect.stringContaining(
+        `拆解方案已确认（第 1 版 ${opened.join("、")}）`,
+      ),
+      details: { confirmed: [{ version: 1, card_ids: opened }] },
+    },
+  });
+  expect(f.current().story?.proposals).toHaveLength(1);
+  // A text-only proposal stays an ordinary comment.
+  expect(f.propose(undefined).ok).toBe(true);
+  // An append proposal needs a confirmed version and children.
+  const g = setup();
+  expect(g.propose([child("A")], office, g.story.id, true)).toMatchObject({
+    ok: false,
+    error: { code: "illegal_transition" },
+  });
+  expect(f.propose(undefined, office, f.story.id, true)).toMatchObject({
+    ok: false,
+    error: { code: "validation_failed" },
+  });
+});
+
+test("C-1090: an append proposal may not repeat an opened child and confirming it opens only the new ones", () => {
+  const f = setup();
+  f.commit(f.propose([child("Login page"), child("Profile")]));
+  f.state = apply(f.state, value(f.confirm(1)));
+  const [login, profile] = f.children();
+  for (const title of ["Login page", "  login   PAGE "])
+    expect(
+      f.propose([child("New"), child(title)], office, f.story.id, true),
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "validation_failed",
+        message: expect.stringContaining(
+          `第 2 张子卡「${title}」与已开的 ${login?.id} 重复`,
+        ),
+        details: { child: 2, card_id: login?.id },
+      },
+    });
+  const entry = f.commit(
+    f.propose(
+      [
+        child("Settings", { depends_on_cards: [profile?.id as Card["id"]] }),
+        child("Export", { depends_on: [1] }),
+      ],
+      office,
+      f.story.id,
+      true,
+    ),
+  );
+  expect(entry?.body).toContain("拆解方案第 2 版（追加 2 张子卡）");
+  expect(entry?.body).toContain(`已开：第 1 版 ${login?.id}、${profile?.id}`);
+  expect(f.current().story?.proposals?.[1]).toMatchObject({
+    version: 2,
+    append: true,
+  });
+  expect(pending(f)).toMatchObject([{ version: 2 }]);
+  const result = value(f.confirm(2));
+  f.state = apply(f.state, result);
+  expect(result.data.card_ids).toHaveLength(2);
+  const [settings, exported] = result.data.card_ids.map((id) =>
+    f.state.cards.find((c) => c.id === id),
+  );
+  expect(settings).toMatchObject({
+    title: "Settings",
+    depends_on_cards: [profile?.id],
+    story_source: { version: 2, number: 1 },
+  });
+  expect(exported?.depends_on_cards).toEqual([settings?.id]);
+  expect(f.children()).toHaveLength(4);
+  // A further append is checked against every confirmed version.
+  expect(
+    f.propose([child("settings")], office, f.story.id, true),
+  ).toMatchObject({ ok: false, error: { code: "validation_failed" } });
+});
+
+test("C-1090: replay FEY-C-98 — a second full version stored after the confirmation is withdrawn and leaves the owner's list", () => {
+  const f = setup();
+  const titles = ["C99", "C100", "C101", "C102", "C103", "C104", "C105"];
+  f.commit(f.propose(titles.map((t) => child(t))));
+  f.state = apply(f.state, value(f.confirm(1)));
+  const opened = f.children().map((c) => c.id);
+  expect(opened).toHaveLength(7);
+  // Stored before C-1090: version 2 rewrote the seven and added one more.
+  const v2 = {
+    version: 2,
+    entry_id: `${f.story.id}#90` as never,
+    submitted_at: clock.now(),
+    children: [...titles, "C106"].map((t) => ({
+      ...child(`${t} 改`),
+      depends_on: [],
+      priority: 0,
+    })),
+  };
+  f.state = {
+    ...f.state,
+    cards: f.state.cards.map((c) =>
+      c.id === f.story.id && c.story
+        ? {
+            ...c,
+            story: {
+              ...c.story,
+              proposals: [...(c.story.proposals ?? []), v2],
+            },
+          }
+        : c,
+    ),
+  };
+  expect(pending(f)).toMatchObject([{ version: 2 }]);
+  expect(storyProposalConfirmable(f.current())).toBe(true);
+  // A childless version 3 does not displace it.
+  f.commit(f.propose(undefined));
+  expect(pending(f)).toMatchObject([{ version: 2 }]);
+  f.state = apply(
+    f.state,
+    value(withdraw(f, 2, office, "改动已直接改在已开的卡上并新开 C-106")),
+  );
+  expect(pending(f)).toEqual([]);
+  expect(storyProposalConfirmable(f.current())).toBe(false);
+  expect(f.confirm(2).ok).toBe(false);
+  expect(f.children().map((c) => c.id)).toEqual(opened);
+  expect(f.current().story?.proposals?.[0]?.confirmed?.card_ids).toEqual(
+    opened,
+  );
+  expect(
+    f.state.timeline.some(
+      (e) =>
+        e.card_id === f.story.id &&
+        e.body ===
+          "拆解方案第 2 版已撤回：改动已直接改在已开的卡上并新开 C-106",
+    ),
+  ).toBe(true);
 });

@@ -39,7 +39,7 @@ import {
 import { CardRecords } from "../components/CardRecords.js";
 import { CardSectionNav } from "../components/CardSectionNav.js";
 import { CardOverviewFacts, CardWorkItems } from "../components/CardSidebar.js";
-import { CardSuperseded } from "../components/CardSuperseded.js";
+import { CardAdopted, CardSuperseded } from "../components/CardSuperseded.js";
 import { CardTemplate } from "../components/CardTemplate.js";
 import { CommentBox } from "../components/CommentBox.js";
 import {
@@ -942,7 +942,7 @@ function CardContent({
                 <>
                   {card.status === "done" &&
                   (card.resolution ?? "done") === "done" &&
-                  !card.adopted_by &&
+                  !card.adoption &&
                   templateIdentity(card, detail.template).experiment ? (
                     <AdoptExperimentButton
                       detail={detail}
@@ -1007,6 +1007,9 @@ function CardContent({
         </DetailStatusRow>
         {card.outcome?.kind !== "experiment_superseded" && (
           <CardSuperseded card={card} projectId={projectId} />
+        )}
+        {card.outcome?.kind !== "experiment_adopted" && (
+          <CardAdopted card={card} projectId={projectId} />
         )}
         <CardNextStep
           detail={detail}

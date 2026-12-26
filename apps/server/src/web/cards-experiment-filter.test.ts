@@ -45,8 +45,16 @@ test("experiment filter, lane fold count and outcomes on summary rows", () => {
         superseded_by: c(113),
       });
       put(113, "done", { continues: c(112), resolution: "done" });
-      put(120, "done", { resolution: "done", adopted_by: c(121) });
-      put(121, "todo", { template: "story", adopts: c(120) });
+      put(120, "done", {
+        resolution: "done",
+        adoption: {
+          card_id: c(121),
+          mode: "redo",
+          by: "human",
+          at: "2026-12-27T00:00:00.000Z",
+        },
+      });
+      put(121, "todo", { template: "story" });
       put(122, "done", {
         resolution: "done",
         abandoned: { by: "human", at: "2026-12-27T00:00:00.000Z" },

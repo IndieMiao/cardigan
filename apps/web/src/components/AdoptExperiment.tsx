@@ -51,7 +51,7 @@ export function experimentAdoptionDraft(
       `实验卡：[${card.id} ${linkLabel(card.title)}](${href})`,
     ].join("\n\n"),
     related_cards: [card.id],
-    adopts: card.id,
+    adopt_experiment: { card_id: card.id, mode: "redo" },
   };
 }
 

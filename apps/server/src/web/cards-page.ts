@@ -359,12 +359,12 @@ export function readCardsPage(
     // C-1086: done builtin experiments by ending, as `cardOutcome` reads them.
     const doc = (path: string) => `json_extract(c.doc, '$.${path}')`;
     const finishedExperiment = `(${effectiveStatus} = 'done' AND ${inIds(templateKeySql)})`;
-    const notAdopted = `${doc("adopted_by")} IS NULL`;
+    const notAdopted = `json_type(c.doc, '$.adoption') IS NULL`;
     const normallyDone = `COALESCE(${doc("resolution")}, 'done') = 'done'`;
     const supersededExperiment = `(${finishedExperiment} AND ${notAdopted} AND ${doc("resolution")} = 'superseded' AND ${doc("superseded_by")} IS NOT NULL)`;
     const experimentOutcomes: Record<string, string> = {
       pending: `(${finishedExperiment} AND ${notAdopted} AND ${normallyDone} AND json_type(c.doc, '$.abandoned') IS NULL)`,
-      adopted: `(${finishedExperiment} AND ${doc("adopted_by")} IS NOT NULL)`,
+      adopted: `(${finishedExperiment} AND json_type(c.doc, '$.adoption') = 'object')`,
       abandoned: `(${finishedExperiment} AND ${notAdopted} AND ${normallyDone} AND json_type(c.doc, '$.abandoned') = 'object')`,
       superseded: supersededExperiment,
     };

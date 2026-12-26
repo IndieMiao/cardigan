@@ -50,14 +50,14 @@ export function cardMerged(
 export function cardOutcome(
   card: Pick<
     Card,
-    "status" | "resolution" | "superseded_by" | "adopted_by" | "abandoned"
+    "status" | "resolution" | "superseded_by" | "adoption" | "abandoned"
   >,
   facts: { readonly experiment: boolean; readonly merged: boolean },
 ): CardOutcome | undefined {
   if (card.status !== "done") return undefined;
   if (!facts.experiment) return facts.merged ? { kind: "merged" } : undefined;
-  if (card.adopted_by)
-    return { kind: "experiment_adopted", card_id: card.adopted_by };
+  if (card.adoption)
+    return { kind: "experiment_adopted", card_id: card.adoption.card_id };
   if (card.resolution === "superseded" && card.superseded_by)
     return { kind: "experiment_superseded", card_id: card.superseded_by };
   if ((card.resolution ?? "done") !== "done") return undefined;

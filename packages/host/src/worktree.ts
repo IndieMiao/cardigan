@@ -14,6 +14,7 @@ import {
   GIT_IDENTITY_CLEARED_LIMITS,
   isExperimentCard,
   pauseDiscussionFor,
+  promotionStart,
   readonlyReviewTarget,
   recordGitIdentityCleanup,
   recordReadonlyCheckout,
@@ -53,6 +54,11 @@ export interface PreparedWorktree {
   readonly start_point?: { readonly point: string; readonly sha: string };
   /** C-948: the writable worktree of an experiment card's producer. */
   readonly experiment?: true;
+  /** C-1087: a promoted card's producer, whose branch began at the experiment. */
+  readonly promotion?: {
+    readonly experiment_card_id: string;
+    readonly head_sha: string;
+  };
   /** P2a-3: a readonly verifier's writable build checkout of the same delivery. */
   readonly build?: { readonly path: string; readonly sha: string };
   /** C-630: the artifact delivery under review and the commit checked out for it. */
@@ -82,6 +88,9 @@ export function worktreeBaselinePrompt(
       ? `本卡不合并：worktree 已按起点 ${start.point === start.sha ? start.sha : `${start.point}（${start.sha}）`} detached 检出，不挂分支。`
       : undefined,
     worktree?.experiment ? EXPERIMENT_PRODUCER_PROMPT : undefined,
+    worktree?.promotion
+      ? `本卡转正自实验卡 ${worktree.promotion.experiment_card_id}：分支从实验提交 ${worktree.promotion.head_sha} 开始。交付前先变基到最新基线${baseline ? `（git rebase ${baseline.ref}）` : ""}，再照常预检和交付；审核看的是相对主线的完整差异。`
+      : undefined,
     worktree?.review_plan
       ? `本次只确认 ${worktree.review_plan} 的方案方向。只读检出是项目基线，不是待审交付；请在卡上回复方案。`
       : undefined,
@@ -371,6 +380,7 @@ export function worktreeProvider(
           ...(isExperimentProducer(request)
             ? { experiment: true as const }
             : {}),
+          ...promotedProducer(request),
           ...(build ? { build } : {}),
           ...(placed.identity_cleared
             ? { identity_cleared: placed.identity_cleared }
@@ -381,6 +391,24 @@ export function worktreeProvider(
 }
 
 /** C-948: only the producer of an experiment card gets the report guidance. */
+function promotedProducer(
+  request: WorktreeRequest,
+): Pick<PreparedWorktree, "promotion"> {
+  const promoted = request.card?.promoted_from;
+  return request.role.worktree === "write" &&
+    request.card &&
+    request.work_item &&
+    promoted &&
+    promotionStart(request.card, request.work_item)
+    ? {
+        promotion: {
+          experiment_card_id: promoted.card_id,
+          head_sha: promoted.head_sha,
+        },
+      }
+    : {};
+}
+
 function isExperimentProducer(request: WorktreeRequest): boolean {
   return (
     request.role.worktree === "write" &&

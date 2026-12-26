@@ -75,6 +75,11 @@ import {
   type DesignOutcomeInput,
 } from "./design-outcome.js";
 import {
+  type AdoptExperimentInput,
+  prepareExperimentAdoption,
+  recordExperimentAdoption,
+} from "./experiment-adoption.js";
+import {
   applyExperimentLink,
   checkNewCardExperimentLinks,
   type ExperimentLinkInput,
@@ -130,6 +135,8 @@ export type CreateCardParams = Pick<
   CardDependencyInput &
   ExperimentLinkInput & {
     readonly template_id?: string;
+    /** C-1087: adopt a finished experiment card (redo or promote). */
+    readonly adopt_experiment?: AdoptExperimentInput;
     readonly work_item_requirements?: Readonly<
       Record<string, WorkItemRequirements>
     >;
@@ -402,6 +409,10 @@ export function createCardInDraft(
       repo,
       base_branch,
     } = prepareCardCreation(d, p, options);
+    const adoption =
+      p.adopt_experiment === undefined
+        ? undefined
+        : prepareExperimentAdoption(d, p.adopt_experiment, { template, repo });
     if (parent?.story) {
       if (parent.story.summary_entry_id) {
         const { summary_entry_id: _old, ...story } = parent.story;
@@ -444,7 +455,12 @@ export function createCardInDraft(
       flow_version,
       merge_policy: template.merge,
       out_of_scope: p.out_of_scope ?? [],
-      related_cards: [...new Set(p.related_cards ?? [])],
+      related_cards: [
+        ...new Set([
+          ...(p.related_cards ?? []),
+          ...(adoption ? [adoption.experiment.id] : []),
+        ]),
+      ],
       created_by: d.author,
       created_at: d.now,
       ...(p.deadline ? { deadline: p.deadline } : {}),
@@ -479,6 +495,18 @@ export function createCardInDraft(
         d.ids.next(state.project_id, "work_item"),
       ]),
     );
+    if (adoption?.promotion && adoption.producer_key) {
+      const producer = ids.get(adoption.producer_key);
+      ensure(producer, "invariant_violation", "Missing promoted producer");
+      card = {
+        ...card,
+        promoted_from: {
+          ...adoption.promotion,
+          producer_work_item_id: producer,
+        },
+      };
+      d.put("cards", card);
+    }
     for (const w of template.work_items) {
       const itemId = ids.get(w.key);
       ensure(itemId, "invariant_violation", "Missing template item");
@@ -576,6 +604,7 @@ export function createCardInDraft(
           refs: [{ kind: "card", id: card.id }],
         },
       );
+    if (adoption) recordExperimentAdoption(d, card, adoption);
     recordFrameworkLinks(d, card);
     return card;
   }
@@ -774,13 +803,11 @@ export function updateCard(
       );
       return applyMergeClassification(d, card, p.merge_classification);
     }
-    if (p.continues !== undefined || p.adopts !== undefined) {
+    if (p.continues !== undefined) {
       ensure(
-        Object.keys(p).every((key) =>
-          ["card_id", "continues", "adopts"].includes(key),
-        ),
+        Object.keys(p).every((key) => ["card_id", "continues"].includes(key)),
         "validation_failed",
-        "实验接续和采纳不能与其他卡片修改混用",
+        "实验接续不能与其他卡片修改混用",
       );
       return applyExperimentLink(d, card, p);
     }

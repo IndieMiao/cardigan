@@ -3466,6 +3466,110 @@ test("Office submits a versioned decomposition through MCP; get_card shows every
   });
 });
 
+test("C-1090 Office withdraws an unconfirmed proposal over MCP and append reaches the domain", async () => {
+  store.uow.run((tx) => {
+    const owner = tx.assignments
+      .list(project)
+      .find((a) => a.scope === "standing");
+    if (owner?.scope !== "standing") throw new Error("Missing Office");
+    tx.assignments.put(project, { ...owner, standing_mode: "office" });
+  });
+  expect((await office.listTools()).tools.map((t) => t.name)).toContain(
+    "withdraw_story_proposal",
+  );
+  const { id: card_id } = await ok<Card>(office, "create_card", {
+    title: "Need",
+    goal: "Outcome",
+    source: { kind: "quote", text: "Need" },
+    template_id: "story",
+  });
+  const child = {
+    title: "Part",
+    template_id: "general",
+    goal: "Part goal",
+    acceptance_criteria: ["Part works"],
+    owner_role: "pm",
+  };
+  const appended = await raw(office, "post_comment", {
+    card_id,
+    body: "追加",
+    story_discussion: { action: "propose", children: [child], append: true },
+  });
+  expect(appended.structuredContent).toMatchObject({
+    error: {
+      code: "illegal_transition",
+      message: "还没有已确认的拆解方案，不能交追加方案；请交完整方案",
+    },
+  });
+  await ok<TimelineEntry>(office, "post_comment", {
+    card_id,
+    body: "拆解",
+    story_discussion: { action: "propose", children: [child] },
+  });
+  expect(
+    (await raw(office, "withdraw_story_proposal", { card_id, version: 1 }))
+      .isError,
+  ).toBe(true);
+  await ok(office, "withdraw_story_proposal", {
+    card_id,
+    version: 1,
+    reason: "思路已变",
+  });
+  expect(await ok(office, "get_card", { card_id })).toMatchObject({
+    card: {
+      story: {
+        proposals: [{ version: 1, withdrawn: { reason: "思路已变" } }],
+      },
+    },
+  });
+  const again = await raw(office, "withdraw_story_proposal", {
+    card_id,
+    version: 1,
+    reason: "重复",
+  });
+  expect(again.structuredContent).toMatchObject({
+    error: { code: "illegal_transition" },
+  });
+  const pmItem = store.uow.run((tx) => {
+    const item: WorkItem = {
+      id: tx.ids.next(project, "work_item"),
+      card_id: card.id,
+      title: "PM acceptance",
+      kind: "verify",
+      role_id: "pm",
+      status: "ready",
+      required: true,
+      depends_on: [],
+      completion_criteria: ["Pass"],
+      max_review_rounds: 3,
+    };
+    tx.work_items.put(project, item);
+    return item;
+  });
+  const workItemPm = await connect(
+    store.uow.run((tx): Assignment => {
+      const assignment: Assignment = {
+        id: tx.ids.next(project, "assignment"),
+        scope: "work_item",
+        work_item_id: pmItem.id,
+        role_id: "pm",
+        role_version: 1,
+        status: "active",
+        runtime_state: "idle",
+        runtime_ref: null,
+        machine_id: "local",
+        mcp_token_id: "withdraw-story-work-item-pm",
+        created_at: "2026-01-01T00:00:00Z",
+      };
+      tx.assignments.put(project, assignment);
+      return assignment;
+    }),
+  );
+  expect((await workItemPm.listTools()).tools.map((t) => t.name)).not.toContain(
+    "withdraw_story_proposal",
+  );
+});
+
 test("C-610: post_comment passes review_alignment to the domain", async () => {
   const client = await coder();
   const result = await raw(client, "post_comment", {

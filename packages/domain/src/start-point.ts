@@ -96,3 +96,24 @@ export function worktreeUnavailablePrompt(
     ? `${reason}，系统没有准备 worktree。需要源码时请 report_blocker 写明，由 PM 用 cardigan card update --repo/--start-point（或 update_card 的 repo、start_point）补登记后继续。`
     : undefined;
 }
+
+/**
+ * C-1087: the pinned experiment commit a promoted card's producer branch
+ * starts from. Only that producer of a merge card uses it; every other item
+ * and card keeps starting from its baseline branch.
+ */
+export function promotionStart(
+  card: Pick<Card, "merge_policy" | "promoted_from">,
+  item: Pick<WorkItem, "id" | "kind">,
+): { readonly sha: string; readonly ref: string } | undefined {
+  const promoted = card.promoted_from;
+  if (
+    !promoted ||
+    card.merge_policy === "none" ||
+    item.kind !== "produce" ||
+    item.id !== promoted.producer_work_item_id ||
+    !isFullCommitSha(promoted.head_sha)
+  )
+    return undefined;
+  return { sha: promoted.head_sha, ref: promoted.ref };
+}

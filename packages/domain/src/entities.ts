@@ -108,6 +108,8 @@ export const toolNames = [
   "resolve_delegated_decision",
   // C-921: standing PM withdraws or supersedes a still-open decision.
   "withdraw_decision",
+  // C-1090: standing PM takes back an unconfirmed story proposal version.
+  "withdraw_story_proposal",
   "triage_human_action",
   "complete_host_action",
   "host_ops_read_diagnostics",
@@ -327,6 +329,14 @@ export interface Card {
    * (detached). Ignored for merge cards; a work item's own value wins.
    */
   readonly start_point?: string;
+  /**
+   * C-1087: this merge card promotes a finished experiment. Its producer's
+   * branch starts at the experiment's pinned commit; the author rebases it
+   * onto the latest baseline and the card merges like any other.
+   */
+  readonly promoted_from?: CardPromotion;
+  /** C-1087: on an experiment card, the card that adopted it (latest wins). */
+  readonly adoption?: ExperimentAdoption;
   readonly priority: CardPriority;
   readonly status: CardStatus;
   /** Scheduling fence, independent of lifecycle and historical evidence. */
@@ -353,10 +363,6 @@ export interface Card {
    * continues; that card is `superseded_by` this one.
    */
   readonly continues?: CardId;
-  /** C-1086: the finished experiment this card adopts (its `adopted_by`). */
-  readonly adopts?: CardId;
-  /** C-1086: an experiment's adopting card. */
-  readonly adopted_by?: CardId;
   /** C-1086: the owner gave up a finished experiment; no longer undecided. */
   readonly abandoned?: { readonly by: Author; readonly at: Timestamp };
   readonly template: string;
@@ -385,6 +391,30 @@ export interface Card {
   readonly merge_classification?: MergeClassification;
   readonly created_by: Author;
   readonly created_at: Timestamp;
+}
+/** C-1087: redo starts from the baseline; promote continues the experiment commit. */
+export type ExperimentAdoptionMode = "redo" | "promote";
+export interface ExperimentAdoption {
+  readonly card_id: CardId;
+  readonly mode: ExperimentAdoptionMode;
+  readonly by: Author;
+  readonly at: Timestamp;
+}
+/** C-1087: where a promoted card's producer starts. */
+export interface CardPromotion {
+  /** The finished experiment card and its producer work item. */
+  readonly card_id: CardId;
+  readonly work_item_id: WorkItemId;
+  /** The accepted report that pinned the commit. */
+  readonly delivery_id: DeliveryId;
+  /** The pinned experiment commit: the producer branch's first commit. */
+  readonly head_sha: string;
+  /** The experiment's own start commit on its baseline. */
+  readonly start_sha: string;
+  /** Central ref the experiment commit is pinned at. */
+  readonly ref: string;
+  /** This card's producer work item that starts at `head_sha`. */
+  readonly producer_work_item_id: WorkItemId;
 }
 /**
  * C-958: “提炼成规范” on a card. Rules and limits in `distillation.ts`.

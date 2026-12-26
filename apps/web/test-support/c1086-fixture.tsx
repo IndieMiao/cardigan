@@ -92,7 +92,7 @@ const cards: CardListItem[] = [
     "用 WASM 解析补丁的可行性",
     "done",
     { kind: "experiment_adopted", card_id: "C-121" },
-    { adopted_by: "C-121" },
+    { adoption: { card_id: "C-121", mode: "redo" } },
   ),
   item("C-122", "增量索引原型", "done", { kind: "experiment_abandoned" }),
   item("C-123", "图片懒加载实验", "in_progress"),
@@ -159,7 +159,7 @@ const detail = (id: string): CardDetail => {
       risk_tags: [],
       related_cards: [
         ...(listed.superseded_by ? [listed.superseded_by] : []),
-        ...(listed.adopted_by ? [listed.adopted_by] : []),
+        ...(listed.adoption ? [listed.adoption.card_id] : []),
       ],
       created_at: "2025-12-31T20:00:00.000Z",
     },

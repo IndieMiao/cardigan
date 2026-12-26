@@ -236,45 +236,63 @@ test("C-1086: a card that adopts the latest version marks it adopted", () => {
         goal: "实验结论",
         source: { kind: "quote", text: "采纳" },
         related_cards: [v4],
-        adopts: v4,
+        adopt_experiment: { card_id: v4, mode: "redo" },
       },
       io,
     ),
   );
   const adopted = apply(state, story);
   expect(cardOf(adopted, v4)).toMatchObject({
-    adopted_by: story.data.id,
+    adoption: { card_id: story.data.id, mode: "redo" },
     related_cards: [ids[2], story.data.id],
   });
-  expect(cardOf(adopted, story.data.id)).toMatchObject({
-    adopts: v4,
-    related_cards: [v4],
-  });
+  expect(cardOf(adopted, story.data.id).related_cards).toEqual([v4]);
   expect(outcomes(adopted)[v4]).toEqual({
     kind: "experiment_adopted",
     card_id: story.data.id,
   });
+  // Decided: it is no longer undecided, cannot be given up or continued.
   expect(
-    adopted.timeline.filter((t) => t.card_id === v4).map((t) => t.body),
-  ).toContain(`已被 ${story.data.id} 采纳`);
-  // Adopted once; a superseded version or an unfinished one cannot be adopted.
+    Object.values(outcomes(adopted)).some(
+      (o) => o?.kind === "experiment_pending",
+    ),
+  ).toBe(false);
+  expect(
+    setExperimentAbandoned(adopted, human, { card_id: v4, abandoned: true }, io)
+      .ok,
+  ).toBe(false);
+  expect(
+    createCard(adopted, pm, { ...experimentParams("v5"), continues: v4 }, io)
+      .ok,
+  ).toBe(false);
+  // An unfinished version cannot be adopted; a card does not both continue
+  // and adopt.
   const storyParams: CreateCardParams = {
     template_id: "story",
     title: "再采纳",
     goal: "g",
     source: { kind: "quote", text: "q" },
   };
-  for (const target of [v4, ids[0] as CardId])
-    expect(
-      createCard(adopted, human, { ...storyParams, adopts: target }, io).ok,
-    ).toBe(false);
   expect(
-    createCard(running, human, { ...storyParams, adopts: v4 }, io).ok,
+    createCard(
+      running,
+      human,
+      { ...storyParams, adopt_experiment: { card_id: v4, mode: "redo" } },
+      io,
+    ).ok,
   ).toBe(false);
-  // An experiment continues instead of adopting.
-  expect(
-    createCard(state, pm, { ...experimentParams("adopt?"), adopts: v4 }, io).ok,
-  ).toBe(false);
+  const both = createCard(
+    state,
+    pm,
+    {
+      ...experimentParams("both"),
+      continues: v4,
+      adopt_experiment: { card_id: v4, mode: "redo" },
+    },
+    io,
+  );
+  expect(both.ok).toBe(false);
+  if (!both.ok) expect(both.error.message).toMatch(/不能同时设置/);
 });
 
 test("C-1086: the owner gives up an experiment and can take that back; nobody else can", () => {
@@ -374,7 +392,12 @@ test("C-1086: the outcome order — adopted, replaced, closed another way, given
     cardOutcome(
       {
         ...done,
-        adopted_by: "C-9" as Card["id"],
+        adoption: {
+          card_id: "C-9" as Card["id"],
+          mode: "redo",
+          by: "human",
+          at: "2026-01-01T00:00:00Z",
+        },
         resolution: "superseded",
         superseded_by: "C-8" as Card["id"],
       },
