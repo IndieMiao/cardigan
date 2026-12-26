@@ -108,6 +108,8 @@ export const toolNames = [
   "resolve_delegated_decision",
   // C-921: standing PM withdraws or supersedes a still-open decision.
   "withdraw_decision",
+  // C-1090: standing PM takes back an unconfirmed story proposal version.
+  "withdraw_story_proposal",
   "triage_human_action",
   "complete_host_action",
   "host_ops_read_diagnostics",

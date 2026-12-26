@@ -270,6 +270,8 @@ describe("tool and worktree boundaries", () => {
           "review_memory_proposal",
           // C-921: withdrawing a decision belongs to the standing PM.
           "withdraw_decision",
+          // C-1090: so does withdrawing a story proposal.
+          "withdraw_story_proposal",
         ].includes(tool);
         const expected = tool.startsWith("host_ops_")
           ? false

@@ -40,6 +40,11 @@ export type StoryDiscussion =
       readonly action: "propose";
       /** C-503: a confirmable, versioned proposal; omitted keeps the text-only proposal. */
       readonly children?: readonly StoryProposalChildInput[];
+      /**
+       * C-1090: once a version is confirmed, a new version only lists the
+       * children still to open; confirming it opens just those.
+       */
+      readonly append?: boolean;
     };
 
 /** One planned child card as the Office submits it. */
@@ -80,11 +85,21 @@ export interface StoryProposal {
   readonly entry_id: TimelineEntryId;
   readonly submitted_at: string;
   readonly children: readonly StoryProposalChild[];
+  /** C-1090: submitted after a confirmed version; lists only new children. */
+  readonly append?: true;
   /** Written once by the human confirmation that created every child. */
   readonly confirmed?: {
     readonly at: string;
     readonly entry_id: TimelineEntryId;
     readonly card_ids: readonly CardId[];
+  };
+  /** C-1090: an unconfirmed version taken back; it can no longer be confirmed. */
+  readonly withdrawn?: {
+    readonly at: string;
+    readonly entry_id: TimelineEntryId;
+    /** The withdrawing author, as on the timeline entry. */
+    readonly by: string;
+    readonly reason: string;
   };
 }
 
@@ -118,6 +133,13 @@ export function currentStoryProposal(
   story: StoryState | undefined,
 ): StoryProposal | undefined {
   return story?.proposals?.at(-1);
+}
+
+/** C-1090: confirmed versions in order, with the child cards each opened. */
+export function storyConfirmedProposals(story: StoryState | undefined) {
+  return (story?.proposals ?? []).flatMap((p) =>
+    p.confirmed ? [{ version: p.version, card_ids: p.confirmed.card_ids }] : [],
+  );
 }
 
 /** One round per group with a real human response, never per question or implicit default. */
@@ -170,6 +192,7 @@ export function storyProposalConfirmable(card: {
   return (
     !!proposal &&
     !proposal.confirmed &&
+    !proposal.withdrawn &&
     !card.hold &&
     !["backlog", "done", "cancelled"].includes(card.status) &&
     storyOpenQuestions(card.story) === 0

@@ -214,3 +214,42 @@ test("C-1074: story subcommands check their own flags before touching the store"
     expect(await run(args)).toBe(2);
   expect(storyState()?.question_groups).toBeUndefined();
 });
+
+test("C-1090: the CLI withdraws an unconfirmed version, which can then no longer be confirmed", async () => {
+  office({
+    action: "propose",
+    children: [
+      {
+        title: "Part",
+        template_id: "general",
+        goal: "Part goal",
+        acceptance_criteria: ["Part works"],
+        owner_role: "coder",
+      },
+    ],
+  });
+  expect(
+    await run(["card", "story", "C-1", "withdraw", "--version", "1"]),
+  ).toBe(2);
+  expect(
+    await run([
+      "card",
+      "story",
+      "C-1",
+      "withdraw",
+      "--version",
+      "1",
+      "--reason",
+      "旧思路",
+    ]),
+  ).toBe(0);
+  expect(output.join("\n")).toBe("已撤回 C-1 拆解方案第 1 版");
+  expect(storyState()?.proposals?.[0]?.withdrawn).toMatchObject({
+    reason: "旧思路",
+  });
+  expect(await run(["card", "story", "C-1", "confirm", "--version", "1"])).toBe(
+    2,
+  );
+  expect(errors.join("\n")).toContain("拆解方案第 1 版已撤回，不能确认");
+  expect(storyState()?.proposals?.[0]?.confirmed).toBeUndefined();
+});
