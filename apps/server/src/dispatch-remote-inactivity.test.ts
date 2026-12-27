@@ -291,3 +291,59 @@ test.each(["progress", "missing", "silent", "closing"] as const)(
     }
   },
 );
+
+// C-1092 (FEY-H-27): the monitor saw the terminal go away while the stop ran,
+// so the runtime was unknown when the stop settled and nothing recovered it.
+test.each([true, false])(
+  "an unknown runtime at a remote stop is settled only when its processes are proven gone (%s)",
+  async (proven) => {
+    const remote = session("claude-code");
+    const latest: HarnessActivity = {
+      assignment_id: remote.a.id,
+      run_id: remote.run.id,
+      runtime_key: JSON.stringify(remote.ref),
+      session_id: "fixture",
+      source: "claude-code:session_metadata",
+      updated_at: f.clock.now(),
+      stale_after_ms: 600_000,
+    };
+    const sessionGone = vi.fn(async () => proven);
+    const d = new Dispatcher({
+      ...f.options,
+      inactiveCancelAfterMs: 60 * 60_000,
+      harnessActivity: () => latest,
+      inspectHarnessActivity: async () =>
+        new Map([
+          [remote.a.id, { status: "stale" as const, activity: latest }],
+        ]),
+      sessionGone,
+    });
+    const release = vi.mocked(f.runtime.release);
+    const original = release.getMockImplementation()!;
+    release.mockImplementationOnce(async (ref, options) => {
+      const owner = f.state().assignments.find((a) => a.id === remote.a.id)!;
+      f.store.uow.run((tx) =>
+        tx.assignments.put(f.project, { ...owner, runtime_state: "unknown" }),
+      );
+      return original(ref, options);
+    });
+    try {
+      f.skipEvents();
+      // The inactivity alert first, then the stop at the deadline.
+      f.advance(45 * 60_000 + 1000);
+      await d.tick();
+      f.advance(15 * 60_000);
+      await d.tick();
+      await vi.waitFor(() => expect(f.latest().status).toBe("cancelled"));
+      expect(sessionGone).toHaveBeenCalledOnce();
+      const owner = f.state().assignments.find((a) => a.id === remote.a.id);
+      expect(owner).toMatchObject(
+        proven
+          ? { runtime_state: "idle", runtime_ref: null }
+          : { runtime_state: "unknown", runtime_ref: remote.ref },
+      );
+    } finally {
+      await d.close();
+    }
+  },
+);

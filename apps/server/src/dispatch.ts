@@ -120,6 +120,7 @@ import {
   settleTestReviewLimits,
   testReviewRunPrompt,
   tryHostOpsLock,
+  type UnresponsiveProof,
   unclaimedResourceKeys,
   upgradeIdleAssignmentRoles,
   WORKTREE_LAUNCH_LEASE_MS,
@@ -214,7 +215,9 @@ import {
 } from "./dispatch-upstream-outage.js";
 import type { MergeGit } from "./git.js";
 import {
+  DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS,
   DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
+  type HostOpsPatrolDiagnosis,
   patrolHostOps,
 } from "./host-ops-patrol.js";
 import { escalatePmMergeStalls } from "./pm-merge-stall-attention.js";
@@ -244,6 +247,8 @@ export type LaunchSnapshot = Pick<
 >;
 
 export interface DispatcherOptions {
+  /** C-1092: tests substitute the worker's session exit proof. */
+  readonly sessionGone?: UnresponsiveProof["sessionGone"];
   /** Passive standing-PM observation; inactivity cancellation keeps its existing policy. */
   readonly providerFailureThreshold?: number;
   readonly providerCooldownMs?: number;
@@ -313,6 +318,13 @@ export interface DispatcherOptions {
    */
   readonly memoryDriftTick?: (project: ProjectId) => Promise<void>;
   readonly hostOpsPatrolIntervalMs?: number;
+  /**
+   * C-1093: read the host ops diagnostics before a patrol wakes host ops
+   * (`HostOpsService.patrolFindings`). Absent: every due patrol wakes it.
+   */
+  readonly hostOpsPatrolDiagnose?: HostOpsPatrolDiagnosis["diagnose"];
+  /** C-1093: the unconditional patrol wake; 6 hours by default. */
+  readonly hostOpsPatrolBackstopMs?: number;
   readonly store: Store;
   readonly runtime: Runtime &
     Partial<Pick<HerdrRuntime, "terminalActivity">> &
@@ -482,6 +494,8 @@ export class Dispatcher {
   private readonly followups = new Map<ProjectId, DecisionFollowupSchedule>();
   /** C-649: projects whose state was warmed in a read slice after start. */
   private readonly warmed = new Set<ProjectId>();
+  /** C-1093: a project's patrol diagnostics read, off the tick's path. */
+  private readonly patrols = new Map<ProjectId, Promise<void>>();
   private readonly nextRoleUpgrade = new Map<ProjectId, number>();
   /** C-788: the idle role-upgrade pass running beside dispatch, if any. */
   private roleUpgrade: Promise<void> | undefined;
@@ -632,6 +646,7 @@ export class Dispatcher {
       ...(options.scarceInactiveCancel
         ? { scarce: options.scarceInactiveCancel }
         : {}),
+      ...(options.sessionGone ? { sessionGone: options.sessionGone } : {}),
       loadState: (tx, project) => this.loadState(tx, project),
       alert: (tx, state, assignment, run, reason) => {
         if (
@@ -675,6 +690,7 @@ export class Dispatcher {
       this.upstreamOutage?.drain(),
       this.modelRefusal?.drain(),
       this.roleUpgradesSettled(),
+      ...this.patrols.values(),
     ]).then(() => {});
   }
   /** Calls on one instance serialize; cross-process attempts are guarded in SQLite. */
@@ -887,10 +903,31 @@ export class Dispatcher {
       this.options.hostOpsPatrolIntervalMs ??
         DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
     );
-    if (patrolMs !== null)
-      step("patrol_host_ops", () =>
-        patrolHostOps(store, project, this.clock, patrolMs, this.loadState),
-      );
+    if (patrolMs !== null && !this.patrols.has(project))
+      step("patrol_host_ops", () => {
+        const diagnose = this.options.hostOpsPatrolDiagnose;
+        const read = patrolHostOps(
+          store,
+          project,
+          this.clock,
+          patrolMs,
+          this.loadState,
+          diagnose
+            ? {
+                diagnose,
+                backstopMs:
+                  this.options.hostOpsPatrolBackstopMs ??
+                  DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS,
+              }
+            : undefined,
+        );
+        if (!read) return;
+        // The diagnostics probe sessions and workers; the tick does not wait.
+        const settled = read
+          .catch((error: unknown) => this.options.onError?.(error))
+          .finally(() => this.patrols.delete(project));
+        this.patrols.set(project, settled);
+      });
     // C-244: only decisions whose row changed since the last committed pass,
     // unsettled ones, and waits whose 30-minute delay is over are evaluated
     // (DecisionFollowupSchedule); the schedule learns the answers and the feed

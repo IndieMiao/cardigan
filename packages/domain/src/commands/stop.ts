@@ -13,7 +13,10 @@ import {
   ensure,
   unwrap,
 } from "./core.js";
-import { dropReleasedRetirement } from "./idle-session-retirement.js";
+import {
+  dropReleasedRetirement,
+  untouchedQueuedRun,
+} from "./idle-session-retirement.js";
 import { replayStopDeferredResume } from "./resumption.js";
 import { redeliverEscalatedBells } from "./stop-redelivery.js";
 
@@ -46,6 +49,24 @@ const pendingWork = (r: Run) =>
   !r.inactivity_stop;
 
 /**
+ * C-1092: an unknown runtime with no terminal reference and no Run that
+ * started or is starting. Nothing is left to release or to recover: no path
+ * moves it on, and every dispatch fails on it. A stop settles it.
+ */
+export function staleUnknownRuntime(a: Assignment, runs: readonly Run[]) {
+  return (
+    a.runtime_ref === null &&
+    a.runtime_state === "unknown" &&
+    runs.every(
+      (r) =>
+        r.assignment_id !== a.id ||
+        !unfinished(r.status) ||
+        untouchedQueuedRun(r),
+    )
+  );
+}
+
+/**
  * `cardigan assignment stop` for a work-item Assignment, in two steps around
  * the terminal release.
  *
@@ -67,6 +88,10 @@ const pendingWork = (r: Run) =>
  * the host has already released the terminal step 1 was recorded for. The
  * settlement then still cancels that session's Runs and clears the ref, and
  * keeps never-started queued work such as the human start's Run.
+ *
+ * C-1092: step 1 on a `staleUnknownRuntime` also settles it, as step 2
+ * would: there is no terminal to release, so a later start (or, after a
+ * managed stop, new work) launches from a clean runtime state.
  */
 export function stopWorkItemAssignment(
   state: CommandState,
@@ -84,7 +109,14 @@ export function stopWorkItemAssignment(
     hold?: boolean;
   },
   ports: CommandPorts,
-): Result<CommandEffect<{ assignment: Assignment; cancelled: number }>> {
+): Result<
+  CommandEffect<{
+    assignment: Assignment;
+    cancelled: number;
+    /** C-1092: a stale unknown runtime was settled by this stop. */
+    runtime_settled?: true;
+  }>
+> {
   return command(state, actor, "stop_assignment", ports, (d) => {
     ensure(
       isAdminActor(actor),
@@ -183,6 +215,9 @@ export function stopWorkItemAssignment(
       }
       return { assignment: next, cancelled: runs.length };
     }
+    // C-1092: judged before cancelling: a queued Run already launching
+    // keeps the runtime it is starting on.
+    const stale = staleUnknownRuntime(a, d.list("runs"));
     const queued = d
       .list("runs")
       .filter(
@@ -204,11 +239,33 @@ export function stopWorkItemAssignment(
       },
       {
         type: "status_change",
-        body: hold
-          ? `Paused ${a.id}`
-          : `Stopped ${a.id}; new work starts a new session`,
+        body: `${hold ? `Paused ${a.id}` : `Stopped ${a.id}`}${
+          stale ? "; cleared its unknown runtime state (no terminal)" : ""
+        }${hold ? "" : "; new work starts a new session"}`,
       },
     );
-    return { assignment: a, cancelled: queued.length };
+    if (!stale) return { assignment: a, cancelled: queued.length };
+    const next: Assignment = {
+      ...dropReleasedRetirement(d, a, card),
+      runtime_state: unwrap(
+        transition("runtime", a.runtime_state, "session_replaced"),
+      ),
+    };
+    d.put("assignments", next);
+    d.emit(ASSIGNMENT_STOP_RELEASED, card, {
+      ...retirementWaitReceipt(a),
+      assignment_id: a.id,
+      cancelled_run_ids: [],
+      stale_runtime: true,
+    });
+    if (!hold) {
+      replayStopDeferredResume(d, next);
+      redeliverEscalatedBells(d, next);
+    }
+    return {
+      assignment: next,
+      cancelled: queued.length,
+      runtime_settled: true,
+    };
   });
 }

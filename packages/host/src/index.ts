@@ -110,6 +110,7 @@ export * from "./naming.js";
 export * from "./orphan-process-probe.js";
 export * from "./orphan-processes.js";
 export * from "./owner-message.js";
+export * from "./patrol-findings.js";
 export * from "./pm-rotation.js";
 export * from "./preparation-queue.js";
 export * from "./preview-ports.js";

@@ -94,6 +94,8 @@ export interface ServerConfig {
   readonly dispatchTimeoutMs?: number;
   readonly workerInspectionIntervalMs?: number;
   readonly hostOpsPatrolIntervalMs?: number;
+  /** C-1093: the unconditional host ops patrol wake; 6 hours by default. */
+  readonly hostOpsPatrolBackstopMs?: number;
   readonly contextUsageCacheDir?: string;
   readonly contextUsageStaleAfterMs?: number;
   /** C-741: CARDIGAN_CONTEXT_RESTART_RETRY_DELAYS_MS, comma-separated; default 2, 5, 10 minutes. */
@@ -168,6 +170,7 @@ export interface ServerEnv extends ExecutionEnv {
   readonly CARDIGAN_DISPATCH_TIMEOUT_MS?: string | undefined;
   readonly CARDIGAN_WORKER_INSPECTION_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_HOST_OPS_PATROL_INTERVAL_MS?: string | undefined;
+  readonly CARDIGAN_HOST_OPS_PATROL_BACKSTOP_MS?: string | undefined;
   readonly CARDIGAN_CONTEXT_USAGE_CACHE_DIR?: string | undefined;
   readonly CARDIGAN_CONTEXT_USAGE_STALE_AFTER_MS?: string | undefined;
   readonly CARDIGAN_CONTEXT_RESTART_RETRY_DELAYS_MS?: string | undefined;
@@ -326,6 +329,11 @@ export function resolveServerConfig(env: ServerEnv): ServerConfig {
       env.CARDIGAN_HOST_OPS_PATROL_INTERVAL_MS,
       "CARDIGAN_HOST_OPS_PATROL_INTERVAL_MS",
       1_800_000,
+    ),
+    hostOpsPatrolBackstopMs: interval(
+      env.CARDIGAN_HOST_OPS_PATROL_BACKSTOP_MS,
+      "CARDIGAN_HOST_OPS_PATROL_BACKSTOP_MS",
+      21_600_000,
     ),
     ...(nonEmpty(env.CARDIGAN_DISPATCH_INTERVAL_MS) === undefined
       ? {}

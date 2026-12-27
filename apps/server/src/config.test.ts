@@ -60,6 +60,7 @@ test("S10 defaults to loopback, port 3004 and the same user data directory as th
     providerFailureThreshold: 2,
     providerCooldownMs: 300_000,
     hostOpsPatrolIntervalMs: 1_800_000,
+    hostOpsPatrolBackstopMs: 21_600_000,
     contextUsageStaleAfterMs: 600_000,
     shutdownGraceMs: 10_000,
   });
@@ -149,6 +150,7 @@ test("reads data dir and port from the environment", () => {
     providerFailureThreshold: 3,
     providerCooldownMs: 1000,
     hostOpsPatrolIntervalMs: 1_800_000,
+    hostOpsPatrolBackstopMs: 21_600_000,
     contextUsageStaleAfterMs: 600_000,
     shutdownGraceMs: 10_000,
   });

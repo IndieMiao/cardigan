@@ -230,6 +230,7 @@ export type CommandName =
   | "request_distillation"
   | "decide_distillation"
   | "clear_released_runtime_refs"
+  | "settle_unknown_runtime"
   | "request_worktree_cleanup"
   | "request_held_assignment_resume"
   | "record_readonly_checkout"
@@ -545,6 +546,7 @@ export class CommandDraft {
       "request_worktree_cleanup",
       "request_held_assignment_resume",
       "clear_released_runtime_refs",
+      "settle_unknown_runtime",
       "record_readonly_checkout",
       "record_git_identity_cleanup",
       "record_delivery_rejection",

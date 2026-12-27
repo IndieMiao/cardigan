@@ -229,4 +229,12 @@ test("C-1094: diagnostics list machine-level rows once, to the host ops that han
   expect(other.orphan_processes).toEqual([
     expect.objectContaining({ pid: 777, assignment_ids: ["A-7"] }),
   ]);
+  // C-1093's patrol reads the same diagnostics: the stray emulator wakes
+  // only the handling host ops; the orphan still wakes its own project's.
+  const keys = async (project: "sensen" | "cardigan") =>
+    (await service.patrolFindings(project, ops[project].id)).map((f) => f.key);
+  expect(await keys("cardigan")).toContain("unregistered_emulators");
+  expect(await keys("sensen")).not.toContain("unregistered_emulators");
+  expect(await keys("sensen")).toContain("orphan_processes");
+  expect(await keys("cardigan")).not.toContain("orphan_processes");
 });
