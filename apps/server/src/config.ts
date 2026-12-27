@@ -96,6 +96,8 @@ export interface ServerConfig {
   readonly hostOpsPatrolIntervalMs?: number;
   /** C-1093: the unconditional host ops patrol wake; 6 hours by default. */
   readonly hostOpsPatrolBackstopMs?: number;
+  /** C-1095: unhandled needs_attention rows go to PM Office; 3 days by default. */
+  readonly staleAttentionMs?: number;
   readonly contextUsageCacheDir?: string;
   readonly contextUsageStaleAfterMs?: number;
   /** C-741: CARDIGAN_CONTEXT_RESTART_RETRY_DELAYS_MS, comma-separated; default 2, 5, 10 minutes. */
@@ -171,6 +173,7 @@ export interface ServerEnv extends ExecutionEnv {
   readonly CARDIGAN_WORKER_INSPECTION_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_HOST_OPS_PATROL_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_HOST_OPS_PATROL_BACKSTOP_MS?: string | undefined;
+  readonly CARDIGAN_STALE_ATTENTION_MS?: string | undefined;
   readonly CARDIGAN_CONTEXT_USAGE_CACHE_DIR?: string | undefined;
   readonly CARDIGAN_CONTEXT_USAGE_STALE_AFTER_MS?: string | undefined;
   readonly CARDIGAN_CONTEXT_RESTART_RETRY_DELAYS_MS?: string | undefined;
@@ -334,6 +337,11 @@ export function resolveServerConfig(env: ServerEnv): ServerConfig {
       env.CARDIGAN_HOST_OPS_PATROL_BACKSTOP_MS,
       "CARDIGAN_HOST_OPS_PATROL_BACKSTOP_MS",
       21_600_000,
+    ),
+    staleAttentionMs: interval(
+      env.CARDIGAN_STALE_ATTENTION_MS,
+      "CARDIGAN_STALE_ATTENTION_MS",
+      259_200_000,
     ),
     ...(nonEmpty(env.CARDIGAN_DISPATCH_INTERVAL_MS) === undefined
       ? {}

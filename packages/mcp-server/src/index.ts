@@ -241,6 +241,11 @@ export type {
   ChainCandidate,
   ChainGrant,
 } from "./tools/release-chain-signing.js";
+export {
+  type ResolveAttentionParams,
+  type ResolveAttentionToolOptions,
+  resolveAttentionTool,
+} from "./tools/resolve-attention.js";
 export { type ProbeToolOptions, runProbeTool } from "./tools/run-probe.js";
 export {
   type SharedFileToolOptions,

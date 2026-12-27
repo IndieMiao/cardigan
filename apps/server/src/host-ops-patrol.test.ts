@@ -7,7 +7,7 @@ import {
   type Runtime,
 } from "@cardigan/domain";
 import { HostOpsService, type PatrolFinding } from "@cardigan/host";
-import { recordNotification } from "@cardigan/store";
+import { moveNotification, recordNotification } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { dispatchFixture } from "../test-support/dispatch.js";
 import { recoveryFixture } from "../test-support/recovery.js";
@@ -126,6 +126,10 @@ test("C-1093: diagnostics entries wake host ops with the entries on the bell", a
     reason: "findings",
     findings: expect.arrayContaining([
       { key: "patrol_runs", count: 1, refs: [run.id] },
+    ]),
+    changed: expect.arrayContaining(["patrol_runs"]),
+    seen: expect.arrayContaining([
+      { key: "patrol_runs", count: 1, entries: [expect.any(String)] },
     ]),
   });
   expect(opsNotifications().map((n) => n.event_id)).toEqual([due?.id]);
@@ -284,7 +288,13 @@ test("C-1093: the dispatcher reads diagnostics off the tick: quiet records, find
         await next.tick();
         await next.close();
         expect(of(HOST_OPS_PATROL_DUE).map((e) => e.payload)).toEqual([
-          { assignment_id: host.id, reason: "findings", findings },
+          {
+            assignment_id: host.id,
+            reason: "findings",
+            findings,
+            changed: ["orphan_processes"],
+            seen: [{ key: "orphan_processes", count: 2, entries: ["A-7"] }],
+          },
         ]);
       } finally {
         await next.close();
@@ -295,4 +305,150 @@ test("C-1093: the dispatcher reads diagnostics off the tick: quiet records, find
   } finally {
     r.close();
   }
+});
+
+test("C-1095: entries already seen by the previous check do not wake; new entries do", async () => {
+  let findings: PatrolFinding[] = [
+    { key: "escalated", count: 2, refs: ["N-1"], entries: ["h1", "h2"] },
+    { key: "findings", count: 2, refs: ["k"], entries: ["f1", "f1"] },
+  ];
+  const diagnosis = { diagnose: vi.fn(async () => findings) };
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  const [first] = events(HOST_OPS_PATROL_DUE);
+  // The bell keeps the readable part; the hashes go to `seen`.
+  expect(first?.payload).toEqual({
+    assignment_id: ops.id,
+    reason: "findings",
+    findings: [
+      { key: "escalated", count: 2, refs: ["N-1"] },
+      { key: "findings", count: 2, refs: ["k"] },
+    ],
+    changed: ["escalated", "findings"],
+    seen: [
+      { key: "escalated", count: 2, entries: ["h1", "h2"] },
+      { key: "findings", count: 2, entries: ["f1", "f1"] },
+    ],
+  });
+  expect(opsNotifications()).toHaveLength(1);
+  // Host ops handles its bell; the same entries are there at the next check.
+  for (const n of opsNotifications())
+    moveNotification(f.store.database, {
+      project_id: f.project,
+      id: n.id,
+      event: "ack",
+    });
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  expect(events(HOST_OPS_PATROL_DUE)).toHaveLength(1);
+  expect(events(HOST_OPS_PATROL_QUIET).map((e) => e.payload)).toEqual([
+    {
+      assignment_id: ops.id,
+      reason: "unchanged",
+      seen: [
+        { key: "escalated", count: 2, entries: ["h1", "h2"] },
+        { key: "findings", count: 2, entries: ["f1", "f1"] },
+      ],
+    },
+  ]);
+  expect(opsNotifications().filter((n) => n.status !== "acked")).toEqual([]);
+  // One entry went away: still nothing new, still quiet.
+  findings = [
+    { key: "escalated", count: 1, refs: ["N-1"], entries: ["h1"] },
+    { key: "findings", count: 2, refs: ["k"], entries: ["f1", "f1"] },
+  ];
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  expect(events(HOST_OPS_PATROL_DUE)).toHaveLength(1);
+  expect(events(HOST_OPS_PATROL_QUIET)).toHaveLength(2);
+  // A new entry wakes host ops, naming the key that changed.
+  findings = [
+    { key: "escalated", count: 2, refs: ["N-1", "N-3"], entries: ["h1", "h3"] },
+    { key: "findings", count: 2, refs: ["k"], entries: ["f1", "f1"] },
+  ];
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  const wakes = events(HOST_OPS_PATROL_DUE);
+  expect(wakes).toHaveLength(2);
+  expect(wakes[1]?.payload).toMatchObject({
+    reason: "findings",
+    changed: ["escalated"],
+  });
+  expect(opsNotifications().filter((n) => n.status !== "acked")).toHaveLength(
+    1,
+  );
+});
+
+test("C-1095: a backstop wake keeps the previous check's entries as the baseline", async () => {
+  const findings: PatrolFinding[] = [
+    { key: "lost", count: 1, refs: ["A-9"], entries: ["a9"] },
+  ];
+  const diagnosis = {
+    diagnose: vi.fn(async () => findings),
+    backstopMs: 2 * INTERVAL,
+  };
+  const settle = () => {
+    for (const n of opsNotifications().filter((n) => n.status !== "acked"))
+      moveNotification(f.store.database, {
+        project_id: f.project,
+        id: n.id,
+        event: "ack",
+      });
+  };
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  settle();
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  settle();
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  settle();
+  expect(events(HOST_OPS_PATROL_DUE).map((e) => e.payload)).toEqual([
+    expect.objectContaining({ reason: "findings" }),
+    { assignment_id: ops.id, reason: "backstop" },
+  ]);
+  // After the backstop the same entry is still not new.
+  f.advance(INTERVAL);
+  await patrol(diagnosis);
+  expect(events(HOST_OPS_PATROL_DUE)).toHaveLength(2);
+  expect(events(HOST_OPS_PATROL_QUIET).at(-1)?.payload).toMatchObject({
+    reason: "unchanged",
+  });
+});
+
+test("C-1095: a C-1093 findings wake without entries is no baseline; empty checks are", async () => {
+  const findings: PatrolFinding[] = [
+    { key: "lost", count: 1, refs: ["A-9"], entries: ["a9"] },
+  ];
+  // The last wake was written before C-1095: it kept no entries.
+  f.store.uow.run((tx) =>
+    tx.events.append(f.project, {
+      id: tx.ids.nextEventId(),
+      seq: tx.ids.nextEventSequence(f.project),
+      type: HOST_OPS_PATROL_DUE,
+      actor: { kind: "system", project_id: f.project },
+      payload: {
+        assignment_id: ops.id,
+        reason: "findings",
+        findings: [{ key: "lost", count: 1, refs: ["A-9"] }],
+      },
+      created_at: f.clock.now(),
+    }),
+  );
+  f.advance(INTERVAL);
+  await patrol({ diagnose: async () => findings });
+  expect(events(HOST_OPS_PATROL_DUE)).toHaveLength(2);
+  // After an empty check the entry is new again.
+  for (const n of opsNotifications())
+    moveNotification(f.store.database, {
+      project_id: f.project,
+      id: n.id,
+      event: "ack",
+    });
+  f.advance(INTERVAL);
+  await patrol({ diagnose: async () => [] });
+  f.advance(INTERVAL);
+  await patrol({ diagnose: async () => findings });
+  expect(events(HOST_OPS_PATROL_DUE)).toHaveLength(3);
 });

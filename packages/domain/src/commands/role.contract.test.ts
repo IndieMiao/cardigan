@@ -275,25 +275,28 @@ describe("tool and worktree boundaries", () => {
         ].includes(tool);
         const expected = tool.startsWith("host_ops_")
           ? false
-          : [
-                "replace_verification_work_item",
-                "replace_primary_work_item",
-                "request_delivery_rework",
-              ].includes(tool)
+          : // C-1095: host ops and PM Office only, never a work-item role.
+            tool === "resolve_attention"
             ? kind === "standing"
-            : standingOnly && kind !== "standing"
-              ? false
-              : kind === "produce"
-                ? !["submit_review", "withdraw_review"].includes(tool)
-                : kind === "verify"
-                  ? ![
-                      "submit_delivery",
-                      "request_recheck",
-                      "request_check",
-                      "run_probe",
-                      "request_mobile_signature",
-                    ].includes(tool)
-                  : (STANDING_ROLE_TOOLS as readonly string[]).includes(tool);
+            : [
+                  "replace_verification_work_item",
+                  "replace_primary_work_item",
+                  "request_delivery_rework",
+                ].includes(tool)
+              ? kind === "standing"
+              : standingOnly && kind !== "standing"
+                ? false
+                : kind === "produce"
+                  ? !["submit_review", "withdraw_review"].includes(tool)
+                  : kind === "verify"
+                    ? ![
+                        "submit_delivery",
+                        "request_recheck",
+                        "request_check",
+                        "run_probe",
+                        "request_mobile_signature",
+                      ].includes(tool)
+                    : (STANDING_ROLE_TOOLS as readonly string[]).includes(tool);
         expect(
           validateRole(
             definition({

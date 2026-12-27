@@ -67,6 +67,8 @@ export interface ControlPlaneOptions {
   readonly hostOpsPatrolIntervalMs?: number;
   readonly hostOpsPatrolDiagnose?: DispatcherOptions["hostOpsPatrolDiagnose"];
   readonly hostOpsPatrolBackstopMs?: number;
+  /** C-1095: see `DispatcherOptions.staleAttentionMs`. */
+  readonly staleAttentionMs?: number;
   readonly store: Store;
   readonly runtime: DispatcherOptions["runtime"] &
     RuntimeMonitorOptions["runtime"];
@@ -246,6 +248,9 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
     ...(options.hostOpsPatrolBackstopMs === undefined
       ? {}
       : { hostOpsPatrolBackstopMs: options.hostOpsPatrolBackstopMs }),
+    ...(options.staleAttentionMs === undefined
+      ? {}
+      : { staleAttentionMs: options.staleAttentionMs }),
     store: options.store,
     runtime: options.runtime,
     clock,
