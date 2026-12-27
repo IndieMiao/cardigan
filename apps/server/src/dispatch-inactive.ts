@@ -5,6 +5,7 @@ import type {
   ProjectId,
   Run,
   Runtime,
+  RuntimeRef,
 } from "@cardigan/domain";
 import {
   claimInactiveRunStop,
@@ -14,7 +15,12 @@ import {
   lastInactiveStopActivity,
   startInactiveRunStop,
 } from "@cardigan/domain";
-import { type HarnessActivityInspection, tryHostOpsLock } from "@cardigan/host";
+import {
+  type HarnessActivityInspection,
+  tryHostOpsLock,
+  type UnresponsiveProof,
+  workerProof,
+} from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
 import type { Store, StoreTransactionContext } from "@cardigan/store";
 import type { StateLoader } from "./dispatch-state.js";
@@ -62,6 +68,11 @@ interface ReaperOptions {
     assignment: Assignment["id"],
   ) => HarnessActivity | undefined;
   scarce?: ScarceInactiveCancel;
+  /**
+   * C-1092: proof that a session's processes are gone, not only its
+   * terminal row (default: the worker and kernel checks of `assignment stop`).
+   */
+  sessionGone?: UnresponsiveProof["sessionGone"];
   alert(
     tx: StoreTransactionContext,
     state: CommandState,
@@ -200,6 +211,31 @@ export class InactiveRunReaper {
     const file = () =>
       this.closed ? undefined : needsInspection ? inspectedFile : cachedFile();
     const actor = { kind: "system" as const, project_id: project };
+    // C-1092: an unknown runtime is settled only on proof its processes are
+    // gone; otherwise it keeps its reference as before.
+    let sessionExitProven = false;
+    const proveSessionExit = async (stop: {
+      runtime_ref: RuntimeRef | null;
+    }) => {
+      sessionExitProven = false;
+      if (this.closed) return;
+      const state = this.options.store.uow.read((tx) =>
+        (this.options.loadState ?? loadCommandState)(tx, project),
+      );
+      const owner = state.assignments.find((v) => v.id === a.id);
+      if (
+        !owner ||
+        owner.runtime_state !== "unknown" ||
+        !stop.runtime_ref ||
+        JSON.stringify(owner.runtime_ref) !== JSON.stringify(stop.runtime_ref)
+      )
+        return;
+      sessionExitProven = await (
+        this.options.sessionGone ?? workerProof.sessionGone
+      )(this.options.runtime, state, owner, stop.runtime_ref).catch(
+        () => false,
+      );
+    };
     await runStopWorkflow(this.options, project, {
       claim: (s, p) =>
         claimInactiveRunStop(
@@ -228,6 +264,7 @@ export class InactiveRunReaper {
           },
           p,
         ),
+      beforeFinish: (_r, stop) => proveSessionExit(stop),
       finish: (s, p, r, stop, exited) =>
         exited
           ? finishInactiveRunStop(
@@ -238,6 +275,7 @@ export class InactiveRunReaper {
                 attempt_id: stop.attempt_id,
                 runtime_ref: stop.runtime_ref,
                 exited,
+                ...(sessionExitProven ? { session_exit_proven: true } : {}),
               },
               p,
             )

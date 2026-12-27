@@ -120,6 +120,7 @@ import {
   settleTestReviewLimits,
   testReviewRunPrompt,
   tryHostOpsLock,
+  type UnresponsiveProof,
   unclaimedResourceKeys,
   upgradeIdleAssignmentRoles,
   WORKTREE_LAUNCH_LEASE_MS,
@@ -244,6 +245,8 @@ export type LaunchSnapshot = Pick<
 >;
 
 export interface DispatcherOptions {
+  /** C-1092: tests substitute the worker's session exit proof. */
+  readonly sessionGone?: UnresponsiveProof["sessionGone"];
   /** Passive standing-PM observation; inactivity cancellation keeps its existing policy. */
   readonly providerFailureThreshold?: number;
   readonly providerCooldownMs?: number;
@@ -632,6 +635,7 @@ export class Dispatcher {
       ...(options.scarceInactiveCancel
         ? { scarce: options.scarceInactiveCancel }
         : {}),
+      ...(options.sessionGone ? { sessionGone: options.sessionGone } : {}),
       loadState: (tx, project) => this.loadState(tx, project),
       alert: (tx, state, assignment, run, reason) => {
         if (

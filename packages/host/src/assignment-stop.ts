@@ -13,6 +13,7 @@ import type {
 } from "@cardigan/domain";
 import {
   pausedByHuman,
+  staleUnknownRuntime,
   stopExitConfirmed,
   stopWorkItemAssignment,
 } from "@cardigan/domain";
@@ -79,6 +80,8 @@ export interface WorkItemStopResult {
   readonly held?: boolean;
   /** C-620: the session this call was asked to stop was settled or replaced. */
   readonly stale?: boolean;
+  /** C-1092: no terminal, but a stale unknown runtime state was cleared. */
+  readonly runtime_settled?: boolean;
 }
 
 /**
@@ -91,6 +94,10 @@ export async function stopWorkItemSession(
 ): Promise<WorkItemStopResult> {
   const { assignment } = entities(input);
   const ref = assignment.runtime_ref;
+  // C-1092: before the queued-Run pause below, which a stale runtime does not
+  // need: it settles in the same stop, so a managed stop keeps queued work.
+  if (ref === null && staleRuntime(input.store, input.project_id, assignment))
+    return await settleStaleRuntime(input, assignment.id);
   if (ref === null && hasQueuedRun(input.store, input.project_id, assignment)) {
     // C-624: a queued Run without a terminal (for example a start that waited
     // for capacity) can still be withdrawn: record the stop and cancel it.
@@ -106,12 +113,8 @@ export async function stopWorkItemSession(
     );
     return { released: false, aborted: stopped.cancelled > 0, held: true };
   }
-  if (ref === null) {
-    throw new AssignmentStopError(
-      `Assignment ${assignment.id} 没有在运行的终端，也没有排队的 Run，没有可停止的内容。`,
-      "usage",
-    );
-  }
+  if (ref === null)
+    throw new AssignmentStopError(nothingToStop(assignment.id), "usage");
   // C-620: the whole work-item stop, from checking the session through
   // settlement, runs under the per-Assignment launch lock. Every new session
   // goes through `launchRun`, which takes the same lock. The call is bound to
@@ -129,6 +132,70 @@ export async function stopWorkItemSession(
     await unlock();
   }
 }
+
+function staleRuntime(store: Store, project: ProjectId, a: Assignment) {
+  return store.uow.read((tx) => staleUnknownRuntime(a, tx.runs.list(project)));
+}
+
+/**
+ * C-1092: the runtime stayed unknown after its terminal reference was
+ * cleared (for example a reclaimed remote session). There is no terminal or
+ * process left to address, so the stop records itself and settles the state
+ * under the launch lock, rechecked in the same command; `assignment start`
+ * (or, after a managed stop, new work) then launches a fresh session.
+ */
+async function settleStaleRuntime(
+  input: WorkItemStopInput,
+  id: Assignment["id"],
+): Promise<WorkItemStopResult> {
+  const unlock = await launchLock(input.store, input.project_id, id);
+  if (!unlock)
+    throw new AssignmentStopError(
+      `${id} 正在启动或交接会话，没有改动；稍后重试 cardigan assignment stop ${id}。`,
+      "failure",
+    );
+  try {
+    const { assignment: current } = entities(input);
+    if (current.runtime_ref !== null)
+      return { released: false, aborted: false, stale: true };
+    if (!staleRuntime(input.store, input.project_id, current))
+      throw new AssignmentStopError(nothingToStop(current.id), "usage");
+    const stopped = input.apply((s, a, p) =>
+      stopWorkItemAssignment(
+        s,
+        a,
+        {
+          assignment_id: current.id,
+          reason: reasonOf(input),
+          hold: input.hold === true,
+        },
+        p,
+      ),
+    );
+    const held = pausedByHuman(
+      input.store.uow.read((tx) =>
+        tx.events.listAfter(
+          input.project_id,
+          current.work_item_id &&
+            tx.work_items.get(input.project_id, current.work_item_id)?.card_id,
+          0,
+        ),
+      ),
+      current.id,
+    );
+    return {
+      released: false,
+      aborted: stopped.cancelled > 0,
+      held,
+      ...(stopped.runtime_settled ? { runtime_settled: true } : {}),
+    };
+  } finally {
+    await unlock();
+  }
+}
+
+const nothingToStop = (id: Assignment["id"]) =>
+  `Assignment ${id} 没有在运行的终端，也没有排队的 Run，没有可停止的内容。`;
 
 function entities(input: WorkItemStopInput) {
   try {

@@ -619,6 +619,8 @@ export async function stopAssignment(input: {
   held?: boolean;
   /** C-620: the session this call was asked to stop was settled or replaced. */
   stale?: boolean;
+  /** C-1092: no terminal; the stale unknown runtime state was cleared. */
+  runtime_settled?: boolean;
 }> {
   // The local operator unless a resolved actor was passed (C-987: the
   // administrator's member).
@@ -1091,11 +1093,15 @@ export async function runAssignmentCommand(
           ? `${assignmentId} 的原会话已停止或已被新会话取代，没有改动。`
           : result.paused
             ? `已暂停常驻 PM ${assignmentId}，门铃将排队；用 cardigan pm start 或 assignment start 恢复。`
-            : !result.released
-              ? `已暂停 ${assignmentId}：没有终端，排队的 Run 已取消（worktree 保留）。之后的门铃会排队，不会自动起新会话；用 cardigan assignment start ${assignmentId} 恢复，或用 cardigan assignment release ${assignmentId} 释放。`
-              : result.held
-                ? `已暂停 ${assignmentId}：终端已释放${result.aborted ? "，未结束和排队的 Run 已取消" : ""}（worktree 保留）。之后的门铃会排队，不会自动起新会话；用 cardigan assignment start ${assignmentId} 恢复。`
-                : `已停止 ${assignmentId}：终端已释放${result.aborted ? "，正在进行的 Run 已结束" : ""}（worktree 和待办保留）。有新工作时会自动起新会话；如需人工暂停，用 cardigan assignment stop ${assignmentId} --hold。`,
+            : result.runtime_settled && !result.held
+              ? `已停止 ${assignmentId}：没有终端，已清除停在 unknown 的运行时状态（worktree 和待办保留）。有新工作时会自动起新会话，也可以用 cardigan assignment start ${assignmentId} 立即启动。`
+              : result.runtime_settled
+                ? `已暂停 ${assignmentId}：没有终端，已清除停在 unknown 的运行时状态${result.aborted ? "，排队的 Run 已取消" : ""}（worktree 保留）。之后的门铃会排队，不会自动起新会话；用 cardigan assignment start ${assignmentId} 恢复。`
+                : !result.released
+                  ? `已暂停 ${assignmentId}：没有终端，排队的 Run 已取消（worktree 保留）。之后的门铃会排队，不会自动起新会话；用 cardigan assignment start ${assignmentId} 恢复，或用 cardigan assignment release ${assignmentId} 释放。`
+                  : result.held
+                    ? `已暂停 ${assignmentId}：终端已释放${result.aborted ? "，未结束和排队的 Run 已取消" : ""}（worktree 保留）。之后的门铃会排队，不会自动起新会话；用 cardigan assignment start ${assignmentId} 恢复。`
+                    : `已停止 ${assignmentId}：终端已释放${result.aborted ? "，正在进行的 Run 已结束" : ""}（worktree 和待办保留）。有新工作时会自动起新会话；如需人工暂停，用 cardigan assignment stop ${assignmentId} --hold。`,
       );
       return EXIT.ok;
     }

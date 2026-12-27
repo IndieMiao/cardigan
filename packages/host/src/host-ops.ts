@@ -56,12 +56,14 @@ import {
   reviewRestartStopStarted,
   type SessionActivity,
   SILENT_RELEASE_MAX_MS,
+  settleUnknownRuntime,
   silentRun,
   silentRunSince,
   systemTurnOwner,
   type TimelineEntryId,
   type UpstreamDiagnosis,
   type UpstreamHoldDetail,
+  unknownRuntimeSettleBlocker,
   unresponsiveStandingAction,
   type WorkerInspectionRequest,
   withdrawRecoveredHostOpsAction,
@@ -112,7 +114,10 @@ import {
 import { readDeploymentDiagnostics } from "./deployment-diagnostics.js";
 import { hostOpsLockHolder, tryHostOpsLock } from "./host-ops-lock.js";
 import { idleScarceSessions } from "./idle-scarce-sessions.js";
-import { releaseExitedAgent } from "./idle-session-retirement.js";
+import {
+  releaseExitedAgent,
+  revokeRetiredTokens,
+} from "./idle-session-retirement.js";
 import { stopIdleSession } from "./idle-session-stop.js";
 import type { IosSimulators } from "./ios-simulators.js";
 import { recordRunLaunchEvidence } from "./launch-evidence.js";
@@ -159,6 +164,7 @@ import {
   releaseUnresponsiveAgent,
   silentReleaseAfterMs,
   type UnresponsiveProof,
+  workerProof,
 } from "./unresponsive-session.js";
 import { upstreamErrorNextStep } from "./upstream-error-hint.js";
 import {
@@ -826,6 +832,24 @@ export class HostOpsService {
     const remote = await this.releaseRemoteSession(project, tool, p, actor);
     if (remote && "result" in remote)
       return unwrap(store.runIdempotent(invocation, () => remote.result)).value;
+    // C-1092: a remote runtime left unknown with no live terminal is settled
+    // once the worker shows no session is left; otherwise the refusal says
+    // what to do next instead of the generic local-only rejection.
+    if (
+      tool === "host_ops_restart_assignment" &&
+      (!remote || ["terminal_not_live", "no_session"].includes(remote.refusal))
+    ) {
+      const unknown = await this.settleRemoteUnknown(project, p, actor);
+      if (unknown && "result" in unknown)
+        return unwrap(store.runIdempotent(invocation, () => unknown.result))
+          .value;
+      if (unknown)
+        throw new ToolError(
+          "illegal_transition",
+          unknownRuntimeRefusalText(unknown.refusal, unknown.assignment_id),
+          { reason: unknown.refusal },
+        );
+    }
     const contextUsage =
       p.context_session_id === undefined
         ? undefined
@@ -1523,6 +1547,126 @@ export class HostOpsService {
         message: silent
           ? `远程会话的 Run 已报失活并静默 ${Math.floor(silent / 60_000)} 分钟：已关闭终端、确认会话退出并结算；有待办时系统按受管入口新起会话。`
           : "远程会话的 Agent 进程未见存活：已关闭残留终端、确认会话退出并结算；有待办时系统按受管入口新起会话。",
+      },
+    };
+  }
+  /**
+   * C-1092: Host Ops restart of a remote managed Assignment whose runtime
+   * stayed unknown (FEY-H-27: reclaimed for inactivity, terminal gone, every
+   * dispatch refused). Under both host-ops locks, with the domain guard read
+   * before and after the worker observation: without a terminal reference
+   * there is no session to address; with one, the worker must show its
+   * terminal finished or gone and no process of the registered launch left
+   * (the `assignment stop` proof). Then the runtime is settled to idle and the
+   * owner of in-progress work is woken in a fresh session. Not a remote
+   * unknown runtime: undefined, the ordinary path decides.
+   */
+  private async settleRemoteUnknown(
+    project: ProjectId,
+    p: { target_id: string; reason?: string; context_session_id?: string },
+    actor: ToolContext["identity"]["actor"],
+  ): Promise<
+    | {
+        result: {
+          assignment_id: AssignmentId;
+          result: "runtime_settled";
+          message: string;
+        };
+      }
+    | { refusal: string; assignment_id: AssignmentId }
+    | undefined
+  > {
+    const reason = p.reason?.trim();
+    if (
+      p.context_session_id !== undefined ||
+      actor.kind !== "assignment" ||
+      !reason
+    )
+      return;
+    const { store, runtime } = this.options;
+    const read = () =>
+      store.uow.read((tx) => {
+        const state = loadCommandState(tx, project);
+        return {
+          state,
+          a: state.assignments.find((v) => v.id === p.target_id),
+        };
+      });
+    const first = read();
+    const a = first.a;
+    if (
+      hostOpsPending(first.state.events, actor.assignment_id) ||
+      !a ||
+      a.scope !== "work_item" ||
+      a.external ||
+      a.machine_id === "local" ||
+      a.runtime_state !== "unknown"
+    )
+      return;
+    const ref = a.runtime_ref;
+    const refused = (refusal: string) => ({ refusal, assignment_id: a.id });
+    const current = () => {
+      const { state, a: owner } = read();
+      if (!owner) return { reason: "session_changed" } as const;
+      const blocker = unknownRuntimeSettleBlocker(state, owner, ref);
+      if (blocker) return { reason: blocker } as const;
+      if (unfinishedBellAttempts(store.database, project, a.id).length)
+        return { reason: "delivery_in_progress" } as const;
+      return { state, owner } as const;
+    };
+    const unlock = await tryHostOpsLock(store, project, a.id);
+    if (!unlock) return refused("locked");
+    try {
+      const unlockLaunch = await tryHostOpsLock(store, project, a.id, "launch");
+      if (!unlockLaunch) return refused("locked");
+      try {
+        const before = current();
+        if ("reason" in before) return refused(before.reason);
+        if (
+          ref &&
+          !(await (this.options.unresponsiveProof ?? workerProof)
+            .sessionGone(runtime, before.state, before.owner, ref)
+            .catch(() => false))
+        )
+          return refused("exit_unconfirmed");
+        const checked = current();
+        if ("reason" in checked) return refused(checked.reason);
+        const settled = store.uow.run((tx) => {
+          const effect = settleUnknownRuntime(
+            loadCommandState(tx, project),
+            { kind: "system", project_id: project },
+            {
+              assignment_id: a.id,
+              runtime_ref: ref,
+              basis: ref ? "exit_proven" : "no_session",
+              requested_by: actor.assignment_id,
+              reason,
+            },
+            { ids: tx.ids, clock: this.clock },
+          );
+          if (!effect.ok) return false;
+          persistEffect(tx, project, effect.value);
+          revokeRetiredTokens(tx, project, a.id);
+          return true;
+        });
+        if (!settled) return refused("session_changed");
+      } finally {
+        await unlockLaunch();
+      }
+    } finally {
+      await unlock();
+    }
+    if (ref)
+      await this.options
+        .scrubCredentials?.(project, a.id, ref)
+        .catch(() => undefined);
+    return {
+      result: {
+        assignment_id: a.id,
+        result: "runtime_settled",
+        message: ref
+          ? "远程会话的运行时停在 unknown：worker 显示终端已结束、该指派登记的进程也已不在，已结算为空闲；系统按受管入口新起会话续办。"
+          : "远程会话的运行时停在 unknown 且已没有终端：已结算为空闲；系统按受管入口新起会话续办。",
       },
     };
   }
@@ -3414,6 +3558,21 @@ export function remoteRefusalText(reason: string) {
         run_not_silent: "Run 又有了活动，静默条件不再成立",
       } as Record<string, string>
     )[reason] ?? "未满足释放条件"
+  );
+}
+
+/** C-1092: why a remote unknown runtime was not settled, and what to do next. */
+export function unknownRuntimeRefusalText(reason: string, id: string) {
+  const human = `请人在 worker 上核实 ${id} 的终端和进程都已不在后，执行 cardigan assignment stop ${id} 再 cardigan assignment start ${id}`;
+  const text: Record<string, string> = {
+    exit_unconfirmed: `worker 未能确认 ${id} 的终端已结束、登记的进程也已不在（连接失败、进程仍在或没有可核对的进程登记），没有改动。下一步：worker 可连接时重试本工具；仍不能确认时，${human}`,
+    stopped_by_human: `${id} 已被人工停止，只能由人恢复。下一步：请人执行 cardigan assignment stop ${id}（清除停在 unknown 的状态）再 cardigan assignment start ${id}`,
+    run_busy: `${id} 还有已开始或正在启动的 Run，没有改动。下一步：等这一轮结束后重试本工具；${pmStopNextStep(id)}`,
+    session_changed: `${id} 的会话已更换，没有改动。下一步：重新读取诊断`,
+  };
+  return (
+    text[reason] ??
+    `${id} 的运行时停在 unknown，暂不能重启：${remoteRefusalText(reason)}。下一步：稍后重试本工具；仍不行时，${human}`
   );
 }
 

@@ -333,6 +333,12 @@ export function finishInactiveRunStop(
     attempt_id: string;
     runtime_ref: RuntimeRef;
     exited: boolean;
+    /**
+     * C-1092: the host also proved the session's processes gone (the
+     * `assignment stop` proof), not only its terminal row. Required to settle
+     * an unknown runtime: a lost terminal listing may hide a live Agent.
+     */
+    session_exit_proven?: boolean;
   },
   ports: CommandPorts,
 ) {
@@ -363,15 +369,25 @@ export function finishInactiveRunStop(
         )
       : previous;
     d.put("runs", next);
-    // Unknown/lost retains the old reference so the existing replacement path
-    // can recover it. Idle/running sessions can start fresh after this fence ends.
-    if (["running", "idle"].includes(a.runtime_state))
+    // Idle/running sessions can start fresh after this fence ends. C-1092: so
+    // can an unknown one (its disconnect was seen during the stop) once the
+    // host proved its processes gone too: a kept reference would leave the
+    // runtime unknown with no active Run, which nothing ever recovers.
+    // Without that proof, and when lost (the remote loss workflow owns it),
+    // the reference is retained.
+    const unknownSettles =
+      a.runtime_state === "unknown" && p.session_exit_proven === true;
+    if (["running", "idle"].includes(a.runtime_state) || unknownSettles)
       d.put("assignments", {
         ...a,
         runtime_state:
           a.runtime_state === "running"
             ? unwrap(transition("runtime", a.runtime_state, "run_finished"))
-            : a.runtime_state,
+            : a.runtime_state === "unknown"
+              ? unwrap(
+                  transition("runtime", a.runtime_state, "session_replaced"),
+                )
+              : a.runtime_state,
         runtime_ref: null,
       });
     const body = cancelled
