@@ -176,6 +176,16 @@ test("the worker check verifies presence, execution and the release SHA-256", as
   );
 });
 
+test("C-1097: the check runs with the binding's fixed helper node, else the first node on PATH", () => {
+  const root = temp();
+  const node = (execution: Parameters<typeof agentToolsCapability>[0]) =>
+    (agentToolsCapability(execution, "mac-mini").check as string[])[0];
+  expect(node(sshExecution(root))).toBe("node");
+  expect(
+    node({ ...sshExecution(root), helperNode: "/opt/node-24/bin/node" }),
+  ).toBe("/opt/node-24/bin/node");
+});
+
 test("the check directory follows the machine's install location", () => {
   const root = temp();
   const directory = (machine: string) =>

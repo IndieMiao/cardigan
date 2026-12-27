@@ -110,7 +110,12 @@ def main():
             return r.stdout.decode().strip()
         require(version(['hc','--version']) == 'hc ' + c['hc_version'])
         require(version(['git','--version']).startswith('git version '))
-        require(int(version(['node','--version']).lstrip('v').split('.')[0]) >= 24)
+        def major(command): return int(version(command).lstrip('v').split('.')[0])
+        # C-1097: Cardigan's own scripts need Node 24. With a fixed helper node
+        # the project's PATH may put its own (older) node first.
+        helper = c.get('helper_node')
+        if helper: require(os.path.isabs(helper) and major([helper, '--version']) >= 24 and major(['node', '--version']) > 0)
+        else: require(major(['node', '--version']) >= 24)
         require(version(['pnpm','--version']).split('.')[0] == '11')
     elif step == 'helpers':
         require(len(c['helpers']) == 3)
@@ -193,6 +198,7 @@ export function workerProbeInput(
     arch: config.worker.arch,
     os: config.worker.os,
     path: e.path,
+    ...(e.helperNode ? { helper_node: e.helperNode } : {}),
     python: e.fileHelper?.python,
     launchd: config.launchd,
     hc_version: config.hc_version,
@@ -313,6 +319,6 @@ export function workerNextAction(
     // C-709: a read-only root (SteamOS) cannot take a global npm install.
     return e.agentRoot.startsWith("/home/cardigan-workers/")
       ? `${WORKER_NEXT_ACTION[step]}\n根分区只读（SteamOS）：按 docs/steamos-worker.md 把 Node、pnpm 和 hc 装在 /home 下。`
-      : `${WORKER_NEXT_ACTION[step]}\n安装 Node 24 后：sudo npm install --global pnpm@11.7.0`;
+      : `${WORKER_NEXT_ACTION[step]}\n安装 Node 24 后：sudo npm install --global pnpm@11.7.0${e.helperNode ? `\n绑定的 helper_node（${e.helperNode}）须为 Node 24；PATH 上的 node 归项目自己选版本。` : ""}`;
   return WORKER_NEXT_ACTION[step];
 }

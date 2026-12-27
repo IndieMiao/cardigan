@@ -202,6 +202,8 @@ export interface CompileAssignmentInput {
   readonly agent_local_tests?: boolean;
   /** Read-only directory of the prebuilt attachment tools on this machine. */
   readonly agent_tools_dir?: string;
+  /** C-1097: the binding's fixed Node 24 for those tools (`CARDIGAN_NODE`). */
+  readonly agent_node?: string;
   /**
    * C-892: a PM session without a worktree reads code from this machine's
    * base clone, read-only (`CARDIGAN_REPO_GIT_DIR`, `CARDIGAN_REPO_REF`).

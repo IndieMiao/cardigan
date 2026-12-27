@@ -5,7 +5,7 @@ import { chmod, chown, lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitEnvironment, gitSafetyArguments } from "@cardigan/git-transport";
-import type { ExecutionConfig } from "@cardigan/runtime-herdr";
+import { type ExecutionConfig, workerNode } from "@cardigan/runtime-herdr";
 import type { CapabilityDefinition } from "./machine-capability-catalog.js";
 
 /** Prebuilt by `pnpm --filter @cardigan/mcp-server build:agent-tools`. */
@@ -260,7 +260,7 @@ export function agentToolsCapability(
   current: AgentToolsRelease | null = agentToolsRelease() ?? null,
 ): CapabilityDefinition {
   const command = [
-    "node",
+    workerNode(execution),
     "-e",
     AGENT_TOOLS_CHECK_SCRIPT,
     agentToolsCheckDirectory(execution, machine),

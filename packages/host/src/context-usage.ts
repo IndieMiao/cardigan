@@ -44,6 +44,7 @@ import {
   executionPaths,
   runtimeOwnsRef,
   workerLaunchPath,
+  workerNode,
   workerSessionPath,
 } from "@cardigan/runtime-herdr";
 import { captureTranscript } from "./capture-transcript.js";
@@ -119,7 +120,7 @@ async function privateTranscript(
             CLAUDE_CONTEXT_READER,
             ...alertScope,
           ]
-        : ["node", ...args];
+        : [workerNode(execution), ...args];
     const command =
       execution.mode === "agent-ssh"
         ? await agentProcessCommand(execution, remoteArgs)

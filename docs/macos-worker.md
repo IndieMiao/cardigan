@@ -118,7 +118,7 @@ cardigan worker add --project <新项目> --machine <机器> --admin <设备上�
 
 命令依次做下面这些事，中途不需要人到设备上手工改：
 
-1. **生成接入配置。** 没有 `worker-<机器>-<新项目>.yaml` 时，照这台机器在 `runtime-workers.yaml` 里的条目（地址、端口、密钥、主机公钥、跳板原样照抄）和第一个已接入项目的设置生成：账号 `cg_<项目>`（`-`、`.` 换成 `_`），UID 和 GID 取同一个数，比同机已有账号都大，并经已有项目的 SSH 只读查询设备上未被占用；HOME、工作根和 helper 路径按同机布局（`/Users/cardigan-workers/<项目>`）；PATH 里指向旧账号 HOME 的目录换成新账号的；`env` 和远程派发开关不照抄。经跳板走回连隧道的机器，自动取同机已用端口（含还没合入的草案）之后的下一个端口。已有草案时直接用它，不重新生成。
+1. **生成接入配置。** 没有 `worker-<机器>-<新项目>.yaml` 时，照这台机器在 `runtime-workers.yaml` 里的条目（地址、端口、密钥、主机公钥、跳板原样照抄）和第一个已接入项目的设置生成：账号 `cg_<项目>`（`-`、`.` 换成 `_`），UID 和 GID 取同一个数，比同机已有账号都大，并经已有项目的 SSH 只读查询设备上未被占用；HOME、工作根和 helper 路径按同机布局（`/Users/cardigan-workers/<项目>`）；PATH 里指向旧账号 HOME 的目录换成新账号的；`env` 和远程派发开关不照抄。hc 会话名按新项目生成 `<项目>-<机器>`，socket 路径超过 103 字节时依次退到项目名、`cg-<6 位摘要>`；与同机已有绑定或草案重名时报 `worker_session_taken`、不生成配置。已有项目的 `helper_node`（Cardigan 自用的 Node 24，见 docs/linux-worker.md 第 3 节）照抄，检查时同样要求它是原生 arm64。经跳板走回连隧道的机器，自动取同机已用端口（含还没合入的草案）之后的下一个端口。已有草案时直接用它，不重新生成。
 2. **跑九项检查。** 新账号还不存在时停在 SSH 或账号一步，打印**一行设备命令**，在控制主机的终端执行：它用你自己的账号把一次性设置脚本 `scp` 到设备，再 `ssh -t` 上去 `sudo` 运行，期间输入一次 sudo 密码；设备和跳板的主机公钥按 `worker-known-hosts`、`worker-jump-known-hosts` 钉死。没给 `--admin` 时命令里是 `<管理员>`，换成设备上能 sudo 的账号。
 3. **等待并自动复查。** 打印命令后每 15 秒复查一次，最多等 `--wait` 分钟（默认 30，`--wait 0` 不等）；同一行只打印一次。中途退出后重跑同一条 `worker add` 接着做，不会重新生成配置。
 4. **追加运行配置。** 九项检查都通过后，把新绑定追加进 `runtime-workers.yaml`：命令自己加锁（与 Workbench 向导同一把锁），原子替换，只加这一条，其它机器、项目和注释原样保留；条目已在且相同时不改动，不同时报冲突、不覆盖。远程派发保持关闭。
@@ -462,6 +462,7 @@ journal 与草案在 `$CARDIGAN_CONFIG_DIR/worker-onboarding/worker-a/`，目录
 | `worker_macos_arm64_required` | Intel Mac 不支持；不要用 Rosetta |
 | `worker_launchd_config_invalid` | 核对 launchd label、hc_path 和显式 Homebrew PATH |
 | `worker_macos_socket_path_too_long` | 缩短绑定 session 并重新确认配置；按实际 HOME 核对 socket 与 holder 均不超过 103 字节 |
+| `worker_session_taken` | `worker add` 生成的会话名与同机已有绑定或草案相同；核对同机各项目的 `session`，两个项目不能共用，已有绑定不自动改名 |
 | `worker_account_blocked` / `worker_directories_blocked` | 核对目录服务、实际 UID/GID/组、sudo 拒绝、父链/ACL 和安装布局 |
 | `worker_tools_blocked` / `worker_macos_app_setup_required` | 核对原生二进制、固定版本签名 App、链接和现场许可 |
 | `worker_resources_blocked` / `worker_macos_core_owner_or_capacity_required` | 核对显式 Run 容量、重载状态与旧 LaunchDaemon 已卸载且 plist 已归档 |

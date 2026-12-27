@@ -187,6 +187,7 @@ test.each([false, true])(
       secrets,
       agent_local_tests: true,
       agent_tools_dir: "/opt/cardigan/deploy/agent-tools",
+      agent_node: "/opt/node-24/bin/node",
       ...(remote
         ? {
             worker_launch: {
@@ -205,11 +206,16 @@ test.each([false, true])(
       expect(JSON.parse(material).env).toMatchObject({
         CARDIGAN_AGENT_LOCAL_TESTS: "1",
         CARDIGAN_AGENT_TOOLS: "/opt/cardigan/deploy/agent-tools",
+        // C-1097: the binding's fixed Node 24 for the attachment tools.
+        CARDIGAN_NODE: "/opt/node-24/bin/node",
       });
     else {
       expect(material).toContain("export CARDIGAN_AGENT_LOCAL_TESTS='1'");
       expect(material).toContain(
         "export CARDIGAN_AGENT_TOOLS='/opt/cardigan/deploy/agent-tools'",
+      );
+      expect(material).toContain(
+        "export CARDIGAN_NODE='/opt/node-24/bin/node'",
       );
     }
   },

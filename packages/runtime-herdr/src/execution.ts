@@ -78,6 +78,12 @@ export type ExecutionConfig = {
       /** C-1025: optional relay; the worker host/port are dialed from it. */
       readonly jump?: SshJump;
       readonly path?: string;
+      /**
+       * C-1097: absolute node for Cardigan's own worker-side scripts and
+       * attachment tools, so `path` may put a project's older Node first.
+       * Absent means the first `node` on `path`, as before.
+       */
+      readonly helperNode?: string;
       /** Project tool variables for Runs and capability checks, not SSH or host helpers. */
       readonly env?: Readonly<Record<string, string>>;
       /** Darwin only: hc owns the core; this retired service must be absent. */
@@ -109,6 +115,9 @@ export type ExecutionConfig = {
 );
 export const LOCAL_RUNTIME_WARNING =
   "警告：local 模式没有 Agent 账号隔离，会继承主机账号的文件和凭据访问能力；生产运行请配置 agent-ssh。";
+/** C-1097: the node running Cardigan's own scripts on this target. */
+export const workerNode = (execution: ExecutionConfig): string =>
+  (execution.mode === "agent-ssh" && execution.helperNode) || "node";
 export const shellQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 export function within(parent: string, path: string): boolean {
   const part = relative(parent, path);

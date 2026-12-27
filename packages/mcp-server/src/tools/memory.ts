@@ -132,7 +132,7 @@ export const MEMORY_NOTICE =
 
 /** How to fetch a reference image: the attachment helper takes asset ids. */
 export const MEMORY_ASSET_DOWNLOAD =
-  'node "$CARDIGAN_AGENT_TOOLS/download-attachment.mjs" <本会话已配置的Card-MCP地址> <asset_id> <新本地文件>';
+  '"${CARDIGAN_NODE:-node}" "$CARDIGAN_AGENT_TOOLS/download-attachment.mjs" <本会话已配置的Card-MCP地址> <asset_id> <新本地文件>';
 
 const key = z
   .string()

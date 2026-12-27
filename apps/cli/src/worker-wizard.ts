@@ -499,7 +499,10 @@ export async function runWorkerCommand(
               .join(
                 "",
               )} --confirm-config ${digest}。旧记录留档，所有步骤重新检查；运行配置不自动改写。`
-          : "参见 docs/linux-worker.md 或 docs/macos-worker.md；核对私有配置和权限后重试。",
+          : error instanceof WorkerOnboardingError &&
+              error.code === "worker_session_taken"
+            ? `同机已有绑定或草案使用会话名 ${project}-${machine}（或其短名），未生成接入配置。核对 runtime-workers.yaml 里这台机器各项目的 session，两个项目不能共用一个会话名；已有绑定不自动改名。`
+            : "参见 docs/linux-worker.md 或 docs/macos-worker.md；核对私有配置和权限后重试。",
       ],
     );
   }

@@ -18,6 +18,7 @@ import {
   prepareCheckoutAlias,
   secureDataDirectory,
   validCheckRecoveryBinding,
+  workerNode,
 } from "@cardigan/runtime-herdr";
 import { AFFECTED_PACKAGE_DIR } from "./change-scope.js";
 import { checkEnvironment } from "./check-environment.js";
@@ -281,7 +282,7 @@ export async function runInTemporaryCheckout(
       ? execution.agentRoot
       : join(execution.dataDir, "agent");
   const worker = [
-    execution.mode === "agent-ssh" ? "node" : process.execPath,
+    execution.mode === "agent-ssh" ? workerNode(execution) : process.execPath,
     "-e",
     CHECKOUT_WORKER,
     "--",

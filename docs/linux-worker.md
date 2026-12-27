@@ -132,7 +132,7 @@ cardigan worker add --project <新项目> --machine <机器> --admin <设备上�
 
 命令依次做下面这些事，中途不需要人到设备上手工改：
 
-1. **生成接入配置。** 没有 `worker-<机器>-<新项目>.yaml` 时，照这台机器在 `runtime-workers.yaml` 里的条目（地址、端口、密钥、主机公钥、跳板原样照抄）和第一个已接入项目的设置生成：账号 `cg_<项目>`（`-`、`.` 换成 `_`），UID 和 GID 取同一个数，比同机已有账号都大，并经已有项目的 SSH 只读查询设备上未被占用；HOME、工作根和 helper 路径按同机布局（`/srv` 或只读根分区设备的 `/home`）；PATH 里指向旧账号 HOME 的目录换成新账号的；`env` 和远程派发开关不照抄。经跳板走回连隧道的机器，自动取同机已用端口（含还没合入的草案）之后的下一个端口。已有草案时直接用它，不重新生成。
+1. **生成接入配置。** 没有 `worker-<机器>-<新项目>.yaml` 时，照这台机器在 `runtime-workers.yaml` 里的条目（地址、端口、密钥、主机公钥、跳板原样照抄）和第一个已接入项目的设置生成：账号 `cg_<项目>`（`-`、`.` 换成 `_`），UID 和 GID 取同一个数，比同机已有账号都大，并经已有项目的 SSH 只读查询设备上未被占用；HOME、工作根和 helper 路径按同机布局（`/srv` 或只读根分区设备的 `/home`）；PATH 里指向旧账号 HOME 的目录换成新账号的；`env` 和远程派发开关不照抄。hc 会话名 `session` 按新项目生成 `<项目>-<机器>`（和 `alias` 一样不照抄已有项目；超过 48 字符时用项目名，再不行用 `cg-<6 位摘要>`），与同机已有绑定或未合入的草案重名时报 `worker_session_taken`、不生成配置。已有项目的 `helper_node` 照抄（在旧账号 HOME 下时换成新账号的）。经跳板走回连隧道的机器，自动取同机已用端口（含还没合入的草案）之后的下一个端口。已有草案时直接用它，不重新生成。
 2. **跑九项检查。** 新账号还不存在时停在 SSH 或账号一步，打印**一行设备命令**，在控制主机的终端执行：它用你自己的账号把一次性设置脚本 `scp` 到设备，再 `ssh -t` 上去 `sudo` 运行，期间输入一次 sudo 密码；设备和跳板的主机公钥按 `worker-known-hosts`、`worker-jump-known-hosts` 钉死。没给 `--admin` 时命令里是 `<管理员>`，换成设备上能 sudo 的账号。
 3. **等待并自动复查。** 打印命令后每 15 秒复查一次，最多等 `--wait` 分钟（默认 30，`--wait 0` 不等）；同一行只打印一次。中途退出后重跑同一条 `worker add` 接着做，不会重新生成配置。
 4. **追加运行配置。** 九项检查都通过后，把新绑定追加进 `runtime-workers.yaml`：命令自己加锁（与 Workbench 向导同一把锁），原子替换，只加这一条，其它机器、项目和注释原样保留；条目已在且相同时不改动，不同时报冲突、不覆盖。远程派发保持关闭。
@@ -326,6 +326,8 @@ sudo python3 /opt/cardigan/deploy/install-linux-worker.py --project example --ap
 ### 3. worker：工具和 helper
 
 准备 Python 3、Git、Node 24 及 pnpm 11（例如安装好 Node 后运行 `sudo npm install --global pnpm@11.7.0`），确认它们在 YAML 的 `path` 中。使用系统发行渠道或各工具官方固定版本；向导不代下载“最新版”。
+
+项目开发要用别的 Node（例如 Node 22）时，在绑定里写 `helper_node: /opt/node-24/bin/node`（Node 24 的绝对路径），再把项目的 Node 放在 `path` 前面。工具检查改为要求 `helper_node` 是 Node 24、`path` 上的 `node` 能运行；Cardigan 自己在 worker 上跑的脚本和附件助手的检查用 `helper_node`，员工启动时导出 `CARDIGAN_NODE` 指向它，角色说明里的附件助手命令是 `"${CARDIGAN_NODE:-node}" "$CARDIGAN_AGENT_TOOLS/…"`。不写 `helper_node` 时和以前一样，`path` 上第一个 `node` 必须是 Node 24。改 `helper_node` 和改 `path` 一样，由操作员在 `runtime-workers.yaml` 编辑后按第 5 节重新检查。
 
 hc 使用当前发行清单的 Linux 归档，复用现有下载和 SHA-256 校验函数。以下由操作员执行，只创建缺失的 hc 文件；与已有二进制不一致时停止：
 
@@ -523,6 +525,7 @@ machine.binding 只保存物理目标的身份/端点摘要，在登记前持久
 | `worker_config_changed` | 输入与 journal 摘要不同；恢复原输入续跑。确需更换配置时，由人确认无活跃 Run、将该机器目录移至向导目录以外的私有归档目录，再重新 add；旧 Assignment 不改绑 |
 | `worker_operation_failed` / `worker_journal_invalid` | 核对文件权限、链接及 journal 完整性；保留原记录供检查 |
 | `worker_<步骤>_blocked` | 按该步骤的下一操作修复，再 resume；不会自动执行特权安装或降低检查要求 |
+| `worker_session_taken` | `worker add` 给新项目生成的会话名与这台机器已有绑定或未合入的草案相同。核对 `runtime-workers.yaml` 里同机各项目的 `session`，两个项目不能共用；已有绑定不自动改名 |
 | `worker_harness_missing` | 本项目员工的启动配置要用的 harness（`claude`、`codex`、`pi`）在该 worker 账号上读不到版本。输出写明缺哪个、哪个启动配置和角色要用；把它装进该账号 PATH 里的目录，或照同机已有账号在 `~/.local/bin` 放 root 持有的链接（已配对机器重跑设备命令即可），再重跑同一条命令。项目不用的 harness 缺失不影响通过 |
 
 现场账号、SSH、TLS、hc/Run 与 CI 共存尚未验证时，应明确保留“未现场验证”；合成测试通过不能替代这些事实。

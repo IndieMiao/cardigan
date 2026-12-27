@@ -4,6 +4,7 @@ import {
   AGENT_PATH,
   type AgentExecution,
   agentProcessCommand,
+  workerNode,
 } from "@cardigan/runtime-herdr";
 import {
   CHECKOUT_HANDSHAKE_TITLE,
@@ -76,7 +77,7 @@ export async function sweepCheckoutOrphans(
 ): Promise<void> {
   if ((execution.user ?? "agent") !== "agent") return;
   const command = await agentProcessCommand(execution, [
-    "node",
+    workerNode(execution),
     "-e",
     CHECKOUT_ORPHAN_SWEEP,
     "--",
