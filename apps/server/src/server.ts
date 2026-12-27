@@ -97,7 +97,10 @@ import {
 import { startDbOptimizeLoop } from "./db-optimize.js";
 import { DiagnosticsReader } from "./diagnostics-reader.js";
 import { type GitBinding, ServerGit } from "./git.js";
-import { DEFAULT_HOST_OPS_PATROL_INTERVAL_MS } from "./host-ops-patrol.js";
+import {
+  DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS,
+  DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
+} from "./host-ops-patrol.js";
 import {
   ImageGenerationService,
   imageGenerationConfigLoader,
@@ -1260,6 +1263,11 @@ async function assembleServer(
         ...(hostOps
           ? {
               hostOpsTick: () => hostOps.tick(),
+              // C-1093: the patrol wakes host ops only on findings or at the backstop.
+              hostOpsPatrolDiagnose: (
+                project: ProjectId,
+                assignment: Assignment["id"],
+              ) => hostOps.patrolFindings(project, assignment),
               inspectHarnessActivity: (
                 project: ProjectId,
                 stopTarget?: Assignment["id"],
@@ -1285,6 +1293,10 @@ async function assembleServer(
           options.dispatcher.hostOpsPatrolIntervalMs ??
           config.hostOpsPatrolIntervalMs ??
           DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
+        hostOpsPatrolBackstopMs:
+          options.dispatcher.hostOpsPatrolBackstopMs ??
+          config.hostOpsPatrolBackstopMs ??
+          DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS,
         ...((options.dispatcher.intervalMs ?? config.dispatchIntervalMs) ===
         undefined
           ? {}

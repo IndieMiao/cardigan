@@ -65,6 +65,8 @@ export interface ControlPlaneOptions {
   readonly recordLaunchEvidence?: DispatcherOptions["recordLaunchEvidence"];
   readonly inactivityInspectionTimeoutMs?: number;
   readonly hostOpsPatrolIntervalMs?: number;
+  readonly hostOpsPatrolDiagnose?: DispatcherOptions["hostOpsPatrolDiagnose"];
+  readonly hostOpsPatrolBackstopMs?: number;
   readonly store: Store;
   readonly runtime: DispatcherOptions["runtime"] &
     RuntimeMonitorOptions["runtime"];
@@ -238,6 +240,12 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
     ...(options.hostOpsPatrolIntervalMs === undefined
       ? {}
       : { hostOpsPatrolIntervalMs: options.hostOpsPatrolIntervalMs }),
+    ...(options.hostOpsPatrolDiagnose
+      ? { hostOpsPatrolDiagnose: options.hostOpsPatrolDiagnose }
+      : {}),
+    ...(options.hostOpsPatrolBackstopMs === undefined
+      ? {}
+      : { hostOpsPatrolBackstopMs: options.hostOpsPatrolBackstopMs }),
     store: options.store,
     runtime: options.runtime,
     clock,
