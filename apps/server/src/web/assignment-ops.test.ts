@@ -1,4 +1,5 @@
 import {
+  dispatchRun,
   type Runtime,
   type RuntimeRef,
   stopWorkItemAssignment,
@@ -159,6 +160,48 @@ test("stop releases the terminal, cancels the running Run as the human and repla
   const nothing = await post(assignment.id, "stop", "stop-2");
   expect(nothing.status).toBe(409);
   expect(message(nothing.json)).toContain("没有可停止的内容");
+});
+
+test("C-1092: stop clears a runtime left unknown without a terminal; start then launches a new session", async () => {
+  const { assignment } = f.create();
+  f.session(assignment);
+  // FEY-H-27: no terminal, no queued Run, the runtime stuck at unknown.
+  const current = assignmentOf(assignment.id)!;
+  f.store.uow.run((tx) =>
+    tx.assignments.put(f.project, {
+      ...current,
+      runtime_state: "unknown",
+      runtime_ref: null,
+    }),
+  );
+  const stopped = await post(assignment.id, "stop", "stop-unknown");
+  expect(stopped.status).toBe(200);
+  expect(stopped.json).toEqual({
+    released: false,
+    aborted: false,
+    held: false,
+    runtime_settled: true,
+  });
+  expect(runtime.release).not.toHaveBeenCalled();
+  expect(assignmentOf(assignment.id)).toMatchObject({
+    runtime_state: "idle",
+    runtime_ref: null,
+  });
+  const started = await post(assignment.id, "start", "start-after-unknown");
+  expect(started.status).toBe(200);
+  const { run_id } = started.json as { run_id: string };
+  f.apply((s, a, p) =>
+    dispatchRun(
+      s,
+      a,
+      { run_id: run_id as never, runtime_ref: f.refFor(assignment) },
+      p,
+    ),
+  );
+  expect(runsOf(assignment.id).find((r) => r.id === run_id)?.status).toBe(
+    "dispatched",
+  );
+  expect(assignmentOf(assignment.id)?.runtime_state).toBe("running");
 });
 
 test("a failed release keeps the session and the Run, says why, and a retry finishes the stop", async () => {

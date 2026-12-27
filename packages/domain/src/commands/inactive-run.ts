@@ -363,15 +363,22 @@ export function finishInactiveRunStop(
         )
       : previous;
     d.put("runs", next);
-    // Unknown/lost retains the old reference so the existing replacement path
-    // can recover it. Idle/running sessions can start fresh after this fence ends.
-    if (["running", "idle"].includes(a.runtime_state))
+    // Idle/running sessions can start fresh after this fence ends. C-1092: so
+    // can an unknown one (its disconnect was seen during the stop): the host
+    // proved this exact terminal exited, and a kept reference would leave the
+    // runtime unknown with no active Run, which nothing ever recovers. Lost
+    // retains the reference for the remote loss workflow that owns it.
+    if (["running", "idle", "unknown"].includes(a.runtime_state))
       d.put("assignments", {
         ...a,
         runtime_state:
           a.runtime_state === "running"
             ? unwrap(transition("runtime", a.runtime_state, "run_finished"))
-            : a.runtime_state,
+            : a.runtime_state === "unknown"
+              ? unwrap(
+                  transition("runtime", a.runtime_state, "session_replaced"),
+                )
+              : a.runtime_state,
         runtime_ref: null,
       });
     const body = cancelled
