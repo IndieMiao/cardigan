@@ -1340,6 +1340,9 @@ async function launch(
       agent_nice: execution.agentNice ?? 10,
       agent_local_tests: true,
       ...(agentTools ? { agent_tools_dir: agentTools } : {}),
+      ...(execution.mode === "agent-ssh" && execution.helperNode
+        ? { agent_node: execution.helperNode }
+        : {}),
       ...(repositoryMirror ? { repository_mirror: repositoryMirror } : {}),
       run_resources: resourceEntry(
         project,

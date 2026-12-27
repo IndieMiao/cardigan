@@ -30,6 +30,7 @@ import {
 } from "./runtime-workers-config.js";
 import {
   checkWorkerDraft,
+  macosSocketPathsFit,
   onboardingDigest,
   onboardingFail,
   onboardingObject,
@@ -116,6 +117,32 @@ export function pairedAccount(project: string) {
 }
 
 /**
+ * C-1097: the hc session follows the new project like the alias does, never
+ * the sibling's: `<project>-<machine>`. Only when that cannot be a session
+ * name (too long, or a macOS socket path over 103 bytes) the project alone,
+ * then a short digest of both, is used instead.
+ */
+export function pairedSession(
+  project: string,
+  machine: string,
+  home: string,
+  mac: boolean,
+) {
+  const clean = (s: string) => s.replace(/[^A-Za-z0-9_-]/gu, "_");
+  return (
+    [
+      `${clean(project)}-${clean(machine)}`,
+      clean(project),
+      `cg-${onboardingDigest([project, machine]).slice(0, 6)}`,
+    ].find(
+      (session) =>
+        /^[A-Za-z0-9_-]{1,48}$/u.test(session) &&
+        (!mac || macosSocketPathsFit(home, session)),
+    ) ?? onboardingFail("worker_macos_socket_path_too_long")
+  );
+}
+
+/**
  * The draft for `project` on an already configured `machine`: everything of
  * the machine entry as it is, the first sibling binding's settings, and new
  * values only where they must differ per project. Nothing is written.
@@ -165,6 +192,15 @@ export function derivePairedDraft(options: {
   if (id > 2147483647) return onboardingFail("worker_ids_unavailable");
 
   const home = `${mac ? "/Users" : "/home"}/${account}`;
+  const session = pairedSession(project, machine, home, mac);
+  // Never share an hc session with another binding or draft of this machine.
+  if (
+    [
+      ...siblings.map((w) => w.session),
+      ...drafts.map((d) => d.worker.session),
+    ].includes(session)
+  )
+    return onboardingFail("worker_session_taken");
   const oldHome = `${mac ? "/Users" : "/home"}/${first.execution.user}`;
   const layout = mac
     ? "/Users/cardigan-workers"
@@ -172,15 +208,12 @@ export function derivePairedDraft(options: {
       ? "/home/cardigan-workers"
       : "/srv/cardigan-workers";
   const work = `${layout}/${project}`;
-  // PATH entries under the sibling's HOME become the same entries under the new HOME.
-  const path = String(template.path)
-    .split(":")
-    .map((p) =>
-      p === oldHome || p.startsWith(`${oldHome}/`)
-        ? `${home}${p.slice(oldHome.length)}`
-        : p,
-    )
-    .join(":");
+  // Paths under the sibling's HOME become the same paths under the new HOME.
+  const rehome = (p: string) =>
+    p === oldHome || p.startsWith(`${oldHome}/`)
+      ? `${home}${p.slice(oldHome.length)}`
+      : p;
+  const path = String(template.path).split(":").map(rehome).join(":");
 
   let mcpUrl = String(template.mcp_url);
   if (template.mcp_tunnel !== undefined) {
@@ -202,11 +235,15 @@ export function derivePairedDraft(options: {
     user: account,
     gid: id,
     alias: `cg-${onboardingDigest([project, machine]).slice(0, 20)}`,
-    session: template.session ?? "cg",
+    session,
     root: work,
     path,
     generation: "initial",
     mcp_url: mcpUrl,
+    // Cardigan's own Node 24, like PATH; the project may change PATH later.
+    ...(typeof template.helper_node === "string"
+      ? { helper_node: rehome(template.helper_node) }
+      : {}),
     ...keep("mcp_tunnel"),
     ...keep("mcp_timeout_ms"),
     ...keep("publication"),

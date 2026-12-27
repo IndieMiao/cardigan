@@ -222,7 +222,7 @@ export function revalidate(context: ToolContext) {
 
 /** How an Agent sees frames: on its own worker, never on the host (C-683). */
 export const VIDEO_FRAMES_GUIDE =
-  'Frames are made on your own worker, never on the host: node "$CARDIGAN_AGENT_TOOLS/download-attachment.mjs" <configured Card MCP URL> <attachment id> <new local file> --frames <new directory> [--every <seconds> | --at <s,s,...>] [--max <n>] [--width <px>] saves the verified video and JPEG frames there (default 6 spread over the video). It needs ffmpeg on the worker and says so when it is missing.';
+  'Frames are made on your own worker, never on the host: "${CARDIGAN_NODE:-node}" "$CARDIGAN_AGENT_TOOLS/download-attachment.mjs" <configured Card MCP URL> <attachment id> <new local file> --frames <new directory> [--every <seconds> | --at <s,s,...>] [--max <n>] [--width <px>] saves the verified video and JPEG frames there (default 6 spread over the video). It needs ffmpeg on the worker and says so when it is missing.';
 
 /**
  * C-683: a video never loads into memory and is never decoded on the host.

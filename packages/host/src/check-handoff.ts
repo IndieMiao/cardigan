@@ -5,6 +5,7 @@ import {
   AGENT_PATH,
   agentProcessCommand,
   type ExecutionConfig,
+  workerNode,
 } from "@cardigan/runtime-herdr";
 import { CHECKOUT_LIMITS } from "./checkout-limits.js";
 
@@ -129,7 +130,7 @@ export async function checkTargetIdle(
     "s",
   );
   const argv = [
-    execution.mode === "local" ? process.execPath : "node",
+    execution.mode === "local" ? process.execPath : workerNode(execution),
     "-e",
     CHECK_TARGET_IDLE,
     "--",

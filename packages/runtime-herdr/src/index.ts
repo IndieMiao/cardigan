@@ -151,6 +151,7 @@ export {
   resolveDataDirectory,
   resolveExecutionConfig,
   type SshJump,
+  workerNode,
 } from "./execution.js";
 
 export {

@@ -18,6 +18,7 @@ import {
   derivePairedDraft,
   type PairedDeviceIds,
   pairedAccount,
+  pairedSession,
   pairedSetupCommand,
   parsePairedIds,
   reservePairedDraft,
@@ -127,7 +128,8 @@ test("a Linux draft copies the machine entry and the sibling's settings; only pe
     user: "cg_friends_eye",
     gid: 2203,
     alias: expect.stringMatching(/^cg-[a-f0-9]{20}$/u),
-    session: "cg",
+    // C-1097: the new project's own session, not the sibling's `cg`.
+    session: "friends-eye-deck",
     root: "/srv/cardigan-workers/friends-eye",
     path: "/home/cg_friends_eye/.local/bin:/usr/local/bin:/usr/bin:/bin",
     generation: "initial",
@@ -140,6 +142,129 @@ test("a Linux draft copies the machine entry and the sibling's settings; only pe
   // Neither the sibling's environment nor its dispatch switch is copied.
   expect(config.worker.allow_remote_launch).toBe(false);
   expect(config.worker.execution.env).toBeUndefined();
+});
+
+test("C-1097: each project added to a machine gets its own session, never the first project's", () => {
+  // The first project's binding was named after itself and the machine.
+  live([
+    machine("cardigan-ci", [
+      binding("sensen", 2201, { session: "sensen-cardigan-ci" }),
+    ]),
+  ]);
+  const derive = (project: string) =>
+    derivePairedDraft({
+      configRoot: root,
+      dataDir,
+      project,
+      machine: "cardigan-ci",
+      device: device(),
+    });
+  const sessions = ["fnk-app", "fuenke", "fnk-collab"].map((project) => {
+    const d = derive(project);
+    writePairedDraft(root, d.config, d.raw);
+    return d.config.worker.session;
+  });
+  expect(sessions).toEqual([
+    "fnk-app-cardigan-ci",
+    "fuenke-cardigan-ci",
+    "fnk-collab-cardigan-ci",
+  ]);
+  expect(new Set([...sessions, "sensen-cardigan-ci"]).size).toBe(4);
+});
+
+test("C-1097: a derived session already used by a binding or a draft of the machine is refused", () => {
+  // An operator named an existing binding what the new project would get.
+  live([
+    machine("deck", [
+      binding("sensen", 2201, { session: "kestrel-deck" }),
+      binding("alpha", 2202),
+    ]),
+  ]);
+  const derive = (project: string, m = "deck") =>
+    derivePairedDraft({
+      configRoot: root,
+      dataDir,
+      project,
+      machine: m,
+      device: device(),
+    });
+  expect(() => derive("kestrel")).toThrow("worker_session_taken");
+  // Nothing was written for the refused project.
+  expect(existsSync(join(root, "worker-deck-kestrel.yaml"))).toBe(false);
+  // A draft not yet merged reserves its session too.
+  rmSync(RUNTIME());
+  live([machine("deck", [binding("sensen", 2201)])]);
+  const first = derive("kestrel");
+  writePairedDraft(root, first.config, first.raw);
+  const draft = join(root, "worker-deck-kestrel.yaml");
+  const raw = parse(readFileSync(draft, "utf8"));
+  raw.runtime.machines[0].projects[0].session = "friends-eye-deck";
+  rmSync(draft);
+  writeFileSync(draft, stringify(raw), { mode: 0o600 });
+  expect(() => derive("friends-eye")).toThrow("worker_session_taken");
+  // Existing bindings keep their (shared) sessions; nothing rewrites them.
+  expect(
+    parseRuntimeWorkers(parse(readFileSync(RUNTIME(), "utf8")), dataDir).map(
+      (w) => w.session,
+    ),
+  ).toEqual(["cg"]);
+});
+
+test("C-1097: session names stay valid; macOS falls back to shorter names that fit the socket path", () => {
+  expect(
+    pairedSession("Friends.Eye", "deck", "/home/cg_friends_eye", false),
+  ).toBe("Friends_Eye-deck");
+  // Over 48 characters: the project alone.
+  const long = "p".repeat(30);
+  expect(pairedSession(long, "m".repeat(30), "/home/x", false)).toBe(long);
+  expect(pairedSession("p".repeat(60), "m", "/home/x", false)).toMatch(
+    /^cg-[a-f0-9]{6}$/u,
+  );
+  // macOS: hc's holder socket under HOME must stay within 103 bytes.
+  expect(pairedSession("kestrel", "mini", "/Users/cg_kestrel", true)).toBe(
+    "kestrel-mini",
+  );
+  const home = `/Users/cg_${"f".repeat(20)}`;
+  expect(pairedSession("f".repeat(20), "mac-mini", home, true)).toMatch(
+    /^cg-[a-f0-9]{6}$/u,
+  );
+  expect(() =>
+    pairedSession("k", "m", `/Users/${"x".repeat(80)}`, true),
+  ).toThrow("worker_macos_socket_path_too_long");
+});
+
+test("C-1097: the helper node is copied like PATH, moved to the new HOME when it lives in the sibling's", () => {
+  live([
+    machine("deck", [
+      binding("sensen", 2201, { helper_node: "/opt/node-24/bin/node" }),
+      binding("alpha", 2202),
+    ]),
+  ]);
+  const derive = (project: string) =>
+    derivePairedDraft({
+      configRoot: root,
+      dataDir,
+      project,
+      machine: "deck",
+      device: device(),
+    });
+  expect(derive("kestrel").config.worker.execution.helperNode).toBe(
+    "/opt/node-24/bin/node",
+  );
+  rmSync(RUNTIME());
+  live([
+    machine("deck", [
+      binding("sensen", 2201, {
+        helper_node: "/home/cg_sensen/.local/node-24/bin/node",
+      }),
+    ]),
+  ]);
+  expect(derive("kestrel").config.worker.execution.helperNode).toBe(
+    "/home/cg_kestrel/.local/node-24/bin/node",
+  );
+  rmSync(RUNTIME());
+  live([machine("deck", [binding("sensen", 2201)])]);
+  expect(derive("kestrel").config.worker.execution.helperNode).toBeUndefined();
 });
 
 test("a read-only-root layout stays under /home; a macOS draft gets its launchd fields", () => {

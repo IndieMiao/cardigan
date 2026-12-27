@@ -162,6 +162,23 @@ test("a PATH or env edit is reported, then the next real preparation re-binds an
   expect(read(android, at(58 * day))).toBe("verified");
 });
 
+test("C-1097: a helper node edit counts like a PATH edit; an unset one keeps the old fingerprint", () => {
+  const before = worker();
+  launchStarted(resolved(before));
+  // Absent stays absent: the existing binding's identity is unchanged.
+  expect(
+    runtimeTargetBinding(worker({ helperNode: undefined })).fingerprint,
+  ).toBe(runtimeTargetBinding(before).fingerprint);
+  const fixed = worker({ helperNode: "/opt/node-24/bin/node" });
+  expect(runtimeTargetBinding(fixed).fingerprint).not.toBe(
+    runtimeTargetBinding(before).fingerprint,
+  );
+  expect(worktreePreparationFingerprint(fixed)).toBe(
+    worktreePreparationFingerprint(before),
+  );
+  expect(read(fixed)).toBe("stale");
+});
+
 test.each([
   ["generation", worker({}, "two")],
   ["session", { ...worker(), session: "other" }],

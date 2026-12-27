@@ -112,14 +112,16 @@ export function checkWorkerSocketPaths(
   config: Pick<WorkerOnboardingConfig, "home" | "worker">,
 ): void {
   if (config.worker.os !== "darwin") return;
-  const session = config.worker.session;
-  const base = `${config.home}/.local/state/herdr-core/${session}/${session}`;
-  if (
-    [`${base}.sock`, `${base}.holder.00000000.sock`].some(
-      (path) => Buffer.byteLength(path, "utf8") > 103,
-    )
-  )
+  if (!macosSocketPathsFit(config.home, config.worker.session))
     onboardingFail("worker_macos_socket_path_too_long");
+}
+
+/** Both hc socket paths of `session` under `home` stay within macOS's 103 bytes. */
+export function macosSocketPathsFit(home: string, session: string): boolean {
+  const base = `${home}/.local/state/herdr-core/${session}/${session}`;
+  return [`${base}.sock`, `${base}.holder.00000000.sock`].every(
+    (path) => Buffer.byteLength(path, "utf8") <= 103,
+  );
 }
 
 /** Keep all three protocols present before constructing the path-keyed manifest. */
@@ -284,8 +286,9 @@ export function parseWorkerOnboarding(
   }
 }
 
-/** Replace only PATH, the validated tool environment and the MCP timeout for this
- * exact binding. Keep every enrollment/identity field for the digest and conflict checks. */
+/** Replace only PATH, the helper node, the validated tool environment and the MCP
+ * timeout for this exact binding. Keep every enrollment/identity field for the
+ * digest and conflict checks. */
 export function withWorkerEnvironment(
   config: WorkerOnboardingConfig,
   source: unknown,
@@ -306,9 +309,18 @@ export function withWorkerEnvironment(
   const machines = runtime.machines.map((m) => ({
     ...m,
     projects: (m.projects as Record<string, unknown>[]).map(
-      ({ path: _path, env: _env, mcp_timeout_ms: _timeout, ...p }) => ({
+      ({
+        path: _path,
+        helper_node: _node,
+        env: _env,
+        mcp_timeout_ms: _timeout,
+        ...p
+      }) => ({
         ...p,
         path: binding.path,
+        ...(binding.helper_node === undefined
+          ? {}
+          : { helper_node: binding.helper_node }),
         ...(binding.env === undefined ? {} : { env: binding.env }),
         ...(binding.mcp_timeout_ms === undefined
           ? {}
@@ -329,6 +341,7 @@ type BindingSource = "applied" | "bound" | "draft";
 const OPERATOR_MANAGED_BINDING_FIELDS = [
   "allow_remote_launch",
   "path",
+  "helper_node",
   "env",
   "mcp_timeout_ms",
 ] as const;

@@ -224,7 +224,7 @@ export function parseRuntimeWorkers(
       for (const binding of list(m.projects)) {
         const p = object(
           binding,
-          "project_id user gid alias session root path env generation publication preparation_cooldown preparation_evidence_ttl_ms python file_helper git_helper allow_remote_launch mcp_url mcp_timeout_ms mcp_tunnel retired_launchd_label",
+          "project_id user gid alias session root path helper_node env generation publication preparation_cooldown preparation_evidence_ttl_ms python file_helper git_helper allow_remote_launch mcp_url mcp_timeout_ms mcp_tunnel retired_launchd_label",
         );
         const project_id = id(p.project_id),
           user = str(p.user),
@@ -282,6 +282,9 @@ export function parseRuntimeWorkers(
           hostKeyAlias: str(m.host_key_alias),
           ...(jump ? { jump } : {}),
           path: str(p.path),
+          ...(p.helper_node === undefined
+            ? {}
+            : { helperNode: path(p.helper_node) }),
           ...(Object.keys(env).length ? { env } : {}),
           ...(darwin
             ? {

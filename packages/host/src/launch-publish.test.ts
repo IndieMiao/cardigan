@@ -370,6 +370,7 @@ test.each(["codex", "pi", "claude-code"] as const)(
         ANDROID_HOME: "/fixture/Android SDK",
         ANDROID_ADB_SERVER_PORT: "15037",
       },
+      helperNode: "/opt/node-24/bin/node",
     };
     const f = fixture(harness);
     const launched = await f.start();
@@ -401,6 +402,8 @@ test.each(["codex", "pi", "claude-code"] as const)(
       files.find((file) => file.path.endsWith("/launch.json"))?.content ?? "";
     const spec = JSON.parse(launchJson);
     expect(spec.env).toMatchObject(execution.env ?? {});
+    // C-1097: the attachment tools run with the binding's fixed Node 24.
+    expect(spec.env.CARDIGAN_NODE).toBe("/opt/node-24/bin/node");
     const description = runtime.provision.mock.calls.at(-1)?.[3];
     expect(description.command).toBe(execution.fileHelper?.python);
     expect(description.args.at(-1)).toBe(

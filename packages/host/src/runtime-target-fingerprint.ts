@@ -32,6 +32,10 @@ function encode(
         ...(tools && execution.mode === "agent-ssh" && execution.env
           ? [{ env: execution.env }]
           : []),
+        // C-1097: a tool setting like PATH; absent keeps older fingerprints.
+        ...(tools && execution.mode === "agent-ssh" && execution.helperNode
+          ? [{ helperNode: execution.helperNode }]
+          : []),
         ...(execution.mode === "agent-ssh" && execution.macosCore
           ? [{ macosCore: execution.macosCore }]
           : []),

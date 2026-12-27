@@ -28,6 +28,7 @@ import {
   WORKER_STEPS,
   type WorkerOnboardingOptions,
   type WorkerProbe,
+  withWorkerEnvironment,
   workerCheckConfig,
   workerOnboardingStatus,
   workerProbeInput,
@@ -397,6 +398,8 @@ test("C-1001 drafts still compare path, env, mcp_timeout_ms and allow_remote_lau
     { env: { JAVA_HOME: "/opt/jdk" } },
     { mcp_timeout_ms: 20000 },
     { allow_remote_launch: false },
+    // C-1097: the operator may add the fixed helper node to an applied binding.
+    { helper_node: "/opt/node-24/bin/node" },
   ];
   for (const edit of edits) {
     const draft = input().runtime;
@@ -408,6 +411,25 @@ test("C-1001 drafts still compare path, env, mcp_timeout_ms and allow_remote_lau
       checkWorkerDraft(config, draft, dataDir, "applied"),
     ).not.toThrow();
   }
+});
+
+test("C-1097: the probed environment takes PATH and the helper node from the applied binding", () => {
+  const config = parseWorkerOnboarding(input(), dataDir);
+  const applied = input().runtime;
+  Object.assign(first(first(applied.machines).projects), {
+    path: "/opt/node-22/bin:/usr/bin:/bin",
+    helper_node: "/opt/node-24/bin/node",
+  });
+  const probed = withWorkerEnvironment(config, applied, dataDir);
+  expect(probed.worker.execution).toMatchObject({
+    path: "/opt/node-22/bin:/usr/bin:/bin",
+    helperNode: "/opt/node-24/bin/node",
+  });
+  // Removing it from the applied binding removes it from the probe as well.
+  expect(
+    withWorkerEnvironment(probed, input().runtime, dataDir).worker.execution
+      .helperNode,
+  ).toBeUndefined();
 });
 
 test("confirmation never bypasses physical or live binding conflicts, and failed rechecks clear passed steps", async () => {
@@ -680,6 +702,55 @@ test("actual probe hides TLS failures and refuses hc version mismatch", () => {
       prelude.replace(`hc ${HC_RELEASE.version}`, "hc 0.0.0"),
     ).status,
   ).toBe(1);
+});
+
+test("C-1097: with a fixed helper node the project's PATH may put Node 22 first", () => {
+  const prelude = (path: string, helper: string) =>
+    `import subprocess, types\ndef fake(command, **kwargs):\n versions = {'hc': 'hc ${HC_RELEASE.version}', 'git': 'git version 2.43.0', 'node': '${path}', '/opt/node-24/bin/node': '${helper}', 'pnpm': '11.7.0'}\n return types.SimpleNamespace(returncode=0, stdout=versions[command[0]].encode())\nsubprocess.run = fake`;
+  const raw = input();
+  const binding = first(first(raw.runtime.machines).projects);
+  Object.assign(binding, {
+    path: "/opt/node-22/bin:/usr/local/bin:/usr/bin:/bin",
+    helper_node: "/opt/node-24/bin/node",
+  });
+  const config = parseWorkerOnboarding(raw, dataDir);
+  expect(config.worker.execution.helperNode).toBe("/opt/node-24/bin/node");
+  const helper = workerProbeInput("tools", config).helper_node;
+  expect(helper).toBe("/opt/node-24/bin/node");
+  // Without one, the first node on PATH still has to be Node 24.
+  expect(pythonProbe("tools", prelude("v22.11.0", "v24.1.0")).status).toBe(1);
+  expect(
+    pythonProbe("tools", prelude("v22.11.0", "v24.1.0"), {
+      helper_node: helper,
+    }).stdout,
+  ).toBe("worker_probe_ok\n");
+  // The helper node itself must be Node 24; PATH's node must still run.
+  expect(
+    pythonProbe("tools", prelude("v24.1.0", "v22.11.0"), {
+      helper_node: helper,
+    }).status,
+  ).toBe(1);
+  expect(
+    pythonProbe("tools", prelude("", "v24.1.0"), { helper_node: helper })
+      .status,
+  ).toBe(1);
+  // Absent stays absent: existing bindings keep their probe input.
+  expect(
+    "helper_node" in
+      workerProbeInput("tools", parseWorkerOnboarding(input(), dataDir)),
+  ).toBe(false);
+  expect(() =>
+    parseWorkerOnboarding(
+      (() => {
+        const bad = input();
+        Object.assign(first(first(bad.runtime.machines).projects), {
+          helper_node: "node",
+        });
+        return bad;
+      })(),
+      dataDir,
+    ),
+  ).toThrow("worker_config_invalid");
 });
 
 const workerObservations = readFileSync(

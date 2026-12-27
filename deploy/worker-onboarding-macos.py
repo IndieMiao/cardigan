@@ -49,6 +49,9 @@ def macos_tools(c):
     native_binary(c, sys.executable)
     native_binary(c, c['python'])
     require(command(c, [resolved['node'], '-p', 'process.arch']).strip() == b'arm64')
+    if c.get('helper_node'):
+        helper = native_binary(c, c['helper_node'])
+        require(command(c, [helper, '-p', 'process.arch']).strip() == b'arm64')
     # pnpm is a Node entry script, or a native standalone binary. Inspect its
     # interpreter too, rather than treating an arbitrary script as architecture proof.
     pnpm = shutil.which('pnpm', path=c['path'])
