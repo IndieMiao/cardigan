@@ -116,6 +116,7 @@ import { releaseExitedAgent } from "./idle-session-retirement.js";
 import { stopIdleSession } from "./idle-session-stop.js";
 import type { IosSimulators } from "./ios-simulators.js";
 import { recordRunLaunchEvidence } from "./launch-evidence.js";
+import { machineHostOpsOwners, scopeMachineRows } from "./machine-host-ops.js";
 import {
   listOrphanProcesses,
   type OrphanProcesses,
@@ -237,6 +238,8 @@ interface Options {
   orphanProcesses?: Pick<OrphanProcesses, "stopAssignment">;
   /** C-1029: the managed shutdown of iOS simulators on macOS workers. */
   iosSimulators?: Pick<IosSimulators, "stop">;
+  /** C-1094: reads the designated machine host ops project; defaults to the process environment. */
+  env?: NodeJS.ProcessEnv;
 }
 /** Requests commit first. The dispatch loop drains intents; a restart resumes unfinished work. */
 export class HostOpsService {
@@ -582,6 +585,7 @@ export class HostOpsService {
     // Incident publication belongs to the background poll, never a diagnostic read.
     context.revalidateToken?.();
     const aggregateStarted = performance.now();
+    const owners = machineHostOpsOwners(this.options.store, this.options.env);
     const result = this.options.store.uow.read((tx) => {
       const state = loadCommandState(tx, actor.project_id);
       const view = unwrap(hostOpsReadDiagnostics(state, actor)).data;
@@ -590,6 +594,11 @@ export class HostOpsService {
         actor.project_id,
         this.clock.now(),
         tx,
+      );
+      const emulators = scopeMachineRows(
+        listUnregisteredEmulators(this.options.store.database),
+        actor.project_id,
+        owners,
       );
       const summary = (a: Assignment) => ({
         id: a.id,
@@ -637,10 +646,12 @@ export class HostOpsService {
           this.clock.now(),
         ),
         // C-844: emulators of this project's account no Run's slot covers.
-        unregistered_emulators: listUnregisteredEmulators(
-          this.options.store.database,
-          { project: actor.project_id },
-        ),
+        // C-1094: machine-level, shown only to the host ops that handles
+        // the machine.
+        unregistered_emulators: emulators.rows,
+        ...(emulators.handled_by.length
+          ? { machine_level_handled_by: emulators.handled_by }
+          : {}),
         // C-927: long-running processes released Assignments' (or exited
         // sessions') left on workers, with PID, run time, CPU and basis.
         orphan_processes: listOrphanProcesses(this.options.store.database, {

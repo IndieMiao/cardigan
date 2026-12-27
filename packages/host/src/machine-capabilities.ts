@@ -50,8 +50,10 @@ import {
   type CapabilityProbe,
   probeMachineCapability,
 } from "./machine-capability-probe.js";
+import { machineHostOpsOwners } from "./machine-host-ops.js";
 import {
   carryStreaks,
+  deferMachineItems,
   observeReadiness,
   type ReadinessInput,
   type ReadinessOutcome,
@@ -394,20 +396,24 @@ export async function refreshMachineObservations(
       readinessReachable(health.blockers)
     ) {
       try {
-        readiness = carryStreaks(
-          previousReadiness,
-          await observe({
-            store,
-            project,
-            machine,
-            now,
-            os: target.machine.os,
-            execution: target.execution,
-            health,
-            capabilities: capabilities.map((c) => c.key),
-            signal: options.signal,
-            env: options.env,
-          }),
+        readiness = deferMachineItems(
+          carryStreaks(
+            previousReadiness,
+            await observe({
+              store,
+              project,
+              machine,
+              now,
+              os: target.machine.os,
+              execution: target.execution,
+              health,
+              capabilities: capabilities.map((c) => c.key),
+              signal: options.signal,
+              env: options.env,
+            }),
+          ),
+          project,
+          machineHostOpsOwners(store, options.env).get(machine),
         );
         health = { ...health, readiness: readiness.readiness };
       } catch {

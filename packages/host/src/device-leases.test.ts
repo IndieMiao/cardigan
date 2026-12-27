@@ -721,6 +721,43 @@ test("C-974: another account's holder is only reported once; leases waiting on t
   expect(plain.blocked).toContain("设备不在场");
 });
 
+test("C-1094: another account's holder is reported only by the host ops handling the machine", async () => {
+  const { work_item_id: _unused, ...base } = assignment(9, "host_ops");
+  store.uow.run((tx) => {
+    for (const id of ["first", "second"])
+      tx.assignments.put(id, { ...base, scope: "standing" });
+  });
+  const foreign: Holder = {
+    pid: 77,
+    started: "Sat Dec 12 02:18:00 2026",
+    account: "owner",
+    own: false,
+    port: 5037,
+    serials: [TABLET.id],
+    stopped: false,
+  };
+  const { l } = holderLeases(await config(), () => ({ holders: [foreign] }));
+  observe([TABLET]);
+  observe([TABLET], "second");
+  // No cardigan project here: the first registered project handles `local`.
+  await l.adb.reconcile("second", () => at);
+  const second = () =>
+    store.uow
+      .read((tx) => tx.human_actions.list("second"))
+      .filter((h) => h.triage === "host");
+  expect(second()).toEqual([]);
+  expect(
+    store
+      .getUpdates({ project_id: "second" })
+      .events.filter((e) => e.type === "machine_adb_usb_holder"),
+  ).toEqual([]);
+  // The device still reads as held for the second project's leases.
+  expect(l.adb.usbHolder("local", TABLET.id)).toMatchObject({ pid: 77 });
+  await l.adb.reconcile("first", () => at);
+  expect(holderEvents()).toHaveLength(1);
+  expect(hostNotices()).toHaveLength(1);
+});
+
 test("C-974: a failed stop is reported once; the control host's own account is never stopped; no enabled device, no check", async () => {
   const { l, adb } = holderLeases(await config(), () => ({
     holders: [{ ...stray, session: undefined, stopped: false }],
