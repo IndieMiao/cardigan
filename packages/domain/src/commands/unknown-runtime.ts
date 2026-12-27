@@ -141,9 +141,13 @@ export function settleUnknownRuntime(
       },
       { type: "handoff", body: handoff },
     );
-    // A restart starts the owner of work still in progress; anything else
-    // waits for its next bell like any idle session.
-    if (["ready", "in_progress"].includes(item.status)) {
+    // A restart starts the owner of work still in progress; blocked or held
+    // work, and anything else, waits for its next bell like any idle session.
+    if (
+      ["ready", "in_progress"].includes(item.status) &&
+      !item.reported_blocker &&
+      !d.card(item.card_id).hold
+    ) {
       const body = `${item.id} 的运行时已由主机运维重启结算，使用当前角色与启动配置在新会话中继续；新会话先读卡片和 get_updates。`;
       d.emit(
         "work_item_resume_requested",

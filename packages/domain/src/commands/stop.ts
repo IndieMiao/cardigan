@@ -215,6 +215,9 @@ export function stopWorkItemAssignment(
       }
       return { assignment: next, cancelled: runs.length };
     }
+    // C-1092: judged before cancelling: a queued Run already launching
+    // keeps the runtime it is starting on.
+    const stale = staleUnknownRuntime(a, d.list("runs"));
     const queued = d
       .list("runs")
       .filter(
@@ -224,7 +227,6 @@ export function stopWorkItemAssignment(
           !(!hold && pendingWork(r)),
       );
     cancel(queued);
-    const stale = staleUnknownRuntime(a, d.list("runs"));
     d.emit(
       ASSIGNMENT_STOPPED,
       card,

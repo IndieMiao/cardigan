@@ -64,6 +64,8 @@ export async function runStopWorkflow<S extends StopIntent>(
       run: Run,
       stop: S,
     ): Result<CommandEffect<unknown>>;
+    /** C-1092: async evidence the settlement needs, read after an exit. */
+    beforeFinish?(run: Run, stop: S): Promise<void>;
     afterSettle?(
       tx: StoreTransactionContext,
       state: CommandState,
@@ -120,6 +122,7 @@ export async function runStopWorkflow<S extends StopIntent>(
   }
   if (result === "not_exited" && !policy.settleUnexited?.(run)) return result;
   if (result === "withdrawn") return result;
+  if (result === "exited") await policy.beforeFinish?.(run, stop);
   store.uow.run((tx) => {
     const state = loadState(tx, project);
     const current = state.runs.find((r) => r.id === run.id);

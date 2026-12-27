@@ -140,7 +140,10 @@ function disconnect(run: Run) {
   };
 }
 /** R-1280: running, silent past the grace, its terminal exits mid-stop. */
-function reclaim(runtime_state_at_finish: "unknown" | "lost" = "unknown") {
+function reclaim(
+  runtime_state_at_finish: "unknown" | "lost" = "unknown",
+  session_exit_proven = true,
+) {
   const run = commit(queue());
   commit(dispatch(run, remoteRef("t1")));
   commit(acknowledgeRun(f.state, actor(), { run_id: run.id }, f.io));
@@ -208,6 +211,7 @@ function reclaim(runtime_state_at_finish: "unknown" | "lost" = "unknown") {
         attempt_id: stop.attempt_id,
         runtime_ref: stop.runtime_ref,
         exited: true,
+        ...(session_exit_proven ? { session_exit_proven } : {}),
       },
       f.io,
     ),
@@ -246,6 +250,16 @@ test("a lost runtime keeps its reference for the remote loss workflow", () => {
   expect(runOf(run.id).status).toBe("cancelled");
   expect(owner()).toMatchObject({
     runtime_state: "lost",
+    runtime_ref: remoteRef("t1"),
+  });
+});
+
+test("without proof that the session's processes are gone an unknown runtime keeps its reference", () => {
+  // A lost terminal listing alone may hide a live Agent: never two executors.
+  const { run } = reclaim("unknown", false);
+  expect(runOf(run.id).status).toBe("cancelled");
+  expect(owner()).toMatchObject({
+    runtime_state: "unknown",
     runtime_ref: remoteRef("t1"),
   });
 });
@@ -323,6 +337,19 @@ test.each([false, true])(
   },
 );
 
+test("a managed stop of a stranded runtime keeps never-started queued work", () => {
+  strand();
+  const waiting = commit(queue());
+  expect(commit(stop(false))).toMatchObject({
+    runtime_settled: true,
+    cancelled: 0,
+  });
+  expect(runOf(waiting.id).status).toBe("queued");
+  expect(owner().runtime_state).toBe("idle");
+  commit(dispatch(waiting, remoteRef("t2")));
+  expect(runOf(waiting.id).status).toBe("dispatched");
+});
+
 test("a stop never settles an unknown runtime with a started Run or a terminal reference", () => {
   const run = commit(queue());
   commit(dispatch(run, remoteRef("t1")));
@@ -391,6 +418,24 @@ test("Host Ops restart settles a stranded remote runtime and wakes the in-progre
   const next = commit(queue());
   commit(dispatch(next, remoteRef("t2")));
   expect(runOf(next.id).status).toBe("dispatched");
+});
+
+test("Host Ops restart of blocked work settles the runtime without waking the owner", () => {
+  strand();
+  f.state = {
+    ...f.state,
+    work_items: f.state.work_items.map((w) =>
+      w.id === f.coder.work_item_id
+        ? ({ ...w, reported_blocker: { reason: "waiting" } } as never)
+        : w,
+    ),
+  };
+  const before = f.state.events.length;
+  commit(settle(null));
+  expect(owner().runtime_state).toBe("idle");
+  expect(f.state.events.slice(before).map((e) => e.type)).toEqual([
+    "session_replaced",
+  ]);
 });
 
 test("Host Ops settles an unknown runtime with a reference only on proven exit", () => {

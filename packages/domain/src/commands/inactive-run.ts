@@ -333,6 +333,12 @@ export function finishInactiveRunStop(
     attempt_id: string;
     runtime_ref: RuntimeRef;
     exited: boolean;
+    /**
+     * C-1092: the host also proved the session's processes gone (the
+     * `assignment stop` proof), not only its terminal row. Required to settle
+     * an unknown runtime: a lost terminal listing may hide a live Agent.
+     */
+    session_exit_proven?: boolean;
   },
   ports: CommandPorts,
 ) {
@@ -364,11 +370,14 @@ export function finishInactiveRunStop(
       : previous;
     d.put("runs", next);
     // Idle/running sessions can start fresh after this fence ends. C-1092: so
-    // can an unknown one (its disconnect was seen during the stop): the host
-    // proved this exact terminal exited, and a kept reference would leave the
-    // runtime unknown with no active Run, which nothing ever recovers. Lost
-    // retains the reference for the remote loss workflow that owns it.
-    if (["running", "idle", "unknown"].includes(a.runtime_state))
+    // can an unknown one (its disconnect was seen during the stop) once the
+    // host proved its processes gone too: a kept reference would leave the
+    // runtime unknown with no active Run, which nothing ever recovers.
+    // Without that proof, and when lost (the remote loss workflow owns it),
+    // the reference is retained.
+    const unknownSettles =
+      a.runtime_state === "unknown" && p.session_exit_proven === true;
+    if (["running", "idle"].includes(a.runtime_state) || unknownSettles)
       d.put("assignments", {
         ...a,
         runtime_state:

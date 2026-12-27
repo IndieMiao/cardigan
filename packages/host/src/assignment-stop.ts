@@ -94,6 +94,10 @@ export async function stopWorkItemSession(
 ): Promise<WorkItemStopResult> {
   const { assignment } = entities(input);
   const ref = assignment.runtime_ref;
+  // C-1092: before the queued-Run pause below, which a stale runtime does not
+  // need: it settles in the same stop, so a managed stop keeps queued work.
+  if (ref === null && staleRuntime(input.store, input.project_id, assignment))
+    return await settleStaleRuntime(input, assignment.id);
   if (ref === null && hasQueuedRun(input.store, input.project_id, assignment)) {
     // C-624: a queued Run without a terminal (for example a start that waited
     // for capacity) can still be withdrawn: record the stop and cancel it.
@@ -107,15 +111,8 @@ export async function stopWorkItemSession(
         p,
       ),
     );
-    return {
-      released: false,
-      aborted: stopped.cancelled > 0,
-      held: true,
-      ...(stopped.runtime_settled ? { runtime_settled: true } : {}),
-    };
+    return { released: false, aborted: stopped.cancelled > 0, held: true };
   }
-  if (ref === null && staleRuntime(input.store, input.project_id, assignment))
-    return await settleStaleRuntime(input, assignment.id);
   if (ref === null)
     throw new AssignmentStopError(nothingToStop(assignment.id), "usage");
   // C-620: the whole work-item stop, from checking the session through
