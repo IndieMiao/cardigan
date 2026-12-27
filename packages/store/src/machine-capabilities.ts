@@ -79,6 +79,8 @@ export interface MachineReadinessItem {
   readonly detail: string;
   /** C-1028: consecutive observations with this status, this one included; absent is 1. */
   readonly streak?: number;
+  /** C-1094: a machine-level item another project's host ops handles; this project does not alert. */
+  readonly handled_by?: string;
 }
 export interface MachineReadiness {
   readonly checked_at: string;

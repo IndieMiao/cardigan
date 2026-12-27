@@ -100,6 +100,12 @@ mp4、mov、webm、m4v 视频单独限额：`CARDIGAN_VIDEO_MAX_MIB`（整数 Mi
 
 主机不做任何视频解码、抽帧、转码或缩略图：封面帧、时长和分辨率由上传者的浏览器在上传前生成（video + canvas），编码名取自容器记录，随附件一起提交；服务端只读文件开头核对格式。CLI 和 Agent 上传的视频没有封面，时间线显示通用图标。Agent 要看画面时，在自己的 worker 上运行 `download-attachment.mjs <地址> <附件编号> <新文件> --frames <新目录> [--every 秒 | --at 秒,秒]`，用 worker 本机的 ffmpeg（含 ffprobe）抽帧；没有 ffmpeg 时助手照常保存视频并明确提示。需要 Agent 看视频的 worker 请预装 ffmpeg。
 
+## 机器级告警由一个主机运维处理（C-1094）
+
+同一台机器绑定在多个项目时，机器本身的状况只交给一个项目的主机运维：未登记的模拟器、就绪巡检的 `disk`、`network`、`jump`，以及其它账号起的独占真机 adb 服务。由哪个项目处理由 server 环境变量 `CARDIGAN_MACHINE_HOST_OPS_PROJECT` 决定（项目编号，默认 `cardigan`），写进 server 加载的 runtime.env，改完重启 server 生效。该项目没绑定这台机器、已归档，或它的常驻主机运维已释放、暂停或失联时，按项目登记顺序交给下一个绑定这台机器、主机运维可用的项目；都不可用时各项目照旧自己处理。
+
+其它项目照常巡检和记录，但不再为这些条目开主机待办；`host_ops_read_diagnostics` 里不列出别处负责的机器的未登记模拟器，改为 `machine_level_handled_by` 写明由哪个项目处理。负责的项目看到所有项目在这台机器上的未登记模拟器，同一进程只列一行；别的项目的行标 `read_only`，不带它们的指派和 Run 编号。遗留进程归留下它的指派所在项目（只有该项目的主机运维能停），派发停滞、失活、会话维护、本项目的启动告警等项目级条目也仍由各项目自己的主机运维处理。
+
 ## 使用隔离模式启动 Assignment
 
 安装并重新登录后，在启动 server 的主机终端加载 Agent 安装器生成的 runtime.env（按安装器打印的路径；用 `set -a` / `. <runtime.env>` / `set +a` 导出）。CLI 使用上文安装的 `cardigan` 命令，自动加载同一配置。随后沿用已登记的项目、Role 和 launch.yaml：

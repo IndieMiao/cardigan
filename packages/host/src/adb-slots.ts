@@ -15,6 +15,7 @@ import type {
 } from "./adb-slot-probe.js";
 import { DEVICE_PROVIDERS } from "./device-providers.js";
 import { DeviceRegistry } from "./device-registry.js";
+import { handlesMachine, machineHostOpsOwners } from "./machine-host-ops.js";
 import type { MachinePolicy } from "./resource-policy.js";
 import { notifyWorkerMaintenance } from "./worker-maintenance.js";
 
@@ -722,6 +723,13 @@ export class AdbSlots {
       const at = clock();
       const held = new Map<string, HeldBy>();
       const seen = new Set<string>();
+      // C-1094: another account's holder is a machine-level finding; only
+      // the host ops handling the machine reports it.
+      const handles = handlesMachine(
+        machineHostOpsOwners(this.store, undefined, tx),
+        project,
+        machine,
+      );
       for (const h of holders) {
         const id = `${machine}:${h.pid}:${h.started}`;
         seen.add(id);
@@ -741,6 +749,7 @@ export class AdbSlots {
           : h.own && stop
             ? "stop_failed"
             : "observed";
+        if (!h.own && !handles) continue;
         if (action !== "stopped" && this.holderReported.has(id)) continue;
         this.holderReported.add(id);
         // The project's own stream: the server's port and PID are what the

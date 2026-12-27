@@ -65,6 +65,7 @@ capabilities:
   无法读取），iOS 模拟器设备可用；不会真正开机。
 
 新出现的告警发给主机运维（不挡任何工作项），同一项持续告警不重复发；每次结果变化记一条时间线。
+`disk`、`network`、`jump` 是机器级的，多个项目绑定同一台机器时只由一个项目的主机运维收告警（`CARDIGAN_MACHINE_HOST_OPS_PROJECT`，见 [deploy/README.md](../deploy/README.md) 的 C-1094 一节），其它项目的记录里标 `handled_by`；负责的项目换人时，新负责项目下次巡检对仍在持续的问题补发一次。
 阈值与声明在控制主机配置目录的 `machine-readiness.yaml` 中（与 `runtime-workers.yaml` 同目录、
 同样要求 `0600`）；不存在时使用默认值。配置写错时整份不生效：按上一次有效内容检查（从未读到有效内容时按默认值）并报 `config` 告警：
 

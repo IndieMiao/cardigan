@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { occupiedRunSlots } from "@cardigan/domain";
+import { occupiedRunSlots, readinessItemScope } from "@cardigan/domain";
 import { parseWorkerEnvironment } from "@cardigan/roles";
 import {
   agentProcessCommand,
@@ -952,6 +952,31 @@ export function carryStreaks(
 }
 
 /**
+ * C-1094: name the project whose host ops handles each machine-level item,
+ * when it is not this one; that project's own observation alerts for it.
+ */
+export function deferMachineItems(
+  outcome: ReadinessOutcome,
+  project: string,
+  owner: string | undefined,
+): ReadinessOutcome {
+  return {
+    ...outcome,
+    readiness: {
+      ...outcome.readiness,
+      items: outcome.readiness.items.map((item) => {
+        const { handled_by: _old, ...rest } = item;
+        return owner !== undefined &&
+          owner !== project &&
+          readinessItemScope(item.key) === "machine"
+          ? { ...rest, handled_by: owner }
+          : rest;
+      }),
+    },
+  };
+}
+
+/**
  * Timeline and host ops follow-up in the observation's own transaction. Only a
  * new or changed problem alerts (a transient or flapping item once it
  * repeats); an unchanged one is not repeated. C-1028: an item back to ok
@@ -1005,7 +1030,11 @@ export function recordReadiness(
       continue;
     }
     if (!alerting(item)) continue;
-    if (streak !== opensAt(item)) continue;
+    // C-1094: another project's host ops handles this machine-level item;
+    // taking it over, the problem it already had alerts here once.
+    if (item.handled_by) continue;
+    const takenOver = streak > opensAt(item) && !!old?.handled_by;
+    if (streak !== opensAt(item) && !takenOver) continue;
     notifyWorkerMaintenance(
       tx,
       project,

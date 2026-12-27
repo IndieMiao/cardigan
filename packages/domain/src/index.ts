@@ -197,6 +197,7 @@ export * from "./ids.js";
 export * from "./image-generation.js";
 export * from "./image-signature.js";
 export * from "./interaction.js";
+export * from "./machine-host-ops.js";
 export * from "./machine-placement.js";
 export * from "./machine-requirements.js";
 export * from "./macos-checks.js";

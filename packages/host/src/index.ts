@@ -87,6 +87,7 @@ export * from "./machine-capabilities.js";
 export * from "./machine-capability-catalog.js";
 export * from "./machine-capability-probe.js";
 export * from "./machine-check-journal.js";
+export * from "./machine-host-ops.js";
 export * from "./machine-placement.js";
 export * from "./machine-reservations.js";
 export * from "./macos-check-config.js";
