@@ -62,6 +62,8 @@ export const HOST_OPS_ROLE_TOOLS = [
   "heartbeat",
   "finish_run",
   ...HOST_OPS_TOOLS,
+  // C-1095: close needs_attention rows confirmed to need nothing.
+  "resolve_attention",
 ] as const satisfies readonly ToolName[];
 
 /** Audit envelope for the execution commands; actor/time are inherited from Event. */

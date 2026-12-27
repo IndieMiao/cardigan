@@ -236,6 +236,8 @@ async function pmFixture(automaticOps = false) {
               "replace_verification_work_item",
               "replace_primary_work_item",
               "publish_artifact",
+              // C-1095: host ops and PM Office only.
+              "resolve_attention",
             ].includes(tool) &&
               !(STANDING_ONLY_TOOLS as readonly string[]).includes(tool) &&
               !(

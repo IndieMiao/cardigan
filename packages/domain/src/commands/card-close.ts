@@ -171,7 +171,7 @@ export function applyCloseRequest(
 }
 
 /** Human actions an event was raised for: its own id or its reminders'. */
-function humanActionIds(payload: unknown): string[] {
+export function humanActionIds(payload: unknown): string[] {
   const own = field(payload, "human_action_id");
   const reminders = field(payload, "reminders");
   return [

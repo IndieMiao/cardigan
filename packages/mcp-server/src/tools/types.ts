@@ -1,6 +1,7 @@
 import {
   type CommandState,
   holdsPublicationTool,
+  holdsResolveAttention,
   holdsStandingOnlyTools,
   isMemoryReviewer,
   isStandingOnlyTool,
@@ -106,6 +107,9 @@ export function visibleTools(
       (tool.name !== "review_memory_proposal" ||
         isMemoryReviewer(assignment)) &&
       (tool.name !== "publish_artifact" || holdsPublicationTool(assignment)) &&
+      // C-1095: host ops and PM Office close needs_attention rows.
+      (tool.name !== "resolve_attention" ||
+        holdsResolveAttention(assignment)) &&
       (!isStandingOnlyTool(tool.name) || holdsStandingOnlyTools(assignment)),
   );
 }

@@ -126,6 +126,8 @@ export const toolNames = [
   "host_ops_confirm_prompt",
   // C-927: stop what a released Assignment's (or exited session's) processes left on its worker.
   "host_ops_stop_orphan_processes",
+  // C-1095: host ops or PM Office closes needs_attention rows that need nothing.
+  "resolve_attention",
 ] as const;
 export type ToolName = (typeof toolNames)[number];
 export type RoleWorktree = "none" | "write" | "readonly";

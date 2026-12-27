@@ -96,6 +96,10 @@ import {
   publicationTool,
 } from "./tools/publish-artifact.js";
 import {
+  type ResolveAttentionToolOptions,
+  resolveAttentionTool,
+} from "./tools/resolve-attention.js";
+import {
   type ReservationOptions,
   reservationTool,
 } from "./tools/resource-reservation.js";
@@ -122,6 +126,7 @@ export interface McpServerOptions
     SharedFileToolOptions,
     CapabilityGuideToolOptions,
     MemoryToolOptions,
+    ResolveAttentionToolOptions,
     GetUpdatesToolOptions {
   readonly store: McpBackend;
   /** Ordinary body deadline; for admitted artifacts, maximum gap between chunks. */
@@ -213,6 +218,7 @@ export function serverTools(
     SharedFileToolOptions &
     CapabilityGuideToolOptions &
     MemoryToolOptions &
+    ResolveAttentionToolOptions &
     GetUpdatesToolOptions,
 ): readonly ToolDefinition[] {
   return [
@@ -235,6 +241,7 @@ export function serverTools(
     ...managementTools(options.clock, options),
     ...supportTools(options),
     ...hostOpsTools(options),
+    resolveAttentionTool(options),
   ];
 }
 

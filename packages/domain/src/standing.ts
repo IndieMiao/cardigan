@@ -15,6 +15,24 @@ export type { StandingMode };
 /** The token that records human decisions; only PM Office may hold it. */
 export const OFFICE_ONLY_TOOL: ToolName = "record_decision";
 
+/** C-1095: closes needs_attention rows; host ops and PM Office only. */
+export const RESOLVE_ATTENTION_TOOL = "resolve_attention" satisfies ToolName;
+
+/** C-1095: who may close needs_attention rows by hand. */
+export function holdsResolveAttention(assignment: {
+  readonly scope: string;
+  readonly role_id: string;
+  readonly standing_mode?: string | undefined;
+  readonly status?: string;
+}): boolean {
+  return (
+    assignment.scope === "standing" &&
+    (assignment.status === undefined || assignment.status === "active") &&
+    (assignment.role_id === "host_ops" ||
+      (assignment.role_id === "pm" && assignment.standing_mode === "office"))
+  );
+}
+
 /** The tool scope a standing PM gets in this mode (§10.4). */
 export function standingTools(
   roleTools: readonly ToolName[],
@@ -34,6 +52,7 @@ export function standingTools(
         ].includes(tool)
       : tool !== "send_owner_message" &&
         tool !== OFFICE_ONLY_TOOL &&
+        tool !== RESOLVE_ATTENTION_TOOL &&
         tool !== "review_memory_proposal" &&
         tool !== "complete_host_action" &&
         tool !== "publish_artifact",

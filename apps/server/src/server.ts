@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   type Assignment,
+  DEFAULT_STALE_ATTENTION_MS,
   type ProjectId,
   type Run,
   type RunId,
@@ -133,6 +134,7 @@ import { apkPublisher } from "./publish-artifact.js";
 import { approvalPrecheck } from "./publish-precheck.js";
 import { centralReleaseTagger } from "./release-tag.js";
 import { RepositoryLockMetrics } from "./repository-lock-metrics.js";
+import { attentionResolver } from "./stale-attention.js";
 import { backfillStreamedInlineImages } from "./streamed-image-backfill.js";
 import {
   clearTickProfileSync,
@@ -884,6 +886,10 @@ async function assembleServer(
                   }
                 : {}),
               pinDelivery: (request) => git.pinDelivery(request),
+              // C-1095: host ops / PM Office close needs_attention rows.
+              resolveAttention: attentionResolver(store, () =>
+                (options.dispatcher?.clock ?? wallClock).now(),
+              ),
               ...(reader
                 ? {
                     readProjectSnapshot: (context, input) =>
@@ -1297,6 +1303,10 @@ async function assembleServer(
           options.dispatcher.hostOpsPatrolBackstopMs ??
           config.hostOpsPatrolBackstopMs ??
           DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS,
+        staleAttentionMs:
+          options.dispatcher.staleAttentionMs ??
+          config.staleAttentionMs ??
+          DEFAULT_STALE_ATTENTION_MS,
         ...((options.dispatcher.intervalMs ?? config.dispatchIntervalMs) ===
         undefined
           ? {}

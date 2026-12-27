@@ -11,6 +11,7 @@ import { isAdminActor } from "./human-identity.js";
 import type { ProjectId } from "./ids.js";
 import { MEMORY_AGENT_TOOLS } from "./memory.js";
 import { SHARED_FILE_TOOLS } from "./shared-files.js";
+import { RESOLVE_ATTENTION_TOOL } from "./standing.js";
 
 export type RoleKind = "produce" | "verify" | "standing";
 
@@ -125,6 +126,8 @@ export const STANDING_ROLE_TOOLS = [
   "publish_artifact",
   "write_release_note",
   "list_release_notes",
+  // C-1095: PM Office (not Ops) closes needs_attention rows that need nothing.
+  "resolve_attention",
 ] as const satisfies readonly ToolName[];
 
 /** Standing PM tools; rework additionally requires Ops at issuance and execution. */
@@ -163,6 +166,7 @@ export function isStandingOnlyTool(tool: string): boolean {
 }
 const workItemTool = (tool: ToolName): boolean =>
   !tool.startsWith("host_ops_") &&
+  tool !== RESOLVE_ATTENTION_TOOL &&
   !(STANDING_ONLY_TOOLS as readonly ToolName[]).includes(tool);
 
 export const ROLE_TOOL_ALLOWLISTS: Readonly<

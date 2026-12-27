@@ -24,6 +24,7 @@ import {
   cardDependencyDispatchOrder,
   compareDispatchOrder,
   DEFAULT_INACTIVE_CANCEL_AFTER_MS,
+  DEFAULT_STALE_ATTENTION_MS,
   darwinWorker,
   decisionFollowupPrompt,
   dispatchRecoveryFailed,
@@ -227,6 +228,7 @@ import { QueuedRunPatrol } from "./queued-run-patrol.js";
 import { escalateReviewLimitWaits } from "./review-limit-attention.js";
 import { refreshRunMode } from "./run-mode.js";
 import { recordSessionEnvironment } from "./session-environment.js";
+import { resolveStaleAttention } from "./stale-attention.js";
 import { runSystemReviewLimits, runSystemRules } from "./system-rules.js";
 import {
   profileProject,
@@ -325,6 +327,11 @@ export interface DispatcherOptions {
   readonly hostOpsPatrolDiagnose?: HostOpsPatrolDiagnosis["diagnose"];
   /** C-1093: the unconditional patrol wake; 6 hours by default. */
   readonly hostOpsPatrolBackstopMs?: number;
+  /**
+   * C-1095: a needs_attention row no rule retires is handed to PM Office
+   * once and resolved after this long; 3 days by default.
+   */
+  readonly staleAttentionMs?: number;
   readonly store: Store;
   readonly runtime: Runtime &
     Partial<Pick<HerdrRuntime, "terminalActivity">> &
@@ -3870,6 +3877,17 @@ export class Dispatcher {
           }
         });
       });
+    // C-1095: needs_attention rows nobody needs any more; long-unhandled ones
+    // go to PM Office once. Only escalated rows: nothing that can ring.
+    step("stale_attention", () =>
+      resolveStaleAttention(
+        store,
+        project,
+        at,
+        this.options.staleAttentionMs ?? DEFAULT_STALE_ATTENTION_MS,
+        this.loadState,
+      ),
+    );
     step("review_limit", () =>
       escalateReviewLimitWaits(store, project, at, this.loadState),
     );
