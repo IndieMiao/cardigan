@@ -1,25 +1,96 @@
 import {
+  type Assignment,
+  type AssignmentId,
   type Clock,
   type CommandState,
   eventsOfType,
   hostOpsPending,
   type ProjectId,
 } from "@cardigan/domain";
+import type { PatrolFinding } from "@cardigan/host";
 import { loadCommandState } from "@cardigan/mcp-server";
 import { recordNotification, type Store } from "@cardigan/store";
 import type { StateLoader } from "./dispatch-state.js";
 
 export const DEFAULT_HOST_OPS_PATROL_INTERVAL_MS = 30 * 60_000;
-/** Uses the dispatcher clock and inbox; no extra timer and no run-finished self wake. */
+/** C-1093: the unconditional wake, whatever the diagnostics say. */
+export const DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS = 6 * 60 * 60_000;
+
+/** Wakes host ops; its inbox notification is the bell. */
+export const HOST_OPS_PATROL_DUE = "host_ops_patrol_due";
+/** C-1093: a check whose diagnostics were empty; no notification, no Run. */
+export const HOST_OPS_PATROL_QUIET = "host_ops_patrol_quiet";
+
+export type HostOpsPatrolReason =
+  | "findings"
+  | "backstop"
+  | "diagnostics_failed";
+
+export interface HostOpsPatrolDiagnosis {
+  /** The unconditional wake interval; DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS. */
+  readonly backstopMs?: number;
+  /**
+   * The entries of the host ops diagnostics read that need handling
+   * (`HostOpsService.patrolFindings`). Empty: the check is recorded quietly.
+   */
+  readonly diagnose: (
+    project: ProjectId,
+    assignment: AssignmentId,
+  ) => Promise<readonly PatrolFinding[]>;
+}
+
+type Outcome =
+  | { readonly wake: false }
+  | {
+      readonly wake: true;
+      readonly reason?: HostOpsPatrolReason;
+      readonly findings?: readonly PatrolFinding[];
+    };
+
+function interval(ms: number, name: string) {
+  if (!Number.isSafeInteger(ms) || ms <= 0)
+    throw new Error(`Invalid host ops patrol ${name}`);
+  return ms;
+}
+
+const lastAt = (
+  state: CommandState,
+  a: Assignment,
+  types: readonly string[],
+): string =>
+  types
+    .flatMap(
+      (type) =>
+        eventsOfType(state.events, type).findLast(
+          (e) =>
+            (e.payload as { assignment_id?: string }).assignment_id === a.id,
+        )?.created_at ?? [],
+    )
+    .reduce((latest, at) => (at > latest ? at : latest), a.created_at);
+
+/**
+ * Uses the dispatcher clock and inbox; no extra timer and no run-finished self
+ * wake. Without `diagnosis` every due check wakes host ops (the pre-C-1093
+ * behaviour). With it (C-1093), a due check first reads the diagnostics: an
+ * empty read records only `host_ops_patrol_quiet`; entries wake host ops with
+ * them on the bell; at `backstopMs` since the last wake it wakes regardless.
+ * A failed read wakes, so the patrol never goes silent on an error. Returns
+ * the pending diagnostics read, if one was started.
+ */
 export function patrolHostOps(
   store: Store,
   project: ProjectId,
   clock: Clock,
   intervalMs = DEFAULT_HOST_OPS_PATROL_INTERVAL_MS,
   loadState: StateLoader = loadCommandState,
-) {
-  if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0)
-    throw new Error("Invalid host ops patrol interval");
+  diagnosis?: HostOpsPatrolDiagnosis,
+): Promise<void> | undefined {
+  interval(intervalMs, "interval");
+  const backstopMs = interval(
+    diagnosis?.backstopMs ?? DEFAULT_HOST_OPS_PATROL_BACKSTOP_MS,
+    "backstop",
+  );
+  const now = () => Date.parse(clock.now());
   const due = (state: CommandState) => {
     const a = state.assignments.find(
       (a) =>
@@ -28,12 +99,15 @@ export function patrolHostOps(
         a.status === "active",
     );
     if (!a || hostOpsPending(state.events, a.id)) return;
-    const last =
-      eventsOfType(state.events, "host_ops_patrol_due").findLast(
-        (e) => (e.payload as { assignment_id?: string }).assignment_id === a.id,
-      )?.created_at ?? a.created_at;
+    const last = lastAt(
+      state,
+      a,
+      diagnosis
+        ? [HOST_OPS_PATROL_DUE, HOST_OPS_PATROL_QUIET]
+        : [HOST_OPS_PATROL_DUE],
+    );
     if (
-      Date.parse(clock.now()) - Date.parse(last) < intervalMs ||
+      now() - Date.parse(last) < intervalMs ||
       state.runs.some(
         (r) =>
           r.assignment_id === a.id &&
@@ -50,29 +124,70 @@ export function patrolHostOps(
       }).length
     )
       return;
-    return a;
-  };
-  // C-907: decide in a read snapshot; the writer lock only when the patrol is due.
-  if (!store.uow.read((tx) => due(loadState(tx, project)))) return;
-  store.uow.run((tx) => {
-    const a = due(loadState(tx, project));
-    if (!a) return;
-    const event = {
-      id: tx.ids.nextEventId(),
-      seq: tx.ids.nextEventSequence(project),
-      type: "host_ops_patrol_due",
-      actor: { kind: "system" as const, project_id: project },
-      payload: { assignment_id: a.id },
-      created_at: clock.now(),
+    return {
+      a,
+      backstop:
+        !diagnosis ||
+        now() - Date.parse(lastAt(state, a, [HOST_OPS_PATROL_DUE])) >=
+          backstopMs,
     };
-    tx.events.append(project, event);
-    recordNotification(store.database, {
-      project_id: project,
-      event_id: event.id,
-      seq: event.seq,
-      kind: "assignment",
-      at: event.created_at,
-      recipient: { kind: "assignment", assignment_id: a.id },
+  };
+  const record = (checked: Outcome, expect?: AssignmentId) =>
+    store.uow.run((tx) => {
+      const check = due(loadState(tx, project));
+      // C-907: re-checked under the writer lock; host ops may have been woken
+      // by something else while the diagnostics were read.
+      if (!check || (expect && check.a.id !== expect)) return;
+      // A quiet read that ends past the backstop still wakes.
+      const outcome: Outcome =
+        !checked.wake && check.backstop
+          ? { wake: true, reason: "backstop" }
+          : checked;
+      const event = {
+        id: tx.ids.nextEventId(),
+        seq: tx.ids.nextEventSequence(project),
+        type: outcome.wake ? HOST_OPS_PATROL_DUE : HOST_OPS_PATROL_QUIET,
+        actor: { kind: "system" as const, project_id: project },
+        payload: {
+          assignment_id: check.a.id,
+          ...(outcome.wake && outcome.reason ? { reason: outcome.reason } : {}),
+          ...(outcome.wake && outcome.findings
+            ? { findings: outcome.findings }
+            : {}),
+        },
+        created_at: clock.now(),
+      };
+      tx.events.append(project, event);
+      if (!outcome.wake) return;
+      recordNotification(store.database, {
+        project_id: project,
+        event_id: event.id,
+        seq: event.seq,
+        kind: "assignment",
+        at: event.created_at,
+        recipient: { kind: "assignment", assignment_id: check.a.id },
+      });
     });
-  });
+  // C-907: decide in a read snapshot; the writer lock only when the patrol is due.
+  const check = store.uow.read((tx) => due(loadState(tx, project)));
+  if (!check) return;
+  if (!diagnosis) {
+    record({ wake: true });
+    return;
+  }
+  if (check.backstop) {
+    record({ wake: true, reason: "backstop" });
+    return;
+  }
+  const assignment = check.a.id;
+  return diagnosis.diagnose(project, assignment).then(
+    (findings) =>
+      record(
+        findings.length
+          ? { wake: true, reason: "findings", findings }
+          : { wake: false },
+        assignment,
+      ),
+    () => record({ wake: true, reason: "diagnostics_failed" }, assignment),
+  );
 }

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  type Actor,
   type Assignment,
   type AssignmentId,
   ATTACHED_HUMAN_WAIT_OVERDUE,
@@ -120,6 +121,7 @@ import {
   listOrphanProcesses,
   type OrphanProcesses,
 } from "./orphan-processes.js";
+import { type PatrolFinding, patrolFindings } from "./patrol-findings.js";
 import {
   confirmSessionPrompt,
   observePrompt,
@@ -563,31 +565,65 @@ export class HostOpsService {
         ),
       ),
     );
+    return this.diagnostics(actor.project_id, actor, context);
+  }
+  /**
+   * C-1093: the system patrol reads the same diagnostics before waking host
+   * ops and keeps only the entries that need handling. Read-only, like the
+   * tool: incident publication stays with the background poll.
+   */
+  async patrolFindings(
+    project: ProjectId,
+    assignment: AssignmentId,
+  ): Promise<PatrolFinding[]> {
+    // The patrol reads exactly what this host ops Assignment would read
+    // (hostOpsReadDiagnostics checks its tools); any failure throws and the
+    // patrol then wakes it as before.
+    const actor = this.options.store.uow.read((tx): Actor => {
+      const state = loadCommandState(tx, project);
+      const a = state.assignments.find((x) => x.id === assignment);
+      const role =
+        a &&
+        state.roles.find(
+          (r) => r.role_id === a.role_id && r.role_version === a.role_version,
+        );
+      if (!a || !role)
+        throw new Error("host ops patrol: Assignment or role not found");
+      return {
+        ...role,
+        kind: "assignment",
+        project_id: project,
+        assignment_id: a.id,
+      };
+    });
+    return patrolFindings(await this.diagnostics(project, actor));
+  }
+  private async diagnostics(
+    project: ProjectId,
+    actor: Actor,
+    context?: Pick<ToolContext, "recordTiming" | "revalidateToken">,
+  ) {
     const observationStarted = performance.now();
     const [sessions, deployment, stalls, prompts] = await Promise.all([
-      this.sessions(actor.project_id),
-      readDeploymentDiagnostics(this.options.store, actor.project_id),
-      this.stallPatrol.diagnostics(actor.project_id),
-      this.promptConfirmations(actor.project_id),
+      this.sessions(project),
+      readDeploymentDiagnostics(this.options.store, project),
+      this.stallPatrol.diagnostics(project),
+      this.promptConfirmations(project),
     ]);
-    const activity = await this.observeUpstream(
-      actor.project_id,
-      undefined,
-      sessions,
-    );
-    context.recordTiming?.(
+    const activity = await this.observeUpstream(project, undefined, sessions);
+    context?.recordTiming?.(
       "diagnostics_observe",
       performance.now() - observationStarted,
     );
     // Incident publication belongs to the background poll, never a diagnostic read.
-    context.revalidateToken?.();
+    context?.revalidateToken?.();
     const aggregateStarted = performance.now();
     const result = this.options.store.uow.read((tx) => {
-      const state = loadCommandState(tx, actor.project_id);
+      const state = loadCommandState(tx, project);
       const view = unwrap(hostOpsReadDiagnostics(state, actor)).data;
       const attention = readAttention(
         this.options.store,
-        actor.project_id,
+        project,
         this.clock.now(),
         tx,
       );
@@ -619,11 +655,7 @@ export class HostOpsService {
         // each with the entry to use next.
         merge_attention: mergeAttention(
           this.options.settings
-            ? loadCommandState(
-                tx,
-                actor.project_id,
-                this.options.settings(actor.project_id),
-              )
+            ? loadCommandState(tx, project, this.options.settings(project))
             : state,
           this.clock.now(),
         ),
@@ -639,12 +671,12 @@ export class HostOpsService {
         // C-844: emulators of this project's account no Run's slot covers.
         unregistered_emulators: listUnregisteredEmulators(
           this.options.store.database,
-          { project: actor.project_id },
+          { project },
         ),
         // C-927: long-running processes released Assignments' (or exited
         // sessions') left on workers, with PID, run time, CPU and basis.
         orphan_processes: listOrphanProcesses(this.options.store.database, {
-          project: actor.project_id,
+          project,
         }),
         ...(this.options.upstream
           ? { launch_warnings: launchWarnings(this.options.upstream) }
@@ -668,10 +700,10 @@ export class HostOpsService {
           ? { worker_maintenance: view.worker_maintenance }
           : {}),
         // C-666: each remote worker's latest usage report for this project.
-        worker_usage: listWorkerUsage(this.options.store, actor.project_id),
+        worker_usage: listWorkerUsage(this.options.store, project),
         // C-935: each machine's runs/<project> total and its largest
         // Assignments, in use and released apart, with their temporary.
-        run_usage: listRunUsage(this.options.store, actor.project_id),
+        run_usage: listRunUsage(this.options.store, project),
         // Full read-only state stays visible; C-56 failures are excluded from patrol work.
         runs,
         patrol_runs: runs.filter(
@@ -690,7 +722,7 @@ export class HostOpsService {
         ),
       };
     });
-    context.recordTiming?.(
+    context?.recordTiming?.(
       "diagnostics_aggregate",
       performance.now() - aggregateStarted,
     );
