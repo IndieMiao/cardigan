@@ -1137,6 +1137,8 @@ export class AuthorPrechecks {
           return;
         }
       }
+      // C-1098: keep the adapter as receiver; ServerGit.distribute uses `this`.
+      const git = this.options.git;
       const distribute = this.options.git.distribute;
       const registered = this.options.git.projectOf(projectId);
       if (!registered) throw new Error("Missing project");
@@ -1256,7 +1258,7 @@ export class AuthorPrechecks {
               execution,
               distribute: async () => {
                 stage = "分发候选";
-                await distribute(project, execution);
+                await distribute.call(git, project, execution);
                 if (
                   !this.owner(projectId, check) ||
                   this.options.signal.aborted
