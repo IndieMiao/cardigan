@@ -9,8 +9,10 @@ import type { Result } from "./errors.js";
 import type { AssignmentId, CardId, WorkItemId } from "./ids.js";
 
 export type ProbeOperation = "smoke" | "status" | "cancel" | "cleanup";
+/** C-1100: `ssh` runs host-configured smoke commands on the project's SSH executor. */
+export type ProbeKind = "github" | "config" | "ssh";
 export interface ProbeInput {
-  readonly probe: "github" | "config";
+  readonly probe: ProbeKind;
   readonly operation: ProbeOperation;
   readonly parameters?: { readonly probe_run_id: string } | undefined;
   readonly idempotency_key: string;
@@ -96,10 +98,17 @@ export interface ProbePolicy {
   readonly timeout_ms: number;
   readonly executor?: string;
   readonly rest_budget_per_hour: number;
+  /** C-1100: host-owned smoke commands of an `ssh` probe; never Agent input. */
+  readonly checks?: readonly ProbeCheck[];
+}
+export interface ProbeCheck {
+  readonly name: string;
+  readonly run: string;
+  readonly timeout_ms?: number;
 }
 export interface ProbeJob extends ProbeOwner {
   readonly id: string;
-  readonly probe: "github" | "config";
+  readonly probe: ProbeKind;
   readonly head_sha: string;
   readonly created_at: string;
   readonly profile: ProbePolicy;
@@ -113,6 +122,8 @@ export interface ProbeJob extends ProbeOwner {
   readonly process?: { readonly pid: number; readonly start: string };
   readonly sandbox?: { readonly dev: number; readonly ino: number };
   readonly attachment_id?: string;
+  /** Fixed host text for a non-passing or waiting run; never executor output. */
+  readonly reason?: string;
   readonly checks?: readonly {
     readonly name: string;
     readonly status: string;

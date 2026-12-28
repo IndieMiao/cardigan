@@ -554,6 +554,7 @@ async function assembleServer(
     git,
     configuration: mergeGate,
     releaseSha: sha,
+    execution,
   });
   const macosChecks = serverMacosChecks({
     store,

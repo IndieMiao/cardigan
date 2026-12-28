@@ -54,6 +54,11 @@ import { z } from "zod";
 import { ToolError } from "../errors.js";
 import type { MemoryToolOptions } from "../tools/memory.js";
 import type { PublicationOptions } from "../tools/publish-artifact.js";
+import {
+  INTEGRATION_WITHOUT_PROBE,
+  integrationProbeAvailable,
+  type ProbeToolOptions,
+} from "../tools/run-probe.js";
 import { agentCard } from "../tools/shared.js";
 import { defineTool, type ToolContext } from "../tools/types.js";
 import {
@@ -1230,7 +1235,7 @@ async function precheckPublishApproval(
 
 export function managementTools(
   clock?: Clock,
-  publication: PublicationOptions & MemoryToolOptions = {},
+  publication: PublicationOptions & MemoryToolOptions & ProbeToolOptions = {},
 ) {
   function wire<P, T>(
     name: keyof typeof schemas & ToolName,
@@ -1399,6 +1404,12 @@ export function managementTools(
                 : undefined);
             const base_branch =
               p.base_branch ?? (repo ? project?.base_branch : undefined);
+            // C-1100: integration evidence comes only from a host probe.
+            if (
+              selectedTemplate?.id === "integration" &&
+              !integrationProbeAvailable(publication, actor.project_id)
+            )
+              return validationFailed(INTEGRATION_WITHOUT_PROBE);
             if (selectedTemplate?.requires_repo && !repo)
               return validationFailed(
                 "No registered repository; register the project repository or provide repo explicitly",
