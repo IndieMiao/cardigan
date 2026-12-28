@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   prechecks,
@@ -27,7 +30,7 @@ import { CheckHandoffs, type Store } from "@cardigan/store";
 import { afterEach, expect, test, vi } from "vitest";
 import { value } from "../../../packages/domain/src/commands/test-fixtures.js";
 import { AuthorPrechecks } from "./author-prechecks.js";
-import { CandidatePushNotStarted } from "./git.js";
+import { CandidatePushNotStarted, ServerGit } from "./git.js";
 import {
   acceptThroughMergeGate,
   type M4Fixture,
@@ -35,6 +38,21 @@ import {
   m4Scenario,
 } from "./m4-fixtures.js";
 import { MergeChecks } from "./merge-checks.js";
+
+const gitIn = (cwd: string, ...args: string[]) =>
+  execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.test",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.test",
+    },
+  }).trim();
 
 const fixtures: M4Fixture[] = [];
 afterEach(() => {
@@ -211,6 +229,57 @@ async function setup(shared?: { dataDir: string; project_id: string }) {
     },
   };
 }
+test("C-1098: an SSH executor precheck distributes the candidate through the real ServerGit instance and runs the checks", async () => {
+  const x = await setup();
+  const root = mkdtempSync(join(tmpdir(), "cardigan-c1098-"));
+  try {
+    const source = join(root, "source"),
+      agentRoot = join(root, "ci-agent");
+    gitIn(root, "init", "-q", "-b", "main", source);
+    writeFileSync(join(source, "README.md"), "fixture\n");
+    gitIn(source, "add", "README.md");
+    gitIn(source, "commit", "-qm", "init");
+    const repository = join(agentRoot, "repos", x.f.project_id);
+    gitIn(root, "clone", "-q", "--no-local", source, repository);
+    x.f.store.setProjectRepo({
+      project_id: x.f.project_id,
+      repo_path: source,
+      base_branch: "main",
+    });
+    const ssh = x.settings.executor;
+    if (!ssh || ssh.type === "github") throw new Error("SSH executor expected");
+    x.settings.executor = { ...ssh, agentRoot };
+    const pushed: string[] = [];
+    const quote = (v: string) => `'${v.replaceAll("'", "'\\''")}'`;
+    const real = new ServerGit({
+      store: x.f.store,
+      dataDir: x.f.dataDir,
+      execution: { mode: "local", dataDir: x.f.dataDir },
+      receivePack: async (path) => {
+        pushed.push(path);
+        return `sh -c ${quote(`exec git-receive-pack ${quote(path)}`)} --`;
+      },
+    });
+    // Only HEAD and candidate preparation are stubbed; distribute stays the
+    // class method so a detached call loses `this` exactly as in production.
+    vi.spyOn(real, "checkHead").mockImplementation(x.git.checkHead);
+    vi.spyOn(real, "preparePrecheck").mockImplementation(x.git.preparePrecheck);
+    await x.queue();
+    await (
+      await new AuthorPrechecks({ ...x.options, git: real }).schedule([
+        x.f.project_id,
+      ])
+    ).done;
+    expect(x.errors).toEqual([]);
+    expect(x.check().summary ?? "").not.toContain("central");
+    expect(pushed).toEqual([repository]);
+    expect(x.run).toHaveBeenCalledTimes(1);
+    expect(x.check()).toMatchObject({ status: "failed" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("author request runs the full configured checks through D1, persists redacted failure, notifies only its owner and never reexecutes a terminal attempt", async () => {
   const x = await setup();
   await x.queue();
