@@ -142,6 +142,7 @@ export * from "./runtime-target-fingerprint.js";
 export * from "./runtime-targets.js";
 export * from "./runtime-workers-config.js";
 export * from "./skill-packs.js";
+export * from "./ssh-probe.js";
 export * from "./stall-backup.js";
 export * from "./stall-evidence.js";
 export * from "./stalled-session-release.js";

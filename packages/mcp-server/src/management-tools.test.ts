@@ -28,6 +28,10 @@ import { managementTools } from "./commands/management-tools.js";
 import { memoryLogger } from "./log.js";
 import { type RunningServer, startMcpServer } from "./server.js";
 import { acceptingVerifierFor } from "./test-support.js";
+import {
+  INTEGRATION_WITHOUT_PROBE,
+  integrationProbeAvailable,
+} from "./tools/run-probe.js";
 
 const TEST_PLAIN_SUMMARY = {
   changed: "测试用的改动说明",
@@ -43,6 +47,8 @@ type AssignmentReply = Assignment & {
   token_status: "pending_host_issuance" | "host_managed";
 };
 let logger: ReturnType<typeof memoryLogger>;
+/** C-1100: the host's probe availability for this test's project. */
+let probeAvailable: (project: string) => boolean;
 let verifierFor: DeliveryVerifierFor;
 async function connect(assignment: Assignment, ops = false) {
   // Simulate the trusted host, not an MCP call: validate and issue in one transaction.
@@ -206,6 +212,7 @@ beforeEach(async () => {
   sequence = 0;
   logger = memoryLogger();
   verifierFor = acceptingVerifierFor;
+  probeAvailable = () => true;
   const standing = store.uow.run((tx): Assignment => {
     for (const role_id of ["pm", "coder", "reviewer"])
       tx.roles.put(project, {
@@ -232,6 +239,10 @@ beforeEach(async () => {
   server = await startMcpServer({
     store,
     deliveryVerifier: (...args) => verifierFor(...args),
+    probeHost: {
+      execute: async () => ({}),
+      available: (p) => probeAvailable(p),
+    },
     log: logger.log,
   });
   office = await connect(standing);
@@ -788,6 +799,67 @@ test.each([
     ).toBe(1);
   },
 );
+
+test("C-1100 create_card refuses an integration card when the host has no runnable smoke probe for the project", async () => {
+  registerRepository();
+  store.uow.run((tx) =>
+    tx.project_preferences.put(project, {
+      id: project,
+      auto_merge_after_minutes: null,
+      flow_version: 5,
+      system_merge_shadow_policy: { role_rule_paths: [], release_paths: [] },
+    }),
+  );
+  const asked: string[] = [];
+  probeAvailable = (p) => {
+    asked.push(p);
+    return false;
+  };
+  const before = store.uow.read((tx) => tx.cards.list(project).length);
+  const refused = await raw(office, "create_card", {
+    ...newCard,
+    template_id: "integration",
+  });
+  expect(refused.isError).toBe(true);
+  expect(JSON.stringify(refused)).toContain(INTEGRATION_WITHOUT_PROBE);
+  expect(JSON.stringify(refused)).toContain("dev");
+  expect(asked).toEqual([project]);
+  expect(store.uow.read((tx) => tx.cards.list(project).length)).toBe(before);
+  // Other templates never consult probes.
+  await ok(office, "create_card", { ...newCard, template_id: "dev" });
+  expect(asked).toEqual([project]);
+  probeAvailable = () => true;
+  expect(
+    await ok<Card>(office, "create_card", {
+      ...newCard,
+      template_id: "integration",
+    }),
+  ).toMatchObject({ template: "integration", template_version: 1 });
+});
+
+test("C-1100 integration availability fails closed without a probe host or on a host error", () => {
+  expect(integrationProbeAvailable({}, project)).toBe(false);
+  expect(
+    integrationProbeAvailable(
+      {
+        probeHost: {
+          execute: async () => ({}),
+          available: () => {
+            throw new Error("invalid probes.yaml");
+          },
+        },
+      },
+      project,
+    ),
+  ).toBe(false);
+  // An older host without the availability hook keeps today's behavior.
+  expect(
+    integrationProbeAvailable(
+      { probeHost: { execute: async () => ({}) } },
+      project,
+    ),
+  ).toBe(true);
+});
 
 test.each([
   {},

@@ -5,6 +5,7 @@ import {
   type ProbeAdapter,
   type ProbeInput,
   type ProbeJob,
+  type ProbeKind,
 } from "@cardigan/domain";
 import {
   fileAttachmentStore,
@@ -15,7 +16,11 @@ import {
 } from "@cardigan/mcp-server";
 import type { Store, StoreTransactionContext } from "@cardigan/store";
 import { hostWideEventDocs } from "./host-wide-events.js";
-import type { ProbeProfiles } from "./probe-config.js";
+import {
+  PROBE_KINDS,
+  type ProbeProfile,
+  type ProbeProfiles,
+} from "./probe-config.js";
 
 export type { ProbeAdapter, ProbeJob } from "@cardigan/domain";
 export const probeJobView = (job: ProbeJob) => ({
@@ -29,6 +34,7 @@ export const probeJobView = (job: ProbeJob) => ({
   ...(job.checks ? { checks: job.checks } : {}),
   status: job.status,
   cleanup: job.cleanup,
+  ...(job.reason ? { reason: job.reason } : {}),
   ...(job.attachment_id ? { attachment_id: job.attachment_id } : {}),
 });
 /** A durable queue shared by the MCP frontend and the sole background host. */
@@ -40,10 +46,36 @@ export class ProbeService {
       dataDir: string;
       profiles: () => ProbeProfiles;
       head: (project: string, assignment: Assignment) => Promise<string>;
-      adapters?: Partial<Record<"github" | "config", ProbeAdapter>>;
+      adapters?: Partial<Record<ProbeKind, ProbeAdapter>>;
+      /** C-1100: whether the host can execute this configured target now. */
+      ready?: (
+        project: string,
+        probe: ProbeKind,
+        profile: ProbeProfile,
+      ) => boolean;
       now?: () => number;
     },
   ) {}
+  /**
+   * C-1100: whether the project has at least one smoke probe this host can run,
+   * so an integration card can ever receive its required evidence. An invalid
+   * private configuration counts as none.
+   */
+  available(project: string): boolean {
+    try {
+      const profiles = this.options.profiles()[project] ?? {};
+      return PROBE_KINDS.some((probe) => {
+        const profile = profiles[probe];
+        return (
+          !!profile?.operations.includes("smoke") &&
+          !!this.options.adapters?.[probe] &&
+          (this.options.ready?.(project, probe, profile) ?? true)
+        );
+      });
+    } catch {
+      return false;
+    }
+  }
   private now() {
     return this.options.now?.() ?? Date.now();
   }

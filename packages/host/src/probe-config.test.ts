@@ -72,3 +72,50 @@ test("unknown targets and YAML aliases cannot expand probe authority", () => {
     parseProbeProfiles("projects: &p {sample: {config: *p}}"),
   ).toThrow();
 });
+const ssh = {
+  operations: ["smoke", "status", "cancel", "cleanup"],
+  checks: [
+    { name: "smoke", run: "pnpm smoke\npnpm boot", timeout_ms: 600000 },
+    { name: "boot-2", run: "pnpm boot" },
+  ],
+};
+const withSsh = (patch: object) =>
+  JSON.stringify({ projects: { sample: { ssh: { ...ssh, ...patch } } } });
+test("ssh profiles carry only bounded host smoke commands and default to 15 minutes", () => {
+  expect(parseProbeProfiles(withSsh({})).sample?.ssh).toEqual({
+    operations: ssh.operations,
+    timeout_ms: 900000,
+    rest_budget_per_hour: 120,
+    checks: ssh.checks,
+  });
+  // The other targets keep their existing defaults.
+  const both = parseProbeProfiles(JSON.stringify(valid)).sample;
+  expect(both?.github?.timeout_ms).toBe(900000);
+  expect(both?.config?.timeout_ms).toBe(30000);
+  expect(both?.config?.checks).toBeUndefined();
+});
+test.each([
+  { checks: undefined },
+  { checks: [] },
+  { checks: "pnpm smoke" },
+  {
+    checks: Array.from({ length: 11 }, (_, i) => ({ name: `s${i}`, run: "x" })),
+  },
+  { checks: [{ name: "smoke", run: "  " }] },
+  { checks: [{ name: "Smoke", run: "x" }] },
+  { checks: [{ name: "smoke", run: "x\u0000" }] },
+  { checks: [{ name: "smoke", run: "x".repeat(4001) }] },
+  { checks: [{ name: "smoke", run: "x", env: { TOKEN: "secret" } }] },
+  { checks: [{ name: "smoke", run: "x", timeout_ms: 0 }] },
+  {
+    checks: [
+      { name: "smoke", run: "x" },
+      { name: "smoke", run: "y" },
+    ],
+  },
+  { executor: "other-project" },
+  { rest_budget_per_hour: 10 },
+  { host: "executor.example" },
+])("rejects unbounded ssh probe fields: %j", (patch) => {
+  expect(() => parseProbeProfiles(withSsh(patch))).toThrow();
+});

@@ -105,6 +105,12 @@ export const EXPERIMENT_PRODUCER_PROMPT = [
   "安装包和截图用 `upload_attachment` 传到这次交付上（`attach_to` 指向本次交付），所有者的验收拍板会带上。被退回“再改一版”时，在当前提交上继续改、交新一版报告（不要重置或改写已交版本的提交，否则交付会被拒），新版的安装包传到新交付上，旧版附件保留。",
 ].join("\n");
 
+/**
+ * C-1100 (FNKA-C-4): an integration card needs host smoke evidence; without a
+ * runnable probe for the project its delivery is always refused.
+ */
+export const PM_INTEGRATION_TEMPLATE_RULE =
+  "集成验证模板 `integration` 的产出交付必须附主机生成的真实冒烟附件，只有本项目在主机上配了可用的冒烟探针（`github`、`config` 或在本项目 SSH 检查执行器上跑冒烟命令的 `ssh`）才开得出来；没有可用探针时 `create_card` 会被拒，改用 `dev@2` 开卡，需要冒烟时请主机运维先配探针，不要开了集成卡再取消。";
 /** V12b: choose a card template before creating a card (p2v-12 plan §2.1). */
 export const PM_TEMPLATE_RULES = [
   "建卡前先用 `list_templates` 看本项目已有的模板，按卡片的工作类型（开发、通用、产出物、设计……）选最匹配的；找不到匹配的类型，优先看能不能复用现有模板（例如用 `artifact` 模板但换个产出角色），不要急着提新模板。",
@@ -112,6 +118,7 @@ export const PM_TEMPLATE_RULES = [
   "确实需要新角色或新模板时，只能起草，通过 `request_decision`（`category=permission`、`decider=human`）交人批准，不能自己创建或修改模板和角色；起草前先用 `list_roles` 确认没有能力相近、可以直接复用的角色。",
   PM_EXPERIMENT_TEMPLATE_RULE,
   PM_HANDS_ON_EXPERIMENT_RULE,
+  PM_INTEGRATION_TEMPLATE_RULE,
 ] as const;
 
 /**

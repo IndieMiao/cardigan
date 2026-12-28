@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { Actor, Event } from "../entities.js";
-import { authorizeProbe, hasProbeEvidence } from "../probes.js";
+import { authorizeProbe, hasProbeEvidence, type ProbeKind } from "../probes.js";
 import {
   builtinCardTemplatesForFlow,
   integrationCardTemplate,
@@ -101,6 +101,14 @@ test("integration is fixed at version 1 on flow 5; evidence cannot be faked, sta
   const check = (event: Event, attachments = ["evidence-1"]) =>
     hasProbeEvidence([event], owner, subject.value, attachments);
   expect(check(evidence())).toBe(true);
+  // C-1100: evidence from an SSH-executor smoke counts exactly like the others.
+  for (const probe of ["github", "config", "ssh"] satisfies ProbeKind[])
+    expect(
+      check({
+        ...evidence(),
+        payload: { ...(evidence().payload as object), probe },
+      }),
+    ).toBe(true);
   expect(check(evidence(), [])).toBe(false);
   expect(check({ ...evidence(), actor: actor() })).toBe(false);
   expect(check({ ...evidence(), card_id: id("card", 2) })).toBe(false);
