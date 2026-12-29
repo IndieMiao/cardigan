@@ -138,3 +138,48 @@ test("C-712 the human saves and revises a release note through the Workbench API
     409,
   );
 });
+
+test("C-1102 a recorded external release lists its commit and target and takes a note", async () => {
+  const commit = "6077f54".padEnd(40, "0");
+  expect((await save({ version: "v30", body: "未登记" })).status).toBe(400);
+  s.store().uow.run((tx) =>
+    tx.events.append(s.project.project_id, {
+      id: tx.ids.nextEventId(),
+      seq: tx.ids.nextEventSequence(s.project.project_id, undefined),
+      type: "external_release_recorded",
+      actor: {
+        kind: "human",
+        project_id: s.project.project_id,
+        member_id: "M-1",
+        project_role: "owner",
+        via: "cli",
+      },
+      payload: {
+        version: "v30",
+        commit,
+        decision_id: "Q-1",
+        released_at: "2026-01-02T00:00:00.000Z",
+        target: "production",
+      },
+      created_at: "2026-01-02T01:00:00.000Z",
+    }),
+  );
+  expect(await list()).toMatchObject({
+    status: 200,
+    body: {
+      entries: [
+        {
+          version: "v30",
+          published_at: "2026-01-02T00:00:00.000Z",
+          commit,
+          target: "production",
+          note: null,
+        },
+      ],
+    },
+  });
+  expect(await save({ version: "v30", body: "新增群通知" })).toMatchObject({
+    status: 200,
+    body: { note: { version: "v30", body: "新增群通知", decision_id: "Q-1" } },
+  });
+});

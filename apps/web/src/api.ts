@@ -1564,6 +1564,9 @@ export interface ReleaseNoteEntryView {
   readonly version_code: number | null;
   readonly decision_id: string | null;
   readonly published_at: string | null;
+  /** C-1102: commit and target of an externally deployed release. */
+  readonly commit?: string | null;
+  readonly target?: string | null;
   readonly note: ReleaseNoteView | null;
 }
 

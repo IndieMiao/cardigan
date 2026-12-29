@@ -100,6 +100,54 @@ test("C-713 lists versions newest first with time, author and body; an unwritten
   });
 });
 
+test("C-1102 an externally deployed version shows its commit and can be written", async () => {
+  const commit = "18048ce".padEnd(40, "0");
+  const writes: WriteReleaseNoteInput[] = [];
+  render(
+    <ReleaseNotesPage
+      client={fakeClient({
+        releaseNotes: async () => ({
+          entries: [
+            {
+              version: "v31",
+              version_code: null,
+              decision_id: "Q-7",
+              published_at: "2026-01-04T00:00:00.000Z",
+              commit,
+              target: "production",
+              note: null,
+            },
+            ...entries(),
+          ],
+        }),
+        writeReleaseNote: async (_project, input) => {
+          writes.push(input);
+          return { note: note(input.version, input.body), changed: true };
+        },
+      })}
+      projectId="fnk-app"
+    />,
+  );
+  await screen.findByRole("region", { name: "发版说明列表" });
+  const [external, artifact] = rows();
+  const code = within(external as HTMLElement).getByText("18048ce");
+  expect(code.title).toBe(`${commit} · production`);
+  expect(artifact?.textContent).toContain("—");
+  fireEvent.click(
+    within(external as HTMLElement).getByRole("button", {
+      name: "填写 v31 的发版说明",
+    }),
+  );
+  fireEvent.change(await screen.findByRole("textbox"), {
+    target: { value: "新增群通知" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  await screen.findByText("已保存 v31 的发版说明");
+  expect(writes).toEqual([
+    { version: "v31", body: "新增群通知", base_revision: 0 },
+  ]);
+});
+
 test("C-713 no publication shows the empty state only", async () => {
   const { container } = render(
     <ReleaseNotesPage client={fakeClient()} projectId="p-1" />,

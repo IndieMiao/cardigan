@@ -156,6 +156,7 @@ export type CommandName =
   | "record_github_app_coverage"
   | "record_device_action"
   | "control_deployment"
+  | "record_external_release"
   | "create_host_ops_assignment"
   | "rotate_host_ops_assignment"
   | "manage_host_ops_action"
@@ -485,6 +486,11 @@ export class CommandDraft {
       tool !== "control_deployment" || isAdminActor(actor),
       "unauthorized",
       "部署认领和固定仅限人操作",
+    );
+    ensure(
+      tool !== "record_external_release" || isAdminActor(actor),
+      "unauthorized",
+      "外部部署发布只能由人或主机操作员登记",
     );
     const systemOnly = [
       "upgrade_idle_assignment_role",

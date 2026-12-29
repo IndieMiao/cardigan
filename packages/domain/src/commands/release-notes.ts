@@ -1,9 +1,16 @@
 import type { Actor } from "../entities.js";
 import { appendEvents } from "../event-index.js";
+import { isAdminActor } from "../human-identity.js";
 import type { DecisionId } from "../ids.js";
 import { parseId } from "../ids.js";
 import {
+  EXTERNAL_RELEASE_EVENT,
+  type ExternalRelease,
+  type ExternalReleaseRecorded,
+  externalReleases,
+  RELEASE_COMMIT,
   RELEASE_NOTE_EVENT,
+  RELEASE_TARGET,
   type ReleaseMergedCards,
   type ReleaseNote,
   type ReleaseNoteEntry,
@@ -16,7 +23,7 @@ import {
   releaseNoteHistory,
   releaseNotes,
   releaseNoteVersionError,
-  verifiedPublications,
+  releasePublications,
 } from "../release-notes.js";
 import {
   type CommandPorts,
@@ -56,7 +63,7 @@ export function writeReleaseNote(
   via: "write_release_note" | "publish_artifact" = "write_release_note",
 ) {
   return command(state, actor, via, ports, (d): WriteReleaseNoteResult => {
-    const publications = verifiedPublications(d.state.events).filter(
+    const publications = releasePublications(d.state.events).filter(
       (p) => p.version === input.version,
     );
     if (via === "write_release_note") {
@@ -65,7 +72,11 @@ export function writeReleaseNote(
     } else
       ensure(
         actor.kind === "assignment" &&
-          publications.some((p) => p.decision_id === input.decision_id),
+          publications.some(
+            (p) =>
+              p.source === "publish_artifact" &&
+              p.decision_id === input.decision_id,
+          ),
         "forbidden_tool",
         "发布时附带的发版说明只能写给刚发布的版本",
       );
@@ -75,7 +86,7 @@ export function writeReleaseNote(
     ensure(
       publications.length > 0,
       "validation_failed",
-      "这个版本还没有成功发布，发布后再写发版说明（也可在 publish_artifact 时附带）",
+      "这个版本还没有成功发布，发布后再写发版说明（也可在 publish_artifact 时附带；外部部署的版本由主机操作员登记发布后再写）",
     );
     const bodyError = releaseNoteBodyError(input.body);
     ensure(!bodyError, "validation_failed", bodyError ?? "");
@@ -106,8 +117,12 @@ export function writeReleaseNote(
       const parsed = parseId("decision", input.decision_id);
       ensure(parsed.ok, "validation_failed", "发布拍板编号无效");
       const q = d.get("decisions", parsed.value.id);
+      // C-1102: an external release names its approval, whatever its category.
+      const external = publications.some(
+        (p) => p.source === "external" && p.decision_id === q.id,
+      );
       ensure(
-        q.category === "publish",
+        external || q.category === "publish",
         "validation_failed",
         "关联的拍板必须是发布拍板",
       );
@@ -159,6 +174,115 @@ export function writeReleaseNote(
       merged_cards: releaseMergedCards(d.state, input.version),
     };
   });
+}
+
+export interface RecordExternalReleaseInput {
+  readonly version: string;
+  /** Full 40-hex commit that went live. */
+  readonly commit: string;
+  /** The resolved decision that approved this deployment. */
+  readonly decision_id: string;
+  /** ISO time it went live; not in the future. */
+  readonly released_at: string;
+  /** Deployment target, e.g. `production`. */
+  readonly target: string;
+}
+
+export interface RecordExternalReleaseResult {
+  readonly release: ExternalRelease;
+  /** False when exactly this release was already recorded. */
+  readonly changed: boolean;
+}
+
+/**
+ * C-1102: record one release deployed outside Cardigan (the repository's
+ * own deploy workflow) after the human operator checked it live, so its
+ * version gets a release note like a verified publication. Human only; the
+ * same record again is a no-op, a different one for the version is refused.
+ */
+export function recordExternalRelease(
+  state: CommandState,
+  actor: Actor,
+  input: RecordExternalReleaseInput,
+  ports: CommandPorts,
+) {
+  return command(
+    state,
+    actor,
+    "record_external_release",
+    ports,
+    (d): RecordExternalReleaseResult => {
+      const versionError = releaseNoteVersionError(input.version);
+      ensure(!versionError, "validation_failed", versionError ?? "");
+      ensure(
+        typeof input.commit === "string" && RELEASE_COMMIT.test(input.commit),
+        "validation_failed",
+        "提交必须是 40 位小写十六进制完整 SHA",
+      );
+      ensure(
+        typeof input.target === "string" && RELEASE_TARGET.test(input.target),
+        "validation_failed",
+        "部署目标格式无效（小写字母、数字、.、_、-，例如 production）",
+      );
+      const at =
+        typeof input.released_at === "string"
+          ? Date.parse(input.released_at)
+          : Number.NaN;
+      ensure(
+        Number.isFinite(at) && new Date(at).toISOString() === input.released_at,
+        "validation_failed",
+        "发布时间必须是 ISO 时间（例如 2026-12-29T08:00:00.000Z）",
+      );
+      ensure(
+        input.released_at <= d.now,
+        "validation_failed",
+        "发布时间不能晚于现在",
+      );
+      const parsed = parseId("decision", input.decision_id);
+      ensure(parsed.ok, "validation_failed", "批准拍板编号无效");
+      const decision_id = parsed.value.id;
+      const existing = externalReleases(d.state.events).find(
+        (r) => r.version === input.version,
+      );
+      if (existing) {
+        ensure(
+          existing.commit === input.commit &&
+            existing.decision_id === decision_id &&
+            existing.released_at === input.released_at &&
+            existing.target === input.target,
+          "idempotency_conflict",
+          `${input.version} 已登记为提交 ${existing.commit.slice(0, 12)}（${existing.target}，${existing.released_at}，${existing.decision_id}），不能改登`,
+        );
+        return { release: existing, changed: false };
+      }
+      ensure(
+        !releasePublications(d.state.events).some(
+          (p) => p.version === input.version,
+        ),
+        "validation_failed",
+        "这个版本已经由 publish_artifact 发布，不能再登记外部部署",
+      );
+      const q = d.get("decisions", decision_id);
+      ensure(
+        q.status === "resolved",
+        "validation_failed",
+        "批准拍板必须已经结项",
+      );
+      const payload: ExternalReleaseRecorded = {
+        version: input.version,
+        commit: input.commit,
+        decision_id,
+        released_at: input.released_at,
+        target: input.target,
+      };
+      d.emit(EXTERNAL_RELEASE_EVENT, undefined, { ...payload });
+      const release = externalReleases(
+        appendEvents(d.state.events, d.events),
+      ).find((r) => r.version === input.version);
+      ensure(release, "invariant_violation", "外部部署发布登记失败");
+      return { release, changed: true };
+    },
+  );
 }
 
 export interface ReleaseNoteQuery {

@@ -142,6 +142,7 @@ export const CLI_TOOLS = {
   "rework confirm": null,
   "rework keep": null,
   "decision answer": null,
+  "release record": null,
   "merge status": null,
   "merge confirm": null,
   "merge hold": null,
