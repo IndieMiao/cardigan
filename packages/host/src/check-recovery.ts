@@ -231,6 +231,17 @@ export class CheckRecovery {
           if (error instanceof CheckAdmissionClosed) return;
           throw error;
         }
+        // C-1101: a held slot lock observes nothing about the target. On a
+        // patrol it must not replace an earlier cleaned/manual conclusion and
+        // evidence (that flapped cleaned↔busy with a fresh audit pair and
+        // notice each round); the claim already scheduled the next patrol.
+        if (
+          patrol &&
+          result.status === "busy" &&
+          row.result &&
+          row.result.status !== "busy"
+        )
+          return;
         if (!unchanged && result.status === "cleaned" && !absent)
           result = {
             status: "manual_attention",

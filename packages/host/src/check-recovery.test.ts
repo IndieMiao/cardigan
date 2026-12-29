@@ -848,3 +848,161 @@ test("a publication handoff read failure rejects the sweep without publishing an
     f.events().filter((e) => e.type === "merge_check_recovery_finished"),
   ).toHaveLength(1);
 });
+
+const BUSY = {
+  status: "busy",
+  reason: "locked",
+  stage: "lock",
+  processes: [],
+} as const;
+const ABSENT_EVIDENCE = "c".repeat(64);
+const absentPresence = {
+  status: "manual_attention",
+  reason: "unverified",
+  stage: "presence",
+  evidence: ABSENT_EVIDENCE,
+  processes: [],
+} as const;
+const recoveryAudit = (f: ReturnType<typeof setup>) => ({
+  requested: f
+    .events()
+    .filter((e) => e.type === "merge_check_recovery_requested").length,
+  finished: f
+    .events()
+    .filter((e) => e.type === "merge_check_recovery_finished")
+    .map((e) => (e.payload as { status: string }).status),
+  cleanedNotices: f.options.store.uow
+    .read((tx) => tx.timeline.list(f.project))
+    .filter((e) => e.body.includes("记录已核销")).length,
+});
+
+test("C-1101: a held slot lock on later patrols never re-requests recovery of a cleaned registration", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("failed");
+  f.recover.mockImplementationOnce(async (_execution, input) => {
+    input.confirmAbsence();
+    return {
+      status: "cleaned",
+      reason: "complete",
+      stage: "absence",
+      evidence: ABSENT_EVIDENCE,
+      processes: [],
+    };
+  });
+  await f.service.sweep(f.project);
+  // fnk-collab: real checks hold the slot lock on some patrols, not others.
+  f.recover.mockImplementation(async (_execution, input) => {
+    expect(input.observeOnly).toBe(true);
+    return f.recover.mock.calls.length % 2 ? BUSY : absentPresence;
+  });
+  for (let tick = 0; tick < 20; tick++) {
+    f.advance();
+    await new CheckRecovery(f.options).sweep(f.project);
+  }
+  expect(f.recover).toHaveBeenCalledTimes(21);
+  expect(recoveryAudit(f)).toEqual({
+    requested: 1,
+    finished: ["cleaned"],
+    cleanedNotices: 1,
+  });
+  const journal = new (await import("@cardigan/store")).CheckRecoveryJournal(
+    f.options.store,
+  );
+  expect(journal.get(f.project, registrationId(f))).toMatchObject({
+    state: "cleaned",
+    evidence_key: ABSENT_EVIDENCE,
+  });
+  // A busy round is not a skip: an authenticated reappearance is still found.
+  f.recover.mockImplementation(async (_execution, input) => ({
+    status: "manual_attention",
+    reason: input.observeOnly ? "unverified" : "exclusion_unproven",
+    stage: input.observeOnly ? "presence" : "exclusion",
+    evidence: "d".repeat(64),
+    processes: [],
+  }));
+  f.advance();
+  await f.service.sweep(f.project);
+  expect(recoveryAudit(f).finished).toEqual(["cleaned", "manual_attention"]);
+});
+
+test("C-1101: a busy first inspection finishes on the next retry and then stays quiet", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("failed");
+  f.recover.mockResolvedValueOnce(BUSY);
+  await f.service.sweep(f.project);
+  expect(recoveryAudit(f)).toEqual({
+    requested: 1,
+    finished: ["busy"],
+    cleanedNotices: 0,
+  });
+  f.recover.mockImplementation(async (_execution, input) => {
+    if (input.observeOnly) return absentPresence;
+    input.confirmAbsence();
+    return {
+      status: "cleaned",
+      reason: "complete",
+      stage: "absence",
+      evidence: ABSENT_EVIDENCE,
+      processes: [],
+    };
+  });
+  f.advance();
+  await f.service.sweep(f.project);
+  expect(f.recover.mock.calls.map(([, i]) => !!i.observeOnly)).toEqual([
+    false,
+    true,
+    false,
+  ]);
+  expect(recoveryAudit(f)).toEqual({
+    requested: 2,
+    finished: ["busy", "cleaned"],
+    cleanedNotices: 1,
+  });
+  // Later busy and unchanged rounds add nothing.
+  f.recover.mockImplementation(async () =>
+    f.recover.mock.calls.length % 2 ? BUSY : absentPresence,
+  );
+  for (let tick = 0; tick < 10; tick++) {
+    f.advance();
+    await f.service.sweep(f.project);
+  }
+  expect(recoveryAudit(f)).toEqual({
+    requested: 2,
+    finished: ["busy", "cleaned"],
+    cleanedNotices: 1,
+  });
+});
+
+test("C-1101: a held slot lock keeps a manual conclusion without repeating its notice", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("failed");
+  f.recover.mockResolvedValueOnce({
+    status: "manual_attention",
+    reason: "exclusion_unproven",
+    stage: "exclusion",
+    evidence: "e".repeat(64),
+    processes: [],
+  });
+  await f.service.sweep(f.project);
+  f.recover.mockImplementation(async () =>
+    f.recover.mock.calls.length % 2
+      ? BUSY
+      : { ...absentPresence, evidence: "e".repeat(64) },
+  );
+  for (let tick = 0; tick < 10; tick++) {
+    f.advance();
+    await f.service.sweep(f.project);
+  }
+  expect(recoveryAudit(f).finished).toEqual(["manual_attention"]);
+  expect(
+    f.options.store.uow
+      .read((tx) => tx.timeline.list(f.project))
+      .filter((e) => e.body.includes("待人工处理")),
+  ).toHaveLength(1);
+});
