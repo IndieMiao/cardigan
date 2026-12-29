@@ -24,6 +24,7 @@ import { runMergeCommand } from "./merge.js";
 import { runPreferenceCommand } from "./preference.js";
 import { runProjectTemplateCommand } from "./project-template.js";
 import { resolveQualifiedArgs } from "./qualified-args.js";
+import { runReleaseCommand } from "./release.js";
 import { runReworkCommand } from "./rework.js";
 import { runModeCommand } from "./run-mode.js";
 import { runSelfDeployCommand } from "./self-deploy.js";
@@ -111,6 +112,7 @@ const TOP_LEVEL_USAGE = [
   "  template list|show|add|copy|update|deactivate|activate|rollback  管理项目模板",
   "  rework request|confirm|keep  请求或由人逐次确认正式返工（精确绑定交付和本人撤回的审核）",
   "  decision answer <Q-n> --other <你的决定>  以“其他”回答任一待处理拍板（仅人类）",
+  "  release record <版本> --commit <SHA> --decision <Q-n> --at <时间> --target <目标>  登记外部部署的发布，之后可写发版说明（仅人类）",
   "  card create      按模板建卡（默认 dev）",
   "  card done        用 --result 记录结果并完成人工完成的卡片，可重复 --file 附证据",
   "  card update      修改或取消卡片；--risk-tags 设置风险标签；--superseded-by <C-m> 标记取代（已完成卡片不能取消；见 cardigan card --help）",
@@ -316,6 +318,7 @@ export async function main(
     }
     if (command === "rework") return await runReworkCommand(rest, io);
     if (command === "decision") return await runDecisionCommand(rest, io);
+    if (command === "release") return await runReleaseCommand(rest, io);
     if (command === "merge") return await runMergeCommand(rest, io);
     if (command === "web") return await runWebCommand(rest, io);
     if (command === "worktree") return await runWorktreeCommand(rest, io);

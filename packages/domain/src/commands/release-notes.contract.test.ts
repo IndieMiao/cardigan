@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import type { Actor, Card, Decision, Event } from "../entities.js";
 import { parseEventId } from "../ids.js";
 import {
+  externalReleases,
   RELEASE_NOTE_MAX_LENGTH,
   RELEASE_NOTE_RECENT_CARDS,
   releaseMergedCards,
@@ -9,7 +10,11 @@ import {
   releaseNoteHistory,
 } from "../release-notes.js";
 import type { CommandState } from "./core.js";
-import { listReleaseNotes, writeReleaseNote } from "./release-notes.js";
+import {
+  listReleaseNotes,
+  recordExternalRelease,
+  writeReleaseNote,
+} from "./release-notes.js";
 import {
   actor,
   apply,
@@ -349,4 +354,185 @@ test("a version published again under another decision keeps an explicit link to
   expect(
     value(write(s, { version: "2.0.0", body: "说明二" })).data.note,
   ).toMatchObject({ decision_id: id("decision", 1), revision: 3 });
+});
+
+// C-1102: releases deployed outside Cardigan, recorded by the human operator.
+const deploy = (n: number, status = "resolved", category = "general") =>
+  ({ id: id("decision", n), category, status }) as unknown as Decision;
+const sha = (c: string) => c.repeat(40);
+const release = (
+  version: string,
+  at: string,
+  over: Partial<Parameters<typeof recordExternalRelease>[2]> = {},
+) => ({
+  version,
+  commit: sha("a"),
+  decision_id: id("decision", 20),
+  released_at: at,
+  target: "production",
+  ...over,
+});
+function deployState(events: Event[] = []): CommandState {
+  return {
+    ...state(events),
+    decisions: [publishDecision(1), deploy(20), deploy(21), deploy(22, "open")],
+  };
+}
+const record = (
+  s: CommandState,
+  input: Parameters<typeof recordExternalRelease>[2],
+  who: Actor = human,
+) => recordExternalRelease(s, who, input, ports());
+
+test("the human operator records an external release once; the same record again is a no-op", () => {
+  let s = deployState();
+  const first = value(record(s, release("v30", "2025-12-20T08:00:00.000Z")));
+  expect(first.data).toMatchObject({
+    changed: true,
+    release: {
+      version: "v30",
+      commit: sha("a"),
+      decision_id: id("decision", 20),
+      released_at: "2025-12-20T08:00:00.000Z",
+      target: "production",
+      recorded_by: "human:M-1",
+    },
+  });
+  // Project stream only, like release notes.
+  expect(first.events.map((e) => [e.type, e.card_id])).toEqual([
+    ["external_release_recorded", undefined],
+  ]);
+  expect(first.changes).toEqual([]);
+  expect(first.timeline).toEqual([]);
+  s = apply(s, first);
+  const again = value(record(s, release("v30", "2025-12-20T08:00:00.000Z")));
+  expect(again.data.changed).toBe(false);
+  expect(again.events).toEqual([]);
+  expect(externalReleases(s.events)).toHaveLength(1);
+  // A different record for the same version is refused, not overwritten.
+  for (const over of [
+    { commit: sha("b") },
+    { decision_id: id("decision", 21) },
+    { released_at: "2025-12-21T08:00:00.000Z" },
+    { target: "staging" },
+  ]) {
+    const changed = record(s, release("v30", "2025-12-20T08:00:00.000Z", over));
+    expect(changed.ok, JSON.stringify(over)).toBe(false);
+    if (!changed.ok) expect(changed.error.code).toBe("idempotency_conflict");
+  }
+});
+
+test("agents cannot record an external release; only the administrator can", () => {
+  const s = deployState();
+  const input = release("v30", "2025-12-20T08:00:00.000Z");
+  for (const who of [
+    office,
+    actor(1, "coder"),
+    actor(2, "reviewer"),
+    { ...human, project_role: "member" } as Actor,
+    { kind: "system", project_id: human.project_id } as Actor,
+  ]) {
+    const result = record(s, input, who);
+    expect(result.ok, JSON.stringify(who)).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("unauthorized");
+  }
+});
+
+test("an external release names a full commit, a target, a past ISO time and a resolved approval", () => {
+  const s = deployState([verified("1.0.0", 1, "2025-11-01T00:00:00.000Z")]);
+  const at = "2025-12-20T08:00:00.000Z";
+  for (const input of [
+    release("../x", at),
+    release("v30", at, { commit: "abc1234" }),
+    release("v30", at, { commit: sha("A") }),
+    release("v30", at, { target: "Prod uction" }),
+    release("v30", at, { target: "" }),
+    release("v30", "2025-12-20"),
+    release("v30", "not a time"),
+    release("v30", "2026-02-01T00:00:00.000Z"),
+    release("v30", at, { decision_id: "x" }),
+    release("v30", at, { decision_id: id("decision", 404) }),
+    release("v30", at, { decision_id: id("decision", 22) }),
+    // A version publish_artifact already published stays its own.
+    release("1.0.0", at),
+  ])
+    expect(record(s, input).ok, JSON.stringify(input)).toBe(false);
+  expect(record(s, release("v30", at)).ok).toBe(true);
+});
+
+test("a recorded external release gets a note, lists its commit and target, and bounds merged cards", () => {
+  let s = deployState([
+    merged(1, "2025-12-01T00:00:00.000Z"),
+    merged(2, "2025-12-25T00:00:00.000Z"),
+    merged(3, "2025-12-29T00:00:00.000Z"),
+  ]);
+  // Not yet recorded: no note.
+  const early = write(s, { version: "v31", body: "说明" });
+  expect(early.ok).toBe(false);
+  if (!early.ok) expect(early.error.message).toContain("还没有成功发布");
+  s = apply(s, value(record(s, release("v30", "2025-12-20T08:00:00.000Z"))));
+  s = apply(
+    s,
+    value(
+      record(
+        s,
+        release("v31", "2025-12-28T08:00:00.000Z", {
+          commit: sha("b"),
+          decision_id: id("decision", 21),
+        }),
+      ),
+    ),
+  );
+  const note = value(write(s, { version: "v31", body: "新增发版说明" }));
+  expect(note.data.note).toMatchObject({
+    version: "v31",
+    version_code: null,
+    decision_id: id("decision", 21),
+    revision: 1,
+  });
+  expect(note.data.merged_cards).toMatchObject({
+    basis: "since_last_publication",
+    since: { version: "v30", published_at: "2025-12-20T08:00:00.000Z" },
+    until: "2025-12-28T08:00:00.000Z",
+  });
+  expect(note.data.merged_cards.cards.map((c) => c.id)).toEqual([
+    id("card", 2),
+  ]);
+  s = apply(s, note);
+  // The approval of an external release links whatever its category.
+  expect(
+    write(s, {
+      version: "v30",
+      body: "旧版",
+      decision_id: id("decision", 20),
+    }).ok,
+  ).toBe(true);
+  expect(
+    write(s, {
+      version: "v30",
+      body: "旧版",
+      decision_id: id("decision", 21),
+    }).ok,
+  ).toBe(false);
+  // publish_artifact cannot write the note of an external release.
+  expect(
+    write(
+      s,
+      { version: "v31", body: "x", decision_id: id("decision", 21) },
+      office,
+      "publish_artifact",
+    ).ok,
+  ).toBe(false);
+  expect(
+    releaseNoteEntries(s.events).map((e) => [
+      e.version,
+      e.published_at,
+      e.commit,
+      e.target,
+      e.note?.body ?? null,
+    ]),
+  ).toEqual([
+    ["v31", "2025-12-28T08:00:00.000Z", sha("b"), "production", "新增发版说明"],
+    ["v30", "2025-12-20T08:00:00.000Z", sha("a"), "production", null],
+  ]);
 });

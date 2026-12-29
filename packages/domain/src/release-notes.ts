@@ -19,6 +19,16 @@ export const RELEASE_NOTE_RECENT_CARDS = 20;
 export const RELEASE_NOTE_CARD_LIMIT = 100;
 /** Same shape as `publish_artifact`'s version. */
 export const RELEASE_NOTE_VERSION = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/u;
+/**
+ * C-1102: a release deployed outside Cardigan (e.g. a repository's own GitHub
+ * Deploy workflow), recorded by the human operator after the deployment check
+ * passed. It makes the version writable like a verified publication.
+ */
+export const EXTERNAL_RELEASE_EVENT = "external_release_recorded";
+/** Full 40-hex commit of an external release. */
+export const RELEASE_COMMIT = /^[0-9a-f]{40}$/u;
+/** Deployment target of an external release, e.g. `production`. */
+export const RELEASE_TARGET = /^[a-z0-9][a-z0-9._-]{0,39}$/u;
 /** The sentence `publish_artifact` returns when the version has no note yet. */
 export const RELEASE_NOTE_MISSING_HINT =
   "本版本还没有发版说明，可用 write_release_note 补写";
@@ -67,7 +77,26 @@ export interface ReleaseNoteEntry {
   readonly decision_id: DecisionId | null;
   /** Latest verified publication of this version; null while unpublished. */
   readonly published_at: string | null;
+  /** C-1102: commit and target of an external release; null otherwise. */
+  readonly commit: string | null;
+  readonly target: string | null;
   readonly note: ReleaseNote | null;
+}
+
+/** Payload of one `external_release_recorded` event. */
+export interface ExternalReleaseRecorded {
+  readonly version: string;
+  readonly commit: string;
+  /** The resolved decision that approved this deployment. */
+  readonly decision_id: DecisionId;
+  /** When it went live; may precede the record (a backfill). */
+  readonly released_at: string;
+  readonly target: string;
+}
+
+export interface ExternalRelease extends ExternalReleaseRecorded {
+  readonly recorded_by: Author;
+  readonly recorded_at: string;
 }
 
 export interface MergedCardRef {
@@ -194,6 +223,10 @@ export interface VerifiedPublication {
   readonly decision_id: DecisionId | null;
   readonly card_id: CardId | undefined;
   readonly at: string;
+  /** C-1102: `external` for a recorded external release. */
+  readonly source: "publish_artifact" | "external";
+  readonly commit: string | null;
+  readonly target: string | null;
 }
 
 /** Verified publications in history order (`artifact_publication_verified`). */
@@ -215,17 +248,80 @@ export function verifiedPublications(
               : null,
           card_id: e.card_id,
           at: e.created_at,
+          source: "publish_artifact" as const,
+          commit: null,
+          target: null,
         },
       ];
     })
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+    .sort(byTime);
+}
+
+const byTime = (a: { at: string }, b: { at: string }) =>
+  a.at < b.at ? -1 : a.at > b.at ? 1 : 0;
+
+/**
+ * C-1102: recorded external releases, one per version (the first record;
+ * the command refuses a different one), in record order.
+ */
+export function externalReleases(
+  events: readonly Event[],
+): readonly ExternalRelease[] {
+  const releases = new Map<string, ExternalRelease>();
+  for (const e of eventsOfType(events, EXTERNAL_RELEASE_EVENT)) {
+    if (e.card_id) continue;
+    const p = record(e.payload);
+    if (
+      typeof p.version !== "string" ||
+      typeof p.commit !== "string" ||
+      typeof p.decision_id !== "string" ||
+      typeof p.released_at !== "string" ||
+      typeof p.target !== "string" ||
+      releases.has(p.version)
+    )
+      continue;
+    releases.set(p.version, {
+      version: p.version,
+      commit: p.commit,
+      decision_id: p.decision_id as DecisionId,
+      released_at: p.released_at,
+      target: p.target,
+      recorded_by: authorOf(e),
+      recorded_at: e.created_at,
+    });
+  }
+  return [...releases.values()];
+}
+
+/**
+ * Every release a note may be written for: verified publications and
+ * recorded external releases (at their release time), in time order.
+ */
+export function releasePublications(
+  events: readonly Event[],
+): readonly VerifiedPublication[] {
+  return [
+    ...verifiedPublications(events),
+    ...externalReleases(events).map(
+      (r): VerifiedPublication => ({
+        version: r.version,
+        version_code: null,
+        decision_id: r.decision_id,
+        card_id: undefined,
+        at: r.released_at,
+        source: "external",
+        commit: r.commit,
+        target: r.target,
+      }),
+    ),
+  ].sort(byTime);
 }
 
 const timeKey = (entry: ReleaseNoteEntry) =>
   entry.published_at ?? entry.note?.created_at ?? "";
 
 /**
- * Every version with a note or a verified publication, newest first: by the
+ * Every version with a note or a publication, newest first: by the
  * latest publication time (or the note's creation while unpublished), then
  * version code, then version.
  */
@@ -234,7 +330,7 @@ export function releaseNoteEntries(
 ): readonly ReleaseNoteEntry[] {
   const notes = releaseNotes(events);
   const published = new Map<string, VerifiedPublication>();
-  for (const p of verifiedPublications(events)) published.set(p.version, p);
+  for (const p of releasePublications(events)) published.set(p.version, p);
   const versions = new Set([...notes.keys(), ...published.keys()]);
   return [...versions]
     .map((version): ReleaseNoteEntry => {
@@ -245,6 +341,8 @@ export function releaseNoteEntries(
         version_code: note?.version_code ?? p?.version_code ?? null,
         decision_id: note?.decision_id ?? p?.decision_id ?? null,
         published_at: p?.at ?? null,
+        commit: p?.commit ?? null,
+        target: p?.target ?? null,
         note,
       };
     })
@@ -266,7 +364,7 @@ export function releaseMergedCards(
   state: { readonly events: readonly Event[]; readonly cards: readonly Card[] },
   version: string,
 ): ReleaseMergedCards {
-  const publications = verifiedPublications(state.events);
+  const publications = releasePublications(state.events);
   const own = publications.filter((p) => p.version === version).at(-1);
   const until = own?.at ?? null;
   const previous = publications

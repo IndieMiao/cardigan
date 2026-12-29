@@ -1104,7 +1104,9 @@ const schemas = {
       .string()
       .max(80)
       .regex(RELEASE_NOTE_VERSION)
-      .describe("Published version, the same as publish_artifact's version"),
+      .describe(
+        "Published version: publish_artifact's version, or an external release's recorded version",
+      ),
     body: z
       .string()
       .describe(
@@ -1113,7 +1115,7 @@ const schemas = {
     decision_id: id("decision")
       .optional()
       .describe(
-        "Publish decision of this version; inferred from its publication when omitted",
+        "Publish decision of this version (or an external release's approving decision); inferred from its publication when omitted",
       ),
     base_revision: z
       .number()
@@ -1537,7 +1539,7 @@ export function managementTools(
     ),
     wire(
       "write_release_note",
-      "Standing PM: create or revise the user-facing release note of one published version (one note per version; every revision is kept). Returns the note and the cards merged since the previous successful publication (card ID and title) as reference. Notes never block a publication or merge.",
+      "Standing PM: create or revise the user-facing release note of one published version (one note per version; every revision is kept). A version counts as published after publish_artifact verified it, or after the human operator recorded its external deployment (e.g. a repository's GitHub Deploy); for such a release the approved release notice draft on its release card can be the body. Returns the note and the cards merged since the previous successful publication (card ID and title) as reference. Notes never block a publication or merge.",
       writeReleaseNote,
     ),
     wire(

@@ -49,7 +49,8 @@ function bodyError(body: string): string | undefined {
 
 /**
  * C-713: one project's release notes. Every published version, newest first
- * (the server's order), with its note or "未填写". The person writes or
+ * (the server's order), with its note or "未填写"; C-1102: an externally
+ * deployed version also shows its commit (target on hover). The person writes or
  * revises a note in a dialog that saves the whole body once; the list then
  * shows the record the server returned and reads the list again.
  */
@@ -117,6 +118,7 @@ export function ReleaseNotesPage({
               <TableRow>
                 <TableHead>版本</TableHead>
                 <TableHead>发布时间</TableHead>
+                <TableHead>提交</TableHead>
                 <TableHead>作者</TableHead>
                 <TableHead>正文</TableHead>
                 <TableHead>操作</TableHead>
@@ -131,6 +133,17 @@ export function ReleaseNotesPage({
                   <DataTableCell data-label="发布时间" nowrap>
                     {entry.published_at ? (
                       <Time value={entry.published_at} />
+                    ) : (
+                      "—"
+                    )}
+                  </DataTableCell>
+                  <DataTableCell data-label="提交" nowrap>
+                    {entry.commit ? (
+                      <code
+                        title={`${entry.commit}${entry.target ? ` · ${entry.target}` : ""}`}
+                      >
+                        {entry.commit.slice(0, 7)}
+                      </code>
                     ) : (
                       "—"
                     )}

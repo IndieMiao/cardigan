@@ -458,7 +458,7 @@ export function supportTools(options: SupportToolOptions = {}) {
     defineTool({
       name: "list_release_notes",
       description:
-        "List this project's release notes by version, newest first, including published versions without a note (note: null). Pass version for one version's full revision history and the cards merged for it (read-only).",
+        "List this project's release notes by version, newest first, including published versions without a note (note: null); an externally deployed release also carries its commit and target. Pass version for one version's full revision history and the cards merged for it (read-only).",
       input: z.object({
         version: z
           .string()
