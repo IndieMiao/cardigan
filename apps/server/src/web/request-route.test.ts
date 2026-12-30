@@ -134,6 +134,7 @@ const WRITES: readonly (readonly [string, string])[] = [
   ["/api/feishu-settings/test/lark_app", "/api/feishu-settings/test/lark_app"],
   [`${P}/employees/ID1/update`, `${T}/employees/:id/update`],
   [`${P}/cards/ID1/favorite`, `${T}/cards/:id/favorite`],
+  [`${P}/icon`, `${T}/icon`],
   [`${P}/card-templates/validate`, `${T}/card-templates/validate`],
   [`${P}/roles/copy`, `${T}/roles/copy`],
   [`${P}/role-document/apply`, `${T}/role-document/apply`],
