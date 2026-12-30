@@ -237,7 +237,7 @@ const distillationSection = [
 
 // C-1106 inserts its own section after planning, before template choice.
 const groupSection = [
-  "## 同组项目（只读）",
+  "## 同组项目（只读和留话）",
   "",
   ...PM_PROJECT_GROUP_RULES.map((line) => `- ${line}`),
   "",

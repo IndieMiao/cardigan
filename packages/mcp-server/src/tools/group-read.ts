@@ -2,11 +2,11 @@ import {
   type Assignment,
   type Attachment,
   agentTimelineEntry,
-  authorView,
   type Card,
   type CardId,
   type CommandState,
   deriveCardStatus,
+  entryAuthorView,
   groupCardReadAccess,
   groupProjectReadable,
   groupReadState,
@@ -511,7 +511,8 @@ function cardView(
             resolvePendingAttachmentRefs(entry.body, entry, state.attachments),
           ),
           created_at: entry.created_at,
-          author_display: authorView(authors, entry.author).author_display,
+          author_display: entryAuthorView(authors, entry).author_display,
+          ...(entry.group_source ? { group_source: entry.group_source } : {}),
           ...(entry.retracted ? { retracted: true } : {}),
           ...(entry.work_item_id
             ? { work_item_id: q(entry.work_item_id) }

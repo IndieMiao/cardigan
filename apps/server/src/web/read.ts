@@ -54,6 +54,7 @@ import {
   experimentVersions,
   extractQualifiedReferences,
   extractReferences,
+  groupCommentAuthorDisplay,
   hasVerifiedMergeNoop,
   humanActionAdminOnlyReason,
   humanActionHandler,
@@ -1361,6 +1362,14 @@ export function cardDetail(
       ...entry,
       body,
       ...webAuthorView(state, entry.author),
+      // C-1108: a same-group PM's comment shows its project and speaker.
+      ...(entry.group_source
+        ? {
+            author_display: groupCommentAuthorDisplay(entry.group_source),
+            employee: null,
+            member: null,
+          }
+        : {}),
       ...(action ? { human_action_handler: humanActionHandler(action) } : {}),
       event_type: event?.type ?? null,
       ...(event?.type === "merge_check_blocked"

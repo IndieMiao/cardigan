@@ -18,6 +18,7 @@ import {
   deriveCardStatus,
   deriveReviewMatrix,
   EventLogView,
+  entryAuthorView,
   flowAtLeast,
   followUpDraft,
   latestMergeCheck,
@@ -375,7 +376,8 @@ export const getCardTool = defineTool({
               entry,
               state.attachments,
             ),
-            ...authorView(authors, entry.author),
+            // C-1108: a same-group PM's comment reads as its project and speaker.
+            ...entryAuthorView(authors, entry),
           })),
       ),
       attachments: timed("attachment_views", () =>

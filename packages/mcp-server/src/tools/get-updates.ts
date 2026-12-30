@@ -5,6 +5,8 @@ import {
   authorView,
   type CardId,
   type Event,
+  entryAuthorView,
+  eventGroupSource,
   isMemoryReviewer,
   isOfficeOnDuty,
   type MemoryBriefing,
@@ -168,7 +170,10 @@ export function createGetUpdatesTool(options: GetUpdatesToolOptions = {}) {
         latest_seq: updates.latest_seq,
         events: updates.events.flatMap(batchScope.event).map((event) => ({
           ...event,
-          ...authorView(authors, actorAuthor(event.actor)),
+          ...entryAuthorView(authors, {
+            author: actorAuthor(event.actor),
+            group_source: eventGroupSource(event),
+          }),
         })),
         timeline: updates.timeline.map(batchScope.timeline).map((entry) => ({
           // C-994: the latest text and the "已编辑" marker, not the history.
@@ -178,7 +183,8 @@ export function createGetUpdatesTool(options: GetUpdatesToolOptions = {}) {
             entry,
             uploads(entry.card_id),
           ),
-          ...authorView(authors, entry.author),
+          // C-1108: a same-group PM's comment reads as its project and speaker.
+          ...entryAuthorView(authors, entry),
         })),
       });
     },

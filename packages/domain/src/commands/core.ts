@@ -238,6 +238,8 @@ export type CommandName =
   | "record_git_identity_cleanup"
   | "record_delivery_rejection"
   | "claim_delivery_rejection"
+  // C-1108: a same-group PM's comment, written by the system into the target.
+  | "record_group_comment"
   | "edit_comment";
 export function ensure(
   condition: unknown,
@@ -283,6 +285,7 @@ type Entry = Pick<E.TimelineEntry, "type" | "body"> & {
       | "supersedes"
       | "mentions"
       | "attachment_ids"
+      | "group_source"
     >
   >;
 const keyOf = (entity: CommandEntities[keyof CommandEntities]) =>
@@ -557,6 +560,7 @@ export class CommandDraft {
       "record_git_identity_cleanup",
       "record_delivery_rejection",
       "claim_delivery_rejection",
+      "record_group_comment",
     ].includes(tool);
     // Only recheck_merge maps onto a host_ops tool. abort_dispatch and
     // pause_standing_assignment are host/human-only: host_ops reaches them

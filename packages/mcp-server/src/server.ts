@@ -83,6 +83,7 @@ import {
   createGetUpdatesTool,
   type GetUpdatesToolOptions,
 } from "./tools/get-updates.js";
+import { createPostGroupCommentTool } from "./tools/group-comment.js";
 import { getGroupCardTool, listGroupCardsTool } from "./tools/group-read.js";
 import { readOnlyTools } from "./tools/index.js";
 import {
@@ -248,6 +249,8 @@ export function serverTools(
     // C-1106: read-only cards of the other projects in this project's group.
     listGroupCardsTool,
     getGroupCardTool,
+    // C-1108: the standing PM's comment on a same-group project's card.
+    createPostGroupCommentTool(options.clock),
     ...hostOpsTools(options),
     resolveAttentionTool(options),
   ];

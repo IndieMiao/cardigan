@@ -10,7 +10,7 @@ import {
   holdsGroupReadTools,
   holdsPublicationTool,
   holdsStandingOnlyTools,
-  isGroupReadTool,
+  isGroupTool,
   isStandingOnlyTool,
   managedPmOffice,
 } from "@cardigan/domain";
@@ -118,8 +118,8 @@ export function recordIdentity(
               holdsPublicationTool(lookup.assignment)) &&
             (!isStandingOnlyTool(tool) ||
               holdsStandingOnlyTools(lookup.assignment)) &&
-            // C-1106: same-group reads are PM Office/Ops only.
-            (!isGroupReadTool(tool) || holdsGroupReadTools(lookup.assignment)),
+            // C-1106/C-1108: same-group tools are PM Office/Ops only.
+            (!isGroupTool(tool) || holdsGroupReadTools(lookup.assignment)),
         ),
         capabilities: role.capabilities,
       },

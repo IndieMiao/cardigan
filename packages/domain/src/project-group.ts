@@ -1,3 +1,4 @@
+import type { Assignment, GroupCommentSource } from "./entities.js";
 import { type Result, validationFailed } from "./errors.js";
 import type { GlobalActor } from "./global.js";
 import { globalAdminError } from "./global.js";
@@ -86,6 +87,47 @@ export const GROUP_READ_TOOLS = ["list_group_cards", "get_group_card"] as const;
 
 export function isGroupReadTool(tool: string): boolean {
   return (GROUP_READ_TOOLS as readonly string[]).includes(tool);
+}
+
+/** C-1108: the standing PM's one write on a same-group project: a comment. */
+export const GROUP_COMMENT_TOOL = "post_group_comment" as const;
+
+/** C-1106/C-1108: every tool that reaches same-group projects. */
+export const GROUP_TOOLS = [...GROUP_READ_TOOLS, GROUP_COMMENT_TOOL] as const;
+
+/** Held by the standing PM Office/Ops only (`holdsGroupReadTools`). */
+export function isGroupTool(tool: string): boolean {
+  return (GROUP_TOOLS as readonly string[]).includes(tool);
+}
+
+/**
+ * C-1108: whom a cross-project comment may name — the target project's
+ * standing PM Office or PM Ops, never any other Assignment there.
+ */
+export const GROUP_COMMENT_TARGETS = ["pm_office", "pm_ops"] as const;
+export type GroupCommentTarget = (typeof GROUP_COMMENT_TARGETS)[number];
+
+/** The target project's active standing PM of that mode, if any. */
+export function groupCommentRecipient(
+  assignments: readonly Assignment[],
+  target: GroupCommentTarget,
+): Assignment | undefined {
+  const mode = target === "pm_office" ? "office" : "ops";
+  return assignments.find(
+    (a) =>
+      a.scope === "standing" &&
+      a.role_id === "pm" &&
+      a.standing_mode === mode &&
+      a.status === "active",
+  );
+}
+
+/** `FNKA · 王熙凤（PM Office）`: the source project and the speaker. */
+export function groupCommentAuthorDisplay(source: GroupCommentSource): string {
+  const mode = source.standing_mode === "office" ? "PM Office" : "PM Ops";
+  return source.employee_name
+    ? `${source.project_code} · ${source.employee_name}（${mode}）`
+    : `${source.project_code} · ${mode}`;
 }
 
 /**
