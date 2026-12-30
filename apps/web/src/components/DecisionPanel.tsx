@@ -3,8 +3,12 @@ import {
   type DecisionCategory,
   highRiskCategories,
 } from "@cardigan/domain";
-import type { ReactNode } from "react";
-import type { DecisionView, SameCardDecisionView } from "../api.js";
+import { type ReactNode, useId, useState } from "react";
+import type {
+  DecisionView,
+  ExperimentReviewView,
+  SameCardDecisionView,
+} from "../api.js";
 import {
   categoryLabels,
   decisionOption,
@@ -20,8 +24,12 @@ import { IdBadge } from "./IdTag.js";
 import { DecisionBriefMore } from "./layout/DecisionBriefLayout.js";
 import {
   DecisionPanelBadge,
+  DecisionPanelChanges,
+  DecisionPanelChangesLine,
   DecisionPanelCriteria,
   DecisionPanelDetails,
+  DecisionPanelFiles,
+  DecisionPanelFlagNote,
   DecisionPanelFlags,
   DecisionPanelOption,
   DecisionPanelOptions,
@@ -29,6 +37,7 @@ import {
   DecisionPanelSummary,
 } from "./layout/DecisionPanelLayout.js";
 import { Markdown } from "./Operations.js";
+import { Button } from "./ui/button.js";
 
 type Option = DecisionView["options"][number];
 
@@ -42,6 +51,18 @@ export const DECISION_PANEL_COPY = {
   more: "更多操作",
   recommended: "推荐",
   recommendedFlag: (title: string) => `推荐：${title}`,
+  pmRecommendedFlag: (title: string) => `PM 推荐：${title}`,
+  /** C-1112: an experiment version's changes, the row under 改了什么. */
+  changes: {
+    term: "改动",
+    none: "没有代码改动",
+    unlisted: "有代码改动",
+    files: (count: number) => `改了 ${count} 个文件`,
+    assets: (count: number) => `素材 ${count} 个：`,
+    more: (count: number) => `另有 ${count} 个未列出`,
+    expand: (count: number) => `展开全部 ${count} 个`,
+    collapse: "收起",
+  },
   risk: { low: "风险低", medium: "风险中", high: "风险高" },
   criteria: (count: number) => `验收标准 ${count}`,
   noteLabel: "补充说明（可选，会作为你的原话记录）",
@@ -79,6 +100,25 @@ export function optionParts(
 }
 
 /**
+ * C-1112: an option as the 推荐 badge names it: its title, with its
+ * description in brackets when another option has the same title (“采纳
+ * （从主线重做）” beside “采纳（直接转正）”).
+ */
+export function recommendedName(
+  q: Pick<DecisionView, "trigger" | "options">,
+  o: Option,
+): string {
+  const parts = optionParts(q, o);
+  const shared = q.options.some(
+    (other) =>
+      other.key !== o.key && optionParts(q, other).title === parts.title,
+  );
+  return shared && parts.description
+    ? `${parts.title}（${parts.description}）`
+    : parts.title;
+}
+
+/**
  * C-1069: the option the panel marks 推荐: the raiser's current suggestion,
  * else their recommendation. Display only; nothing is chosen for you.
  */
@@ -108,6 +148,75 @@ export function decisionRisk(
     return "high";
   if (!q.plain_summary) return undefined;
   return noRisk(q.plain_summary.risk) ? "low" : "medium";
+}
+
+/** C-1112: the files (and assets) listed before 展开全部. */
+export const CHANGES_SHOWN = 10;
+
+const fileName = (path: string) =>
+  path.slice(path.lastIndexOf("/") + 1) || path;
+
+/**
+ * C-1112: what an experiment version changed against its start: “没有代码
+ * 改动”, or “改了 N 个文件” with the first 10 paths, then its assets by name
+ * (“素材 n 个：…”). 展开全部 shows every listed file and asset; files past
+ * the host's list limit are only counted.
+ */
+export function ExperimentChanges({
+  changes,
+}: {
+  readonly changes: ExperimentReviewView["changes"];
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const copy = DECISION_PANEL_COPY.changes;
+  if (!changes.code_changed) return copy.none;
+  const count = changes.file_count;
+  if (count === undefined) return copy.unlisted;
+  const files = changes.files ?? [];
+  const assets = changes.assets ?? [];
+  const foldable =
+    files.length > CHANGES_SHOWN || assets.length > CHANGES_SHOWN;
+  const all = open || !foldable;
+  const shownAssets = all ? assets : assets.slice(0, CHANGES_SHOWN);
+  return (
+    <DecisionPanelChanges>
+      <DecisionPanelChangesLine>
+        <span>{copy.files(count)}</span>
+        {foldable && (
+          <Button
+            variant="link"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? copy.collapse : copy.expand(files.length)}
+          </Button>
+        )}
+      </DecisionPanelChangesLine>
+      {files.length > 0 && (
+        <DecisionPanelFiles id={id}>
+          {(all ? files : files.slice(0, CHANGES_SHOWN)).map((f) => (
+            <li key={f.path}>{f.path}</li>
+          ))}
+        </DecisionPanelFiles>
+      )}
+      {all && count > files.length && (
+        <DecisionPanelChangesLine>
+          {copy.more(count - files.length)}
+        </DecisionPanelChangesLine>
+      )}
+      {assets.length > 0 && (
+        <DecisionPanelChangesLine>
+          <span>
+            {copy.assets(assets.length)}
+            {shownAssets.map((f) => fileName(f.path)).join("、")}
+            {shownAssets.length < assets.length && " …"}
+          </span>
+        </DecisionPanelChangesLine>
+      )}
+    </DecisionPanelChanges>
+  );
 }
 
 /**
@@ -152,6 +261,16 @@ export function DecisionRead({
   const recommended = recommendedKey(decision);
   const recommendedOption = decision.options.find((o) => o.key === recommended);
   const summary = decision.plain_summary;
+  const experiment = decision.experiment_review;
+  // C-1112: the reason goes with the badge only when it names that option.
+  const why =
+    experiment && experiment.recommendation.option === recommended
+      ? experiment.recommendation
+      : undefined;
+  const changesRow = experiment && {
+    term: DECISION_PANEL_COPY.changes.term,
+    text: <ExperimentChanges changes={experiment.changes} />,
+  };
   const detailed = context || criteria.length > 0 || routed || details;
   return (
     <>
@@ -172,10 +291,15 @@ export function DecisionRead({
           )}
           {recommendedOption && (
             <DecisionPanelBadge tone="recommended">
-              {DECISION_PANEL_COPY.recommendedFlag(
-                optionParts(decision, recommendedOption).title,
+              {(why?.source === "pm"
+                ? DECISION_PANEL_COPY.pmRecommendedFlag
+                : DECISION_PANEL_COPY.recommendedFlag)(
+                recommendedName(decision, recommendedOption),
               )}
             </DecisionPanelBadge>
+          )}
+          {recommendedOption && why?.reason.trim() && (
+            <DecisionPanelFlagNote>{why.reason}</DecisionPanelFlagNote>
           )}
         </DecisionPanelFlags>
       )}
@@ -186,11 +310,12 @@ export function DecisionRead({
         </DecisionPanelFlags>
       )}
       <SameCardDecisions items={siblings} />
-      {summary && (
+      {summary ? (
         <DecisionPanelSummary
           label={`${decision.id} ${PLAIN_SUMMARY_COPY.region}`}
           rows={[
             { term: PLAIN_SUMMARY_COPY.changed, text: summary.changed },
+            ...(changesRow ? [changesRow] : []),
             { term: PLAIN_SUMMARY_COPY.impact, text: summary.impact },
             {
               term: PLAIN_SUMMARY_COPY.risk,
@@ -199,6 +324,13 @@ export function DecisionRead({
             },
           ]}
         />
+      ) : (
+        changesRow && (
+          <DecisionPanelSummary
+            label={`${decision.id} ${PLAIN_SUMMARY_COPY.region}`}
+            rows={[changesRow]}
+          />
+        )
       )}
       <DecisionAttachments
         attachments={decision.attachments}

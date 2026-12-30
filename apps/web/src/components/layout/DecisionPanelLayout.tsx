@@ -91,6 +91,39 @@ export function DecisionPanelBadge({
     </span>
   );
 }
+/** Why the recommendation, beside its badge (13/20 muted). */
+export function DecisionPanelFlagNote({
+  children,
+}: {
+  readonly children: ReactNode;
+}) {
+  return (
+    <span className={styles.flagNote} data-decision-flag-note="">
+      {children}
+    </span>
+  );
+}
+/**
+ * C-1112: what an experiment version changed, as a summary row's text: its
+ * lines 4px apart, each wrapping with its link button 8px after the text.
+ */
+export function DecisionPanelChanges(
+  props: Omit<ComponentProps<"div">, "className">,
+) {
+  return <div {...props} className={styles.changes} data-decision-changes="" />;
+}
+/** One line of DecisionPanelChanges (a count, the assets). */
+export function DecisionPanelChangesLine(
+  props: Omit<ComponentProps<"div">, "className">,
+) {
+  return <div {...props} className={styles.changesLine} />;
+}
+/** The changed files, one path per line (12/18 code font). */
+export function DecisionPanelFiles(
+  props: Omit<ComponentProps<"ul">, "className">,
+) {
+  return <ul {...props} className={styles.files} />;
+}
 /**
  * 改了什么 / 对你的影响 / 风险 on a muted block: labels in an 80px column,
  * above their text under 520px. The risk row takes the risk's colour.

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+
+import { EXPERIMENT_REVIEW_OPTIONS } from "@cardigan/domain";
 import {
   cleanup,
   fireEvent,
@@ -13,7 +15,12 @@ import { changeControl } from "../testing/controls.js";
 import { decisionPanel, decisionWords } from "../testing/decision-panel.js";
 import { fakeClient } from "../testing/fixtures.js";
 import { NeedsYouPanel as NeedsYouPage } from "../views/NeedsYouPage.js";
-import { decisionRisk, optionParts, recommendedKey } from "./DecisionPanel.js";
+import {
+  decisionRisk,
+  optionParts,
+  recommendedKey,
+  recommendedName,
+} from "./DecisionPanel.js";
 
 afterEach(cleanup);
 
@@ -233,4 +240,209 @@ test("C-1069: Needs You words go with the answer only while 补充意见 is open
   expect((within(form).getByRole("textbox") as HTMLTextAreaElement).value).toBe(
     "下个月再看",
   );
+});
+
+/** C-1112: an experiment version's review, as Needs You lists it. */
+const experiment = (
+  review: NonNullable<NeedsDecision["experiment_review"]>,
+  extra: Partial<NeedsDecision> = {},
+): NeedsDecision => ({
+  ...five,
+  id: "Q-60",
+  card_id: "C-60",
+  question: "验收 C-60 的实验第 2 版（完成申请 D-62）",
+  trigger: "completion_review",
+  kind: "approve",
+  affected_cards: ["C-60"],
+  related_cards: [{ id: "C-60", title: "丛林关卡换夜景音乐（实验）" }],
+  options: EXPERIMENT_REVIEW_OPTIONS,
+  recommended: review.recommendation.option,
+  plain_summary: {
+    changed: "丛林关卡换成夜景配乐，进出关卡淡入淡出。",
+    impact: "试玩包里能听到新配乐。",
+    risk: "无",
+  },
+  experiment_review: review,
+  ...extra,
+});
+const paths = [
+  "game/levels/jungle/music.ts",
+  "game/levels/jungle/scene.ts",
+  "game/audio/fade.ts",
+  "game/audio/mixer.ts",
+  "game/audio/index.ts",
+  "game/levels/index.ts",
+  "game/ui/pause-menu.tsx",
+  "game/ui/settings.tsx",
+  "game/config.json",
+  "docs/levels.md",
+  "assets/audio/jungle_dark_bgm.res",
+  "assets/images/jungle_night.png",
+];
+const renderNeeds = (decision: NeedsDecision) =>
+  render(
+    <NeedsYouPage
+      projectId="p-1"
+      client={fakeClient({
+        needsYou: async () => ({
+          decisions: [decision],
+          human_actions: [],
+          incidents: [],
+        }),
+      })}
+    />,
+  );
+const changesRow = (summary: HTMLElement) => {
+  const term = within(summary).getByText("改动");
+  const text = term.nextElementSibling;
+  if (!(text instanceof HTMLElement)) throw new Error("No 改动 text");
+  return text;
+};
+
+test("C-1112: 改动 under 改了什么 lists the first 10 files and the assets; 展开全部 shows every file", async () => {
+  const files = paths.map((path) => ({
+    path,
+    status: "modified" as const,
+    ...(path.startsWith("assets/") ? { asset: true as const } : {}),
+  }));
+  renderNeeds(
+    experiment({
+      delivery_id: "D-61",
+      changes: {
+        code_changed: true,
+        file_count: 12,
+        files,
+        assets: files.filter((f) => f.asset),
+      },
+      recommendation: {
+        option: "adopt_redo",
+        reason: "配乐可用，代码要按主线重写",
+        source: "pm",
+        review_id: "V-61",
+      },
+    }),
+  );
+  const row = await screen.findByRole("article", { name: "拍板 Q-60" });
+  const summary = within(row).getByRole("region", {
+    name: "Q-60 人话概述",
+  });
+  // 改了什么, then 改动, then the rest of the plain summary.
+  expect(
+    Array.from(summary.querySelectorAll("dt"), (t) => t.textContent),
+  ).toEqual(["改了什么", "改动", "对你的影响", "风险"]);
+  const changes = changesRow(summary);
+  expect(within(changes).getByText("改了 12 个文件")).toBeTruthy();
+  const list = within(changes).getByRole("list");
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(paths.slice(0, 10));
+  expect(
+    within(changes).getByText(
+      "素材 2 个：jungle_dark_bgm.res、jungle_night.png",
+    ),
+  ).toBeTruthy();
+  const toggle = within(changes).getByRole("button", {
+    name: "展开全部 12 个",
+  });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.getAttribute("aria-controls")).toBe(list.id);
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(toggle.textContent).toBe("收起");
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(paths);
+  // The recommendation says it is PM's, why, and which 采纳.
+  expect(within(row).getByText("PM 推荐：采纳（从主线重做）")).toBeTruthy();
+  expect(within(row).getByText("配乐可用，代码要按主线重写")).toBeTruthy();
+});
+
+test("C-1112: a version without code changes reads “没有代码改动”, with the system's reason", async () => {
+  renderNeeds(
+    experiment({
+      delivery_id: "D-61",
+      changes: { code_changed: false },
+      recommendation: {
+        option: "abandon",
+        reason: "这一版相对起点没有代码改动，没有可采纳的代码",
+        source: "system",
+      },
+    }),
+  );
+  const row = await screen.findByRole("article", { name: "拍板 Q-60" });
+  const summary = within(row).getByRole("region", {
+    name: "Q-60 人话概述",
+  });
+  const changes = changesRow(summary);
+  expect(changes.textContent).toBe("没有代码改动");
+  expect(within(changes).queryByRole("button")).toBeNull();
+  expect(within(row).getByText("推荐：不采纳，结束实验")).toBeTruthy();
+  expect(within(row).queryByText(/^PM 推荐/u)).toBeNull();
+  expect(
+    within(row).getByText("这一版相对起点没有代码改动，没有可采纳的代码"),
+  ).toBeTruthy();
+});
+
+test("C-1112: past the host's list limit the rest is counted; without a plain summary 改动 still shows; another recommendation drops the reason", async () => {
+  const listed = Array.from({ length: 11 }, (_, i) => ({
+    path: `src/file-${i + 1}.ts`,
+    status: "added" as const,
+  }));
+  renderNeeds(
+    experiment(
+      {
+        delivery_id: "D-61",
+        changes: { code_changed: true, file_count: 15, files: listed },
+        recommendation: {
+          option: "adopt_redo",
+          reason: "这一版改了 15 个文件，实验代码默认从主线重做",
+          source: "system",
+        },
+      },
+      {
+        plain_summary: undefined,
+        suggestion: {
+          option: "adopt_promote",
+          rationale: "可以直接用",
+          stale: false,
+        } as unknown as NeedsDecision["suggestion"],
+      },
+    ),
+  );
+  const row = await screen.findByRole("article", { name: "拍板 Q-60" });
+  const summary = within(row).getByRole("region", {
+    name: "Q-60 人话概述",
+  });
+  expect(
+    Array.from(summary.querySelectorAll("dt"), (t) => t.textContent),
+  ).toEqual(["改动"]);
+  const changes = changesRow(summary);
+  expect(within(changes).queryByText("另有 4 个未列出")).toBeNull();
+  fireEvent.click(
+    within(changes).getByRole("button", { name: "展开全部 11 个" }),
+  );
+  expect(within(changes).getAllByRole("listitem")).toHaveLength(11);
+  expect(within(changes).getByText("另有 4 个未列出")).toBeTruthy();
+  // The suggestion is recommended now; the default's reason is not its.
+  expect(within(row).getByText("推荐：采纳（直接转正）")).toBeTruthy();
+  expect(within(row).queryByText(/实验代码默认从主线重做/u)).toBeNull();
+});
+
+test("C-1112: the badge names an option by its title unless another shares it", () => {
+  const q = { trigger: null, options: EXPERIMENT_REVIEW_OPTIONS };
+  const name = (key: string) =>
+    recommendedName(
+      q,
+      EXPERIMENT_REVIEW_OPTIONS.find((o) => o.key === key) as NonNullable<
+        (typeof EXPERIMENT_REVIEW_OPTIONS)[number]
+      >,
+    );
+  expect(name("adopt_redo")).toBe("采纳（从主线重做）");
+  expect(name("adopt_promote")).toBe("采纳（直接转正）");
+  expect(name("abandon")).toBe("不采纳，结束实验");
+  expect(name("reject")).toBe("再改一版");
 });
