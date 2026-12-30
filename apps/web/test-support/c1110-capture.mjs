@@ -246,17 +246,14 @@ try {
       await openSwitcher();
       await scene(`switcher-${tag}`);
       if (before) continue;
-      // The hover list of C-12's 跨项目 cell, opened by keyboard focus.
-      await open(list, "", "main td [aria-label^='跨项目关联：']");
-      await run(() =>
-        document.querySelector("main td [aria-label^='跨项目关联：']").focus(),
-      );
+      // The hover lists of C-12 (4 cards, one blocked), opened by focus.
+      const c12 = "[aria-label='跨项目关联：4 张，对方阻塞']";
+      await open(list, "", `main td ${c12}`);
+      await run((c12) => document.querySelector(`main td ${c12}`).focus(), c12);
       await until("!!document.querySelector('[role=tooltip]')");
       await scene(`list-tip-${tag}`);
-      await open(board, "", "main [aria-label^='跨项目关联：']");
-      await run(() =>
-        document.querySelector("main [aria-label^='跨项目关联：']").focus(),
-      );
+      await open(board, "", `main ${c12}`);
+      await run((c12) => document.querySelector(`main ${c12}`).focus(), c12);
       await until("!!document.querySelector('[role=tooltip]')");
       await scene(`board-tip-${tag}`);
       await open(detail, "?role=member", "main h1");
