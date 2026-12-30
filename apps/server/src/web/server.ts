@@ -132,6 +132,7 @@ import {
   type WebViewer,
   webViewer,
 } from "./project-access.js";
+import { serveProjectGroups } from "./project-groups.js";
 import {
   PROJECT_ICON_ROUTE,
   projectViews,
@@ -1093,6 +1094,22 @@ async function handleApi(context: RequestContext): Promise<void> {
       clock: context.clock,
       rest: path.slice("/api/project-templates".length),
       mergeGate: (project) => context.mergeGate?.forProject(project),
+      authorize: () => requireOwnerSession(context),
+    });
+  }
+  // C-1106: project groups are global; the administrator's, here and in each
+  // write (not in `MEMBER_GLOBAL_ROUTES`).
+  if (
+    path === "/api/project-groups" ||
+    path.startsWith("/api/project-groups/")
+  ) {
+    requireOwnerSession(context);
+    return serveProjectGroups({
+      req,
+      res,
+      store: context.store,
+      clock: context.clock,
+      rest: path.slice("/api/project-groups".length),
       authorize: () => requireOwnerSession(context),
     });
   }

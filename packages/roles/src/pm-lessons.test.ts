@@ -17,6 +17,7 @@ import {
   PM_OFFICE_REPORTING_RULES,
   PM_OPS_EVENT_RULES,
   PM_PLANNING_RULES,
+  PM_PROJECT_GROUP_RULES,
   PM_SAME_CARD_DECISION_RULES,
   PM_TEMPLATE_RULES,
   PM_VERIFICATION_RULES,
@@ -234,6 +235,15 @@ const distillationSection = [
   "",
 ].join("\n");
 
+// C-1106 inserts its own section after planning, before template choice.
+const groupSection = [
+  "## 同组项目（只读）",
+  "",
+  ...PM_PROJECT_GROUP_RULES.map((line) => `- ${line}`),
+  "",
+  "",
+].join("\n");
+
 test("V12b template rules follow planning in the PM prompt only", () => {
   const prompt = corePromptFor("pm");
   const section = prompt.indexOf(templateSection);
@@ -265,6 +275,7 @@ test("PL.1 places the three source blocks in their prescribed sections", () => {
   );
   // V12b inserts its own section after planning; strip it the same way.
   const prompt = corePromptFor("pm")
+    .replace(groupSection, "")
     .replace(templateSection, "")
     .replace(designSection, "")
     .replace(distillationSection, "")

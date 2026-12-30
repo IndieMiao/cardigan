@@ -45,6 +45,10 @@ import {
   supportTools,
 } from "./commands/support-tools.js";
 import { ToolError } from "./errors.js";
+import {
+  isGroupAttachmentRequest,
+  serveGroupAttachmentDownload,
+} from "./group-attachment-download.js";
 import { type Logger, stdoutLogger } from "./log.js";
 import {
   MEMORY_ASSET_ID,
@@ -79,6 +83,7 @@ import {
   createGetUpdatesTool,
   type GetUpdatesToolOptions,
 } from "./tools/get-updates.js";
+import { getGroupCardTool, listGroupCardsTool } from "./tools/group-read.js";
 import { readOnlyTools } from "./tools/index.js";
 import {
   type MacosCheckToolOptions,
@@ -240,6 +245,9 @@ export function serverTools(
     ...deliveryTools(options),
     ...managementTools(options.clock, options),
     ...supportTools(options),
+    // C-1106: read-only cards of the other projects in this project's group.
+    listGroupCardsTool,
+    getGroupCardTool,
     ...hostOpsTools(options),
     resolveAttentionTool(options),
   ];
@@ -799,6 +807,52 @@ export async function startMcpServer(
         },
         allowedHosts,
       );
+      return;
+    }
+    // C-1106: a full attachment number of another project in the group.
+    if (
+      req.method === "GET" &&
+      requested.length === 1 &&
+      isGroupAttachmentRequest(
+        requested[0],
+        options.store.getProject?.(identity.value.actor.project_id)?.code,
+      )
+    ) {
+      if (
+        !tools.some((tool) => tool.name === "get_group_card") ||
+        !identity.value.actor.allowed_tools.includes("get_group_card")
+      ) {
+        res.writeHead(404).end();
+        return;
+      }
+      await serveGroupAttachmentDownload(
+        req,
+        res,
+        url,
+        {
+          store: options.store,
+          identity: identity.value,
+          revalidateToken: () => {
+            const token = bearerToken(req.headers.authorization);
+            const fresh = token ? options.store.verifyToken(token) : undefined;
+            if (
+              fresh?.id !== identity.value.token.id ||
+              !fresh.allowed_tools.includes("get_group_card")
+            )
+              throw new ToolError("unauthorized", "Token is no longer valid");
+          },
+        },
+        allowedHosts,
+        options.dataDir,
+      );
+      log({
+        event: "http",
+        method: req.method,
+        assignment_id: identity.value.actor.assignment_id,
+        code: res.statusCode < 400 ? "ok" : "error",
+        status: res.statusCode,
+        duration_ms: Date.now() - startedAt,
+      });
       return;
     }
     if (req.method === "GET" && url.searchParams.has("attachment_id")) {

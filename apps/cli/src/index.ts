@@ -98,6 +98,7 @@ const TOP_LEVEL_USAGE = [
   "  project create   创建项目（--code 必填，--template <项目模板> 按模板设置，或 --from <现有项目> 复制角色和偏好）；project code 查看或登记项目代号",
   "  project icon <项目> <emoji|--clear>  设置或清除项目图标（单个 emoji；清除后用默认图标；仅人类）",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
+  "  project group    项目组：set <组名> --projects a,b,c | clear <组名> | list；同组常驻 PM 能只读对方卡片（仅人类）",
   "  project doctor   逐项检查新项目接入清单，列出缺失项（只读）",
   "  project github-bootstrap  建私有 GitHub 仓库或接入已有仓库：部署密钥、检查工作流、App 覆盖（--repo、--app-executor、--wait）",
   "  project-template list|show|create|update|activate|deactivate|apply  管理新建项目用的项目模板（内置“通用”；仅人类）",
