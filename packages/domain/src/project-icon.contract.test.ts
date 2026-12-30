@@ -37,6 +37,20 @@ test("C-1104: an icon is exactly one emoji, combined sequences included", () => 
   }
 });
 
+test("C-1104: long, markup and control-character values cannot be stored", () => {
+  for (const icon of [
+    "🦊".repeat(1000),
+    "a".repeat(10_000),
+    "<img src=x onerror=alert(1)>",
+    "\u202E🦊",
+    "🦊\u200B",
+    "🦊\u0000",
+    "👨‍👨‍👨‍👨‍👨‍👨",
+    "🦊\uFE0F\uFE0F",
+  ])
+    expect(normalizeProjectIcon(icon).ok, JSON.stringify(icon)).toBe(false);
+});
+
 test("C-1104: surrounding spaces are trimmed and a bare pictograph gets its emoji form", () => {
   expect(normalizeProjectIcon(" 🚀 ")).toEqual({ ok: true, value: "🚀" });
   expect(normalizeProjectIcon("❤")).toEqual({ ok: true, value: "❤️" });
