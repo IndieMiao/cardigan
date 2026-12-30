@@ -272,6 +272,9 @@ describe("tool and worktree boundaries", () => {
           "withdraw_decision",
           // C-1090: so does withdrawing a story proposal.
           "withdraw_story_proposal",
+          // C-1106: same-group reads are the standing PM's.
+          "list_group_cards",
+          "get_group_card",
         ].includes(tool);
         const expected = tool.startsWith("host_ops_")
           ? false

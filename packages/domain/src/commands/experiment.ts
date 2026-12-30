@@ -6,10 +6,15 @@ import type {
   Decision,
   Delivery,
   DeliveryEvidence,
+  ExperimentChangeSummary,
+  ExperimentFileChange,
+  ExperimentRecommendation,
+  ExperimentReviewFacts,
   Review,
   WorkItem,
 } from "../entities.js";
 import type { Result } from "../errors.js";
+import type { GitFileChange } from "../git-port.js";
 import type { AttachmentId, DecisionId, DeliveryId, ReviewId } from "../ids.js";
 import type {
   AttachmentStore,
@@ -28,6 +33,8 @@ import type { CommandDraft } from "./core.js";
 export const EXPERIMENT_REF_PREFIX = "refs/cardigan/experiments/";
 export const EXPERIMENT_REF_RETENTION_DAYS = 90;
 export const EXPERIMENT_PATCH_MIME = "text/x-diff";
+/** C-1111: at most this many changed files are kept on a report. */
+export const EXPERIMENT_CHANGE_LIST_LIMIT = 500;
 
 export function experimentRef(card_id: string, work_item_id: string): string {
   return `${EXPERIMENT_REF_PREFIX}${card_id}/${work_item_id}`;
@@ -84,8 +91,37 @@ function checkCapture(
     (c.patch || c.patch_omitted !== "too_large")
   )
     return "实验补丁不合法";
+  if (c.changes !== undefined) {
+    const { file_count, files } = c.changes;
+    if (
+      !Number.isSafeInteger(file_count) ||
+      !Array.isArray(files) ||
+      files.length > EXPERIMENT_CHANGE_LIST_LIMIT ||
+      files.length !== Math.min(file_count, EXPERIMENT_CHANGE_LIST_LIMIT) ||
+      (!fresh && file_count !== 0) ||
+      !files.every(
+        (f) =>
+          typeof f.path === "string" &&
+          f.path.length > 0 &&
+          Object.hasOwn(GIT_STATUS, f.status) &&
+          typeof f.binary === "boolean",
+      ) ||
+      new Set(files.map((f) => f.path)).size !== files.length
+    )
+      return "实验改动清单不合法";
+  }
   return undefined;
 }
+
+const GIT_STATUS: Readonly<
+  Record<GitFileChange["status"], ExperimentFileChange["status"]>
+> = {
+  A: "added",
+  M: "modified",
+  D: "deleted",
+  T: "type_changed",
+};
+const FILE_STATUSES = new Set(Object.values(GIT_STATUS));
 
 /**
  * Adapter preflight, before the delivery transaction: let the host read and
@@ -147,6 +183,18 @@ export async function prepareExperiment(
         patch_sha256: patch?.sha256 ?? null,
         ...(c.patch_omitted ? { patch_omitted: c.patch_omitted } : {}),
         ...(previous ? { previous_head_sha: previous } : {}),
+        ...(c.changes
+          ? {
+              changes: {
+                file_count: c.changes.file_count,
+                files: c.changes.files.map((f) => ({
+                  path: f.path,
+                  status: GIT_STATUS[f.status],
+                  ...(f.binary ? { binary: true } : {}),
+                })),
+              },
+            }
+          : {}),
       },
     },
   };
@@ -246,6 +294,8 @@ export function experimentEvidence(delivery: Pick<Delivery, "evidence">):
       readonly ref: string | null;
       /** C-1088: the previous report's commit this one continued. */
       readonly previous_head_sha?: string;
+      /** C-1111: the files start..head changes, as the host listed them. */
+      readonly changes?: PinnedChanges;
     }
   | undefined {
   for (const e of delivery.evidence) {
@@ -265,7 +315,8 @@ export function experimentEvidence(delivery: Pick<Delivery, "evidence">):
       fullSha(v.head_sha) &&
       typeof v.commits === "number" &&
       (v.ref === null || typeof v.ref === "string")
-    )
+    ) {
+      const changes = pinnedChanges(v.changes);
       return {
         start_sha: v.start_sha,
         head_sha: v.head_sha,
@@ -274,9 +325,106 @@ export function experimentEvidence(delivery: Pick<Delivery, "evidence">):
         ...(fullSha(v.previous_head_sha)
           ? { previous_head_sha: v.previous_head_sha }
           : {}),
+        ...(changes ? { changes } : {}),
       };
+    }
   }
   return undefined;
+}
+
+interface PinnedChanges {
+  readonly file_count: number;
+  readonly files: readonly {
+    readonly path: string;
+    readonly status: ExperimentFileChange["status"];
+    readonly binary?: true;
+  }[];
+}
+function pinnedChanges(value: unknown): PinnedChanges | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return undefined;
+  const { file_count, files } = value as Record<string, unknown>;
+  if (
+    typeof file_count !== "number" ||
+    !Number.isSafeInteger(file_count) ||
+    file_count < 0 ||
+    !Array.isArray(files)
+  )
+    return undefined;
+  const listed: PinnedChanges["files"][number][] = [];
+  for (const f of files) {
+    if (!f || typeof f !== "object") return undefined;
+    const { path, status, binary } = f as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !FILE_STATUSES.has(status as ExperimentFileChange["status"])
+    )
+      return undefined;
+    listed.push({
+      path,
+      status: status as ExperimentFileChange["status"],
+      ...(binary === true ? { binary: true as const } : {}),
+    });
+  }
+  return { file_count, files: listed };
+}
+
+/**
+ * C-1111: assets by extension, besides every file Git reads as binary:
+ * audio, images, video, 3D models and fonts that are made, not written.
+ */
+const ASSET_EXTENSIONS = new Set(
+  [
+    ...[
+      "wav",
+      "mp3",
+      "ogg",
+      "oga",
+      "flac",
+      "aac",
+      "m4a",
+      "opus",
+      "mid",
+      "midi",
+    ],
+    ...["png", "jpg", "jpeg", "gif", "webp", "bmp", "tga", "tif", "tiff"],
+    ...["psd", "svg", "ico", "exr", "hdr", "ktx", "ktx2", "dds", "avif"],
+    ...["mp4", "mov", "webm", "m4v", "avi", "mkv"],
+    ...["fbx", "obj", "gltf", "glb", "blend", "dae", "3ds", "stl", "usdz"],
+    ...["ttf", "otf", "woff", "woff2"],
+  ].map((e) => `.${e}`),
+);
+const assetPath = (path: string) => {
+  const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && ASSET_EXTENSIONS.has(name.slice(dot));
+};
+
+/**
+ * C-1111: what an experiment report changed against its start. Without a
+ * pinned commit, or with none after the start, nothing changed; a commit
+ * whose files the host did not list still counts as a change.
+ */
+export function experimentChangeSummary(
+  delivery: Pick<Delivery, "evidence">,
+): ExperimentChangeSummary {
+  const pinned = experimentEvidence(delivery);
+  if (!pinned || pinned.head_sha === pinned.start_sha)
+    return { code_changed: false, file_count: 0, files: [], assets: [] };
+  if (!pinned.changes) return { code_changed: true };
+  const files = pinned.changes.files.map(
+    (f): ExperimentFileChange => ({
+      path: f.path,
+      status: f.status,
+      ...(f.binary || assetPath(f.path) ? { asset: true as const } : {}),
+    }),
+  );
+  return {
+    code_changed: pinned.changes.file_count > 0,
+    file_count: pinned.changes.file_count,
+    files,
+    assets: files.filter((f) => f.asset && f.status !== "deleted"),
+  };
 }
 
 const byNumber = (a: { id: string }, b: { id: string }) =>
@@ -327,13 +475,14 @@ export const EXPERIMENT_REVIEW_OPTIONS: Decision["options"] = [
   {
     key: EXPERIMENT_ADOPT_REDO,
     description: "采纳：从主线重做",
-    impact: "验收通过，实验卡完成；PM 按实验开需求，从主线重新做",
+    impact:
+      "不合并这一版，按结论重新做：验收通过，实验卡完成；PM 按实验开需求，从主线重新做",
   },
   {
     key: EXPERIMENT_ADOPT_PROMOTE,
     description: "采纳：直接转正",
     impact:
-      "验收通过，实验卡完成；PM 开开发卡，从这一版的提交继续，变基到最新主线后照常审核合并",
+      "会合并这一版的代码：验收通过，实验卡完成；PM 开开发卡，从这一版的提交继续，变基到最新主线后照常审核合并",
   },
   {
     key: EXPERIMENT_ITERATE,
@@ -342,10 +491,12 @@ export const EXPERIMENT_REVIEW_OPTIONS: Decision["options"] = [
   },
   {
     key: EXPERIMENT_ABANDON,
-    description: "放弃",
-    impact: "实验卡结束，不采纳",
+    description: "不采纳，结束实验",
+    impact: "不合并；附件和产物保留，实验卡结束",
   },
 ];
+/** C-1111: a PM recommendation's reason stays one sentence. */
+export const EXPERIMENT_RECOMMENDATION_REASON_MAX = 200;
 
 /** The records an experiment's versions are read from. */
 export interface ExperimentRecords {
@@ -543,6 +694,53 @@ const draftRecords = (d: CommandDraft): ExperimentRecords => ({
   attachments: d.list("attachments"),
 });
 
+/**
+ * C-1111: the option an experiment version's review recommends. PM's
+ * acceptance review names it; otherwise a version that changed nothing is
+ * not adopted and one that changed code is redone from mainline.
+ */
+export function experimentRecommendation(
+  reviews: readonly Review[],
+  product: Pick<Delivery, "id">,
+  changes: ExperimentChangeSummary,
+): ExperimentRecommendation {
+  const pm = reviews
+    .filter(
+      (r) =>
+        r.delivery_id === product.id &&
+        !r.withdrawn &&
+        r.experiment_recommendation,
+    )
+    .sort(byNumber)
+    .at(-1);
+  if (
+    pm?.experiment_recommendation &&
+    EXPERIMENT_REVIEW_OPTIONS.some(
+      (o) => o.key === pm.experiment_recommendation?.option,
+    )
+  )
+    return {
+      option: pm.experiment_recommendation.option,
+      reason: pm.experiment_recommendation.reason,
+      source: "pm",
+      review_id: pm.id,
+    };
+  if (!changes.code_changed)
+    return {
+      option: EXPERIMENT_ABANDON,
+      reason: "这一版相对起点没有代码改动，没有可采纳的代码",
+      source: "system",
+    };
+  return {
+    option: EXPERIMENT_ADOPT_REDO,
+    reason:
+      changes.file_count === undefined
+        ? "这一版有代码提交，实验代码默认从主线重做"
+        : `这一版改了 ${changes.file_count} 个文件，实验代码默认从主线重做`,
+    source: "system",
+  };
+}
+
 /** C-1088: what the owner is asked about an experiment version. */
 export function experimentReviewOptions(
   d: CommandDraft,
@@ -553,14 +751,37 @@ export function experimentReviewOptions(
       readonly question: string;
       readonly options: Decision["options"];
       readonly recommended: string;
+      /** C-1111: absent when the completion sums up no report. */
+      readonly experiment_review?: ExperimentReviewFacts;
     }
   | undefined {
   if (!isExperimentCard(card)) return undefined;
-  const n = experimentVersionOf(draftRecords(d), card, completion);
+  const records = draftRecords(d);
+  const version = experimentVersions(records, card).versions.findLast((v) =>
+    completion.system_completion?.products.some(
+      (p) => p.delivery_id === v.delivery_id,
+    ),
+  );
+  const product = version && d.get("deliveries", version.delivery_id);
+  const changes = product && experimentChangeSummary(product);
+  const recommendation =
+    product && changes
+      ? experimentRecommendation(records.reviews, product, changes)
+      : undefined;
+  const n = version?.version;
   return {
     question: `验收 ${card.id} 的实验${n ? `第 ${n} 版` : ""}（完成申请 ${completion.id}）`,
     options: EXPERIMENT_REVIEW_OPTIONS,
-    recommended: EXPERIMENT_ADOPT_REDO,
+    recommended: recommendation?.option ?? EXPERIMENT_ADOPT_REDO,
+    ...(product && changes && recommendation
+      ? {
+          experiment_review: {
+            delivery_id: product.id,
+            changes,
+            recommendation,
+          },
+        }
+      : {}),
   };
 }
 

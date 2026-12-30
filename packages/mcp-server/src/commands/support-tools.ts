@@ -133,9 +133,15 @@ export function readProjectSnapshot(
                   at: e.created_at,
                   employee_id: p.employee_id,
                   assignment_id: p.assignment_id,
-                  ...(p.tool === "project_snapshot" && Array.isArray(p.card_ids)
+                  ...((p.tool === "project_snapshot" ||
+                    p.tool === "list_group_cards") &&
+                  Array.isArray(p.card_ids)
                     ? { card_ids: p.card_ids, card_count: p.card_count }
                     : { card_id: p.card_id }),
+                  // C-1106: reads of same-group projects name those projects.
+                  ...(Array.isArray(p.group_projects)
+                    ? { group_projects: p.group_projects }
+                    : {}),
                   tool: p.tool,
                 },
               ];

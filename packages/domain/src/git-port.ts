@@ -9,6 +9,12 @@ export interface GitWorktreeChanges {
   readonly tracked: readonly string[];
   readonly untracked: readonly string[];
 }
+/** C-1111: one file a diff changes (`A` added, `M` modified, `D` deleted, `T` type changed). */
+export interface GitFileChange {
+  readonly path: string;
+  readonly status: "A" | "M" | "D" | "T";
+  readonly binary: boolean;
+}
 /** Host-selected location. A worker path is never resolved on the host disk. */
 export type GitRepositoryAddress =
   | { readonly kind: "host-local"; readonly path: string }
@@ -214,6 +220,15 @@ export interface GitCentralPort {
     base: string,
     head: string,
   ): Promise<Uint8Array | undefined>;
+  /**
+   * C-1111: every file `git diff base head` changes, without rename
+   * detection; `binary` when Git reads either side as binary.
+   */
+  experimentChanges?(
+    repository: string,
+    base: string,
+    head: string,
+  ): Promise<readonly GitFileChange[]>;
   /** Every backup writer, including worktree cleanup, confirms refs and generations together. */
   prepareBranchBackup(
     repository: string,

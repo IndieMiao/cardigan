@@ -7,8 +7,10 @@ import type {
   RoleReference,
 } from "@cardigan/domain";
 import {
+  holdsGroupReadTools,
   holdsPublicationTool,
   holdsStandingOnlyTools,
+  isGroupReadTool,
   isStandingOnlyTool,
   managedPmOffice,
 } from "@cardigan/domain";
@@ -115,7 +117,9 @@ export function recordIdentity(
             (tool !== "publish_artifact" ||
               holdsPublicationTool(lookup.assignment)) &&
             (!isStandingOnlyTool(tool) ||
-              holdsStandingOnlyTools(lookup.assignment)),
+              holdsStandingOnlyTools(lookup.assignment)) &&
+            // C-1106: same-group reads are PM Office/Ops only.
+            (!isGroupReadTool(tool) || holdsGroupReadTools(lookup.assignment)),
         ),
         capabilities: role.capabilities,
       },

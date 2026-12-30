@@ -208,6 +208,16 @@ const reviewInput = z.object({
     .describe(
       "仅独立复核员：界面卡截图核对（亮色、暗色、390px）的结论；项目开启截图核对计入代确认时投影为合并前核对项“截图核对”",
     ),
+  experiment_recommendation: z
+    .object({
+      option: z.enum(["adopt_redo", "adopt_promote", "reject", "abandon"]),
+      reason: z.string().trim().min(1).max(200),
+    })
+    .strict()
+    .optional()
+    .describe(
+      "仅 PM 验收实验报告且通过时：所有者验收拍板的推荐项（adopt_redo 采纳：从主线重做，adopt_promote 采纳：直接转正，reject 再改一版，abandon 不采纳，结束实验）和一句理由，拍板里显示为 PM 推荐；不填时系统按改动推荐：没有代码改动推荐 abandon，有改动推荐 adopt_redo",
+    ),
 });
 
 /**

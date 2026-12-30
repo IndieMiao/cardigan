@@ -23,12 +23,17 @@ const PENDING = ["open", "provisional", "snoozed"];
 
 /** C-1077: what the owner is asked; equal means a re-raise would repeat it. */
 const reviewShape = (
-  q: Pick<Decision, "question" | "options" | "recommended">,
+  q: Pick<
+    Decision,
+    "question" | "options" | "recommended" | "experiment_review"
+  >,
 ) =>
   JSON.stringify([
     q.question,
     q.options.map((o) => [o.key, o.description, o.impact]),
     q.recommended,
+    // C-1111: a new PM recommendation or change list updates the review.
+    ...(q.experiment_review ? [q.experiment_review] : []),
   ]);
 
 /** A human Decider reviews a version-bound approval in the existing decision flow. */
@@ -59,7 +64,13 @@ export function requestHumanCompletionReview(
     ];
   const recommended =
     design?.recommended ?? experiment?.recommended ?? "approve";
-  const shape = reviewShape({ question, options, recommended });
+  const experimentReview = experiment?.experiment_review;
+  const shape = reviewShape({
+    question,
+    options,
+    recommended,
+    ...(experimentReview ? { experiment_review: experimentReview } : {}),
+  });
   const reviews = d
     .list("decisions")
     .filter((q) => q.card_id === card.id && q.trigger === "completion_review");
@@ -85,6 +96,7 @@ export function requestHumanCompletionReview(
       suggestion,
       attachment_ids: _ids,
       attachments_omitted: _omitted,
+      experiment_review: _review,
       ...kept
     } = unanswered;
     const updated: Decision = {
@@ -92,6 +104,7 @@ export function requestHumanCompletionReview(
       question,
       options,
       recommended,
+      ...(experimentReview ? { experiment_review: experimentReview } : {}),
       ...deliveryDecisionAttachments(d, card, delivery),
       ...(suggestion && options.some((o) => o.key === suggestion.option)
         ? { suggestion }
@@ -147,6 +160,7 @@ export function requestHumanCompletionReview(
       : {}),
     options,
     recommended,
+    ...(experimentReview ? { experiment_review: experimentReview } : {}),
     affected_cards: [card.id],
     affected_work_items: [delivery.work_item_id],
     // C-809: what to judge and against what, without leaving the decision.

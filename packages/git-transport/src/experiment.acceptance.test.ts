@@ -208,6 +208,8 @@ test("a report pins the worktree commit and its start..commit patch applies to t
       head_sha: start,
       commits: 0,
       uncommitted_changes: true,
+      // C-1111: nothing committed, nothing changed.
+      changes: { file_count: 0, files: [] },
     },
   });
   await git(f.path, "checkout", "--", "README.md");
@@ -226,6 +228,14 @@ test("a report pins the worktree commit and its start..commit patch applies to t
     ref,
   });
   expect(captured.value).not.toHaveProperty("uncommitted_changes");
+  // C-1111: the files start..head changes, the binary one flagged.
+  expect(captured.value.changes).toEqual({
+    file_count: 2,
+    files: [
+      { path: "blob.bin", status: "A", binary: true },
+      { path: "spike.ts", status: "A", binary: false },
+    ],
+  });
   expect(await git(centralPath(), "rev-parse", ref)).toBe(head);
   // Not a candidate ref: the 14-day candidate retention never lists it.
   expect(

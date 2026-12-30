@@ -438,6 +438,9 @@ test("legacy PM tools exclude Ops instructions; concurrent attachment uploads an
           "review_memory_proposal",
           // C-1095: likewise PM Office (and host ops) only.
           "resolve_attention",
+          // C-1106: same-group reads need an explicit Office or Ops mode.
+          "list_group_cards",
+          "get_group_card",
         ].includes(name),
     ).sort(),
   );

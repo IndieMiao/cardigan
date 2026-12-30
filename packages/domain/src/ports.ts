@@ -18,6 +18,7 @@ import type {
   WorkItem,
 } from "./entities.js";
 import type { Result } from "./errors.js";
+import type { GitFileChange } from "./git-port.js";
 import type {
   AssignmentId,
   AttachmentId,
@@ -69,6 +70,15 @@ export interface ExperimentCapture {
     readonly content: Uint8Array;
   };
   readonly patch_omitted?: "too_large";
+  /**
+   * C-1111: the files start..head changes. `files` keeps at most
+   * `EXPERIMENT_CHANGE_LIST_LIMIT` of `file_count`. Absent when the
+   * host could not list them.
+   */
+  readonly changes?: {
+    readonly file_count: number;
+    readonly files: readonly GitFileChange[];
+  };
 }
 export interface DeliveryVerifier {
   verify(

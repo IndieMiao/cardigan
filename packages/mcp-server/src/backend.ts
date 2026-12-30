@@ -179,7 +179,17 @@ export interface McpBackend {
         readonly base_branch: string | null;
         /** C-674: the project's code (`CDG`); null before one is registered. */
         readonly code?: string | null;
+        readonly name?: string;
       }
+    | undefined;
+  /**
+   * C-1106: the project group a project is in (undefined when none), read on
+   * the same connection as the active transaction. Absent: no groups.
+   */
+  projectGroupOf?(
+    project_id: ProjectId,
+  ):
+    | { readonly name: string; readonly projects: readonly ProjectId[] }
     | undefined;
   /** Cache lookup, command and response recording share one write transaction. */
   runIdempotent<T>(

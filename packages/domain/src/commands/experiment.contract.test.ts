@@ -20,6 +20,9 @@ import { recordDecision } from "./coordination.js";
 import type { CommandState } from "./core.js";
 import { prepareDelivery, submitDelivery, submitReview } from "./delivery.js";
 import {
+  EXPERIMENT_CHANGE_LIST_LIMIT,
+  EXPERIMENT_REVIEW_OPTIONS,
+  experimentChangeSummary,
   experimentEvidence,
   experimentRef,
   experimentVersions,
@@ -447,6 +450,10 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
   async function deliver(
     f: Awaited<ReturnType<typeof experimentCard>>,
     n: number,
+    /** C-1111: what the host reports instead, e.g. the changed files. */
+    capture?: {
+      [K in keyof ExperimentCapture]?: ExperimentCapture[K] | undefined;
+    },
   ) {
     const ref = experimentRef(f.card.id, f.producer.id);
     const verifier = capturing({
@@ -458,7 +465,8 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
         sha256: String(n).repeat(64),
         content: new TextEncoder().encode(`diff v${n}`),
       },
-    });
+      ...capture,
+    } as ExperimentCapture);
     const { store } = memoryStore();
     const params = {
       ...f.params,
@@ -498,7 +506,12 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
   }
 
   /** PM accepts the report; the system sums it up for the owner. */
-  function accept(f: Awaited<ReturnType<typeof experimentCard>>, id: string) {
+  function accept(
+    f: Awaited<ReturnType<typeof experimentCard>>,
+    id: string,
+    /** C-1111: PM's recommendation for the owner's review. */
+    experiment_recommendation?: { option: string; reason: string },
+  ) {
     const delivery = f.state.deliveries.find((v) => v.id === id);
     if (!delivery) throw new Error("Missing delivery");
     // One review per Run: each version is reviewed in a new PM Run.
@@ -525,6 +538,7 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
             target_sha: delivery.subject.value,
             kind: "product",
             issues: [],
+            ...(experiment_recommendation ? { experiment_recommendation } : {}),
           },
           f.io,
         ),
@@ -716,7 +730,7 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
     });
     expect(experimentVersions(f.state, f.card).conclusion).toMatchObject({
       option: "abandon",
-      choice: "放弃",
+      choice: "不采纳，结束实验",
     });
   });
 
@@ -812,5 +826,311 @@ describe("C-1088 one experiment card iterates v1→v2→v3", () => {
     expect(
       f.state.decisions.some((q) => q.trigger === "completion_review"),
     ).toBe(false);
+  });
+
+  /** C-1111: the open owner review of the experiment. */
+  const openReview = (f: Awaited<ReturnType<typeof experimentCard>>) =>
+    f.state.decisions.find(
+      (q) => q.trigger === "completion_review" && q.status === "open",
+    );
+
+  test("C-1111: a version without code changes recommends not adopting, with an empty change summary", async () => {
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1, {
+      head_sha: start,
+      commits: 0,
+      ref: undefined,
+      patch: undefined,
+      changes: { file_count: 0, files: [] },
+    });
+    accept(f, delivery.id);
+    expect(openReview(f)).toMatchObject({
+      recommended: "abandon",
+      experiment_review: {
+        delivery_id: delivery.id,
+        changes: { code_changed: false, file_count: 0, files: [], assets: [] },
+        recommendation: { option: "abandon", source: "system" },
+      },
+    });
+    // A producer without a worktree pinned nothing: nothing to adopt either.
+    const bare = await experimentCard(2);
+    const proof = value(
+      await prepareDelivery(
+        bare.state,
+        actor(1),
+        bare.params,
+        capturing(undefined),
+      ),
+    );
+    const report = value(
+      submitDelivery(bare.state, actor(1), bare.params, proof, bare.io),
+    );
+    bare.state = apply(bare.state, report);
+    accept(bare, report.data.id);
+    expect(openReview(bare)?.recommended).toBe("abandon");
+  });
+
+  test("C-1111: a version with code changes lists its files, sets its assets apart and recommends redoing from mainline", async () => {
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1, {
+      changes: {
+        file_count: 5,
+        files: [
+          { path: "assets/jungle_dark_bgm.res", status: "A", binary: true },
+          { path: "art/title.PNG", status: "M", binary: false },
+          { path: "sfx/old.wav", status: "D", binary: true },
+          { path: "src/level.gd", status: "M", binary: false },
+          { path: "README.md", status: "T", binary: false },
+        ],
+      },
+    });
+    expect(experimentChangeSummary(delivery)).toEqual({
+      code_changed: true,
+      file_count: 5,
+      files: [
+        { path: "assets/jungle_dark_bgm.res", status: "added", asset: true },
+        { path: "art/title.PNG", status: "modified", asset: true },
+        { path: "sfx/old.wav", status: "deleted", asset: true },
+        { path: "src/level.gd", status: "modified" },
+        { path: "README.md", status: "type_changed" },
+      ],
+      // Deleted files are no asset to reuse.
+      assets: [
+        { path: "assets/jungle_dark_bgm.res", status: "added", asset: true },
+        { path: "art/title.PNG", status: "modified", asset: true },
+      ],
+    });
+    accept(f, delivery.id);
+    expect(openReview(f)).toMatchObject({
+      recommended: "adopt_redo",
+      experiment_review: {
+        delivery_id: delivery.id,
+        changes: experimentChangeSummary(delivery),
+        recommendation: {
+          option: "adopt_redo",
+          source: "system",
+          reason: expect.stringContaining("5 个文件"),
+        },
+      },
+    });
+    // A host that could not list the files still counts the commits as a change.
+    const older = await experimentCard(2);
+    const second = await deliver(older, 1);
+    expect(experimentChangeSummary(second.delivery)).toEqual({
+      code_changed: true,
+    });
+    accept(older, second.delivery.id);
+    expect(openReview(older)?.recommended).toBe("adopt_redo");
+  });
+
+  test("C-1111: PM's recommendation and reason come first, the system default only without one", async () => {
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1, {
+      head_sha: start,
+      commits: 0,
+      ref: undefined,
+      patch: undefined,
+      changes: { file_count: 0, files: [] },
+    });
+    const reason = "所有者要先在真机上试一版再定";
+    accept(f, delivery.id, { option: "reject", reason });
+    const review = f.state.reviews.find((r) => r.delivery_id === delivery.id);
+    expect(review?.experiment_recommendation).toEqual({
+      option: "reject",
+      reason,
+    });
+    expect(openReview(f)).toMatchObject({
+      recommended: "reject",
+      experiment_review: {
+        changes: { code_changed: false },
+        recommendation: {
+          option: "reject",
+          reason,
+          source: "pm",
+          review_id: review?.id,
+        },
+      },
+    });
+    answer(f, "reject", "再改一版");
+    // The next version's PM acceptance names none: the system default again.
+    const next = await deliver(f, 2);
+    accept(f, next.delivery.id);
+    expect(openReview(f)?.experiment_review?.recommendation).toMatchObject({
+      option: "adopt_redo",
+      source: "system",
+    });
+  });
+
+  test("C-1111: only PM's passing acceptance of an experiment report may recommend, with a known option and one sentence", async () => {
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1);
+    const review = (
+      extra: Record<string, unknown>,
+      state = f.state,
+      issues: Parameters<typeof submitReview>[2]["issues"] = [],
+      role = "pm",
+    ) =>
+      submitReview(
+        state,
+        actor(2, role),
+        {
+          delivery_id: delivery.id,
+          target_sha: delivery.subject.value,
+          kind: "product",
+          issues,
+          ...extra,
+        } as Parameters<typeof submitReview>[2],
+        f.io,
+      );
+    const message = (r: ReturnType<typeof review>) =>
+      r.ok ? "" : r.error.message;
+    expect(
+      message(
+        review({ experiment_recommendation: { option: "merge", reason: "x" } }),
+      ),
+    ).toContain("实验推荐项须为");
+    for (const reason of ["", "  ", "两句\n话", "长".repeat(201)])
+      expect(
+        message(
+          review({ experiment_recommendation: { option: "abandon", reason } }),
+        ),
+      ).toContain("实验推荐理由");
+    expect(
+      message(
+        review(
+          { experiment_recommendation: { option: "abandon", reason: "不行" } },
+          f.state,
+          [
+            {
+              severity: "major",
+              must_fix: true,
+              pre_existing: false,
+              description: "报告缺数据",
+              impact: "functional",
+              basis: "AC1",
+            },
+          ],
+        ),
+      ),
+    ).toContain("只能随验收通过");
+    // Another verifier of the report (here a code reviewer) cannot recommend.
+    const other = {
+      ...f.state,
+      work_items: f.state.work_items.map((w) =>
+        w.id === f.acceptance.id ? { ...w, role_id: "reviewer" } : w,
+      ),
+      assignments: f.state.assignments.map((a) =>
+        a.work_item_id === f.acceptance.id ? { ...a, role_id: "reviewer" } : a,
+      ),
+    };
+    expect(
+      message(
+        review(
+          { experiment_recommendation: { option: "abandon", reason: "不行" } },
+          other,
+          [],
+          "reviewer",
+        ),
+      ),
+    ).toContain("只有 PM 验收实验报告");
+    expect(
+      review({
+        experiment_recommendation: { option: "abandon", reason: "不行" },
+      }).ok,
+    ).toBe(true);
+  });
+
+  test("C-1111: the host's change list is checked before it is pinned", async () => {
+    const f = await experimentCard(2);
+    const ref = experimentRef(f.card.id, f.producer.id);
+    const refused = async (capture: ExperimentCapture) => {
+      const r = await prepareDelivery(
+        f.state,
+        actor(1),
+        f.params,
+        capturing(capture),
+        memoryStore().store,
+      );
+      return r.ok ? "" : r.error.message;
+    };
+    const file = { path: "a.ts", status: "M" as const, binary: false };
+    for (const changes of [
+      { file_count: 2, files: [file] },
+      { file_count: 1, files: [{ ...file, status: "R" as "M" }] },
+      { file_count: 1, files: [{ ...file, path: "" }] },
+      { file_count: 2, files: [file, file] },
+      { file_count: -1, files: [] },
+    ])
+      expect(await refused({ ...withCommits, ref, changes })).toBe(
+        "实验改动清单不合法",
+      );
+    expect(
+      await refused({
+        start_sha: start,
+        head_sha: start,
+        commits: 0,
+        changes: { file_count: 1, files: [file] },
+      }),
+    ).toBe("实验改动清单不合法");
+    // A long list keeps the first EXPERIMENT_CHANGE_LIST_LIMIT files and the count.
+    const many = Array.from(
+      { length: EXPERIMENT_CHANGE_LIST_LIMIT },
+      (_, i) => ({ ...file, path: `f${i}.ts` }),
+    );
+    expect(
+      await refused({
+        ...withCommits,
+        ref,
+        changes: { file_count: EXPERIMENT_CHANGE_LIST_LIMIT + 3, files: many },
+      }),
+    ).toBe("");
+  });
+
+  test("C-1111: the options keep their keys and effects under clearer names; older reviews read as they were asked", async () => {
+    expect(
+      EXPERIMENT_REVIEW_OPTIONS.map((o) => [o.key, o.description]),
+    ).toEqual([
+      ["adopt_redo", "采纳：从主线重做"],
+      ["adopt_promote", "采纳：直接转正"],
+      ["reject", "再改一版"],
+      ["abandon", "不采纳，结束实验"],
+    ]);
+    const impact = (key: string) =>
+      EXPERIMENT_REVIEW_OPTIONS.find((o) => o.key === key)?.impact;
+    expect(impact("adopt_promote")).toContain("会合并这一版的代码");
+    expect(impact("adopt_redo")).toContain("不合并这一版，按结论重新做");
+    expect(impact("abandon")).toContain("不合并；附件和产物保留");
+    // A review raised before the rename keeps its own words in the history.
+    const f = await experimentCard(2);
+    const { delivery } = await deliver(f, 1);
+    accept(f, delivery.id);
+    const asked = openReview(f);
+    f.state = {
+      ...f.state,
+      decisions: f.state.decisions.map((q) =>
+        q.id === asked?.id
+          ? {
+              ...q,
+              options: q.options.map((o) =>
+                o.key === "abandon"
+                  ? { ...o, description: "放弃", impact: "实验卡结束，不采纳" }
+                  : o,
+              ),
+            }
+          : q,
+      ),
+    };
+    answer(f, "abandon", "不做了");
+    expect(f.state.cards[0]).toMatchObject({
+      status: "done",
+      resolution: "wontdo",
+    });
+    expect(experimentVersions(f.state, f.card).conclusion).toMatchObject({
+      option: "abandon",
+      choice: "放弃",
+    });
+    expect(
+      f.state.timeline.find((t) => t.body.startsWith("实验结论"))?.body,
+    ).toContain("不采纳，结束实验。不合并；附件和产物保留");
   });
 });

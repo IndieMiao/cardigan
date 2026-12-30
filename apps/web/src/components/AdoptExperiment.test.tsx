@@ -360,7 +360,7 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
   expect(row.querySelector("[data-template-tag]")?.textContent).toBe(
     "实验·待你决定",
   );
-  fireEvent.click(screen.getByRole("button", { name: "放弃实验" }));
+  fireEvent.click(screen.getByRole("button", { name: "标为未采纳" }));
   await waitFor(() =>
     expect(setExperimentAbandoned).toHaveBeenCalledWith("p-1", "C-1", true),
   );
@@ -377,8 +377,8 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
     },
     { setExperimentAbandoned },
   );
-  await screen.findByText("实验·已放弃");
-  fireEvent.click(screen.getByRole("button", { name: "撤销放弃" }));
+  await screen.findByText("实验·未采纳");
+  fireEvent.click(screen.getByRole("button", { name: "撤销未采纳" }));
   await waitFor(() =>
     expect(setExperimentAbandoned).toHaveBeenLastCalledWith(
       "p-1",
@@ -400,8 +400,8 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
     },
     { setExperimentAbandoned },
   );
-  await screen.findByText("实验·已放弃");
-  expect(screen.queryByRole("button", { name: "撤销放弃" })).toBeNull();
+  await screen.findByText("实验·未采纳");
+  expect(screen.queryByRole("button", { name: "撤销未采纳" })).toBeNull();
   cleanup();
 
   // Adopted: the tag links the adopting card; nothing left to adopt or give up.
@@ -420,7 +420,7 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
     "#/p/p-1/cards/C-9",
   );
   expect(screen.queryByRole("button", { name: "按实验开需求" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "放弃实验" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "标为未采纳" })).toBeNull();
   cleanup();
 
   // Replaced by a later version: said once, in the status row.
@@ -438,7 +438,7 @@ test("C-1086: the detail names the experiment's ending; the owner gives it up or
     "已被 C-5 取代",
   );
   expect(document.querySelector(".card-superseded-notice")).toBeNull();
-  expect(screen.queryByRole("button", { name: "放弃实验" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "标为未采纳" })).toBeNull();
 });
 
 test("C-1088: a promoted version opens a development card promoted from it, or a redo story when people may not open one", async () => {
@@ -502,7 +502,9 @@ test("C-1086: a failed give-up names what failed and keeps the ending", async ()
     },
     { setExperimentAbandoned },
   );
-  fireEvent.click(await screen.findByRole("button", { name: "放弃实验" }));
-  expect(await screen.findByText(/未能放弃实验：.*模拟写入失败/u)).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "标为未采纳" }));
+  expect(
+    await screen.findByText(/未能标为未采纳：.*模拟写入失败/u),
+  ).toBeTruthy();
   expect(screen.getByText("实验·待你决定")).toBeTruthy();
 });
