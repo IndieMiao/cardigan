@@ -232,6 +232,7 @@ export * from "./priority.js";
 export * from "./probes.js";
 export * from "./project-code.js";
 export * from "./project-group.js";
+export * from "./project-icon.js";
 export * from "./project-template.js";
 export * from "./provider-start.js";
 export * from "./readiness.js";

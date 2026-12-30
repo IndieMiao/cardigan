@@ -40,6 +40,7 @@ export const CLI_TOOLS = {
   "project code": null,
   // C-1106: only the owner groups projects; no Token ever reaches it.
   "project group": null,
+  "project icon": null,
   "project copy-setup": null,
   "project doctor": null,
   "project github-bootstrap": null,

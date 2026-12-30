@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PROJECT_DEFAULT_ICONS } from "@cardigan/domain";
 import { defaultMigrationsDir, listMigrations, Store } from "@cardigan/store";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { roleConfig } from "../../../test-support/launch-fixture.js";
+import { CLI_TOOLS } from "./command-access.js";
 import { main } from "./index.js";
 import type { CliIo } from "./io.js";
 
@@ -138,6 +140,66 @@ test("project code shows the code and refuses to change it", async () => {
     await run(["project", "code", "--set", "LEG", "--project", "legacy"]),
   ).toBe(0);
   expect(out.join("\n")).toContain("项目 legacy 已登记代号 LEG");
+});
+
+test("C-1104: project icon shows the default, sets one emoji, refuses others and clears", async () => {
+  expect(await run(["project", "create", "p-cli", "--code", "CLI"])).toBe(0);
+  expect(await run(["project", "create", "p-two", "--code", "TWO"])).toBe(0);
+  out = [];
+  expect(await run(["project", "icon", "p-cli"])).toBe(0);
+  expect(await run(["project", "icon", "TWO"])).toBe(0);
+  expect(out).toEqual([
+    `项目 p-cli 的图标：${PROJECT_DEFAULT_ICONS[0]}（默认）`,
+    `项目 p-two 的图标：${PROJECT_DEFAULT_ICONS[1]}（默认）`,
+  ]);
+  out = [];
+  expect(await run(["project", "icon", "p-cli", "🎮"])).toBe(0);
+  expect(out).toEqual(["项目 p-cli 的图标已设为 🎮"]);
+  for (const bad of ["ab", "🦊🐳", "circle:red"])
+    expect(await run(["project", "icon", "p-cli", bad]), bad).toBe(2);
+  expect(err.join("\n")).toContain("项目图标须为单个 emoji");
+  for (const usage of [
+    ["project", "icon"],
+    ["project", "icon", "p-cli", "🦊", "--clear"],
+    ["project", "icon", "p-cli", "🦊", "🐳"],
+  ])
+    expect(await run(usage), usage.join(" ")).toBe(2);
+  expect(await run(["project", "icon", "p-none", "🦊"])).toBe(2);
+  expect(err.join("\n")).toContain("项目 p-none 不存在");
+  out = [];
+  expect(await run(["project", "icon", "p-cli"])).toBe(0);
+  expect(out).toEqual(["项目 p-cli 的图标：🎮"]);
+  out = [];
+  expect(await run(["project", "icon", "p-cli", "--clear"])).toBe(0);
+  expect(out).toEqual([
+    `项目 p-cli 已恢复默认图标：${PROJECT_DEFAULT_ICONS[0]}`,
+  ]);
+  const store = Store.open({ dataDir });
+  try {
+    expect(store.getProject("p-cli")?.icon).toBeUndefined();
+  } finally {
+    store.close();
+  }
+});
+
+test("C-1104: project icon is human-only", async () => {
+  expect(CLI_TOOLS["project icon"]).toBeNull();
+  expect(await run(["project", "create", "p-cli", "--code", "CLI"])).toBe(0);
+  err = [];
+  for (const args of [["p-cli", "🦊"], ["p-cli", "--clear"], ["p-cli"]])
+    expect(
+      await main(["project", "icon", ...args], {
+        ...io,
+        env: { ...io.env, CARDIGAN_TOKEN: "x" },
+      }),
+    ).toBe(2);
+  expect(err.join("\n")).toContain("仅限人类");
+  const store = Store.open({ dataDir });
+  try {
+    expect(store.getProject("p-cli")?.icon).toBeUndefined();
+  } finally {
+    store.close();
+  }
 });
 
 test("creating the same project twice fails", async () => {

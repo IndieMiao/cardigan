@@ -24,9 +24,12 @@ import {
   MENTION_FIELD_RULE,
   NO_DEVICE_EMULATOR_RULE,
   PM_DECISION_SUGGESTION_RULE,
+  PM_EXPERIMENT_RECOMMENDATION_RULE,
+  PM_EXPERIMENT_REDO_ASSETS_RULE,
   PM_EXPERIMENT_TEMPLATE_RULE,
   PM_HANDS_ON_EXPERIMENT_RULE,
   PM_HOST_MATTERS_RULE,
+  PM_NO_CODE_TEMPLATE_RULE,
   PM_OFFICE_MENTION_FIRST_LINE_RULE,
   PM_OFFICE_MENTION_RULES,
   PM_OWNER_REQUIRED_RULE,
@@ -783,7 +786,9 @@ test("C-948: pm picks the experiment template, adds a tester and restarts adopte
     "不要每版开新卡",
     "“采纳：从主线重做”或“采纳：直接转正”",
     "从实验最后一版的固定提交开始",
-    "“放弃”",
+    // C-1113: the renamed option keeps its old name for older decisions.
+    "“不采纳，结束实验”（原“放弃”）",
+    "附件和产物保留",
   ])
     expect(PM_EXPERIMENT_TEMPLATE_RULE).toContain(phrase);
   for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
@@ -831,6 +836,48 @@ test("C-1089: pm starts hands-on requirements as an experiment card and keeps me
   );
   expect(pm.indexOf(PM_HANDS_ON_EXPERIMENT_RULE)).toBeLessThan(
     pm.indexOf("## 设计卡收尾"),
+  );
+});
+
+test("C-1113: no-code tasks skip the experiment template; experiment reviews carry PM's recommendation; redo reuses assets", () => {
+  // Hands-on only counts when code changes.
+  expect(PM_HANDS_ON_EXPERIMENT_RULE).toContain(
+    "需要改代码的才算：只出包、调研、出报告这类不改代码的，即使要所有者亲手试用，也按下一条选模板，不开实验卡",
+  );
+  for (const phrase of [
+    "不改代码的任务不用实验模板",
+    "只出包（用现有代码打安装包、送签、外发）用“打包发布”模板 `release`",
+    "调研、出报告用“产出物”模板 `artifact`",
+    "系统不硬拦",
+  ])
+    expect(PM_NO_CODE_TEMPLATE_RULE).toContain(phrase);
+  for (const phrase of [
+    "PM 发起或确认实验验收拍板时",
+    "实验模板第 2 版的卡在 PM 验收报告时",
+    "必须在“再改一版”“采纳：从主线重做”“采纳：直接转正”“不采纳，结束实验”（原“放弃”）中选一个推荐项并写一句理由",
+    "没有改动推荐不采纳，有改动推荐从主线重做",
+  ])
+    expect(PM_EXPERIMENT_RECOMMENDATION_RULE).toContain(phrase);
+  for (const phrase of [
+    "从主线重做时默认沿用实验素材，不沿用要写理由",
+    "所有者选“采纳：从主线重做”后",
+    "必须在目标里写明从实验固定提交（`refs/cardigan/experiments/<卡号>/<产出项>`）里取哪些素材文件",
+    "不重新生成",
+    "确实不沿用的，在目标里写一句理由",
+    "系统不硬拦",
+  ])
+    expect(PM_EXPERIMENT_REDO_ASSETS_RULE).toContain(phrase);
+  const rules = [
+    PM_NO_CODE_TEMPLATE_RULE,
+    PM_EXPERIMENT_RECOMMENDATION_RULE,
+    PM_EXPERIMENT_REDO_ASSETS_RULE,
+  ];
+  for (const rule of rules)
+    for (const role of Object.keys(DEFAULT_ROLE_KINDS) as DefaultRoleId[])
+      expect(instructionsFor(role).includes(rule), role).toBe(role === "pm");
+  // Right after the hands-on rule, which refers to the first as 下一条.
+  expect(corePromptFor("pm")).toContain(
+    [PM_HANDS_ON_EXPERIMENT_RULE, ...rules].map((r) => `- ${r}`).join("\n"),
   );
 });
 

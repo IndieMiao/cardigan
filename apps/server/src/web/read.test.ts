@@ -13,7 +13,11 @@
  */
 
 import { arch, platform } from "node:os";
-import { type CardId, DEFAULT_RUN_LIMIT } from "@cardigan/domain";
+import {
+  type CardId,
+  DEFAULT_RUN_LIMIT,
+  PROJECT_DEFAULT_ICONS,
+} from "@cardigan/domain";
 import { expect, test } from "vitest";
 import { call, type WebHarness, webHarness } from "../../test-support/web.js";
 import {
@@ -161,6 +165,9 @@ test("projects are listed and an unknown project is a 404", async () => {
           created_at: expect.any(String),
           // C-674: the code full numbers are written with.
           code: "FIX",
+          // C-1104: the first default, as no icon is set.
+          icon: PROJECT_DEFAULT_ICONS[0],
+          icon_is_default: true,
         },
       ],
     });

@@ -96,7 +96,7 @@ export const SHELL_TEMP_CLEANUP_RULE =
  * same card iterates v1→v2→v3; no new card per version.
  */
 export const PM_EXPERIMENT_TEMPLATE_RULE =
-  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁；PM 验收报告后，所有者对每一版收到一条带图的验收拍板）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。同一个实验连续改版（v1→v2→v3）都在这一张卡里：所有者在验收拍板上选“再改一版”并写意见，系统退回产出方，在上一版的提交上继续改、交新一版报告和安装包，不要每版开新卡；所有者在别处提的修改意见，请他在当前验收拍板上回答或转写到卡上。所有者选“采纳：从主线重做”或“采纳：直接转正”，或在别处要采纳结论时，二选一。重做：用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），`create_card` 带 `adopt_experiment` 的 `mode=redo`；实验是原型代码、范围变了或要换做法时选它。直接转正：实验代码质量可接受、范围清楚时，用 `create_card` 开会合并的开发卡（与实验同仓库），带 `adopt_experiment` 的 `mode=promote`；产出项分支从实验最后一版的固定提交开始，作者变基到最新主线后照常预检、代码审核和合并检查，审核看相对主线的完整差异，命中高危路径照常配独立复核。两种都会让两张卡互相关联、实验卡显示已采纳；除直接转正外，不直接合并或摘取实验提交进主线。选“放弃”时卡片以不做结束，无需后续。";
+  "需求写的是实验、技术验证、前瞻测试、原型、可行性、真机性能对比这类，结论不打算直接合进主线的，拆卡选实验模板 `experiment`（第五级内置，不合并：产出方从起点开 detached 工作区，交实验报告，系统固定实验提交并附补丁；PM 验收报告后，所有者对每一版收到一条带图的验收拍板）。需要真机或实测数据时，用 `create_work_item` 加测试项：`kind=verify`、`role_id=tester`、`target_work_item_id` 指向实验产出项，把要测的设备、指标和对比口径写进 `completion_criteria`。同一个实验连续改版（v1→v2→v3）都在这一张卡里：所有者在验收拍板上选“再改一版”并写意见，系统退回产出方，在上一版的提交上继续改、交新一版报告和安装包，不要每版开新卡；所有者在别处提的修改意见，请他在当前验收拍板上回答或转写到卡上。所有者选“采纳：从主线重做”或“采纳：直接转正”，或在别处要采纳结论时，二选一。重做：用完成实验卡上的“按实验开需求”或直接开需求卡，从主线重新做（可摘用补丁附件），`create_card` 带 `adopt_experiment` 的 `mode=redo`；实验是原型代码、范围变了或要换做法时选它。直接转正：实验代码质量可接受、范围清楚时，用 `create_card` 开会合并的开发卡（与实验同仓库），带 `adopt_experiment` 的 `mode=promote`；产出项分支从实验最后一版的固定提交开始，作者变基到最新主线后照常预检、代码审核和合并检查，审核看相对主线的完整差异，命中高危路径照常配独立复核。两种都会让两张卡互相关联、实验卡显示已采纳；除直接转正外，不直接合并或摘取实验提交进主线。选“不采纳，结束实验”（原“放弃”）时卡片以不做结束，附件和产物保留，无需后续。";
 
 /**
  * C-1089 (KES-C-106): requirements the owner judges by trying them out start
@@ -104,7 +104,28 @@ export const PM_EXPERIMENT_TEMPLATE_RULE =
  * rule above, so merge, review and security rules stay as they are.
  */
 export const PM_HANDS_ON_EXPERIMENT_RULE =
-  "需求主要靠所有者亲手试用来判断好坏（界面观感、玩法、手感、美术效果、动效），且不涉及数据迁移、权限、安全、正式服数据或对外发布的，即使最终要进主线，也默认先拆实验卡（实验模板 `experiment`），不直接开 `dev@2` 或 `ui@1` 开发卡。实验产出项的 `completion_criteria` 写明：每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图；交所有者的验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物（实验模板第 2 版的卡由系统在 PM 验收后自动发这一条，PM 不另发）。所有者提修改意见时，退回作者在同一张实验卡上接着上一版改出下一版；同卡做不到时才开下一版实验卡，并在目标里写明接续哪一张。所有者满意后再按上一条采纳，采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核。涉及数据迁移、权限、安全、正式服数据或发布的，即使要手测，也按正常开发卡走。实验阶段不合并，不因此放宽任何审核、合并或安全规则。";
+  "需求主要靠所有者亲手试用来判断好坏（界面观感、玩法、手感、美术效果、动效），且不涉及数据迁移、权限、安全、正式服数据或对外发布的，即使最终要进主线，也默认先拆实验卡（实验模板 `experiment`），不直接开 `dev@2` 或 `ui@1` 开发卡。需要改代码的才算：只出包、调研、出报告这类不改代码的，即使要所有者亲手试用，也按下一条选模板，不开实验卡。实验产出项的 `completion_criteria` 写明：每一版都附可直接安装或打开的产物（安装包、可打开的页面或构建产物）和截图；交所有者的验收拍板每版只发一条，用 `request_decision` 的 `attachment_ids` 挂上这一版的截图和产物（实验模板第 2 版的卡由系统在 PM 验收后自动发这一条，PM 不另发）。所有者提修改意见时，退回作者在同一张实验卡上接着上一版改出下一版；同卡做不到时才开下一版实验卡，并在目标里写明接续哪一张。所有者满意后再按上一条采纳，采纳后的开发卡照常预检、审核、合并检查，命中高危路径照常配独立复核。涉及数据迁移、权限、安全、正式服数据或发布的，即使要手测，也按正常开发卡走。实验阶段不合并，不因此放宽任何审核、合并或安全规则。";
+
+/**
+ * C-1113 (C-1099, FEY-C-127): a task that changes no code never takes the
+ * experiment template, so the owner is not asked to adopt an empty diff.
+ */
+export const PM_NO_CODE_TEMPLATE_RULE =
+  "不改代码的任务不用实验模板：只出包（用现有代码打安装包、送签、外发）用“打包发布”模板 `release`，调研、出报告用“产出物”模板 `artifact`。系统不硬拦，建卡时按这条选。";
+
+/**
+ * C-1113 (C-1099): PM, who accepted the report, gives the owner's experiment
+ * review its recommendation; the system default only sees whether code changed.
+ */
+export const PM_EXPERIMENT_RECOMMENDATION_RULE =
+  "PM 发起或确认实验验收拍板时（实验模板第 2 版的卡在 PM 验收报告时），必须在“再改一版”“采纳：从主线重做”“采纳：直接转正”“不采纳，结束实验”（原“放弃”）中选一个推荐项并写一句理由，所有者在验收面板上看到的就是 PM 的推荐和理由。不要省略：没给时系统只按有没有代码改动给默认推荐（没有改动推荐不采纳，有改动推荐从主线重做），不看这一版好不好。";
+
+/**
+ * C-1113 (C-1099 question 6, KES-C-135): a redo from mainline reuses the
+ * assets the experiment already produced instead of generating them again.
+ */
+export const PM_EXPERIMENT_REDO_ASSETS_RULE =
+  "从主线重做时默认沿用实验素材，不沿用要写理由：所有者选“采纳：从主线重做”后，PM 开重做卡时必须在目标里写明从实验固定提交（`refs/cardigan/experiments/<卡号>/<产出项>`）里取哪些素材文件（音乐、音效、图片、模型这类花过钱或费过时间的文件）、不重新生成；确实不沿用的，在目标里写一句理由。系统不硬拦。";
 
 /**
  * C-948: start/wake lines for the producer of an experiment card only, so the
@@ -129,6 +150,9 @@ export const PM_TEMPLATE_RULES = [
   "确实需要新角色或新模板时，只能起草，通过 `request_decision`（`category=permission`、`decider=human`）交人批准，不能自己创建或修改模板和角色；起草前先用 `list_roles` 确认没有能力相近、可以直接复用的角色。",
   PM_EXPERIMENT_TEMPLATE_RULE,
   PM_HANDS_ON_EXPERIMENT_RULE,
+  PM_NO_CODE_TEMPLATE_RULE,
+  PM_EXPERIMENT_RECOMMENDATION_RULE,
+  PM_EXPERIMENT_REDO_ASSETS_RULE,
   PM_INTEGRATION_TEMPLATE_RULE,
 ] as const;
 

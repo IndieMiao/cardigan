@@ -30,6 +30,7 @@ import type {
 } from "@cardigan/domain";
 import {
   activeOwner,
+  normalizeProjectIcon,
   SLIM_RESIDENT_EVENT_TYPES,
   suggestProjectCode,
   validateProjectCode,
@@ -248,6 +249,7 @@ interface ProjectRow {
   base_branch: string | null;
   code?: string | null;
   archived_at?: string | null;
+  icon?: string | null;
 }
 
 function projectRecord(row: ProjectRow): ProjectRecord {
@@ -259,6 +261,7 @@ function projectRecord(row: ProjectRow): ProjectRecord {
     base_branch: row.base_branch,
     code: row.code ?? null,
     ...(row.archived_at ? { archived_at: row.archived_at } : {}),
+    ...(row.icon ? { icon: row.icon } : {}),
   };
 }
 
@@ -353,6 +356,11 @@ export interface ProjectRecord {
    * project restore`.
    */
   readonly archived_at?: string;
+  /**
+   * C-1104: the emoji the owner set; absent shows the default derived from
+   * the creation order (`projectIconViews`).
+   */
+  readonly icon?: string;
 }
 
 export interface ProjectCreateInput {
@@ -1479,8 +1487,58 @@ export class Store {
     return this.#projectArchiveColumn;
   }
 
+  #projectIconColumn = false;
+  #hasProjectIcons(): boolean {
+    if (this.#projectIconColumn) return true;
+    this.#projectIconColumn =
+      this.#db
+        .prepare(
+          "SELECT 1 FROM pragma_table_info('projects') WHERE name = 'icon'",
+        )
+        .get() !== undefined;
+    return this.#projectIconColumn;
+  }
+
   #projectColumns(): string {
-    return `id, name, created_at, repo_path, base_branch${this.#hasProjectCodes() ? ", code" : ""}${this.#hasProjectArchive() ? ", archived_at" : ""}`;
+    return `id, name, created_at, repo_path, base_branch${this.#hasProjectCodes() ? ", code" : ""}${this.#hasProjectArchive() ? ", archived_at" : ""}${this.#hasProjectIcons() ? ", icon" : ""}`;
+  }
+
+  /**
+   * C-1104: set (one emoji) or clear (`null`) the project icon. Callers are
+   * the owner's entry points only: the Workbench owner route and the
+   * human-only CLI.
+   */
+  setProjectIcon(
+    project_id: ProjectId,
+    icon: string | null,
+  ): Result<ProjectRecord> {
+    if (!this.#hasProjectIcons())
+      return {
+        ok: false,
+        error: {
+          code: "validation_failed",
+          message: "this database has no project icons yet",
+        },
+      };
+    let value: string | null = null;
+    if (icon !== null) {
+      const valid = normalizeProjectIcon(icon);
+      if (!valid.ok) return valid;
+      value = valid.value;
+    }
+    const changed = this.#db
+      .prepare("UPDATE projects SET icon = ? WHERE id = ?")
+      .run(value, project_id);
+    const project = this.getProject(project_id);
+    if (Number(changed.changes) === 0 || project === undefined)
+      return {
+        ok: false,
+        error: {
+          code: "not_found",
+          message: `project ${project_id} not found`,
+        },
+      };
+    return { ok: true, value: project };
   }
 
   /**
