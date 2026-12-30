@@ -8,6 +8,7 @@ import {
   type DeliveryEvidence,
   type DeliverySubject,
   type DeliveryVerifier,
+  EXPERIMENT_CHANGE_LIST_LIMIT,
   type ExperimentCapture,
   parseId,
   type Result,
@@ -267,7 +268,15 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
           return { value: notContinued(start) };
       }
       return {
-        value: { ok: true, value: { ...base, head_sha: start, commits: 0 } },
+        value: {
+          ok: true,
+          value: {
+            ...base,
+            head_sha: start,
+            commits: 0,
+            changes: { file_count: 0, files: [] },
+          },
+        },
       };
     }
     if (!git.fetchExperimentHead)
@@ -299,12 +308,26 @@ export class GitDeliveryVerifier implements DeliveryVerifier {
     const content = git.experimentPatch
       ? await git.experimentPatch(repository, start, head)
       : null;
+    // C-1111: the change summary the owner's review shows; best effort.
+    const changed = git.experimentChanges
+      ? await git
+          .experimentChanges(repository, start, head)
+          .catch(() => undefined)
+      : undefined;
     const ref = `refs/cardigan/experiments/${card_id}/${work_item_id}`;
     const capture: ExperimentCapture = {
       ...base,
       head_sha: head,
       commits,
       ref,
+      ...(changed
+        ? {
+            changes: {
+              file_count: changed.length,
+              files: changed.slice(0, EXPERIMENT_CHANGE_LIST_LIMIT),
+            },
+          }
+        : {}),
       ...(content
         ? {
             patch: {

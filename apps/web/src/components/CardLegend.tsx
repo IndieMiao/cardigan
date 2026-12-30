@@ -213,8 +213,8 @@ export const CARD_LEGEND_GROUPS: readonly {
           },
           {
             kind: "experiment_abandoned",
-            meaning: "你已放弃这次实验，不再算待决定。",
-            when: "在实验详情点“放弃实验”（可撤销），或验收实验版本时选“放弃”后。",
+            meaning: "你没有采纳这次实验，不再算待决定；附件和产物保留。",
+            when: "在实验详情点“标为未采纳”（可撤销），或验收实验版本时选“不采纳，结束实验”后。",
           },
           {
             kind: "experiment_superseded",

@@ -201,7 +201,7 @@ export function setExperimentAbandoned(
       { card_id: card.id },
       {
         type: "status_change",
-        body: p.abandoned ? "实验已放弃" : "撤销放弃，实验重新待决定",
+        body: p.abandoned ? "实验已标为未采纳" : "撤销未采纳，实验重新待决定",
       },
     );
     return result;

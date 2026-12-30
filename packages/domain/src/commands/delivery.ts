@@ -7,6 +7,7 @@ import {
 import type {
   Actor,
   Assignment,
+  Card,
   Delivery,
   DeliveryEvidence,
   DeliverySubject,
@@ -27,7 +28,7 @@ import {
   sharedReviewers,
 } from "../shared-findings.js";
 import { pendingSharedReview } from "../shared-review-wake.js";
-import { isCompletionVerifier } from "../templates.js";
+import { isCompletionVerifier, isExperimentCard } from "../templates.js";
 import type { TestReviewProof } from "../test-review.js";
 import { transition } from "../transitions.js";
 import { isHttpUrl } from "../url.js";
@@ -51,6 +52,8 @@ import { requireDesignFollowups } from "./design-review.js";
 import { checkEmployeeSeparation } from "./employee-assignment.js";
 import {
   attachExperimentPatch,
+  EXPERIMENT_RECOMMENDATION_REASON_MAX,
+  EXPERIMENT_REVIEW_OPTIONS,
   emitExperimentPinned,
   experimentDelivery,
   experimentOrigin,
@@ -1028,6 +1031,7 @@ export type SubmitReviewParams = Pick<
       | "attachments"
       | "recheck_required"
       | "screenshot_check"
+      | "experiment_recommendation"
       | "rejection_category"
       | "followup_card_id"
       | "evidence_seen"
@@ -1060,6 +1064,43 @@ function checkLateEvidence(
     `本次审核开始后交付又到了证据附件：${unseen.join("、")}。证据已更新，请重新读取卡片和附件后再下结论；核对后仍要驳回，把这些附件编号填进 evidence_seen`,
   );
   return late.length ? late : undefined;
+}
+
+/**
+ * C-1111: PM's passing acceptance of an experiment report may name the
+ * option the owner's review recommends, with one sentence why.
+ */
+function checkExperimentRecommendation(
+  card: Card,
+  item: WorkItem,
+  producer: WorkItem,
+  value: Review["experiment_recommendation"],
+  passed: boolean,
+): Review["experiment_recommendation"] {
+  if (value === undefined) return undefined;
+  ensure(
+    isExperimentCard(card) &&
+      item.role_id === "pm" &&
+      producer.kind === "produce",
+    "validation_failed",
+    "只有 PM 验收实验报告时可以给出实验推荐项",
+  );
+  ensure(passed, "validation_failed", "实验推荐项只能随验收通过一起给出");
+  const option = typeof value?.option === "string" ? value.option : "";
+  ensure(
+    EXPERIMENT_REVIEW_OPTIONS.some((o) => o.key === option),
+    "validation_failed",
+    `实验推荐项须为 ${EXPERIMENT_REVIEW_OPTIONS.map((o) => o.key).join("、")} 之一`,
+  );
+  const reason = typeof value?.reason === "string" ? value.reason.trim() : "";
+  ensure(
+    reason.length > 0 &&
+      [...reason].length <= EXPERIMENT_RECOMMENDATION_REASON_MAX &&
+      !/[\r\n]/u.test(reason),
+    "validation_failed",
+    `实验推荐理由须为 1 至 ${EXPERIMENT_RECOMMENDATION_REASON_MAX} 字的一句话`,
+  );
+  return { option, reason };
 }
 
 export function submitReview(
@@ -1264,6 +1305,13 @@ export function submitReview(
       "forbidden_tool",
       "只有独立复核员可以在审核里给出截图核对结论",
     );
+    const experimentRecommendation = checkExperimentRecommendation(
+      card,
+      item,
+      producer,
+      p.experiment_recommendation,
+      reviewPassed({ ...calculated, followup_card_id: followupCardId }),
+    );
     for (const id of p.attachments ?? [])
       ensure(
         d.get("attachments", id).card_id === card.id,
@@ -1382,6 +1430,9 @@ export function submitReview(
       ...(p.screenshot_check === undefined
         ? {}
         : { screenshot_check: p.screenshot_check }),
+      ...(experimentRecommendation
+        ? { experiment_recommendation: experimentRecommendation }
+        : {}),
     };
     d.put("reviews", value);
     if (reviewPassed(value) || value.blocking)

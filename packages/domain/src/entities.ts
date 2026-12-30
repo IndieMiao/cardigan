@@ -661,6 +661,38 @@ export interface CardView extends Card {
   }[];
   readonly why: string;
 }
+/** C-1111: one file an experiment version changed against its start. */
+export interface ExperimentFileChange {
+  readonly path: string;
+  readonly status: "added" | "modified" | "deleted" | "type_changed";
+  /** Read as binary by Git, or an asset by its extension (audio, image, model…). */
+  readonly asset?: true;
+}
+/** C-1111: what an experiment version changed against its start. */
+export interface ExperimentChangeSummary {
+  /** Any file differs from the start; false without a pinned commit. */
+  readonly code_changed: boolean;
+  /** Absent when the host could not list the files. */
+  readonly file_count?: number;
+  /** The listed files, at most `EXPERIMENT_CHANGE_LIST_LIMIT`. */
+  readonly files?: readonly ExperimentFileChange[];
+  /** Added or modified assets among `files`. */
+  readonly assets?: readonly ExperimentFileChange[];
+}
+/** C-1111: the option an experiment review recommends, and why. */
+export interface ExperimentRecommendation {
+  readonly option: string;
+  readonly reason: string;
+  /** `pm`: PM's acceptance review named it; `system`: the default by changes. */
+  readonly source: "pm" | "system";
+  readonly review_id?: ReviewId;
+}
+/** C-1111: the facts an experiment version's owner review carries. */
+export interface ExperimentReviewFacts {
+  readonly delivery_id: DeliveryId;
+  readonly changes: ExperimentChangeSummary;
+  readonly recommendation: ExperimentRecommendation;
+}
 /**
  * C-1086: a done card's ending: merged, or for a builtin experiment whether
  * the owner still has to decide, adopted it, gave it up or a later version
@@ -1456,6 +1488,14 @@ export interface Review {
    * project's `enable_reviewer_browser` switch is on.
    */
   readonly screenshot_check?: "passed" | "failed";
+  /**
+   * C-1111: PM's acceptance of an experiment report names the option the
+   * owner's review recommends, with one sentence why.
+   */
+  readonly experiment_recommendation?: {
+    readonly option: string;
+    readonly reason: string;
+  };
 }
 export interface ReviewView extends Review {
   readonly stale: boolean;
@@ -1756,6 +1796,12 @@ interface DecisionFields {
    * decisions and on older completion reviews (never backfilled).
    */
   readonly acceptance_criteria_snapshot?: readonly string[];
+  /**
+   * C-1111: an experiment version's owner review: what the version changed
+   * and why `recommended` is what it is. Absent on other decisions and on
+   * older experiment reviews.
+   */
+  readonly experiment_review?: ExperimentReviewFacts;
   readonly blocking: boolean;
   readonly decider: Decider;
   readonly doc_refs: readonly {
