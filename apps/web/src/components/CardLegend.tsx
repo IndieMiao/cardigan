@@ -20,6 +20,7 @@ import { TemplateTag } from "./layout/TemplateTagLayout.js";
 import { PRIORITY_LEVELS, PriorityGlyph } from "./Priority.js";
 import { StatusIcon } from "./StatusIcon.js";
 import { TEMPLATE_GLYPHS, TemplateGlyph } from "./TemplateMarker.js";
+import { CrossProjectIcon } from "./ui/icons.js";
 
 export const CARD_GUIDE_SLUG = "03-card-signals";
 
@@ -332,6 +333,19 @@ export const CARD_LEGEND_GROUPS: readonly {
         meaning: "回形针后面的数字是附件总数。",
         when: "附件数大于零；零个附件时隐藏。",
         selectors: ['[aria-label^="附件："]'],
+      },
+      {
+        id: "cross_project",
+        element: (
+          <>
+            <CrossProjectIcon aria-hidden="true" />
+            跨项目关联
+          </>
+        ),
+        meaning:
+          "链条图标后的数字是关联的其它项目卡片数，含关联本卡的。对方阻塞时变红并写“对方阻塞”；只有对方已取消时变琥珀色并写“对方已取消”。",
+        when: "卡片关联了其它项目的卡，或被其它项目的卡关联时。悬停或键盘聚焦可查看每张卡的编号、标题和状态；无权查看的项目只显示编号。",
+        selectors: ['[aria-label^="跨项目关联："]'],
       },
       {
         id: "queue",

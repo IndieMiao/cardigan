@@ -29,6 +29,11 @@ import {
 } from "../components/CardStatusTip.js";
 import { CardsViewSwitch } from "../components/CardsViewSwitch.js";
 import { CreateCardButton } from "../components/CreateCardButton.js";
+import {
+  CROSS_PROJECT_FILTERS,
+  CrossProjectCell,
+  inCrossProjectFilter,
+} from "../components/CrossProjectLinks.js";
 import { DisplayMenu } from "../components/DisplayMenu.js";
 import { Drawer } from "../components/Drawer.js";
 import { NextOwners } from "../components/EmployeeIdentity.js";
@@ -135,6 +140,7 @@ function filteredCards(
     q = (filters.q ?? "").trim().toLocaleLowerCase(),
     template = filters.template ?? "",
     experiment = filters.experiment ?? "",
+    link = filters.link ?? "",
     parent = filters[STORY_FILTER] ?? "";
   const matched = cards.filter(
     (card) =>
@@ -144,6 +150,7 @@ function filteredCards(
       (template === "" ||
         templateFilterOption(card, card.template_info).value === template) &&
       inExperimentFilter(card, experiment) &&
+      inCrossProjectFilter(card, link) &&
       `${card.id} ${card.title}`.toLocaleLowerCase().includes(q),
   );
   return [...matched].sort((left, right) => {
@@ -166,11 +173,12 @@ const filterKeys = (view: "board" | "list") =>
         "q",
         "template",
         "experiment",
+        "link",
         "sort",
         "overview",
         STORY_FILTER,
       ]
-    : ["q", "template", "experiment", "sort", "overview", STORY_FILTER];
+    : ["q", "template", "experiment", "link", "sort", "overview", STORY_FILTER];
 function readRefresh(key: string) {
   try {
     const raw = localStorage.getItem(key);
@@ -683,6 +691,27 @@ export function CardListPage({
               />
             ),
           },
+          // C-1110: only where the project is in a group or holds a link.
+          ...(data?.cross_project_column || filters.link
+            ? [
+                {
+                  key: "link",
+                  label: "关联",
+                  options: CROSS_PROJECT_FILTERS,
+                  render: (
+                    value: string,
+                    setValue: (value: string) => void,
+                  ) => (
+                    <FilterSelect
+                      label="关联"
+                      value={value}
+                      options={CROSS_PROJECT_FILTERS}
+                      onChange={setValue}
+                    />
+                  ),
+                },
+              ]
+            : []),
           ...(view === "list"
             ? [
                 {
@@ -831,6 +860,7 @@ export function CardListPage({
         ) : cards.length > 0 ? (
           <CardTable
             key={projectId}
+            crossProject={!!data?.cross_project_column}
             grouping={grouping}
             cards={pageCards}
             projectId={projectId}
@@ -989,6 +1019,7 @@ function CardTable({
   sort,
   onSort,
   cards,
+  crossProject,
   grouping,
   projectId,
   display,
@@ -997,6 +1028,8 @@ function CardTable({
   onFilterStory,
 }: {
   readonly cards: readonly CardListItem[];
+  /** C-1110: the 跨项目 column (the project is in a group or holds a link). */
+  readonly crossProject: boolean;
   readonly grouping: CardGrouping;
   readonly sort: string;
   readonly onSort: (sort: string) => void;
@@ -1037,6 +1070,7 @@ function CardTable({
             )}
             <TableHead scope="col">标题</TableHead>
             <TableHead scope="col">状态</TableHead>
+            {crossProject && <TableHead scope="col">跨项目</TableHead>}
             {display.roles && <TableHead scope="col">负责角色</TableHead>}
             {display.progress && <TableHead scope="col">进度</TableHead>}
             {display.updated && (
@@ -1059,6 +1093,7 @@ function CardTable({
             (narrow ? 2 : 3) +
             [
               display.number || narrow,
+              crossProject,
               display.roles,
               display.progress,
               display.updated,
@@ -1113,6 +1148,11 @@ function CardTable({
                 <CardHoldTip card={card} />
                 <CardSupersededTip card={card} />
               </TableCell>
+              {crossProject && (
+                <TableCell data-label="跨项目">
+                  <CrossProjectCell links={card.cross_project} />
+                </TableCell>
+              )}
               {display.roles && (
                 <TableCell className="card-table-roles" data-label="负责角色">
                   {card.roles.join("、") || "—"}

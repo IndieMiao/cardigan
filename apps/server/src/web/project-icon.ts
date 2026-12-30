@@ -5,7 +5,7 @@ import {
   type ProjectId,
   projectIconViews,
 } from "@cardigan/domain";
-import type { ProjectRecord, Store } from "@cardigan/store";
+import { type ProjectRecord, projectGroups, type Store } from "@cardigan/store";
 import {
   HttpRejection,
   methodNotAllowed,
@@ -22,6 +22,11 @@ export interface ProjectView extends ProjectIconView {
   readonly created_at: string;
   /** C-674: the display code full numbers are written with (`SEN-C-34`). */
   readonly code: string | null;
+  /**
+   * C-1110: the project group, when at least one other listed project is in
+   * it too (the switcher puts them together); absent otherwise.
+   */
+  readonly group?: string;
 }
 
 /**
@@ -34,17 +39,27 @@ export function projectViews(
   projects: readonly ProjectRecord[],
 ): ProjectView[] {
   const icons = projectIconViews(store.listProjects());
-  return projects.map((project) => ({
-    id: project.id,
-    name: project.name,
-    created_at: project.created_at,
-    code: project.code,
-    // A project created after the list was read is the newest one.
-    ...(icons.get(project.id) ?? {
-      icon: project.icon ?? defaultProjectIcon(icons.size),
-      icon_is_default: project.icon === undefined,
-    }),
-  }));
+  const listed = new Set<string>(projects.map((p) => p.id));
+  const groupOf = new Map<string, string>();
+  for (const group of projectGroups(store.database)) {
+    const shown = group.projects.filter((id) => listed.has(id));
+    if (shown.length > 1) for (const id of shown) groupOf.set(id, group.name);
+  }
+  return projects.map((project) => {
+    const group = groupOf.get(project.id);
+    return {
+      id: project.id,
+      name: project.name,
+      created_at: project.created_at,
+      code: project.code,
+      // A project created after the list was read is the newest one.
+      ...(icons.get(project.id) ?? {
+        icon: project.icon ?? defaultProjectIcon(icons.size),
+        icon_is_default: project.icon === undefined,
+      }),
+      ...(group === undefined ? {} : { group }),
+    };
+  });
 }
 
 /**

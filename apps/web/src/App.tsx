@@ -3,6 +3,7 @@ import {
   type CardiganClient,
   describeError,
   HttpCardiganClient,
+  type ProjectGroupsView,
   type ProjectSummary,
   type SessionInfo,
 } from "./api.js";
@@ -20,6 +21,7 @@ import { PageLoader } from "./components/PageLoader.js";
 import {
   ProjectIconPicker,
   projectOptionLabel,
+  projectSwitcherGroups,
   useProjectDocumentTitle,
 } from "./components/ProjectIcon.js";
 import { RequestFeedback } from "./components/RequestFeedback.js";
@@ -276,6 +278,30 @@ function Workbench({
     },
     [replaceProjects, refreshProjects],
   );
+  // C-1110: a saved project group regroups the switcher at once (from the
+  // server's answer), then the list is read again.
+  const projectGroupsSaved = useCallback(
+    (view: ProjectGroupsView) => {
+      const list = latestProjects.current;
+      if (list !== undefined) {
+        const listed = new Set(list.map((project) => project.id));
+        const groupOf = new Map<string, string>();
+        for (const group of view.groups) {
+          const shown = group.projects.filter((p) => listed.has(p.id));
+          if (shown.length > 1)
+            for (const p of shown) groupOf.set(p.id, group.name);
+        }
+        replaceProjects(
+          list.map(({ group: _group, ...project }) => {
+            const group = groupOf.get(project.id);
+            return group === undefined ? project : { ...project, group };
+          }),
+        );
+      }
+      refreshProjects();
+    },
+    [replaceProjects, refreshProjects],
+  );
   const needs = useNeedsResource(
     client,
     selected?.id,
@@ -374,11 +400,26 @@ function Workbench({
               );
             }}
           >
-            {projects.projects.map((project) => (
-              <option key={project.id} value={project.id} label={project.name}>
-                {projectOptionLabel(project)}
-              </option>
-            ))}
+            {projectSwitcherGroups(projects.projects).map(
+              ({ group, projects: members }) => {
+                const options = members.map((project) => (
+                  <option
+                    key={project.id}
+                    value={project.id}
+                    label={project.name}
+                  >
+                    {projectOptionLabel(project)}
+                  </option>
+                ));
+                return group === undefined ? (
+                  options
+                ) : (
+                  <optgroup key={group} label={group}>
+                    {options}
+                  </optgroup>
+                );
+              },
+            )}
           </SelectControl>
           {canEditIcon && selected !== undefined && (
             <ProjectIconPicker
@@ -592,6 +633,7 @@ function Workbench({
                         revision={live.revision}
                         machineRevision={live.revision + live.capacityRevision}
                         onOpenProject={openProject}
+                        onProjectGroupsSaved={projectGroupsSaved}
                       />
                     )}
                     {selected && route?.kind === "activity" && (

@@ -1,5 +1,6 @@
 import type { SQLInputValue } from "node:sqlite";
 import {
+  type CardId,
   cardTemplate,
   EXPERIMENT_TEMPLATE_ID,
   type ProjectId,
@@ -13,6 +14,10 @@ import {
 } from "./card-checking.js";
 import { readCardDependencies } from "./card-dependencies.js";
 import { cardSelectors } from "./card-selectors.js";
+import {
+  type CrossProjectLinksWeb,
+  crossProjectPageLinks,
+} from "./cross-project-links.js";
 import { HttpRejection } from "./http.js";
 import { readMergeQueueState } from "./merge-queue-state.js";
 import {
@@ -156,7 +161,10 @@ export interface StoryListProgress {
 
 /** Explicit allowlist: new detail/check fields must not silently grow list rows. */
 export function cardSummary(
-  card: CardListView & { readonly story_progress?: StoryListProgress },
+  card: CardListView & {
+    readonly story_progress?: StoryListProgress;
+    readonly cross_project?: CrossProjectLinksWeb;
+  },
 ) {
   const {
     id,
@@ -229,6 +237,7 @@ export function cardSummary(
     ...(merge_solo !== undefined ? { merge_solo } : {}),
     ...(checking ? { checking } : {}),
     ...(card.story_progress ? { story_progress: card.story_progress } : {}),
+    ...(card.cross_project ? { cross_project: card.cross_project } : {}),
     ...(openQuestions ? { open_questions: openQuestions } : {}),
     ...(designUndecided ? { design_undecided: true } : {}),
   };
@@ -258,6 +267,11 @@ export function readCardsPage(
    * member counts cards with an item it may handle; an observer none.
    */
   viewerRole: "owner" | "member" | "observer" = "owner",
+  /**
+   * C-1110: the viewer's granted projects (undefined: every project, the
+   * administrator); an ungranted other end of a link is its number only.
+   */
+  visible?: ReadonlySet<string>,
 ) {
   const needsKey =
     viewerRole === "owner"
@@ -308,6 +322,7 @@ export function readCardsPage(
       params.get("template") || "",
       params.get("parent") || "",
       params.get("experiment") || "",
+      params.get("link") || "",
     ]);
   const scope = makeScope(selectedStatuses);
   const cursor = decodeCursor(params.get("cursor"), scope);
@@ -378,6 +393,22 @@ export function readCardsPage(
         throw new HttpRejection(400, "validation_failed", "实验筛选条件无效");
       where.push(condition);
       args.push(experimentKeys);
+    }
+    // C-1110: cards with a cross-project link (either way), or with a blocked
+    // or cancelled other end this viewer may see.
+    const crossProject = time("read_query_scope", () =>
+      crossProjectPageLinks(store, project, visible),
+    );
+    const link = params.get("link") || "";
+    if (link) {
+      if (link !== "any" && link !== "trouble")
+        throw new HttpRejection(400, "validation_failed", "关联筛选条件无效");
+      where.push(inIds("c.id"));
+      args.push(
+        JSON.stringify([
+          ...(link === "any" ? crossProject.linked : crossProject.troubled()),
+        ]),
+      );
     }
     const role = params.get("role");
     if (role) {
@@ -668,7 +699,14 @@ export function readCardsPage(
         const c = views.get(id);
         if (!c) return [];
         const progress = storyProgress.get(id);
-        return [progress ? { ...c, story_progress: progress } : c];
+        const links = crossProject.of(id as CardId);
+        return [
+          {
+            ...c,
+            ...(progress ? { story_progress: progress } : {}),
+            ...(links ? { cross_project: links } : {}),
+          },
+        ];
       });
       return {
         project_id: project,
@@ -677,6 +715,8 @@ export function readCardsPage(
         cards:
           params.get("view") === "summary" ? cards.map(cardSummary) : cards,
         server_filtered: true,
+        // C-1110: the project is in a group or holds a link.
+        ...(crossProject.column ? { cross_project_column: true } : {}),
         total_filtered: total,
         page,
         page_size: limit,

@@ -54,6 +54,26 @@ function seed(store: Store) {
       project_id: HIDDEN,
       title: "Secret plan",
       status: "in_progress",
+      // C-1110: paused, so the administrator sees this end blocked.
+      hold: {
+        reason: "secret reason",
+        resume_condition: "later",
+        set_by: "human:M-1",
+        set_at: NOW,
+      },
+    });
+    const two = tx.cards.get(project_id, "C-2" as CardId) as Card;
+    tx.cards.put(project_id, {
+      ...two,
+      cross_project_links: [link(SHOWN, "SHW", "C-10")],
+    });
+    tx.cards.put(SHOWN, {
+      ...base,
+      id: "C-10" as CardId,
+      project_id: SHOWN,
+      title: "Dropped API",
+      status: "cancelled",
+      resolution: "wontdo",
     });
     tx.cards.put(HIDDEN, {
       ...base,
@@ -170,6 +190,7 @@ test("a viewer without a grant sees only the number and the forbidden mark", asy
         title: "Shown API",
         status: "in_progress",
         merged: true,
+        blocked: false,
       },
       { id: "SHW-C-99", access: "missing", same_group: false },
     ],
@@ -196,6 +217,7 @@ test("the administrator sees both ends with title, status and group", async () =
     title: "Secret plan",
     status: "in_progress",
     merged: false,
+    blocked: true,
   });
   expect(seen.json.relations.cross_project.linked_by).toEqual([
     expect.objectContaining({
@@ -217,4 +239,108 @@ test("the card list carries the link count, not the rows", async () => {
   const own = cards.find((c) => c.id === "C-1");
   expect(own?.cross_project_link_count).toBe(3);
   expect(own?.cross_project_links).toBeUndefined();
+});
+
+const list = async (h: WebHarness, cookie: string, query = "") => {
+  const response = await call(
+    h.port,
+    `/api/projects/${project_id}/cards${query}`,
+    { cookie },
+  );
+  expect(response.status).toBe(200);
+  return response.json as {
+    cards: (Record<string, unknown> & { id: string })[];
+    cross_project_column?: boolean;
+  };
+};
+
+test("C-1110: list cards carry both ends for this viewer; an ungranted end is its number only", async () => {
+  const h = await start();
+  const alice = await member(h);
+  const page = await list(h, alice);
+  expect(page.cross_project_column).toBe(true);
+  const own = page.cards.find((c) => c.id === "C-1");
+  expect(own?.cross_project).toEqual({
+    links: [
+      { id: "HID-C-7", access: "forbidden" },
+      expect.objectContaining({ id: "SHW-C-8", access: "granted" }),
+      { id: "SHW-C-99", access: "missing", same_group: false },
+    ],
+    linked_by: [{ id: "HID-C-9", access: "forbidden" }],
+  });
+  expect(JSON.stringify(page)).not.toContain("Secret");
+  expect(page.cards.find((c) => c.id === "C-3")?.cross_project).toBeUndefined();
+  // The summary view keeps them too.
+  const summary = await list(h, alice, "?view=summary");
+  expect(summary.cards.find((c) => c.id === "C-2")?.cross_project).toEqual({
+    links: [expect.objectContaining({ id: "SHW-C-10", status: "cancelled" })],
+    linked_by: [],
+  });
+});
+
+test("C-1110: the 关联 filter picks linked cards, and troubled ones only by ends the viewer may see", async () => {
+  const h = await start();
+  const alice = await member(h);
+  const admin = cookieOf(
+    await post(h, "/api/login", { password: OWNER_PASSWORD }),
+  );
+  const ids = async (cookie: string, link: string) =>
+    (await list(h, cookie, `?link=${link}&sort=id`)).cards.map((c) => c.id);
+  expect(await ids(alice, "any")).toEqual(["C-1", "C-2"]);
+  // HID-C-7 is paused, but alice has no grant for HID: only C-2's cancelled end.
+  expect(await ids(alice, "trouble")).toEqual(["C-2"]);
+  expect(await ids(admin, "trouble")).toEqual(["C-1", "C-2"]);
+  const board = await list(h, admin, "?link=trouble&mode=board");
+  expect(board.cards.map((c) => c.id).sort()).toEqual(["C-1", "C-2"]);
+  const bad = await call(h.port, `/api/projects/${project_id}/cards?link=x`, {
+    cookie: admin,
+  });
+  expect(bad.status).toBe(400);
+});
+
+test("C-1110: a project outside every group with no link shows no column", async () => {
+  const h = await start();
+  const admin = cookieOf(
+    await post(h, "/api/login", { password: OWNER_PASSWORD }),
+  );
+  // SHW is linked to (C-1 → SHW-C-8), so it shows the column; PLN is not.
+  expect(
+    h.store.createProject({ id: "plain" as ProjectId, code: "PLN" }).ok,
+  ).toBe(true);
+  const linked = await call(h.port, `/api/projects/${SHOWN}/cards`, {
+    cookie: admin,
+  });
+  expect(
+    (linked.json as { cross_project_column?: boolean }).cross_project_column,
+  ).toBe(true);
+  const page = await call(h.port, "/api/projects/plain/cards", {
+    cookie: admin,
+  });
+  expect(
+    (page.json as { cross_project_column?: boolean }).cross_project_column,
+  ).toBeUndefined();
+});
+
+test("C-1110: the project list names the group of projects listed together", async () => {
+  const h = await start();
+  const admin = cookieOf(
+    await post(h, "/api/login", { password: OWNER_PASSWORD }),
+  );
+  const all = (await call(h.port, "/api/projects", { cookie: admin })).json as {
+    projects: { id: string; group?: string }[];
+  };
+  const groupOf = (id: string) => all.projects.find((p) => p.id === id)?.group;
+  expect(groupOf(project_id)).toBe("G");
+  expect(groupOf(HIDDEN)).toBe("G");
+  expect(groupOf(SHOWN)).toBeUndefined();
+  // Alice sees one project of the group: no group to put together.
+  const alice = await member(h);
+  const mine = (await call(h.port, "/api/projects", { cookie: alice }))
+    .json as {
+    projects: { id: string; group?: string }[];
+  };
+  expect(mine.projects.map((p) => p.id).sort()).toEqual(
+    [project_id, SHOWN].sort(),
+  );
+  expect(mine.projects.every((p) => p.group === undefined)).toBe(true);
 });

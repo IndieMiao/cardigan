@@ -43,6 +43,11 @@ export interface CardsCacheOptions {
   readonly member?: string;
   /** C-988: the viewer's role in the project ("needs me" counts). */
   readonly viewerRole?: "owner" | "member" | "observer";
+  /**
+   * C-1110: the viewer's granted projects, sorted (absent: every project,
+   * the administrator); the other end of a link outside them is a number.
+   */
+  readonly visible?: readonly string[];
 }
 
 /**
@@ -89,6 +94,7 @@ function cardsQuery(project: ProjectId, url: URL, options: CardsCacheOptions) {
     options.readScope,
     options.member ?? null,
     options.viewerRole ?? "owner",
+    options.visible ?? null,
   ]);
   return { query, since, key, ttlMs, maxQueries };
 }
@@ -206,6 +212,7 @@ export function readCachedCardsPage(
           tx,
           recordTiming,
           options.viewerRole,
+          options.visible === undefined ? undefined : new Set(options.visible),
         ),
       ),
     };

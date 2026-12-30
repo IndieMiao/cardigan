@@ -42,6 +42,7 @@ import { CardOverviewFacts, CardWorkItems } from "../components/CardSidebar.js";
 import { CardAdopted, CardSuperseded } from "../components/CardSuperseded.js";
 import { CardTemplate } from "../components/CardTemplate.js";
 import { CommentBox } from "../components/CommentBox.js";
+import { CrossProjectSections } from "../components/CrossProjectSections.js";
 import {
   DesignConclusion,
   DesignImplementationButton,
@@ -1183,6 +1184,8 @@ function CardContent({
               projectId={projectId}
               client={client}
             />
+            {/* C-1110: cards of other projects, linked either way. */}
+            <CrossProjectSections links={detail.relations.cross_project} />
             <RecentConclusions
               detail={detail}
               projectId={projectId}

@@ -52,6 +52,7 @@ import {
 } from "./command-snapshots.js";
 import {
   crossProjectBacklinks,
+  crossProjectBacklinksInto,
   crossProjectCardFacts,
 } from "./cross-project-links.js";
 import { unfinishedBellAttempts } from "./dispatcher.js";
@@ -1415,6 +1416,11 @@ export class Store {
   /** C-1107: cards of other projects that link to this card. */
   crossProjectBacklinks(project: ProjectId, card: CardId) {
     return crossProjectBacklinks(this.#db, project, card);
+  }
+
+  /** C-1110: links from other projects into any card of this project. */
+  crossProjectBacklinksInto(project: ProjectId) {
+    return crossProjectBacklinksInto(this.#db, project);
   }
 
   /** C-675: the projects that have this project-scoped number (`C-34`). */

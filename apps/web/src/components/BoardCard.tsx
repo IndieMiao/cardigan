@@ -10,6 +10,13 @@ import { routeHash } from "../route.js";
 import { nextOwnersLabel } from "../status.js";
 import { CardOutcomeTag } from "./CardOutcome.js";
 import { CardHoldTip, CardMergeTip, CardStatusTip } from "./CardStatusTip.js";
+import {
+  CROSS_PROJECT_TROUBLE_LABELS,
+  crossProjectEnds,
+  crossProjectLabel,
+  crossProjectTipLines,
+  crossProjectWorst,
+} from "./CrossProjectLinks.js";
 import { DetailsTip } from "./DetailsTip.js";
 import { ProduceOwners } from "./EmployeeIdentity.js";
 import { FavoriteButton } from "./FavoriteButton.js";
@@ -27,6 +34,7 @@ import { StatusIcon } from "./StatusIcon.js";
 import { StoryFilterButton } from "./StoryFilterButton.js";
 import { TemplateMarker } from "./TemplateMarker.js";
 import { DeferredTooltips, Tooltip } from "./Tooltip.js";
+import { CrossProjectIcon } from "./ui/icons.js";
 
 const paths = {
   roles:
@@ -166,6 +174,9 @@ export const BoardCard = memo(function BoardCard({
   const queuedAhead = card.queued_runs?.length
     ? Math.min(...card.queued_runs.map((run) => run.ahead))
     : null;
+  // C-1110: cards of other projects linked either way, worst end first.
+  const crossProject = crossProjectEnds(card.cross_project);
+  const crossProjectWorstEnd = crossProjectWorst(crossProject);
   // C-1086: a replaced experiment version already says so in its head row.
   const superseded =
     card.resolution === "superseded" &&
@@ -284,6 +295,30 @@ export const BoardCard = memo(function BoardCard({
                   card.attachment_count,
                 )}
             </span>
+          )}
+          {crossProject.length > 0 && (
+            <DetailsTip lines={crossProjectTipLines(crossProject)}>
+              <a
+                className={`board-card-badge ${
+                  crossProjectWorstEnd === "blocked"
+                    ? boardCardStyles.crossProjectBlocked
+                    : crossProjectWorstEnd === "cancelled"
+                      ? boardCardStyles.crossProjectCancelled
+                      : ""
+                }`}
+                href={href}
+                onClick={openCard}
+                aria-label={crossProjectLabel(crossProject)}
+              >
+                <CrossProjectIcon aria-hidden="true" />
+                {crossProject.length}
+                {crossProjectWorstEnd && (
+                  <span>
+                    {CROSS_PROJECT_TROUBLE_LABELS[crossProjectWorstEnd]}
+                  </span>
+                )}
+              </a>
+            </DetailsTip>
           )}
           {display.waiting &&
             checks.waiting
