@@ -29,6 +29,8 @@ export const HOST_OPS_FORBIDDEN_TOOLS = [
   "resolve_delegated_decision",
   "withdraw_decision",
   "withdraw_story_proposal",
+  "list_group_cards",
+  "get_group_card",
   "triage_human_action",
   "complete_host_action",
   "submit_delivery",

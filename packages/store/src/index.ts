@@ -73,6 +73,7 @@ export {
   projectCodeSource,
   REGISTERED_PROJECT_CODES,
 } from "./project-codes.js";
+export * from "./project-groups.js";
 export {
   countProjectRows,
   deleteProjectRows,

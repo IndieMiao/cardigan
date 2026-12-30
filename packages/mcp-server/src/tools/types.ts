@@ -1,8 +1,10 @@
 import {
   type CommandState,
+  holdsGroupReadTools,
   holdsPublicationTool,
   holdsResolveAttention,
   holdsStandingOnlyTools,
+  isGroupReadTool,
   isMemoryReviewer,
   isStandingOnlyTool,
   managedPmOffice,
@@ -110,6 +112,8 @@ export function visibleTools(
       // C-1095: host ops and PM Office close needs_attention rows.
       (tool.name !== "resolve_attention" ||
         holdsResolveAttention(assignment)) &&
-      (!isStandingOnlyTool(tool.name) || holdsStandingOnlyTools(assignment)),
+      (!isStandingOnlyTool(tool.name) || holdsStandingOnlyTools(assignment)) &&
+      // C-1106: same-group reads are PM Office/Ops only.
+      (!isGroupReadTool(tool.name) || holdsGroupReadTools(assignment)),
   );
 }

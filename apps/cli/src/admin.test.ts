@@ -289,3 +289,59 @@ test("--data-dir overrides CARDIGAN_DATA_DIR", async () => {
     rmSync(other, { recursive: true, force: true });
   }
 });
+
+test("C-1106: the owner sets, lists and clears project groups; Token mode is refused", async () => {
+  for (const [id, code] of [
+    ["fnk-app", "FNKA"],
+    ["fuenke", "FNKD"],
+    ["solo", "SOLO"],
+  ])
+    expect(await run(["project", "create", id, "--code", code])).toBe(0);
+  out = [];
+  expect(await run(["project", "group", "list"])).toBe(0);
+  expect(out.join("\n")).toContain("没有项目组");
+  expect(
+    await run([
+      "project",
+      "group",
+      "set",
+      "FNK",
+      "--projects",
+      "fuenke,fnk-app",
+    ]),
+  ).toBe(0);
+  expect(out.join("\n")).toContain("项目组 FNK：fnk-app、fuenke");
+  out = [];
+  expect(await run(["project", "group", "list"])).toBe(0);
+  expect(out.join("\n")).toContain("FNK：fnk-app、fuenke");
+  for (const argv of [
+    ["project", "group", "set", "OTHER", "--projects", "solo,fuenke"],
+    ["project", "group", "set", "FNK", "--projects", "fnk-app"],
+    ["project", "group", "set", "FNK", "--projects", "fnk-app,missing"],
+    ["project", "group", "clear", "NONE"],
+    ["project", "group", "set", "FNK"],
+  ])
+    expect(await run(argv), argv.join(" ")).toBe(2);
+  expect(err.join("\n")).toContain("已在项目组 FNK");
+
+  const token = { ...io, env: { ...io.env, CARDIGAN_TOKEN: "token" } };
+  for (const argv of [
+    ["project", "group", "list"],
+    ["project", "group", "clear", "FNK"],
+    ["project", "group", "set", "FNK", "--projects", "fnk-app,solo"],
+  ]) {
+    err = [];
+    expect(await main(argv, token), argv.join(" ")).toBe(2);
+    expect(err.join("\n")).toContain("仅限人类操作");
+  }
+
+  out = [];
+  expect(await run(["project", "group", "clear", "FNK"])).toBe(0);
+  expect(out.join("\n")).toContain("已解散项目组 FNK（fnk-app、fuenke）");
+  const store = Store.open({ dataDir });
+  try {
+    expect(store.projectGroupOf("fnk-app" as never)).toBeUndefined();
+  } finally {
+    store.close();
+  }
+});

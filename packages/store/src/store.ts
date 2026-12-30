@@ -18,6 +18,7 @@ import type {
   MemberId,
   MemberProjectGrant,
   NotificationStatus,
+  ProjectGroup,
   ProjectId,
   ReadMachinePlacement,
   Result,
@@ -90,6 +91,7 @@ import {
   projectCodes,
   projectsHoldingId,
 } from "./project-codes.js";
+import { projectGroupOf } from "./project-groups.js";
 import {
   countProjectRows,
   deletedProjectsAfter,
@@ -1382,6 +1384,11 @@ export class Store {
       .prepare(`SELECT ${this.#projectColumns()} FROM projects WHERE code = ?`)
       .get(code) as ProjectRow | undefined;
     return row === undefined ? undefined : projectRecord(row);
+  }
+
+  /** C-1106: the group a project is in, read on this connection. */
+  projectGroupOf(id: ProjectId): ProjectGroup | undefined {
+    return projectGroupOf(this.#db, id);
   }
 
   /** C-675: the projects that have this project-scoped number (`C-34`). */

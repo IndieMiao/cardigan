@@ -101,6 +101,9 @@ export const toolNames = [
   "assign",
   "release_assignment",
   "project_snapshot",
+  // C-1106: standing PM reads same-group projects' cards (read only).
+  "list_group_cards",
+  "get_group_card",
   "list_needs_you",
   "list_templates",
   "list_roles",
