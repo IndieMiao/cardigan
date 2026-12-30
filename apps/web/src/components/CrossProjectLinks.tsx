@@ -3,28 +3,21 @@ import type {
   CrossProjectLinks,
   CrossProjectLinkView,
 } from "../api.js";
-import { routeHash } from "../route.js";
 import { cardStatusLabel } from "../status.js";
 import { DetailsTip } from "./DetailsTip.js";
 import { StatusTag } from "./Foundation.js";
-import { IdBadge } from "./IdTag.js";
-import {
-  DetailCardList,
-  DetailCardRow,
-  DetailMuted,
-  DetailSection,
-} from "./layout/CardDetailLayout.js";
 import { CrossProjectCellTrigger } from "./layout/CrossProjectLayout.js";
 
 /**
  * C-1110 (C-1109 方案 B): cards of other projects linked to a card, and
- * linking it. Every other card shows its full number; a project the viewer
+ * linking it, on the board and the list (the detail's sections are in
+ * `CrossProjectSections`, which stays out of the entry bundle). Every other card shows its full number; a project the viewer
  * has no grant for shows the number and “无权查看” only, never a link, title
  * or status. Such ends still count, so everyone sees the same number.
  */
 
 export const CROSS_PROJECT_FORBIDDEN = "无权查看";
-const MISSING = "已不存在";
+export const CROSS_PROJECT_MISSING = "已不存在";
 
 /** One other card once, with whether it links this card (关联本卡). */
 export interface CrossProjectEnd {
@@ -106,7 +99,7 @@ export function crossProjectTipLines(
       const text =
         end.access === "granted"
           ? `${end.id} ${end.title} · ${statusWord(end)}`
-          : `${end.id} · ${end.access === "forbidden" ? CROSS_PROJECT_FORBIDDEN : MISSING}`;
+          : `${end.id} · ${end.access === "forbidden" ? CROSS_PROJECT_FORBIDDEN : CROSS_PROJECT_MISSING}`;
       return inbound ? `${text} · 关联本卡` : text;
     });
 }
@@ -115,77 +108,6 @@ export function crossProjectTipLines(
 export function crossProjectLabel(ends: readonly CrossProjectEnd[]): string {
   const worst = crossProjectWorst(ends);
   return `跨项目关联：${ends.length} 张${worst ? `，${CROSS_PROJECT_TROUBLE_LABELS[worst]}` : ""}`;
-}
-
-const endHref = (end: CrossProjectLinkView & { access: "granted" }) =>
-  routeHash({ kind: "card", projectId: end.project_id, cardId: end.local_id });
-
-/** 已合并 / 阻塞 take the place of the other card's board status. */
-function EndStatus({
-  end,
-}: {
-  end: CrossProjectLinkView & { access: "granted" };
-}) {
-  if (end.merged) return <StatusTag status="done" label="已合并" />;
-  if (end.blocked) return <StatusTag status="blocked" label="阻塞" />;
-  return <StatusTag status={end.status} />;
-}
-
-function EndRows({
-  ends,
-  label,
-}: {
-  ends: readonly CrossProjectLinkView[];
-  label: string;
-}) {
-  return (
-    <DetailCardList aria-label={label}>
-      {ends.map((end) =>
-        end.access === "granted" ? (
-          <DetailCardRow
-            key={end.id}
-            id={
-              <a href={endHref(end)}>
-                <IdBadge id={end.id} titled={false} />
-              </a>
-            }
-            status={<EndStatus end={end} />}
-          >
-            <a href={endHref(end)}>{end.title}</a>
-          </DetailCardRow>
-        ) : (
-          <DetailCardRow key={end.id} id={<IdBadge id={end.id} />} status="—">
-            <DetailMuted>
-              {end.access === "forbidden" ? CROSS_PROJECT_FORBIDDEN : MISSING}
-            </DetailMuted>
-          </DetailCardRow>
-        ),
-      )}
-    </DetailCardList>
-  );
-}
-
-/** Card detail: “关联项目（N）” and “被关联（N）”, each only when not empty. */
-export function CrossProjectSections({
-  links,
-}: {
-  links: CrossProjectLinks | undefined;
-}) {
-  if (!links) return null;
-  return (
-    <>
-      {links.links.length > 0 && (
-        <DetailSection title="关联项目" count={links.links.length}>
-          <EndRows ends={links.links} label="关联项目" />
-        </DetailSection>
-      )}
-      {links.linked_by.length > 0 && (
-        <DetailSection title="被关联" count={links.linked_by.length}>
-          <EndRows ends={links.linked_by} label="被关联" />
-        </DetailSection>
-      )}
-    </>
-  );
 }
 
 /** The list's 跨项目 cell: “N 张” and the worst other end; “—” when none. */

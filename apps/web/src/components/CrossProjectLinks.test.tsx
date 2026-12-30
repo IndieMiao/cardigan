@@ -13,11 +13,11 @@ import { card } from "../testing/fixtures.js";
 import { BoardCard } from "./BoardCard.js";
 import {
   CrossProjectCell,
-  CrossProjectSections,
   crossProjectEnds,
   crossProjectTipLines,
   inCrossProjectFilter,
 } from "./CrossProjectLinks.js";
+import { CrossProjectSections } from "./CrossProjectSections.js";
 import { projectSwitcherGroups } from "./ProjectIcon.js";
 import { SelectControl } from "./ui/select-control.js";
 

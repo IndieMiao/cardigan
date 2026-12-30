@@ -42,7 +42,7 @@ import { CardOverviewFacts, CardWorkItems } from "../components/CardSidebar.js";
 import { CardAdopted, CardSuperseded } from "../components/CardSuperseded.js";
 import { CardTemplate } from "../components/CardTemplate.js";
 import { CommentBox } from "../components/CommentBox.js";
-import { CrossProjectSections } from "../components/CrossProjectLinks.js";
+import { CrossProjectSections } from "../components/CrossProjectSections.js";
 import {
   DesignConclusion,
   DesignImplementationButton,
