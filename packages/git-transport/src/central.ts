@@ -27,6 +27,7 @@ import {
   type GitBackupSelection,
   type GitCentralPort,
   type GitCommitTreeInput,
+  type GitFileChange,
   type GitFileDiff,
   type GitFileDiffOptions,
   type GitMergeTreeOptions,
@@ -913,6 +914,48 @@ export class CentralGitTransport
         return undefined;
       throw error;
     }
+  }
+  /** C-1111: the files `base..head` changes, read from central objects only. */
+  async experimentChanges(
+    repository: string,
+    base: string,
+    head: string,
+  ): Promise<readonly GitFileChange[]> {
+    if (dirname(repository) !== this.root)
+      throw new Error("Unexpected central repository path");
+    if (!fullSha.test(base) || !fullSha.test(head))
+      throw new Error("Experiment changes require full commit ids");
+    const diff = (format: string) =>
+      this.checked(repository, [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--no-commit-id",
+        format,
+        base,
+        head,
+      ]);
+    const statuses = (await diff("--name-status")).split("\0");
+    const numstat = (await diff("--numstat")).split("\0");
+    const binary = new Set<string>();
+    for (const record of numstat) {
+      const match = /^(-|\d+)\t(-|\d+)\t(.+)$/su.exec(record);
+      if (match?.[1] === "-" && match[2] === "-" && match[3])
+        binary.add(match[3]);
+    }
+    const changes: GitFileChange[] = [];
+    for (let i = 0; i + 1 < statuses.length; i += 2) {
+      const status = statuses[i];
+      const path = statuses[i + 1];
+      if (
+        !path ||
+        !(status === "A" || status === "M" || status === "D" || status === "T")
+      )
+        continue;
+      changes.push({ path, status, binary: binary.has(path) });
+    }
+    return changes;
   }
   private async fetchTip(
     repository: string,

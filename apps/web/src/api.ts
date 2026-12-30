@@ -808,6 +808,8 @@ export interface DecisionView extends AuthorView, AdminOnlyFields {
   readonly attachments_omitted?: number;
   /** C-809: the card's acceptance criteria when a completion review was raised. */
   readonly acceptance_criteria_snapshot?: readonly string[];
+  /** C-1111: an experiment version's change summary and recommendation. */
+  readonly experiment_review?: ExperimentReviewView;
   /** Presentation only; each source question still has its own answer. */
   readonly grouped_decisions?: readonly (DecisionView &
     AuthorView & { readonly approval_target?: string })[];
@@ -816,6 +818,29 @@ export interface DecisionView extends AuthorView, AdminOnlyFields {
     rationale: string;
     raw_quote: string;
     at: string;
+  };
+}
+
+/** C-1111: one file an experiment version changed against its start. */
+export interface ExperimentFileChangeView {
+  readonly path: string;
+  readonly status: "added" | "modified" | "deleted" | "type_changed";
+  readonly asset?: true;
+}
+/** C-1111: what an experiment version changed and what its review recommends. */
+export interface ExperimentReviewView {
+  readonly delivery_id: string;
+  readonly changes: {
+    readonly code_changed: boolean;
+    readonly file_count?: number;
+    readonly files?: readonly ExperimentFileChangeView[];
+    readonly assets?: readonly ExperimentFileChangeView[];
+  };
+  readonly recommendation: {
+    readonly option: string;
+    readonly reason: string;
+    readonly source: "pm" | "system";
+    readonly review_id?: string;
   };
 }
 

@@ -16,7 +16,7 @@ import { Button } from "./ui/button.js";
 export const EXPERIMENT_FILTERS = [
   { value: "pending", label: "实验待决定" },
   { value: "adopted", label: "实验已采纳" },
-  { value: "abandoned", label: "实验已放弃" },
+  { value: "abandoned", label: "实验未采纳" },
   { value: "superseded", label: "实验已被取代" },
 ] as const;
 
@@ -47,7 +47,7 @@ export function cardOutcomeParts(
     case "experiment_adopted":
       return ["实验·已采纳→", outcome.card_id];
     case "experiment_abandoned":
-      return ["实验·已放弃"];
+      return ["实验·未采纳"];
     case "experiment_superseded":
       return ["已被 ", outcome.card_id];
   }
@@ -95,7 +95,7 @@ export function CardOutcomeTag({
 /**
  * C-1086: the owner gives up a finished, undecided experiment, or takes that
  * back. Adopted or replaced versions are already decided, and so is one the
- * owner closed with C-1088's “放弃” answer (no `abandoned` mark to undo).
+ * owner closed with C-1088's “不采纳，结束实验” answer (no `abandoned` mark to undo).
  */
 export function AbandonExperimentButton({
   card,
@@ -136,14 +136,14 @@ export function AbandonExperimentButton({
             onSaved();
           } catch (cause) {
             setError(
-              `${abandon ? "未能放弃实验" : "未能撤销放弃"}：${describeError(cause)}`,
+              `${abandon ? "未能标为未采纳" : "未能撤销未采纳"}：${describeError(cause)}`,
             );
           } finally {
             setPending(false);
           }
         }}
       >
-        {abandon ? "放弃实验" : "撤销放弃"}
+        {abandon ? "标为未采纳" : "撤销未采纳"}
       </Button>
       <RequestFeedback
         interactive

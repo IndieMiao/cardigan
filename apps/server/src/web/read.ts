@@ -1783,6 +1783,10 @@ function decisionActionWebView(
     ...(decision.acceptance_criteria_snapshot?.length
       ? { acceptance_criteria_snapshot: decision.acceptance_criteria_snapshot }
       : {}),
+    // C-1111: the experiment version's change summary and recommendation.
+    ...(decision.experiment_review
+      ? { experiment_review: decision.experiment_review }
+      : {}),
     ...(decision.grouped_decisions
       ? {
           grouped_decisions: decision.grouped_decisions.map((q) => ({

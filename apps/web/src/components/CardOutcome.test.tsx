@@ -129,7 +129,7 @@ test("each series shows only its latest version; the replaced ones fold, closed,
   ).toEqual([
     ["C-113", "实验·待你决定"],
     ["C-120", "实验·已采纳→C-121"],
-    ["C-122", "实验·已放弃"],
+    ["C-122", "实验·未采纳"],
     ["C-124", "已合并"],
   ]);
   fireEvent.click(within(fold).getByText("已被取代 · 3 张"));
@@ -208,7 +208,7 @@ test("the board's 实验 filter asks the server for undecided experiments and li
   fireEvent.pointerDown(filter, { button: 0, pointerType: "mouse" });
   expect(
     (await screen.findAllByRole("option")).map((option) => option.textContent),
-  ).toEqual(["全部", "实验待决定", "实验已采纳", "实验已放弃", "实验已被取代"]);
+  ).toEqual(["全部", "实验待决定", "实验已采纳", "实验未采纳", "实验已被取代"]);
   fireEvent.click(screen.getByRole("option", { name: "实验待决定" }));
   await waitFor(() => expect(screen.queryByText("普通开发卡")).toBeNull());
   expect(screen.getByText("实验 v4")).toBeTruthy();
