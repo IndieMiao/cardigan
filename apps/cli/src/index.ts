@@ -96,6 +96,7 @@ const TOP_LEVEL_USAGE = [
   "  project new      一条龙新建项目：项目名（可选 --repo 仓库地址）→ 仓库、配置、合并闸门、常驻 PM、开工需求卡；中断后重跑同一条命令接着做（仅人类）",
   "  project delete   删除项目：列出要删的内容、输入项目编号确认，自动备份数据库；--archive 只停用、可用 project restore 恢复（仅人类）",
   "  project create   创建项目（--code 必填，--template <项目模板> 按模板设置，或 --from <现有项目> 复制角色和偏好）；project code 查看或登记项目代号",
+  "  project icon <项目> <emoji|--clear>  设置或清除项目图标（单个 emoji；清除后用默认图标；仅人类）",
   "  project copy-setup --from <现有项目>  复制现有项目的全部启用角色和项目偏好",
   "  project doctor   逐项检查新项目接入清单，列出缺失项（只读）",
   "  project github-bootstrap  建私有 GitHub 仓库或接入已有仓库：部署密钥、检查工作流、App 覆盖（--repo、--app-executor、--wait）",

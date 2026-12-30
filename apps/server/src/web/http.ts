@@ -156,6 +156,8 @@ export const ROUTE_TEMPLATES: readonly string[] = [
   "/api/feishu-settings/test/(lark|lark_app)",
   "/api/launch-settings",
   "/api/launch-settings/(profiles|checks|models|model-check|preview|confirm)",
+  // C-1104: the owner's project icon write.
+  `${P}/icon`,
   // Project reads.
   `${P}/(cards|needs-you|notices|snapshot|execution|activity|stream|preferences|release-notes|favorites|uploads|employees|capability-guides|decision-history|card-templates|roles|memory|machines|worker-wizards)`,
   `${P}/cards/version`,

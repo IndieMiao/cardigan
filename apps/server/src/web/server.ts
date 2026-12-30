@@ -133,6 +133,11 @@ import {
   webViewer,
 } from "./project-access.js";
 import {
+  PROJECT_ICON_ROUTE,
+  projectViews,
+  serveProjectIcon,
+} from "./project-icon.js";
+import {
   type ProjectNewLauncher,
   ProjectNewRuns,
   serveProjectNew,
@@ -908,7 +913,8 @@ async function handleApi(context: RequestContext): Promise<void> {
     (CAPABILITY_GUIDES_ROUTE.test(path) ||
       MEMORY_ROUTE.test(path) ||
       ASSIGNMENT_OPS_ROUTE.test(path) ||
-      CARD_FAVORITES_ROUTE.test(path)) &&
+      CARD_FAVORITES_ROUTE.test(path) ||
+      PROJECT_ICON_ROUTE.test(path)) &&
     req.headers.authorization !== undefined
   )
     throw new HttpRejection(403, "unauthorized", "仅限人类登录会话");
@@ -1161,16 +1167,13 @@ async function handleApi(context: RequestContext): Promise<void> {
     sendJson(res, 200, {
       // C-988 (ADR 0013 §6.2): only the projects this person was granted.
       // C-1046: archived projects leave the list until restored.
-      projects: context.store
-        .activeProjects()
-        .filter((project) => viewerSees(viewer, project.id))
-        .map((project) => ({
-          id: project.id,
-          name: project.name,
-          created_at: project.created_at,
-          // C-674: the display code full numbers are written with (`SEN-C-34`).
-          code: project.code,
-        })),
+      // C-1104: each with its icon and whether it is the default.
+      projects: projectViews(
+        context.store,
+        context.store
+          .activeProjects()
+          .filter((project) => viewerSees(viewer, project.id)),
+      ),
     });
     return;
   }
@@ -1369,6 +1372,10 @@ async function serveProjectRoute(
     )
   )
     return;
+
+  // C-1104: the project icon is the owner's alone.
+  if (rest === "/icon")
+    return serveProjectIcon({ req, res, store, project_id, authorize: admin });
 
   const write: WriteContext = {
     checks: context.checks,

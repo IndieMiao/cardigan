@@ -38,6 +38,7 @@ export const CLI_TOOLS = {
   "project create": null,
   "project set-repo": null,
   "project code": null,
+  "project icon": null,
   "project copy-setup": null,
   "project doctor": null,
   "project github-bootstrap": null,
