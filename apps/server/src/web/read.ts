@@ -125,6 +125,10 @@ import {
   currentCardMergeCheck,
 } from "./card-checking.js";
 import { cardDependencyGraph } from "./card-dependencies.js";
+import {
+  type CrossProjectLinkResolver,
+  withoutCrossProjectLinks,
+} from "./cross-project-links.js";
 import { PAGE_LIMITS } from "./pagination.js";
 import type {
   QualifiedReferenceResolver,
@@ -625,7 +629,7 @@ export function cardListViews(
           .at(-1) ??
         card.created_at;
     return {
-      ...card,
+      ...withoutCrossProjectLinks(card),
       // Resolve the card's bound version from this snapshot, never the latest.
       template_info: template
         ? {
@@ -1124,6 +1128,8 @@ export function cardDetail(
     readonly precheckEvents?: readonly Event[];
     /** C-674: resolves full numbers (`SEN-C-34`) in other projects. */
     readonly qualifiedReferences?: QualifiedReferenceResolver;
+    /** C-1107: both ends of the card's cross-project links, for this viewer. */
+    readonly crossProjectLinks?: CrossProjectLinkResolver;
   } = {},
 ) {
   if (options.dependencyState) {
@@ -1480,7 +1486,7 @@ export function cardDetail(
       ? { timeline_next_cursor: options.timelineNextCursor }
       : {}),
     card: {
-      ...card,
+      ...withoutCrossProjectLinks(card),
       ...(graphSource?.story
         ? {
             story: {
@@ -1600,6 +1606,11 @@ export function cardDetail(
         decider: decision.decider,
       })),
       cards: related,
+      // C-1107: links to (and from) cards of other projects; never dependencies.
+      cross_project: options.crossProjectLinks?.(card) ?? {
+        links: [],
+        linked_by: [],
+      },
       source_card:
         sourceCard && sourceDecision
           ? {

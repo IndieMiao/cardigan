@@ -9,6 +9,7 @@ import {
   cardCriticalPathLengths,
   cardWatchesPending,
   closedCardWorkPending,
+  crossProjectNoticesPending,
   finishSystemReviewLimitRaise,
   flowAtLeast,
   maintainOfficeHandoffs,
@@ -31,10 +32,12 @@ import {
   type SystemReviewLimitOutcome,
   settleCardWatches,
   settleClosedCardWorkItems,
+  settleCrossProjectLinks,
   settleVerifiedDeliveries,
   systemCompleteCard,
   validRoleRulePaths,
   validSystemReviewLimitMax,
+  watchedCrossProjectLinks,
 } from "@cardigan/domain";
 import {
   rotateIdleDeployedRoles,
@@ -45,7 +48,11 @@ import {
   loadCommandState,
   persistEffect,
 } from "@cardigan/mcp-server";
-import { latestReadyDeploymentSha, type Store } from "@cardigan/store";
+import {
+  crossProjectTargets,
+  latestReadyDeploymentSha,
+  type Store,
+} from "@cardigan/store";
 import type { StateLoader } from "./dispatch-state.js";
 import type { MergeGit } from "./git.js";
 
@@ -145,6 +152,19 @@ export function runSystemRules(
       cardWatchesPending(state)
         ? settleCardWatches(state, actor, ports)
         : undefined,
+    // C-1107: one notice per changed link to a same-group card; gates nothing.
+    (state, ports) => {
+      const watched = watchedCrossProjectLinks(state);
+      if (!watched.length) return undefined;
+      const targets = crossProjectTargets(
+        store.database,
+        project,
+        watched.map((w) => w.link),
+      );
+      return crossProjectNoticesPending(state, targets)
+        ? settleCrossProjectLinks(state, actor, targets, ports)
+        : undefined;
+    },
     (state, ports) => {
       const cancelledCards = new Set(
         state.cards.filter((c) => c.status === "cancelled").map((c) => c.id),

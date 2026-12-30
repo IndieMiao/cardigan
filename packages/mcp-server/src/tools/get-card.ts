@@ -47,7 +47,7 @@ import { timeRead } from "../read-timing.js";
 import { publicSourceMergeData } from "../source-merge-public.js";
 import { authorizeCheckLog, CheckLogAccessError } from "./get-check-log.js";
 import { auditReferenceRead, referenceCard } from "./reference-read.js";
-import { agentCard } from "./shared.js";
+import { agentCard, agentCrossProjectView } from "./shared.js";
 import { defineTool } from "./types.js";
 
 /** Numeric part of a readable ID such as `D-12` or `V-3`. */
@@ -230,6 +230,10 @@ export const getCardTool = defineTool({
             ? (({ batch_check: _check, ...safe }) => safe)(stage)
             : stage;
         return {
+          backlinks: timed(
+            "cross_project_backlinks",
+            () => tx.crossProjectBacklinks?.(project, cardId) ?? [],
+          ),
           state: timed("visibility", () =>
             referenceReadState(snapshot, read.assignment),
           ),
@@ -243,7 +247,8 @@ export const getCardTool = defineTool({
         throw ToolError.validation("检查日志列表读取失败。");
       }
     });
-    const { state, dependency, merge_stage, story_progress } = projection;
+    const { state, dependency, merge_stage, story_progress, backlinks } =
+      projection;
     const work_items = state.work_items.filter((w) => w.card_id === cardId);
     const works = new Set(work_items.map((w) => w.id));
     const assignments = state.assignments.filter(
@@ -388,6 +393,14 @@ export const getCardTool = defineTool({
       merge_shadow: shadow,
       card: {
         ...agentCard(card),
+        ...timed("cross_project_links", () =>
+          agentCrossProjectView(
+            store,
+            identity.actor.project_id,
+            card,
+            backlinks,
+          ),
+        ),
         ...(card.story
           ? {
               story: {

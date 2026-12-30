@@ -8,6 +8,7 @@ import type {
   AssignmentId,
   CardId,
   Clock,
+  CrossProjectCardFacts,
   Cursor,
   Event,
   GlobalIdAllocator,
@@ -49,6 +50,10 @@ import {
   CommandSnapshots,
   type SnapshotTransaction,
 } from "./command-snapshots.js";
+import {
+  crossProjectBacklinks,
+  crossProjectCardFacts,
+} from "./cross-project-links.js";
 import { unfinishedBellAttempts } from "./dispatcher.js";
 import {
   createGlobalIdAllocator,
@@ -1397,6 +1402,19 @@ export class Store {
   /** C-1106: the group a project is in, read on this connection. */
   projectGroupOf(id: ProjectId): ProjectGroup | undefined {
     return projectGroupOf(this.#db, id);
+  }
+
+  /** C-1107: the rows of another project's card a link reads. */
+  crossProjectCard(
+    project: ProjectId,
+    card: CardId,
+  ): CrossProjectCardFacts | undefined {
+    return crossProjectCardFacts(this.#db, project, card);
+  }
+
+  /** C-1107: cards of other projects that link to this card. */
+  crossProjectBacklinks(project: ProjectId, card: CardId) {
+    return crossProjectBacklinks(this.#db, project, card);
   }
 
   /** C-675: the projects that have this project-scoped number (`C-34`). */

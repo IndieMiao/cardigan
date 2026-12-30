@@ -6,6 +6,7 @@ import type {
   CommandEffect,
   CommandPorts,
   CommandState,
+  CrossProjectLinkPort,
   Event,
   ProjectId,
   Repository,
@@ -214,6 +215,30 @@ export function projectRepositories(
   return project?.repo_path
     ? [{ repo: project.repo_path, base_branch: project.base_branch }]
     : [];
+}
+
+/**
+ * C-1107: the group peers of `project_id` and a reader of their cards, on
+ * the command transaction's connection. Ungrouped (or no group support):
+ * no peers, so every link is refused.
+ */
+export function crossProjectLinkPort(
+  store: Pick<McpBackend, "getProject" | "projectGroupOf" | "crossProjectCard">,
+  project_id: ProjectId,
+): CrossProjectLinkPort {
+  const group = store.projectGroupOf?.(project_id);
+  const peers = (group?.projects ?? []).flatMap((id) => {
+    if (id === project_id) return [];
+    const code = store.getProject?.(id)?.code;
+    return code ? [{ id, code }] : [];
+  });
+  return {
+    peers,
+    card: (project, card) =>
+      peers.some((p) => p.id === project)
+        ? store.crossProjectCard?.(project, card)
+        : undefined,
+  };
 }
 
 /** Every list and event stream belongs to this transaction's project snapshot. */

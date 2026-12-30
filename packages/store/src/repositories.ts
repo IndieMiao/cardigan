@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { EventStreams, HotStateHints } from "./command-events.js";
 import type { SnapshotTransaction } from "./command-snapshots.js";
+import { crossProjectBacklinks } from "./cross-project-links.js";
 import { decodeEntity } from "./decode-entity.js";
 import {
   createGlobalRepositories,
@@ -68,6 +69,11 @@ export interface ReadRepositories extends ReadGlobalRepositories {
   ) => { timeline: TimelineEntry[]; attachments: Attachment[] };
   readonly projectMergeEvents?: (project: ProjectId) => Event[];
   readonly dependencyEvents?: (project: ProjectId) => Event[];
+  /** C-1107: cards of other projects that link to this card. */
+  readonly crossProjectBacklinks?: (
+    project: ProjectId,
+    card: CardId,
+  ) => import("./cross-project-links.js").CrossProjectBacklink[];
   readonly platformDeployments?: (project: ProjectId, sha: string) => Event[];
   readonly test_review_trust?: import("@cardigan/domain").TestReviewTrust;
   readonly cachedCommandState?: SnapshotTransaction["state"];
@@ -331,6 +337,8 @@ export function createReadRepositories(
   return {
     ...snapshotRepositories(baseRepositories(db, "read"), snapshots),
     ...createGlobalRepositories(db, "read", snapshots),
+    crossProjectBacklinks: (project, card) =>
+      crossProjectBacklinks(db, project, card),
     cardSources: (project, card) => ({
       timeline: prepare(
         db,

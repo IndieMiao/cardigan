@@ -30,6 +30,7 @@ import {
   readCachedCardsPage,
   readCardsVersion,
 } from "./cards-cache.js";
+import { crossProjectLinkResolver } from "./cross-project-links.js";
 import {
   buildCapacityView,
   type CapacityMachineConfig,
@@ -418,6 +419,11 @@ async function readOp(
             mergeGateStatus: op.mergeGateStatus,
             now: op.now,
             qualifiedReferences: qualifiedReferenceResolver(
+              store,
+              op.visible === undefined ? undefined : new Set(op.visible),
+            ),
+            // C-1107: the other end of a link in an ungranted project is a number.
+            crossProjectLinks: crossProjectLinkResolver(
               store,
               op.visible === undefined ? undefined : new Set(op.visible),
             ),

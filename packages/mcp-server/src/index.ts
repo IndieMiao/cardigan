@@ -70,6 +70,7 @@ export {
 } from "./commands/delivery-tools.js";
 export {
   type CommandStateOptions,
+  crossProjectLinkPort,
   effectWrites,
   loadCommandState,
   persistEffect,

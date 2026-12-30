@@ -70,6 +70,7 @@ export type RuleId =
   | "C-877/dependencies met after run"
   | "C-853/dependency cancelled"
   | "C-763/card watch"
+  | "C-1107/cross-project link"
   | "C-925/package arch unspecified"
   | "C-769/review rejection withdrawn"
   | "C-782/early merge conflict"

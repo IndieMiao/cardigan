@@ -316,6 +316,8 @@ export interface CardView {
   readonly waiting_on: readonly WaitingOnItem[];
   readonly next_owners: readonly NextOwnerItem[];
   readonly related_cards: readonly string[];
+  /** C-1107: links to cards of other projects; absent when none. */
+  readonly cross_project_link_count?: number;
   /** C-958: the card's “提炼成规范” requests, oldest first; absent when none. */
   readonly distillations?: readonly import("@cardigan/domain").CardDistillation[];
   /** C-954: design cards; follow-ups, offered schemes and the chosen one. */
@@ -916,7 +918,34 @@ export interface UploadStatus {
   readonly complete: boolean;
 }
 
+/**
+ * C-1107: one end of a cross-project link. `forbidden`: the viewer has no
+ * grant for that project; only the full number is known.
+ */
+export type CrossProjectLinkView =
+  | { readonly id: string; readonly access: "forbidden" }
+  | {
+      readonly id: string;
+      readonly access: "missing";
+      readonly same_group: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly access: "granted";
+      readonly same_group: boolean;
+      readonly project_id: string;
+      readonly local_id: string;
+      readonly title: string;
+      readonly status: CardStatus;
+      readonly merged: boolean;
+    };
+
 export interface CardRelations {
+  /** C-1107: links to and from cards of other projects; older servers omit it. */
+  readonly cross_project?: {
+    readonly links: readonly CrossProjectLinkView[];
+    readonly linked_by: readonly CrossProjectLinkView[];
+  };
   readonly source_card?: {
     readonly id: string;
     readonly title: string;

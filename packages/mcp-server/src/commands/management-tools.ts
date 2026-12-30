@@ -62,6 +62,7 @@ import {
 import { agentCard } from "../tools/shared.js";
 import { defineTool, type ToolContext } from "../tools/types.js";
 import {
+  crossProjectLinkPort,
   executeCommand,
   executePreparedCommand,
   projectRepositories,
@@ -838,6 +839,16 @@ const schemas = {
       .describe(
         "不合并卡（merge_policy=none）产出项的起点：完整提交 SHA 或分支名，检出为 detached worktree；传 null 清除。已有 worktree 后不能改",
       ),
+    cross_project_links: z
+      .object({
+        add: z.array(z.string().min(1).max(64)).max(20).optional(),
+        remove: z.array(z.string().min(1).max(64)).max(20).optional(),
+      })
+      .strict()
+      .optional()
+      .describe(
+        "常驻 PM Office/Ops：新增或移除跨项目关联，填同组其它项目的完整卡号（如 FNKA-C-5）。只通知、不挡调度；对方合并、阻塞、取消、完成或被取代时写进本卡时间线并通知 PM Ops。不能与其它字段混用",
+      ),
     keep_run_dirs: z
       .object({ reason: text })
       .strict()
@@ -1512,6 +1523,14 @@ export function managementTools(
                   context.store,
                   a.project_id,
                 ),
+                ...(p.cross_project_links === undefined
+                  ? {}
+                  : {
+                      cross_project: crossProjectLinkPort(
+                        context.store,
+                        a.project_id,
+                      ),
+                    }),
               }),
             ),
           clock,
