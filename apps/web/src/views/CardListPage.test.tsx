@@ -1050,3 +1050,60 @@ test("C-688: the open drawer re-reads on its own card's changes, not on every pr
   mounted.rerender(view(4));
   await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
 });
+
+test("C-1110: a grouped project's list has the 关联 filter and the 跨项目 column; others have neither", async () => {
+  const linked: CardListItem = {
+    ...(CARDS[0] as CardListItem),
+    cross_project: {
+      links: [
+        {
+          id: "FNKA-C-9",
+          access: "granted",
+          same_group: true,
+          project_id: "fnk-app",
+          local_id: "C-9",
+          title: "批次锁定与释放",
+          status: "in_progress",
+          merged: false,
+          blocked: true,
+        },
+      ],
+      linked_by: [{ id: "FNKD-C-7", access: "forbidden" }],
+    },
+  };
+  const cards = vi.fn(
+    async (
+      _project: string,
+      _filter: CardFilter,
+      options?: Readonly<Record<string, string>>,
+    ): Promise<CardPage> => ({
+      ...page(),
+      cards: options?.link ? [linked] : [linked, ...CARDS.slice(1)],
+      cross_project_column: true,
+    }),
+  );
+  window.history.replaceState(null, "", "/#/p/p-1/cards?view=list");
+  render(<CardListPage client={fakeClient({ cards })} projectId="p-1" />);
+  const table = await screen.findByRole("table");
+  expect(
+    within(table).getByRole("columnheader", { name: "跨项目" }),
+  ).toBeTruthy();
+  expect(
+    within(table).getByRole("button", { name: "跨项目关联：2 张，对方阻塞" })
+      .textContent,
+  ).toBe("2 张对方阻塞");
+  const filter = screen.getByRole("combobox", { name: /^关联：/ });
+  changeControl(filter, { target: { value: "trouble" } });
+  await waitFor(() =>
+    expect(cards.mock.calls.at(-1)?.[2]).toMatchObject({ link: "trouble" }),
+  );
+  cleanup();
+  cards.mockImplementation(async () => page());
+  window.history.replaceState(null, "", "/#/p/p-1/cards?view=list");
+  render(<CardListPage client={fakeClient({ cards })} projectId="p-1" />);
+  const plain = await screen.findByRole("table");
+  expect(
+    within(plain).queryByRole("columnheader", { name: "跨项目" }),
+  ).toBeNull();
+  expect(screen.queryByRole("combobox", { name: /^关联：/ })).toBeNull();
+});

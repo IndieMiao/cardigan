@@ -27,6 +27,30 @@ export function projectOptionLabel(project: ProjectSummary): string {
   return project.icon ? `${project.icon} ${name}` : name;
 }
 
+/**
+ * C-1110: the switcher's sections: each project group (by name) first, then
+ * the projects in none, every section in the list's own order.
+ */
+export function projectSwitcherGroups(
+  projects: readonly ProjectSummary[],
+): { group: string | undefined; projects: ProjectSummary[] }[] {
+  const groups = new Map<string, ProjectSummary[]>();
+  const loose: ProjectSummary[] = [];
+  for (const project of projects)
+    if (project.group === undefined) loose.push(project);
+    else
+      groups.set(project.group, [
+        ...(groups.get(project.group) ?? []),
+        project,
+      ]);
+  return [
+    ...[...groups.keys()]
+      .sort((a, b) => a.localeCompare(b))
+      .map((group) => ({ group, projects: groups.get(group) ?? [] })),
+    ...(loose.length ? [{ group: undefined, projects: loose }] : []),
+  ];
+}
+
 /** C-1105: the tab reads “🎮 kestrel · Cardigan” while a project is open. */
 export function useProjectDocumentTitle(project: ProjectSummary | undefined) {
   const title =

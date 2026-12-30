@@ -1,0 +1,20 @@
+@layer legacy, theme, base, components, utilities;
+
+@layer components {
+  .cell {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ui-space-1);
+    /* Text in a table cell: no legacy touch-target box on the list page. */
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: default;
+  }
+}

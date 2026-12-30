@@ -1569,6 +1569,10 @@ async function serveProjectRoute(
       ...(session.member_id ? { member: session.member_id } : {}),
       // C-988 (ADR 0013 §8): "needs me" counts what this person may handle.
       viewerRole: access.role,
+      // C-1110: an ungranted project's end of a link is its number only.
+      ...(access.viewer.projects === "all"
+        ? {}
+        : { visible: [...access.viewer.projects.keys()].sort() }),
     };
     if (rest === "/cards/version") {
       sendJsonText(

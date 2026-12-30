@@ -12,6 +12,7 @@ export {
   Gauge as RunModeSlowIcon,
   Gavel as DecisionIcon,
   Inbox as InboxIcon,
+  Link2 as CrossProjectIcon,
   ListFilter as FilterIcon,
   MessageCircle as NoteIcon,
   Moon as RunModeRestIcon,

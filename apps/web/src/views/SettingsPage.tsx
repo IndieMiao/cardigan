@@ -6,7 +6,11 @@ import {
   useRef,
   useState,
 } from "react";
-import type { CardiganClient, PreferencesView } from "../api.js";
+import type {
+  CardiganClient,
+  PreferencesView,
+  ProjectGroupsView,
+} from "../api.js";
 import { EmptyState, PageTitle } from "../components/Foundation.js";
 import {
   SettingsGroup,
@@ -34,6 +38,7 @@ import { FeishuSettings } from "./FeishuSettings.js";
 import { MachinesSettings } from "./MachinesSettings.js";
 import { MembersSettings } from "./MembersSettings.js";
 import { ModelsSettings } from "./ModelsSettings.js";
+import { ProjectGroupsSettings } from "./ProjectGroupsSettings.js";
 import { ProjectNewSettings } from "./ProjectNewSettings.js";
 import { ProjectTemplateSettings } from "./ProjectTemplateSettings.js";
 import { RolesSettings } from "./RolesSettings.js";
@@ -56,6 +61,7 @@ type SettingsTab =
   | "roles"
   | "templates"
   | "project-templates"
+  | "project-groups"
   | "project-new"
   | "employees"
   | "machines"
@@ -68,6 +74,7 @@ const advancedTabs: readonly SettingsTab[] = [
   "roles",
   "templates",
   "project-templates",
+  "project-groups",
   "project-new",
   "members",
   "feishu",
@@ -81,6 +88,7 @@ const settingsTabs: readonly SettingsTab[] = [
   "roles",
   "templates",
   "project-templates",
+  "project-groups",
   "project-new",
   "employees",
   "machines",
@@ -100,12 +108,15 @@ export function SettingsPage({
   machineRevision = revision,
   admin = true,
   onOpenProject,
+  onProjectGroupsSaved,
 }: {
   client: CardiganClient;
   projectId: string;
   revision?: number;
   /** C-1043: open a new project's board once the project list has it. */
   onOpenProject?: (project: string) => void;
+  /** C-1110: a saved project group, so the project switcher shows it. */
+  onProjectGroupsSaved?: (view: ProjectGroupsView) => void;
   /** C-990: false for a member or observer (Feishu binding and appearance). */
   admin?: boolean;
   /**
@@ -277,6 +288,12 @@ export function SettingsPage({
                 项目模板
               </SettingsNavItem>
               <SettingsNavItem
+                current={tab === "project-groups"}
+                onClick={() => setTab("project-groups")}
+              >
+                项目组
+              </SettingsNavItem>
+              <SettingsNavItem
                 current={tab === "project-new"}
                 onClick={() => setTab("project-new")}
               >
@@ -380,6 +397,14 @@ export function SettingsPage({
           client={client}
           projectId={projectId}
           revision={revision}
+        />
+      )}
+      {tab === "project-groups" && (
+        <ProjectGroupsSettings
+          key={projectId}
+          client={client}
+          projectId={projectId}
+          onSaved={onProjectGroupsSaved}
         />
       )}
       {tab === "project-new" && (

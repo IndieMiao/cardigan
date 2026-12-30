@@ -110,3 +110,16 @@
     color: var(--status-wait);
   }
 }
+
+/* C-1110: a cross-project link whose other end is blocked takes --danger
+   like the 阻塞 corner tag; only cancelled ends take amber, like the waits. */
+@layer components {
+  .card .crossProjectBlocked,
+  .card .crossProjectBlocked:hover {
+    color: var(--danger);
+  }
+  .card .crossProjectCancelled,
+  .card .crossProjectCancelled:hover {
+    color: var(--status-wait);
+  }
+}

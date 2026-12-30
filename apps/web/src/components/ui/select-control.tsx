@@ -1,6 +1,7 @@
 import {
   type ButtonHTMLAttributes,
   Children,
+  Fragment,
   isValidElement,
   type ReactNode,
   useId,
@@ -10,7 +11,10 @@ import {
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "./select.js";
@@ -22,29 +26,51 @@ interface Option {
   textValue: string | undefined;
   disabled: boolean;
 }
+/** C-1110: `<optgroup label>` options under a menu title; `label` undefined: ungrouped. */
+interface OptionGroup {
+  label: string | undefined;
+  options: Option[];
+}
+type OptionProps = {
+  value?: string | number;
+  label?: string;
+  disabled?: boolean;
+  children?: ReactNode;
+};
 // Existing forms can retain <option> data declarations; no visible native select is rendered.
 function collect(children: ReactNode): Option[] {
-  return Children.toArray(children).flatMap((child) => {
-    if (
-      !isValidElement<{
-        value?: string | number;
-        label?: string;
-        disabled?: boolean;
-        children?: ReactNode;
-      }>(child)
-    )
-      return [];
+  return collectGroups(children).flatMap((group) => group.options);
+}
+function collectGroups(children: ReactNode): OptionGroup[] {
+  const groups: OptionGroup[] = [];
+  const loose = (options: Option[]) => {
+    if (!options.length) return;
+    const last = groups.at(-1);
+    if (last && last.label === undefined) last.options.push(...options);
+    else groups.push({ label: undefined, options });
+  };
+  for (const child of Children.toArray(children)) {
+    if (!isValidElement<OptionProps>(child)) continue;
     if (child.type === "option")
-      return [
+      loose([
         {
           value: String(child.props.value ?? child.props.children ?? ""),
           label: child.props.children,
           textValue: child.props.label,
           disabled: child.props.disabled ?? false,
         },
-      ];
-    return collect(child.props.children);
-  });
+      ]);
+    else if (child.type === "optgroup")
+      groups.push({
+        label: child.props.label ?? "",
+        options: collect(child.props.children),
+      });
+    else
+      for (const group of collectGroups(child.props.children))
+        if (group.label === undefined) loose(group.options);
+        else groups.push(group);
+  }
+  return groups.filter((group) => group.options.length);
 }
 const encode = (value: string) => `value:${value}`;
 export interface SelectControlProps
@@ -75,7 +101,21 @@ export function SelectControl({
   const [validationRequested, setValidationRequested] = useState(false);
   const errorId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const options = collect(children);
+  const groups = collectGroups(children);
+  const options = groups.flatMap((group) => group.options);
+  const item = (option: Option) => (
+    <SelectItem
+      key={option.value}
+      value={encode(option.value)}
+      data-value={option.value}
+      disabled={option.disabled}
+      {...(option.textValue === undefined
+        ? {}
+        : { textValue: option.textValue })}
+    >
+      {option.label}
+    </SelectItem>
+  );
   const current = String(value);
   const invalid = Boolean(validationRequested && required && !current);
   return (
@@ -119,19 +159,19 @@ export function SelectControl({
               event.preventDefault();
           }}
         >
-          {options.map((option) => (
-            <SelectItem
-              key={option.value}
-              value={encode(option.value)}
-              data-value={option.value}
-              disabled={option.disabled}
-              {...(option.textValue === undefined
-                ? {}
-                : { textValue: option.textValue })}
-            >
-              {option.label}
-            </SelectItem>
-          ))}
+          {groups.length > 1 || groups[0]?.label !== undefined
+            ? groups.map((group, index) => (
+                <Fragment key={group.options[0]?.value ?? group.label}>
+                  {index > 0 && <SelectSeparator />}
+                  <SelectGroup>
+                    {group.label !== undefined && (
+                      <SelectLabel>{group.label}</SelectLabel>
+                    )}
+                    {group.options.map(item)}
+                  </SelectGroup>
+                </Fragment>
+              ))
+            : options.map(item)}
         </SelectContent>
       </Select>
       {(name || required) && (

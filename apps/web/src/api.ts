@@ -150,6 +150,8 @@ export interface ProjectSummary {
   readonly icon?: string;
   /** C-1104: true when `icon` is the derived default (nothing set). */
   readonly icon_is_default?: boolean;
+  /** C-1110: the project group, when another listed project is in it too. */
+  readonly group?: string;
 }
 
 export interface WaitingOnItem {
@@ -414,6 +416,8 @@ export interface CardListItem
   readonly design_undecided?: boolean;
   /** C-982: whether the signed-in member favorited the card; older servers omit it. */
   readonly favorited?: boolean;
+  /** C-1110: both ends of the card's cross-project links, for this viewer. */
+  readonly cross_project?: CrossProjectLinks;
   readonly updated_at: string;
   readonly roles: readonly string[];
 }
@@ -938,14 +942,38 @@ export type CrossProjectLinkView =
       readonly title: string;
       readonly status: CardStatus;
       readonly merged: boolean;
+      /** C-1110: paused, or a work item blocked; older servers omit it. */
+      readonly blocked?: boolean;
     };
+
+/** C-1107: this card's links to other projects' cards, and theirs to it. */
+export interface CrossProjectLinks {
+  readonly links: readonly CrossProjectLinkView[];
+  readonly linked_by: readonly CrossProjectLinkView[];
+}
+
+/** C-1106/C-1110: 设置 → 高级 → 项目组 (the administrator's). */
+export interface ProjectGroupsView {
+  readonly groups: readonly {
+    readonly name: string;
+    readonly projects: readonly {
+      readonly id: string;
+      readonly code: string | null;
+      readonly name: string;
+    }[];
+    readonly updated_at: string;
+  }[];
+  readonly projects: readonly {
+    readonly id: string;
+    readonly code: string | null;
+    readonly name: string;
+    readonly group: string | null;
+  }[];
+}
 
 export interface CardRelations {
   /** C-1107: links to and from cards of other projects; older servers omit it. */
-  readonly cross_project?: {
-    readonly links: readonly CrossProjectLinkView[];
-    readonly linked_by: readonly CrossProjectLinkView[];
-  };
+  readonly cross_project?: CrossProjectLinks;
   readonly source_card?: {
     readonly id: string;
     readonly title: string;
@@ -1204,6 +1232,8 @@ export interface CardPage {
   readonly filter: CardFilter;
   readonly cards: readonly CardListItem[];
   readonly counts: CardCounts;
+  /** C-1110: the project is in a group or holds a link (跨项目 column). */
+  readonly cross_project_column?: boolean;
 }
 
 /** A failure the UI can explain: HTTP status plus the server's error code. */
@@ -3204,6 +3234,14 @@ export interface CardiganClient {
   exportRole(projectId: string, roleId: string): Promise<{ markdown: string }>;
   /** C-515: the launch profile names roles and employees may use (global). */
   launchProfileNames(): Promise<readonly string[]>;
+  /** C-1110: project groups; the administrator only (403 otherwise). */
+  projectGroups?(): Promise<ProjectGroupsView>;
+  /** Sets the group's projects (creating it); resolves to every group as now read. */
+  setProjectGroup?(
+    name: string,
+    projects: readonly string[],
+  ): Promise<ProjectGroupsView>;
+  clearProjectGroup?(name: string): Promise<ProjectGroupsView>;
   /** C-1044: project templates; the administrator only (403 otherwise). */
   projectTemplates?(): Promise<ProjectTemplateList>;
   projectTemplate?(id: string): Promise<ProjectTemplateDetail>;
@@ -4848,6 +4886,24 @@ export class HttpCardiganClient implements CardiganClient {
       { human_card_templates: changes },
       idempotencyKey,
     );
+  }
+  projectGroups(): Promise<ProjectGroupsView> {
+    return this.request("/api/project-groups");
+  }
+  setProjectGroup(
+    name: string,
+    projects: readonly string[],
+  ): Promise<ProjectGroupsView> {
+    return this.request(`/api/project-groups/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify({ projects }),
+    });
+  }
+  clearProjectGroup(name: string): Promise<ProjectGroupsView> {
+    return this.request(`/api/project-groups/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+      body: "{}",
+    });
   }
   projectTemplates(): Promise<ProjectTemplateList> {
     return this.request("/api/project-templates");
