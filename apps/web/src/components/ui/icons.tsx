@@ -18,6 +18,7 @@ export {
   Pause as PauseIcon,
   Play as PlayIcon,
   Scan as FitIcon,
+  SmilePlus as ProjectIconEditIcon,
   Star as StarIcon,
   TriangleAlert as AlertIcon,
   X as CloseIcon,

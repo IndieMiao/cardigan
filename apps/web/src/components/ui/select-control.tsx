@@ -18,6 +18,8 @@ import {
 interface Option {
   value: string;
   label: ReactNode;
+  /** C-1105: `<option label>` is the typeahead text when the label starts with an emoji. */
+  textValue: string | undefined;
   disabled: boolean;
 }
 // Existing forms can retain <option> data declarations; no visible native select is rendered.
@@ -26,6 +28,7 @@ function collect(children: ReactNode): Option[] {
     if (
       !isValidElement<{
         value?: string | number;
+        label?: string;
         disabled?: boolean;
         children?: ReactNode;
       }>(child)
@@ -36,6 +39,7 @@ function collect(children: ReactNode): Option[] {
         {
           value: String(child.props.value ?? child.props.children ?? ""),
           label: child.props.children,
+          textValue: child.props.label,
           disabled: child.props.disabled ?? false,
         },
       ];
@@ -121,6 +125,9 @@ export function SelectControl({
               value={encode(option.value)}
               data-value={option.value}
               disabled={option.disabled}
+              {...(option.textValue === undefined
+                ? {}
+                : { textValue: option.textValue })}
             >
               {option.label}
             </SelectItem>

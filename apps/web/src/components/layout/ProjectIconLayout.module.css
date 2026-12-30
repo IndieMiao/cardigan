@@ -1,0 +1,40 @@
+@layer legacy, theme, base, components, utilities;
+@layer components {
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--ui-space-1);
+    min-width: 0;
+  }
+  .row > :first-child {
+    flex: 1 1 auto;
+  }
+  .row > :not(:first-child) {
+    flex: none;
+  }
+  /* Doubled with data-ui to win over the shared .ui-popover padding. */
+  .panel[data-ui="popover"] {
+    display: grid;
+    gap: var(--ui-space-2);
+    width: max-content;
+    padding: var(--ui-space-3);
+    line-height: var(--ui-leading);
+  }
+  /* A failure wraps inside the panel instead of widening it. */
+  .panel [data-feedback-host] {
+    width: 0;
+    min-width: 100%;
+  }
+  .choices {
+    display: grid;
+    grid-template-columns: repeat(6, var(--ui-control));
+    gap: var(--ui-space-1);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .choice {
+    font-size: var(--ui-text-section);
+    line-height: 1;
+  }
+}

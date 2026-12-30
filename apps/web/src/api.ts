@@ -146,6 +146,10 @@ export interface ProjectSummary {
   readonly created_at: string;
   /** C-674: display code full numbers are written with (`SEN-C-34`). */
   readonly code?: string | null;
+  /** C-1104: one emoji, the owner's or the derived default; older servers omit it. */
+  readonly icon?: string;
+  /** C-1104: true when `icon` is the derived default (nothing set). */
+  readonly icon_is_default?: boolean;
 }
 
 export interface WaitingOnItem {
@@ -3726,6 +3730,15 @@ export interface CardiganClient {
   }): Promise<void>;
   logout(): Promise<void>;
   projects(): Promise<readonly ProjectSummary[]>;
+  /**
+   * C-1105: the owner sets the project icon (one emoji), or `null` back to
+   * the default; resolves to the project as now read. Absent in older fakes.
+   */
+  setProjectIcon?(
+    projectId: string,
+    icon: string | null,
+    idempotencyKey?: string,
+  ): Promise<ProjectSummary>;
   /** C-675: where a full number (`SEN-C-34`) points; null when nothing has it. */
   resolveFullId?(id: string): Promise<ResolvedReference | null>;
   cards(
@@ -4255,6 +4268,20 @@ export class HttpCardiganClient implements CardiganClient {
       "/api/projects",
     );
     return body.projects;
+  }
+
+  async setProjectIcon(
+    projectId: string,
+    icon: string | null,
+    idempotencyKey = crypto.randomUUID(),
+  ): Promise<ProjectSummary> {
+    const body = (await this.write(
+      projectId,
+      "icon",
+      { icon },
+      idempotencyKey,
+    )) as { project: ProjectSummary };
+    return body.project;
   }
 
   async resolveFullId(id: string): Promise<ResolvedReference | null> {
