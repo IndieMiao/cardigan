@@ -267,6 +267,28 @@ export function listBellAttempts(
 ): BellAttempt[] {
   return readAttempts(db, project, false, { run });
 }
+/**
+ * C-1115: the latest finished delivery outcomes of one Run, newest first
+ * (at most `limit`), for a backoff after consecutive failed bells.
+ */
+export function recentBellOutcomes(
+  db: DatabaseSync,
+  project: ProjectId,
+  run: RunId,
+  limit: number,
+): { readonly outcome: "sent" | "failed"; readonly finished_at: string }[] {
+  return db
+    .prepare(
+      `SELECT outcome, finished_at FROM bell_attempts
+       WHERE project_id = ? AND run_id = ? AND finished_at IS NOT NULL
+       ORDER BY started_at DESC, rowid DESC LIMIT ?`,
+    )
+    .all(project, run, limit)
+    .map((row) => ({
+      outcome: row.outcome === "sent" ? ("sent" as const) : ("failed" as const),
+      finished_at: String(row.finished_at),
+    }));
+}
 function readAttempts(
   db: DatabaseSync,
   project: ProjectId,

@@ -145,6 +145,7 @@ import {
   moveNotification,
   PROJECT_EVENT_STREAM,
   type ReadRepositories,
+  recentBellOutcomes,
   type Store,
   type StoreTransactionContext,
   unfinishedBellAttempts,
@@ -223,7 +224,7 @@ import {
 } from "./host-ops-patrol.js";
 import { escalatePmMergeStalls } from "./pm-merge-stall-attention.js";
 import { orderPmCandidates } from "./pm-notification-order.js";
-import { recoverPmSession } from "./pm-recovery.js";
+import { recoverPmSession, type StandingExitSightings } from "./pm-recovery.js";
 import { QueuedRunPatrol } from "./queued-run-patrol.js";
 import { escalateReviewLimitWaits } from "./review-limit-attention.js";
 import { refreshRunMode } from "./run-mode.js";
@@ -257,6 +258,10 @@ export interface DispatcherOptions {
   /** C-600: deadline for a verified new session to list the Card tools. */
   readonly mcpHandshakeTimeoutMs?: number;
   readonly pmRecoveryIntervalMs?: number;
+  /** C-1115: a standing terminal seen gone must still be gone this long later. */
+  readonly standingExitConfirmMs?: number;
+  /** C-1115: Card MCP silence before a running standing session is probed. */
+  readonly standingExitQuietMs?: number;
   readonly proveReviewLimit?: NonNullable<MergeGit["proveReviewLimit"]>;
   readonly recoverLaunches?: (project: ProjectId) => Promise<void>;
   readonly harnessActivity?: (
@@ -492,6 +497,8 @@ const startupCandidate = (r: Run) =>
 
 export class Dispatcher {
   private readonly pmRecoveryChecks = new Map<ProjectId, number>();
+  /** C-1115: first sighting of a gone standing terminal, per Assignment. */
+  private readonly standingExits: StandingExitSightings = new Map();
   readonly clock: Clock;
   private loadState: StateLoader = loadCommandState;
   /** C-896: the global run mode read at the start of the current tick. */
@@ -1097,8 +1104,23 @@ export class Dispatcher {
         this.clock,
         (state, assignment) =>
           !this.closing &&
-          (!standing || standing(project, "pm_ops", state) === assignment.id),
+          (!standing ||
+            assignment.role_id === "host_ops" ||
+            standing(
+              project,
+              assignment.standing_mode === "office" ? "pm_office" : "pm_ops",
+              state,
+            ) === assignment.id),
         this.loadState,
+        {
+          sightings: this.standingExits,
+          ...(this.options.standingExitConfirmMs === undefined
+            ? {}
+            : { confirmMs: this.options.standingExitConfirmMs }),
+          ...(this.options.standingExitQuietMs === undefined
+            ? {}
+            : { quietMs: this.options.standingExitQuietMs }),
+        },
       );
     }
     const proveReviewLimit = this.options.proveReviewLimit;
@@ -1398,6 +1420,11 @@ export class Dispatcher {
       })
     )
       return skip("concurrency_limit");
+    // C-1115: bells that keep failing into the same running turn back off
+    // instead of retrying on every pass; the standing recovery meanwhile
+    // checks whether that turn's terminal is still there.
+    if (continuing && this.continuationBackoff(project, continuing))
+      return skip("delivery_backoff");
     let live = false;
     let guard: ReturnType<typeof idleWakeGuard>;
     let replacement: DispatchRunParams["replacement"];
@@ -3794,6 +3821,27 @@ export class Dispatcher {
       run_id: runId ?? notes[0]?.run_id,
       ...(failure ? { error: failure } : {}),
     });
+  }
+  /**
+   * C-1115: after two or more consecutive failed bells into this running
+   * Run, the next one waits the usual retry delay for one fewer failure,
+   * counted from the last failure. One failure alone keeps the old pace.
+   */
+  private continuationBackoff(project: ProjectId, run: Run): boolean {
+    const outcomes = recentBellOutcomes(
+      this.options.store.database,
+      project,
+      run.id,
+      this.maxRetries + 2,
+    );
+    const failed = outcomes.findIndex((o) => o.outcome !== "failed");
+    const count = failed === -1 ? outcomes.length : failed;
+    const last = outcomes[0];
+    if (count < 2 || !last) return false;
+    return (
+      Date.parse(this.clock.now()) <
+      Date.parse(last.finished_at) + this.retryDelay(count - 1)
+    );
   }
   private retryDelay(attempts: number) {
     return (

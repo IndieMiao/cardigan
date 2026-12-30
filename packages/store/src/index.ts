@@ -22,6 +22,7 @@ export {
   finishBellAttempt,
   listBellAttempts,
   type ReviewWakeBinding,
+  recentBellOutcomes,
   settleWakeWithdrawal,
   unfinishedBellAttempts,
   withdrawBellAttempt,
