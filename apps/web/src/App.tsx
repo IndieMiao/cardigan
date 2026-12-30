@@ -14,8 +14,14 @@ import {
   AppShell,
   AppSidebar,
 } from "./components/layout/AppShell.js";
+import { ProjectSwitcherRow } from "./components/layout/ProjectIconLayout.js";
 import { MergeBatchPage } from "./components/MergeBatch.js";
 import { PageLoader } from "./components/PageLoader.js";
+import {
+  ProjectIconPicker,
+  projectOptionLabel,
+  useProjectDocumentTitle,
+} from "./components/ProjectIcon.js";
 import { RequestFeedback } from "./components/RequestFeedback.js";
 import { RunModeControl } from "./components/RunMode.js";
 import { ServiceUpdatingFeedback } from "./components/ServiceUpdatingFeedback.js";
@@ -245,6 +251,31 @@ function Workbench({
   // cannot use; the server still decides every request.
   const projectRole = projectRoleOf(me, selected?.id);
   const isAdmin = projectRole === "owner";
+  useProjectDocumentTitle(selected);
+  // C-1105: the owner's icon picker, once the session's role is known and the
+  // server reports icons; a save shows its result here at once, then rereads.
+  const canEditIcon =
+    me !== undefined &&
+    isAdmin &&
+    client.setProjectIcon !== undefined &&
+    selected?.icon !== undefined;
+  const latestProjects = useRef(projectResource.data);
+  latestProjects.current = projectResource.data;
+  const { replace: replaceProjects, refresh: refreshProjects } =
+    projectResource;
+  const projectIconSettled = useCallback(
+    (updated: ProjectSummary | undefined) => {
+      const list = latestProjects.current;
+      if (updated !== undefined && list !== undefined)
+        replaceProjects(
+          list.map((project) =>
+            project.id === updated.id ? { ...project, ...updated } : project,
+          ),
+        );
+      refreshProjects();
+    },
+    [replaceProjects, refreshProjects],
+  );
   const needs = useNeedsResource(
     client,
     selected?.id,
@@ -333,21 +364,30 @@ function Workbench({
     projects.projects.length > 0 && (
       <label className="project-switcher">
         <span>项目</span>
-        <SelectControl
-          value={selected?.id ?? ""}
-          onValueChange={(event) => {
-            // C-1035: an unsaved draft (e.g. authorization ticks) asks first.
-            guardLeave(() => navigate({ kind: activeView, projectId: event }));
-          }}
-        >
-          {projects.projects.map((project) => (
-            <option key={project.id} value={project.id}>
-              {project.code
-                ? `${project.name}（${project.code}）`
-                : project.name}
-            </option>
-          ))}
-        </SelectControl>
+        <ProjectSwitcherRow>
+          <SelectControl
+            value={selected?.id ?? ""}
+            onValueChange={(event) => {
+              // C-1035: an unsaved draft (e.g. authorization ticks) asks first.
+              guardLeave(() =>
+                navigate({ kind: activeView, projectId: event }),
+              );
+            }}
+          >
+            {projects.projects.map((project) => (
+              <option key={project.id} value={project.id} label={project.name}>
+                {projectOptionLabel(project)}
+              </option>
+            ))}
+          </SelectControl>
+          {canEditIcon && selected !== undefined && (
+            <ProjectIconPicker
+              client={client}
+              project={selected}
+              onSettled={projectIconSettled}
+            />
+          )}
+        </ProjectSwitcherRow>
       </label>
     );
   const feedback = (
