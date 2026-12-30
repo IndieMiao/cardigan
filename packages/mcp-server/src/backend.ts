@@ -7,6 +7,7 @@ import type {
   CardId,
   CardTemplate,
   CommandState,
+  CrossProjectCardFacts,
   Cursor,
   Decision,
   DecisionId,
@@ -78,6 +79,14 @@ export type McpReadRepository<Entity, Key> = Pick<
   "get" | "list"
 >;
 
+/** C-1107: a card of another project that links to a card. */
+export interface CrossProjectBacklink {
+  readonly project_id: ProjectId;
+  readonly project_code: string | null;
+  readonly card_id: CardId;
+  readonly linked_at: string;
+}
+
 /** What a read transaction hands to its callback. */
 export interface McpReadContext {
   readonly cardSources?: (
@@ -86,6 +95,11 @@ export interface McpReadContext {
   ) => Pick<CommandState, "timeline" | "attachments">;
   readonly projectMergeEvents?: (project: ProjectId) => readonly Event[];
   readonly dependencyEvents?: (project: ProjectId) => readonly Event[];
+  /** C-1107: cards of other projects that link to this card. */
+  readonly crossProjectBacklinks?: (
+    project: ProjectId,
+    card: CardId,
+  ) => readonly CrossProjectBacklink[];
   /** Trusted host deployment records of a SHA in the control plane's other projects. */
   readonly platformDeployments?: (
     project: ProjectId,
@@ -191,6 +205,14 @@ export interface McpBackend {
   ):
     | { readonly name: string; readonly projects: readonly ProjectId[] }
     | undefined;
+  /**
+   * C-1107: the rows of another project's card a cross-project link reads,
+   * on the same connection. Callers check the group first.
+   */
+  crossProjectCard?(
+    project_id: ProjectId,
+    card_id: CardId,
+  ): CrossProjectCardFacts | undefined;
   /** Cache lookup, command and response recording share one write transaction. */
   runIdempotent<T>(
     params: {

@@ -110,6 +110,11 @@ export interface CommandPorts {
    * draft names, inside the command's transaction. Never MCP parameters.
    */
   readonly memory_revisions?: import("../distillation.js").DistillationMemoryReader;
+  /**
+   * C-1107: host-only reader of this project's group peers and their cards,
+   * for registering cross-project links. Never MCP parameters.
+   */
+  readonly cross_project?: import("../cross-project-link.js").CrossProjectLinkPort;
   /** Registered repositories of this project, supplied by the host, not the proposal. */
   readonly project_repositories?: readonly {
     readonly repo: string;
@@ -201,6 +206,7 @@ export type CommandName =
   | "remind_declared_waits"
   | "report_unassigned_stalls"
   | "settle_card_watches"
+  | "settle_cross_project_links"
   | "system_confirm_merge"
   | "auto_confirm_merge"
   | "expire_merge_snoozes"
@@ -528,6 +534,7 @@ export class CommandDraft {
       "remind_declared_waits",
       "report_unassigned_stalls",
       "settle_card_watches",
+      "settle_cross_project_links",
       "system_confirm_merge",
       "auto_confirm_merge",
       "expire_merge_snoozes",

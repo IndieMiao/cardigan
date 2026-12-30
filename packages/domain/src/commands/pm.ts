@@ -69,6 +69,10 @@ import {
   text,
   unwrap,
 } from "./core.js";
+import {
+  applyCrossProjectLinks,
+  type CrossProjectLinksInput,
+} from "./cross-project-links.js";
 import { isPmOps } from "./delegation.js";
 import {
   applyDesignOutcome,
@@ -730,6 +734,8 @@ export function updateCard(
     /** C-954: a design card's follow-ups, schemes or re-raised review; not mixed with other edits. */
     design_outcome?: DesignOutcomeInput;
     merge_classification?: MergeClassificationInput;
+    /** C-1107: add or remove links to same-group cards; not mixed with other edits. */
+    cross_project_links?: CrossProjectLinksInput;
   } & CardRepositoryInput &
     ExperimentLinkInput,
   ports: CommandPorts,
@@ -792,6 +798,21 @@ export function updateCard(
         "后续去向和方案选项不能与其他卡片修改混用",
       );
       return applyDesignOutcome(d, card, p.design_outcome);
+    }
+    if (p.cross_project_links !== undefined) {
+      ensure(
+        Object.keys(p).every((key) =>
+          ["card_id", "cross_project_links"].includes(key),
+        ),
+        "validation_failed",
+        "跨项目关联不能与其他卡片修改混用",
+      );
+      return applyCrossProjectLinks(
+        d,
+        card,
+        p.cross_project_links,
+        ports.cross_project,
+      );
     }
     if (p.merge_classification !== undefined) {
       ensure(

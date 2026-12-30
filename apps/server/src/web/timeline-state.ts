@@ -8,6 +8,7 @@ import {
   readPrecheckAttempts,
 } from "./card-checking.js";
 import { readCardDependencies } from "./card-dependencies.js";
+import { crossProjectLinkResolver } from "./cross-project-links.js";
 import { HttpRejection } from "./http.js";
 import { readMergeQueueState } from "./merge-queue-state.js";
 import { decodeCursor, encodeCursor, pageLimit } from "./pagination.js";
@@ -302,6 +303,7 @@ export function readPagedCard(
       cardDetail(state, cardId, {
         precheckEvents,
         qualifiedReferences: qualifiedReferenceResolver(store),
+        crossProjectLinks: crossProjectLinkResolver(store),
         ...(card.story
           ? {
               storyProgress: storyProgress(

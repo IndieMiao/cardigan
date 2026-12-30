@@ -17,6 +17,7 @@ import {
   authorPrecheckWaitHandled,
   CARD_WATCH_ENDED,
   CARD_WATCH_TRIGGERED,
+  CROSS_PROJECT_LINK_CHANGED,
   canStartWork,
   cardTemplate,
   currentPreMergeVersions,
@@ -2452,6 +2453,25 @@ export function routeEvent(input: RouteInput): RouteResult {
     case CARD_WATCH_ENDED:
       routeCardWatch(input, draft);
       break;
+    // C-1107: a linked card of a same-group project changed; PM Ops decides.
+    case CROSS_PROJECT_LINK_CHANGED: {
+      const message = payloadString(input.event.payload, "notice");
+      if (
+        input.event.actor.kind !== "system" ||
+        input.event.actor.project_id !== input.snapshot.project_id ||
+        !message
+      )
+        break;
+      note(
+        input,
+        draft,
+        recipient.pm_ops(),
+        "dependency",
+        "C-1107/cross-project link",
+        message,
+      );
+      break;
+    }
     case EARLY_MERGE_CONFLICT:
       routeEarlyMergeConflict(input, draft);
       break;

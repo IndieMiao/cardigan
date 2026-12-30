@@ -36,6 +36,8 @@ export const EVENT_LABELS: Readonly<Record<string, string>> = {
   card_watch_registered: "登记了卡片观察",
   card_watch_triggered: "观察的卡片到达登记状态",
   card_watch_ended: "观察的卡片已另行结束",
+  cross_project_links_updated: "修改了跨项目关联",
+  cross_project_link_changed: "跨项目关联的卡片有变化",
   card_marked_done: "标记了卡片完成",
   card_superseded: "标记了卡片的取代关系",
   card_sensitivity_changed: "修改了卡片的敏感标记",

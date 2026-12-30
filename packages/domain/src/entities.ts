@@ -283,6 +283,19 @@ export interface DesignOutcome {
   readonly updated_at: Timestamp;
 }
 
+/**
+ * C-1107: a card's link to a card of another project in its project group.
+ * Stored next to (never inside) `related_cards` and `depends_on_cards`.
+ */
+export interface CrossProjectLink {
+  readonly project_id: ProjectId;
+  /** The other project's code when linked, so the full number reads without a lookup. */
+  readonly project_code: string;
+  readonly card_id: CardId;
+  readonly linked_by: Author;
+  readonly linked_at: Timestamp;
+}
+
 /** New UI cards explicitly distinguish display-only work from a write contract. */
 export type UiStateAndSave =
   | "无写入"
@@ -319,6 +332,11 @@ export interface Card {
   /** Stamped only for the built-in story workflow, not existing custom templates. */
   readonly story?: StoryState;
   readonly related_cards: readonly CardId[];
+  /**
+   * C-1107: links to cards of same-group projects; never a dependency,
+   * never read by scheduling or the critical path.
+   */
+  readonly cross_project_links?: readonly CrossProjectLink[];
   readonly is_ui_framework?: boolean;
   readonly depends_on_cards?: readonly CardId[];
   readonly wait_for_dependencies?: boolean;
