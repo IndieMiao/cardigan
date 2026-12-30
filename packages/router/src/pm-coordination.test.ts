@@ -132,6 +132,35 @@ test("recovery routes only the system fact to the same active standing identity"
   ).toHaveLength(0);
 });
 
+test("C-1115: another standing session's recovery also reaches PM Ops", () => {
+  for (const [type, patch] of [
+    ["standing_host_ops_recovered", { role_id: "host_ops" }],
+    ["standing_pm_recovered", { role_id: "pm", standing_mode: "office" }],
+  ] as const) {
+    const a = assignment("A-5", { scope: "standing", ...patch });
+    const fact = event(
+      type,
+      { assignment_id: a.id, notice: "已安排新会话接续" },
+      { actor: system, card_id: undefined },
+    );
+    const routed = routeEvent({
+      event: fact,
+      snapshot: snapshot({ assignments: [a] }),
+    }).notifications;
+    expect(routed.map((n) => n.recipient)).toEqual([
+      { kind: "assignment", assignment_id: a.id },
+      { kind: "pm_ops" },
+    ]);
+    // Only the system's own fact is routed.
+    expect(
+      routeEvent({
+        event: { ...fact, actor: { kind: "human", project_id } as never },
+        snapshot: snapshot({ assignments: [a] }),
+      }).notifications,
+    ).toHaveLength(0);
+  }
+});
+
 test("implementation progress ignores stale resolution, closed targets and inactive owners without PM fallback", () => {
   const q = decision({
     id: "Q-1",

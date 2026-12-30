@@ -2997,20 +2997,35 @@ export function routeEvent(input: RouteInput): RouteResult {
     case "decision_requested":
       routeDecisionRequested(input, draft);
       break;
-    case "standing_pm_recovered": {
+    case "standing_pm_recovered":
+    case "standing_host_ops_recovered": {
       if (input.event.actor.kind !== "system") break;
       const a = assignmentOf(
         input,
         payloadString(input.event.payload, "assignment_id") as AssignmentId,
       );
-      if (a?.status === "active")
+      if (a?.status !== "active") break;
+      const hostOps = input.event.type === "standing_host_ops_recovered";
+      note(
+        input,
+        draft,
+        recipient.assignment(a.id),
+        "assignment",
+        "6.4/work item assigned",
+        hostOps
+          ? "常驻主机运维已安排重开，请读取待处理事项和未确认门铃。"
+          : "常驻 PM 已安排重开，请读取待处理事项和未确认门铃。",
+      );
+      // C-1115: another standing session's recovery is made known to PM Ops.
+      if (hostOps || (a.role_id === "pm" && a.standing_mode !== "ops"))
         note(
           input,
           draft,
-          recipient.assignment(a.id),
+          recipient.pm_ops(),
           "assignment",
           "6.4/work item assigned",
-          "常驻 PM 已安排重开，请读取待处理事项和未确认门铃。",
+          payloadString(input.event.payload, "notice") ??
+            "常驻会话已安排自动重开。",
         );
       break;
     }

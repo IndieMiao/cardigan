@@ -152,7 +152,9 @@ export function restartStandingSession(
       summary:
         d.actor.kind === "human"
           ? `Standing ${a.role_id === "host_ops" ? "host_ops" : "PM"} session restarted by human`
-          : `Standing ${a.role_id === "host_ops" ? "host_ops" : "PM"} session restarted by host_ops`,
+          : d.tool === "recover_standing_pm" && a.role_id === "host_ops"
+            ? "Standing host_ops session recovered by the system"
+            : `Standing ${a.role_id === "host_ops" ? "host_ops" : "PM"} session restarted by host_ops`,
       finished_at: d.now,
     });
   const { session_ref: _oldSession, ...rest } = a;
@@ -166,7 +168,7 @@ export function restartStandingSession(
     assignment_id: a.id,
     old_runtime_ref: a.runtime_ref ? { ...a.runtime_ref } : null,
     cancelled_run_ids: runs.map((r) => r.id),
-    handoff: `${label}会话由${d.actor.kind === "human" ? "人" : "主机运维"}重开，Assignment 不变，待处理事项仍归你。读取排队门铃对应的 get_updates，再 ack_events。`,
+    handoff: `${label}会话由${d.actor.kind === "human" ? "人" : d.tool === "recover_standing_pm" && a.role_id === "host_ops" ? "系统" : "主机运维"}重开，Assignment 不变，待处理事项仍归你。读取排队门铃对应的 get_updates，再 ack_events。`,
   });
   ensure(
     owned() === before,
@@ -188,6 +190,20 @@ function restartable(d: CommandDraft, id: AssignmentId) {
   const a = d.get("assignments", id);
   if (a.scope === "standing" && a.role_id === "pm") {
     if (!isAdminActor(d.actor)) return standing(d, id);
+  } else if (
+    // C-1115: the system's private recovery of a standing host operator
+    // whose terminal it proved gone (see recoverStandingPm).
+    a.scope === "standing" &&
+    a.role_id === "host_ops" &&
+    d.actor.kind === "system" &&
+    d.tool === "recover_standing_pm"
+  ) {
+    ensure(
+      !hostOpsActionPending(d.state.events, id),
+      "illegal_transition",
+      "A host operation is pending",
+    );
+    return a;
   } else
     ensure(
       isAdminActor(d.actor) &&
