@@ -80,6 +80,7 @@ export type RuleId =
   | "C-1077/completion review other"
   | "C-1077/other answer read"
   | "C-1088/experiment adopted"
+  | "C-1114/check residue occupied"
   | "C-958/distillation"
   | "C-994/comment edited"
   | "D6/missing independent reviewer"

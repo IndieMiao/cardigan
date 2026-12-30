@@ -179,6 +179,13 @@ export class MergeExecutor {
     );
     return next;
   }
+  /** C-1114: reconciliation findings of check residue the host removes itself. */
+  residue<T extends { readonly kind: string; readonly path?: string }>(
+    project: ProjectId,
+    findings: readonly T[],
+  ): T[] {
+    return this.checks ? this.checks.residue(project, findings) : [...findings];
+  }
   /** Resolves when no background check round is in flight. */
   async idle(): Promise<void> {
     await this.serial;

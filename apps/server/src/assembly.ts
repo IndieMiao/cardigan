@@ -475,6 +475,12 @@ export function startControlPlane(options: ControlPlaneOptions): ControlPlane {
           store: options.store,
           git: options.git,
           clock,
+          ...(merge
+            ? {
+                residue: (project: ProjectId, findings) =>
+                  merge.executor.residue(project, findings),
+              }
+            : {}),
           ...(options.reconcileIntervalMs === undefined
             ? {}
             : { intervalMs: options.reconcileIntervalMs }),

@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   mkdtemp,
@@ -8,6 +9,7 @@ import {
   rename,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -85,6 +87,8 @@ async function fixture() {
       resume?: boolean;
       observeOnly?: boolean;
       realProtection?: boolean;
+      clean?: boolean;
+      adopted?: boolean;
     } = {},
   ) => {
     // Only the administrator-owned namespace is synthetic. Directory descriptors,
@@ -109,7 +113,7 @@ except Occupied as error: output('manual_attention', error.reason, error.process
 except Exception: output('manual_attention', 'unverified')
 `;
     const result = spawnSync("python3", ["-I", "-c", code, root], {
-      input: `${JSON.stringify({ project: "p", attempt: "attempt", sha, binding, slots: 1, auth_key: "a".repeat(64), resume: options.resume ?? false, observeOnly: options.observeOnly ?? false })}\nconfirm\n`,
+      input: `${JSON.stringify({ project: "p", attempt: "attempt", sha, binding: options.adopted ? null : binding, slots: 1, auth_key: "a".repeat(64), resume: options.resume ?? false, observeOnly: options.observeOnly ?? false, ...(options.clean ? { clean: true, alias_age: 1800 } : {}), ...(options.adopted ? { adopted: true } : {}) })}\nconfirm\n`,
       encoding: "utf8",
       timeout: 5000,
       env: { PATH: "/usr/bin:/bin" },
@@ -488,4 +492,247 @@ test("presence patrol skips inventory and process scanning, preserves identity c
     status: "manual_attention",
     stage: "repository_identity",
   });
+});
+
+async function alias(
+  root: string,
+  name: string,
+  container?: string,
+  ageSeconds = 0,
+) {
+  const path = join(root, "s", name);
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  if (container) {
+    await mkdir(join(path, "u"), { mode: 0o700 });
+    await symlink(join(container, "runtime"), join(path, "u", "r"));
+    await symlink(join(container, "tmp"), join(path, "u", "t"));
+  }
+  if (ageSeconds) {
+    const at = Date.now() / 1000 - ageSeconds;
+    await utimes(path, at, at);
+  }
+  return path;
+}
+const exists = (path: string) =>
+  lstat(path).then(
+    () => true,
+    () => false,
+  );
+
+test("C-1114: a clean request removes the attempt's worktree, container, registration and alias only", async () => {
+  const f = await fixture();
+  const sibling = join(f.root, "checks", "p", "other");
+  f.git("worktree", "add", "--detach", join(sibling, "worktree"), f.sha);
+  for (const dir of ["runtime", "tmp"])
+    await mkdir(join(f.container, dir), { mode: 0o700 });
+  await writeFile(join(f.worktree, "payload"), "residue");
+  await writeFile(join(f.container, "tmp", "cache"), "residue");
+  await writeFile(join(f.container, "manual-attention.json"), "{}\n");
+  const own = await alias(f.root, "aown", f.container);
+  const other = await alias(f.root, "aother", sibling);
+  const fresh = await alias(f.root, "afresh");
+  const stale = await alias(f.root, "astale", undefined, 3600);
+  const result = f.run({ clean: true });
+  expect(result).toMatchObject({
+    ready: true,
+    status: "cleaned",
+    reason: "complete",
+    stage: "absence",
+    removed: true,
+    processes: [],
+  });
+  for (const path of [f.container, f.registry, own, stale])
+    expect(await exists(path)).toBe(false);
+  for (const path of [sibling, join(sibling, "worktree", ".git"), other, fresh])
+    expect(await exists(path)).toBe(true);
+  const listed = f.git("worktree", "list", "--porcelain");
+  expect(listed).toContain(join(sibling, "worktree"));
+  expect(listed).not.toContain(f.worktree);
+  expect(f.git("rev-parse", "--verify", f.sha)).toBe(f.sha);
+  // The next patrol only confirms absence; its evidence matches the removal.
+  const patrol = f.run({ observeOnly: true });
+  expect(patrol.evidence).toBe(result.evidence);
+  expect(f.run({ clean: true })).toMatchObject({ status: "cleaned" });
+  expect(f.run({ clean: true })).not.toHaveProperty("removed");
+});
+
+test("C-1114: live processes block removal and keep every resource", async () => {
+  const f = await fixture();
+  const own = await alias(f.root, "aown", f.container);
+  await writeFile(join(f.worktree, "payload"), "keep");
+  const result = f.run({
+    clean: true,
+    before:
+      "def scan(roots, objects): raise Occupied([dict(pid=71, state='S', wchan='do_wait')])",
+  });
+  expect(result).toMatchObject({
+    ready: false,
+    status: "manual_attention",
+    reason: "occupied",
+    stage: "processes",
+    processes: [{ pid: 71, state: "S", wchan: "do_wait" }],
+  });
+  expect(await readFile(join(f.worktree, "payload"), "utf8")).toBe("keep");
+  for (const path of [f.registry, own]) expect(await exists(path)).toBe(true);
+});
+
+test("C-1114: a process appearing before a later root stops the removal there", async () => {
+  const f = await fixture();
+  const result = f.run({
+    clean: true,
+    before: `
+scans = 0
+def scan(roots, objects):
+    global scans
+    scans += 1
+    if scans == 3: raise Occupied([dict(pid=72, state='R', wchan='unknown')])
+`,
+  });
+  expect(result).toMatchObject({
+    status: "manual_attention",
+    reason: "occupied",
+  });
+  // The worktree went first; its registration is retained for the retry.
+  expect(await exists(f.worktree)).toBe(false);
+  expect(await exists(f.registry)).toBe(true);
+  expect(f.run({ clean: true })).toMatchObject({
+    status: "cleaned",
+    removed: true,
+  });
+  expect(await exists(f.registry)).toBe(false);
+});
+
+test("C-1114: an entry created after the inventory stops the removal and survives", async () => {
+  const f = await fixture();
+  const result = f.run({
+    clean: true,
+    before: `
+original_remove_tree = remove_tree
+def remove_tree(fd, device, objects, last=()):
+    if os.path.exists(root + '/checks/p/attempt/worktree') and not os.path.exists(root + '/checks/p/attempt/worktree/late'):
+        with open(root + '/checks/p/attempt/worktree/late', 'w') as file: file.write('late')
+    return original_remove_tree(fd, device, objects, last)
+`,
+  });
+  expect(result).toMatchObject({
+    status: "manual_attention",
+    reason: "unverified",
+    stage: "removal",
+  });
+  expect(await readFile(join(f.worktree, "late"), "utf8")).toBe("late");
+  expect(await exists(f.registry)).toBe(true);
+});
+
+test("C-1114: links inside the attempt are removed by name; their targets and other hard links stay", async () => {
+  const f = await fixture();
+  const outside = join(f.root, "keep");
+  await writeFile(outside, "keep");
+  await symlink(outside, join(f.worktree, "link"));
+  const store = join(f.root, "store-file");
+  await writeFile(store, "package");
+  await link(store, join(f.worktree, "package.js"));
+  // Without a cleaning request the shared link still refuses the inventory.
+  expect(f.run()).toMatchObject({
+    status: "manual_attention",
+    stage: "inventory",
+  });
+  expect(f.run({ clean: true })).toMatchObject({
+    status: "cleaned",
+    removed: true,
+  });
+  expect(await readFile(outside, "utf8")).toBe("keep");
+  expect(await readFile(store, "utf8")).toBe("package");
+  expect(await exists(f.container)).toBe(false);
+});
+
+test.each(["container", "registration", "worktree"] as const)(
+  "C-1114: a retry resumes after a partial removal (only the %s is gone)",
+  async (gone) => {
+    const f = await fixture();
+    if (gone === "registration") await rm(f.registry, { recursive: true });
+    else if (gone === "worktree") await rm(f.worktree, { recursive: true });
+    else {
+      await rm(f.container, { recursive: true });
+    }
+    expect(f.run({ clean: true })).toMatchObject({
+      ready: true,
+      status: "cleaned",
+      removed: true,
+    });
+    for (const path of [f.container, f.registry])
+      expect(await exists(path)).toBe(false);
+  },
+);
+
+test("C-1114: an empty attempt container left by an interrupted cleanup is removed", async () => {
+  const f = await fixture();
+  f.git("worktree", "remove", f.worktree);
+  const own = await alias(f.root, "aempty", undefined, 3600);
+  expect(await exists(f.container)).toBe(true);
+  expect(f.run({ clean: true })).toMatchObject({
+    status: "cleaned",
+    removed: true,
+  });
+  for (const path of [f.container, own]) expect(await exists(path)).toBe(false);
+});
+
+test("C-1114: a replaced instance or a foreign backlink is never removed, even when cleaning", async () => {
+  const f = await fixture();
+  await rename(f.worktree, `${f.worktree}-old`);
+  await mkdir(f.worktree, { mode: 0o700 });
+  expect(f.run({ clean: true })).toMatchObject({
+    status: "manual_attention",
+    stage: "target_identity",
+  });
+  expect(await exists(f.registry)).toBe(true);
+  const g = await fixture();
+  await writeFile(join(g.registry, "gitdir"), `${g.root}/elsewhere/.git\n`);
+  expect(g.run({ clean: true })).toMatchObject({
+    status: "manual_attention",
+    stage: "registration",
+  });
+  expect(await exists(g.worktree)).toBe(true);
+  const h = await fixture();
+  await writeFile(join(h.registry, "HEAD"), `${"b".repeat(40)}\n`);
+  expect(h.run({ clean: true })).toMatchObject({ stage: "registration" });
+  expect(await exists(h.worktree)).toBe(true);
+});
+
+test("C-1114: an adopted attempt is identified by its backlinks, never by the host", async () => {
+  const f = await fixture();
+  const sibling = join(f.root, "checks", "p", "other", "worktree");
+  f.git("worktree", "add", "--detach", sibling, f.sha);
+  expect(f.run({ adopted: true, observeOnly: true })).toMatchObject({
+    stage: "presence",
+  });
+  expect(f.run({ adopted: true })).toMatchObject({
+    status: "manual_attention",
+    stage: "request",
+  });
+  expect(f.run({ adopted: true, clean: true })).toMatchObject({
+    status: "cleaned",
+    removed: true,
+  });
+  expect(await exists(f.registry)).toBe(false);
+  expect(await exists(sibling)).toBe(true);
+  expect(f.git("worktree", "list", "--porcelain")).toContain(sibling);
+
+  // Worktree directory already gone: the registration is found by its gitdir.
+  const g = await fixture();
+  await rm(g.container, { recursive: true });
+  expect(g.run({ adopted: true, clean: true })).toMatchObject({
+    status: "cleaned",
+    removed: true,
+  });
+  expect(await exists(g.registry)).toBe(false);
+
+  // A worktree whose .git points outside the base repository is refused.
+  const h = await fixture();
+  await writeFile(join(h.worktree, ".git"), `gitdir: ${h.root}/elsewhere\n`);
+  expect(h.run({ adopted: true, clean: true })).toMatchObject({
+    status: "manual_attention",
+    stage: "repository_identity",
+  });
+  expect(await exists(h.worktree)).toBe(true);
+  expect(await exists(h.registry)).toBe(true);
 });

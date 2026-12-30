@@ -1,5 +1,7 @@
 import {
   DEFAULT_CHECK_RECOVERY_INSPECTION_MS,
+  DEFAULT_CHECK_RECOVERY_OCCUPIED_LIMIT_MS,
+  DEFAULT_CHECK_RECOVERY_RETRY_CAP_MS,
   DEFAULT_FRAMEWORK_WAIT_REMINDER_MS,
   DEFAULT_MCP_HANDSHAKE_TIMEOUT_MS,
   DEFAULT_MERGE_BLOCKED_REMINDER_MS,
@@ -80,6 +82,9 @@ export interface ServerConfig {
   readonly checkCleanupGraceMs?: number;
   /** Q-618: five minutes by default, configurable in trusted host environment. */
   readonly recoveryInspectionIntervalMs?: number;
+  /** C-1114: residue cleanup retry cap and process occupation limit. */
+  readonly recoveryRetryCapMs?: number;
+  readonly recoveryOccupiedLimitMs?: number;
   readonly backupIntervalMs?: number;
   /** C-637: off-peak central repository maintenance (host local time); undefined is off. */
   readonly centralMaintenanceWindow?: MaintenanceWindow;
@@ -161,6 +166,8 @@ export interface ServerEnv extends ExecutionEnv {
   readonly CARDIGAN_RECONCILE_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_CHECK_CLEANUP_GRACE_MS?: string | undefined;
   readonly CARDIGAN_CHECK_RECOVERY_INSPECTION_INTERVAL_MS?: string | undefined;
+  readonly CARDIGAN_CHECK_RECOVERY_RETRY_CAP_MS?: string | undefined;
+  readonly CARDIGAN_CHECK_RECOVERY_OCCUPIED_LIMIT_MS?: string | undefined;
   readonly CARDIGAN_BACKUP_INTERVAL_MS?: string | undefined;
   readonly CARDIGAN_CENTRAL_MAINTENANCE_WINDOW?: string | undefined;
   readonly CARDIGAN_CENTRAL_MAINTENANCE_INTERVAL_MS?: string | undefined;
@@ -428,6 +435,16 @@ export function resolveServerConfig(env: ServerEnv): ServerConfig {
       env.CARDIGAN_CHECK_RECOVERY_INSPECTION_INTERVAL_MS,
       "CARDIGAN_CHECK_RECOVERY_INSPECTION_INTERVAL_MS",
       DEFAULT_CHECK_RECOVERY_INSPECTION_MS,
+    ),
+    recoveryRetryCapMs: interval(
+      env.CARDIGAN_CHECK_RECOVERY_RETRY_CAP_MS,
+      "CARDIGAN_CHECK_RECOVERY_RETRY_CAP_MS",
+      DEFAULT_CHECK_RECOVERY_RETRY_CAP_MS,
+    ),
+    recoveryOccupiedLimitMs: interval(
+      env.CARDIGAN_CHECK_RECOVERY_OCCUPIED_LIMIT_MS,
+      "CARDIGAN_CHECK_RECOVERY_OCCUPIED_LIMIT_MS",
+      DEFAULT_CHECK_RECOVERY_OCCUPIED_LIMIT_MS,
     ),
     cleanupIntervalMs: interval(
       env.CARDIGAN_CLEANUP_INTERVAL_MS,

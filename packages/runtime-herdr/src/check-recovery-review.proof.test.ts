@@ -84,6 +84,7 @@ async function fixture() {
       atAuthorize?: string;
       resume?: boolean;
       realProtection?: boolean;
+      clean?: boolean;
     } = {},
   ) => {
     // Only the administrator-owned namespace is synthetic. Directory descriptors,
@@ -108,7 +109,7 @@ except Occupied as error: output('manual_attention', error.reason, error.process
 except Exception: output('manual_attention', 'unverified')
 `;
     const result = spawnSync("python3", ["-I", "-c", code, root], {
-      input: `${JSON.stringify({ project: "p", attempt: "attempt", sha, binding, slots: 1, auth_key: "a".repeat(64), resume: options.resume ?? false })}\ndelete\n`,
+      input: `${JSON.stringify({ project: "p", attempt: "attempt", sha, binding, slots: 1, auth_key: "a".repeat(64), resume: options.resume ?? false, ...(options.clean ? { clean: true, alias_age: 1800 } : {}) })}\n${options.clean ? "confirm" : "delete"}\n`,
       encoding: "utf8",
       timeout: 5000,
       env: { PATH: "/usr/bin:/bin" },
@@ -165,6 +166,31 @@ def same(path, fd, expected):
   expect(result.status).toBe("manual_attention");
   // Before the interleaving there are exactly .git and payload in this directory.
   expect(await readdir(join(f.root, "moved-outside-attempt"))).toHaveLength(2);
+});
+
+test("review proof (C-1114): with cleaning, a directory moved out after the last path check keeps its payload", async () => {
+  const f = await fixture();
+  await writeFile(join(f.worktree, "payload"), "must survive outside attempt");
+  const result = f.run({
+    clean: true,
+    before: `
+original_same = same
+moved = False
+def same(path, fd, expected):
+    global moved
+    value = original_same(path, fd, expected)
+    if not moved and path == root + '/checks/p/attempt/worktree':
+        os.rename(path, root + '/moved-outside-attempt')
+        moved = True
+    return value
+`,
+  });
+  // Removal walks names below the pinned container, never the moved descriptor.
+  expect(result.status).not.toBe("cleaned");
+  expect(await readdir(join(f.root, "moved-outside-attempt"))).toHaveLength(2);
+  expect(
+    await readFile(join(f.root, "moved-outside-attempt", "payload"), "utf8"),
+  ).toBe("must survive outside attempt");
 });
 
 test.each([

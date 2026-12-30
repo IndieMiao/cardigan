@@ -113,17 +113,22 @@ test.each([31, 32])(
             '{"status":"manual_attention"}',
           );
       }
+      // C-1114 later adds retry columns and an adoption trigger, and queues
+      // uncleaned registrations for one full inspection (state and due time);
+      // the v32 projections and their other columns stay as they were.
       const recovery = () => ({
         schema: store.database
           .prepare(
-            "SELECT type,name,sql FROM sqlite_master WHERE name LIKE 'check_recovery%' ORDER BY name",
+            "SELECT type,name,sql FROM sqlite_master WHERE name LIKE 'check_recovery%' AND name NOT IN ('check_recovery_registrations','check_recovery_adoption_insert') ORDER BY name",
           )
           .all(),
         attempts: store.database
           .prepare("SELECT * FROM check_recovery_attempts")
           .all(),
         registrations: store.database
-          .prepare("SELECT * FROM check_recovery_registrations")
+          .prepare(
+            "SELECT project_id,registration_id,card_id,attempt_id,candidate_sha,executor_key,binding,result,evidence_key,revision FROM check_recovery_registrations",
+          )
           .all(),
       });
       const recoveryBefore = publishedVersion === 32 ? recovery() : undefined;

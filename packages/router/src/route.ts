@@ -2602,6 +2602,40 @@ export function routeEvent(input: RouteInput): RouteResult {
         );
       break;
     }
+    case "merge_check_recovery_escalated": {
+      // C-1114: processes kept an ended check's residue past the limit. Host
+      // ops (never the external operator or the owner) takes it; without an
+      // internal host ops session it falls back to PM.
+      const pids = ((input.event.payload as { processes?: unknown } | null)
+        ?.processes ?? []) as { pid?: unknown }[];
+      const summary = `检查 ${payloadString(input.event.payload, "attempt_id") ?? ""} 的残留目录被进程占用超过上限，自动清理仍在等待，请在执行器 ${payloadString(input.event.payload, "executor") ?? ""} 上处理：PID ${pids.map((p) => String(p?.pid)).join("、")}`;
+      const hosts = input.snapshot.assignments.filter(
+        (a) =>
+          a.scope === "standing" &&
+          a.role_id === "host_ops" &&
+          a.status === "active" &&
+          !a.external,
+      );
+      for (const a of hosts)
+        note(
+          input,
+          draft,
+          recipient.assignment(a.id),
+          "run_attention",
+          "C-1114/check residue occupied",
+          summary,
+        );
+      if (!hosts.length)
+        note(
+          input,
+          draft,
+          recipient.pm_ops(),
+          "run_attention",
+          "C-1114/check residue occupied",
+          summary,
+        );
+      break;
+    }
     case "run_preparation_stalled": {
       // C-738: a used-up retry budget goes to PM through its pm_ops handoff,
       // never to host ops.
