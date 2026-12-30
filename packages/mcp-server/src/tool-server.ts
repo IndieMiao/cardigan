@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isGroupReadTool } from "@cardigan/domain";
+import { isGroupTool } from "@cardigan/domain";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { toJsonSchemaCompat } from "@modelcontextprotocol/sdk/server/zod-json-schema-compat.js";
 import {
@@ -484,9 +484,9 @@ export function createMcpServer(options: ToolServerOptions): Server {
     }
 
     // C-675: full numbers of the token's project (`CDG-C-34`) work like short ones.
-    // C-1106: the read-only group tools take other projects' full numbers and
+    // C-1106/C-1108: the group tools take other projects' full numbers and
     // resolve them against the caller's project group themselves.
-    const qualified = isGroupReadTool(toolName)
+    const qualified = isGroupTool(toolName)
       ? { ok: true as const, value: request.params.arguments ?? {} }
       : resolveQualifiedToolArgs(request.params.arguments ?? {}, {
           id: identity.actor.project_id,

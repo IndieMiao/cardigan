@@ -31,6 +31,7 @@ export const HOST_OPS_FORBIDDEN_TOOLS = [
   "withdraw_story_proposal",
   "list_group_cards",
   "get_group_card",
+  "post_group_comment",
   "triage_human_action",
   "complete_host_action",
   "submit_delivery",

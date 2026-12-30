@@ -275,6 +275,8 @@ describe("tool and worktree boundaries", () => {
           // C-1106: same-group reads are the standing PM's.
           "list_group_cards",
           "get_group_card",
+          // C-1108: and so is commenting on a same-group card.
+          "post_group_comment",
         ].includes(tool);
         const expected = tool.startsWith("host_ops_")
           ? false

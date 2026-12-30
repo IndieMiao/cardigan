@@ -10,7 +10,7 @@ import { HOST_OPS_TOOLS } from "./host-ops.js";
 import { isAdminActor } from "./human-identity.js";
 import type { ProjectId } from "./ids.js";
 import { MEMORY_AGENT_TOOLS } from "./memory.js";
-import { GROUP_READ_TOOLS } from "./project-group.js";
+import { GROUP_TOOLS } from "./project-group.js";
 import { SHARED_FILE_TOOLS } from "./shared-files.js";
 import { RESOLVE_ATTENTION_TOOL } from "./standing.js";
 
@@ -115,8 +115,8 @@ export const STANDING_ROLE_TOOLS = [
   "assign",
   "release_assignment",
   "project_snapshot",
-  // C-1106: read-only cards of same-group projects.
-  ...GROUP_READ_TOOLS,
+  // C-1106: read-only cards of same-group projects; C-1108: comments there.
+  ...GROUP_TOOLS,
   "list_needs_you",
   "list_templates",
   "list_roles",
@@ -152,8 +152,8 @@ export const STANDING_ONLY_TOOLS = [
   "withdraw_decision",
   // C-1090: only the standing PM (or the human) withdraws a story proposal.
   "withdraw_story_proposal",
-  // C-1106: only the standing PM Office/Ops reads same-group projects.
-  ...GROUP_READ_TOOLS,
+  // C-1106/C-1108: only the standing PM Office/Ops reaches same-group projects.
+  ...GROUP_TOOLS,
 ] as const satisfies readonly ToolName[];
 /**
  * Who may hold a standing-only tool: the project's standing PM (Office or

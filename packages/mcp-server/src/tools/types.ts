@@ -4,7 +4,7 @@ import {
   holdsPublicationTool,
   holdsResolveAttention,
   holdsStandingOnlyTools,
-  isGroupReadTool,
+  isGroupTool,
   isMemoryReviewer,
   isStandingOnlyTool,
   managedPmOffice,
@@ -113,7 +113,7 @@ export function visibleTools(
       (tool.name !== "resolve_attention" ||
         holdsResolveAttention(assignment)) &&
       (!isStandingOnlyTool(tool.name) || holdsStandingOnlyTools(assignment)) &&
-      // C-1106: same-group reads are PM Office/Ops only.
-      (!isGroupReadTool(tool.name) || holdsGroupReadTools(assignment)),
+      // C-1106/C-1108: same-group tools are PM Office/Ops only.
+      (!isGroupTool(tool.name) || holdsGroupReadTools(assignment)),
   );
 }

@@ -441,6 +441,8 @@ test("legacy PM tools exclude Ops instructions; concurrent attachment uploads an
           // C-1106: same-group reads need an explicit Office or Ops mode.
           "list_group_cards",
           "get_group_card",
+          // C-1108: so does commenting on a same-group card.
+          "post_group_comment",
         ].includes(name),
     ).sort(),
   );

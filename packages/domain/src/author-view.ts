@@ -1,6 +1,12 @@
 import type { CommandState } from "./commands/core.js";
 import type { Employee } from "./employee.js";
-import type { Author, Decision } from "./entities.js";
+import type {
+  Author,
+  Decision,
+  Event,
+  GroupCommentSource,
+  TimelineEntry,
+} from "./entities.js";
 import {
   humanMemberOf,
   isHumanAuthor,
@@ -8,6 +14,7 @@ import {
 } from "./human-identity.js";
 import type { MemberId } from "./ids.js";
 import { activeOwner, type MemberView } from "./member.js";
+import { groupCommentAuthorDisplay } from "./project-group.js";
 
 export type EmployeeView = Pick<Employee, "id" | "name" | "title" | "avatar">;
 export interface AuthorView {
@@ -78,6 +85,44 @@ export function authorView(state: AuthorState, author: Author): AuthorView {
             ? "系统"
             : `未命名的 ${assignment?.role_id ?? "Agent"}`),
   };
+}
+
+/**
+ * C-1108: a timeline entry's author. A same-group PM's comment is stored as
+ * `system` and reads as its source project and speaker
+ * (`FNKA · 王熙凤（PM Office）`), never as this project's system or people.
+ */
+export function entryAuthorView(
+  state: AuthorState,
+  entry: {
+    readonly author: Author;
+    readonly group_source?: TimelineEntry["group_source"] | undefined;
+  },
+): AuthorView {
+  if (!entry.group_source) return authorView(state, entry.author);
+  return {
+    member: null,
+    employee: null,
+    author_role: null,
+    author_display: groupCommentAuthorDisplay(entry.group_source),
+  };
+}
+
+/** C-1108: the speaker of a system-written cross-project comment event. */
+export function eventGroupSource(
+  event: Pick<Event, "type" | "actor" | "payload">,
+): GroupCommentSource | undefined {
+  if (event.type !== "comment_posted" || event.actor.kind !== "system")
+    return undefined;
+  const p = event.payload;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return undefined;
+  const source = (p as Record<string, unknown>).group_source;
+  return source &&
+    typeof source === "object" &&
+    typeof (source as GroupCommentSource).project_code === "string" &&
+    typeof (source as GroupCommentSource).assignment_id === "string"
+    ? (source as GroupCommentSource)
+    : undefined;
 }
 
 /** Deliveries/reviews belong to the originating Run, not today's work-item owner. */

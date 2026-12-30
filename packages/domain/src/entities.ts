@@ -104,6 +104,8 @@ export const toolNames = [
   // C-1106: standing PM reads same-group projects' cards (read only).
   "list_group_cards",
   "get_group_card",
+  // C-1108: standing PM comments on a same-group project's card.
+  "post_group_comment",
   "list_needs_you",
   "list_templates",
   "list_roles",
@@ -1268,7 +1270,29 @@ export interface TimelineEntry {
    * original). Agent reads leave it out and see only the latest body.
    */
   readonly revisions?: readonly CommentRevision[];
+  /**
+   * C-1108: a comment a standing PM of another project in the same group
+   * left here (`author` is `system`); who wrote it, from which project.
+   */
+  readonly group_source?: GroupCommentSource;
   readonly created_at: Timestamp;
+}
+/**
+ * C-1108: the speaker of a cross-project comment, as recorded when it was
+ * posted. Numbers are full (`FNKA-A-12`) so they never read as this
+ * project's own.
+ */
+export interface GroupCommentSource {
+  readonly project_id: ProjectId;
+  readonly project_code: string;
+  /** The speaker's Assignment in its own project, full (`FNKA-A-12`). */
+  readonly assignment_id: string;
+  readonly standing_mode: "office" | "ops";
+  readonly employee_id: EmployeeId | null;
+  /** The employee's name when posted; null for a nameless Assignment. */
+  readonly employee_name: string | null;
+  /** The speaker's own card this is about, full (`FNKA-C-5`). */
+  readonly source_card_id?: string;
 }
 /** C-994: the "已编辑" marker of a comment. */
 export interface CommentEdited {
