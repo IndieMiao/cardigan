@@ -174,8 +174,9 @@ test.each([30, 31])(
     let store = Store.open({ dbPath });
     stores.push(store);
     let journal = new CheckRecoveryJournal(store);
+    // C-1114 queues the diagnosed-only registration for one full inspection.
     expect(journal.get(project, registration.id)).toMatchObject({
-      state: "manual_attention",
+      state: "pending",
       result: { status: "manual_attention", reason: "unverified" },
     });
     expect(
@@ -192,7 +193,7 @@ test.each([30, 31])(
     journal = new CheckRecoveryJournal(store);
     expect(store.migrate()).toEqual([]);
     expect(journal.get(project, registration.id)).toMatchObject({
-      state: "manual_attention",
+      state: "pending",
       next_inspection_at: "2099-01-01T00:00:00.000Z",
       revision: 1,
     });
@@ -290,4 +291,158 @@ test("C-391: project-stream batch attempts share the recovery projection and rej
   expect(f.journal.check(project, card, "attempt")?.status).toBe("running");
   append("interrupted");
   expect(f.journal.check(project, card, "attempt")?.status).toBe("interrupted");
+});
+
+test("C-1114: a system adoption creates one journal row; forged or repeated adoptions do not", () => {
+  const f = fixture();
+  f.check("interrupted");
+  const adopt = (actor = system) =>
+    f.append(
+      "merge_check_residue_adopted",
+      {
+        attempt_id: "attempt",
+        candidate_sha: "a".repeat(40),
+        executor_key: "executor",
+      },
+      actor,
+    );
+  adopt(human);
+  expect(f.journal.registration(project, "attempt")).toBeUndefined();
+  const adopted = adopt();
+  adopt();
+  expect(f.journal.registration(project, "attempt")).toMatchObject({
+    registration_id: adopted.id,
+    card_id: card,
+    binding: { adopted: true },
+    state: "pending",
+    retries: 0,
+    occupied_since: null,
+    escalated_at: null,
+  });
+  expect(f.journal.due(project, "executor", now)).toHaveLength(1);
+  expect(f.journal.attempt(project, "attempt")).toMatchObject({
+    card_id: card,
+    check: { status: "interrupted" },
+  });
+  expect(f.journal.attempt(project, "other")).toBeUndefined();
+});
+
+test("C-1114: retry bookkeeping settles with its revision; a held slot only counts a retry and recheck resets it", () => {
+  const f = fixture();
+  f.check("failed");
+  const registration = f.register();
+  const row = required(f.journal.due(project, "executor", now)[0]);
+  const revision = required(
+    f.store.uow.run(() => f.journal.claim(project, row, now)),
+  );
+  const occupied = {
+    status: "manual_attention",
+    reason: "occupied",
+    processes: [{ pid: 7, state: "S", wchan: "do_wait" }],
+  } as const;
+  expect(
+    f.store.uow.run(() =>
+      f.journal.settle(project, row, revision, occupied, "e", {
+        retries: 1,
+        occupied_since: now,
+        escalated_at: null,
+      }),
+    ),
+  ).toBe(true);
+  expect(f.store.uow.run(() => f.journal.retried(project, row, revision))).toBe(
+    true,
+  );
+  expect(
+    f.store.uow.run(() => f.journal.retried(project, row, revision + 1)),
+  ).toBe(false);
+  expect(f.journal.get(project, registration.id)).toMatchObject({
+    state: "manual_attention",
+    retries: 2,
+    occupied_since: now,
+    escalated_at: null,
+  });
+  // Omitted bookkeeping keeps the stored values.
+  const current = required(f.journal.get(project, registration.id));
+  expect(
+    f.store.uow.run(() =>
+      f.journal.settle(project, current, revision, occupied, "e"),
+    ),
+  ).toBe(true);
+  expect(f.journal.get(project, registration.id)?.retries).toBe(2);
+  f.store.uow.run(() => f.journal.recheck(human, project, registration.id));
+  expect(f.journal.get(project, registration.id)).toMatchObject({
+    state: "pending",
+    retries: 0,
+    occupied_since: now,
+  });
+});
+
+test("C-1114: upgrading keeps existing registrations and starts their retry bookkeeping empty", () => {
+  const root = mkdtempSync(join(tmpdir(), "cg-recovery-cleanup-upgrade-"));
+  roots.push(root);
+  const migrations = join(root, "previous");
+  mkdirSync(migrations);
+  for (const m of listMigrations(defaultMigrationsDir).filter(
+    (m) => m.name !== "check_recovery_cleanup",
+  ))
+    writeFileSync(
+      join(migrations, `${String(m.version).padStart(4, "0")}_${m.name}.sql`),
+      m.sql,
+    );
+  const dbPath = join(root, "state.sqlite");
+  const old = fixture(Store.open({ dbPath, migrationsDir: migrations }));
+  old.check("failed");
+  const registration = old.register();
+  old.append("merge_check_finished", {
+    attempt_id: "done",
+    candidate_sha: "a".repeat(40),
+    status: "failed",
+  });
+  const cleaned = old.append("merge_check_checkout_registered", {
+    attempt_id: "done",
+    candidate_sha: "a".repeat(40),
+    executor_key: "executor",
+    binding: {},
+  });
+  const manual = {
+    status: "manual_attention",
+    reason: "unverified",
+    stage: "registration",
+    processes: [],
+  } as const;
+  for (const [row, result] of [
+    [registration.id, manual],
+    [cleaned.id, { status: "cleaned", reason: "complete", processes: [] }],
+  ] as const)
+    old.store.database
+      .prepare(
+        "UPDATE check_recovery_registrations SET state=?, result=?, evidence_key='e', next_inspection_at='2099-01-01T00:00:00.000Z' WHERE registration_id=?",
+      )
+      .run(result.status, JSON.stringify(result), row);
+  const before = required(old.journal.get(project, registration.id));
+  const done = required(old.journal.get(project, cleaned.id));
+  stores.splice(stores.indexOf(old.store), 1);
+  old.store.close();
+  const store = Store.open({ dbPath });
+  stores.push(store);
+  const journal = new CheckRecoveryJournal(store);
+  // A diagnosed-only registration gets one full inspection, keeping its result.
+  expect(journal.get(project, registration.id)).toEqual({
+    ...before,
+    state: "pending",
+    next_inspection_at: "",
+    retries: 0,
+    occupied_since: null,
+    escalated_at: null,
+  });
+  expect(journal.get(project, cleaned.id)).toEqual({
+    ...done,
+    retries: 0,
+    occupied_since: null,
+    escalated_at: null,
+  });
+  expect(
+    journal.due(project, "executor", now).map((r) => r.registration_id),
+  ).toEqual([registration.id]);
+  expect(store.migrate()).toEqual([]);
 });

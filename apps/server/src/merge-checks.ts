@@ -226,6 +226,9 @@ export interface MergeCheckOptions {
   readonly sweep?: typeof sweepCheckoutOrphans;
   readonly recover?: typeof recoverCheckDirectory;
   readonly recoveryInspectionIntervalMs?: number;
+  /** C-1114: residue cleanup retry cap and process occupation limit. */
+  readonly recoveryRetryCapMs?: number;
+  readonly recoveryOccupiedLimitMs?: number;
   readonly repositoryRetryDelaysMs?: readonly number[];
   /** Total lock wait before host ops is reminded; the check stays queued. */
   readonly repositoryWaitAlertMs?: number;
@@ -394,6 +397,12 @@ export class MergeChecks {
       ...(options.recoveryInspectionIntervalMs !== undefined
         ? { inspectionIntervalMs: options.recoveryInspectionIntervalMs }
         : {}),
+      ...(options.recoveryRetryCapMs !== undefined
+        ? { retryCapMs: options.recoveryRetryCapMs }
+        : {}),
+      ...(options.recoveryOccupiedLimitMs !== undefined
+        ? { occupiedLimitMs: options.recoveryOccupiedLimitMs }
+        : {}),
       ...(options.recover ? { recover: options.recover } : {}),
     });
     this.prechecks = new AuthorPrechecks({
@@ -505,6 +514,13 @@ export class MergeChecks {
   }
   configured(project: ProjectId): boolean {
     return this.options.configuration.forProject(project).status !== "disabled";
+  }
+  /** C-1114: residue findings the check recovery journal takes over. */
+  residue<T extends { readonly kind: string; readonly path?: string }>(
+    project: ProjectId,
+    findings: readonly T[],
+  ): T[] {
+    return this.recovery.residue(project, findings);
   }
   private fenced(project: string): boolean {
     const settings = this.options.configuration.forProject(project);

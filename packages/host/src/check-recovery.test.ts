@@ -378,34 +378,42 @@ test("ignores a forged terminal event and never switches a persisted attempt to 
   expect(f.recover).not.toHaveBeenCalled();
 });
 
-test("a clear snapshot without exclusion remains manual, with no destructive journal or repeat notice", async () => {
+test("C-1114: a legacy clear snapshot is retried with an explicit cleaning request, quietly until it is removed", async () => {
   const f = setup();
   f.check("running");
   f.register();
   f.check("failed");
-  f.recover.mockResolvedValue({
+  f.recover.mockResolvedValueOnce({
     status: "manual_attention",
     reason: "exclusion_unproven",
     processes: [],
   });
   await f.service.sweep(f.project);
+  f.recover.mockImplementationOnce(async (_execution, input) => {
+    expect(input).toMatchObject({ clean: true });
+    expect(input.observeOnly).toBeUndefined();
+    input.confirmAbsence();
+    return {
+      status: "cleaned",
+      reason: "complete",
+      stage: "absence",
+      removed: true,
+      processes: [],
+    };
+  });
+  f.advance();
   await f.service.sweep(f.project);
+  expect(f.recover).toHaveBeenCalledTimes(2);
+  expect(f.recover.mock.calls[0]?.[1]).toMatchObject({ clean: true });
   expect(
-    f.events().filter((e) => e.type === "merge_check_recovery_requested"),
-  ).toHaveLength(1);
-  expect(
-    f
-      .events()
-      .some(
-        (e) =>
-          e.type === "merge_check_recovery_deleting" ||
-          e.type === "merge_check_recovery_absence_confirmed",
-      ),
-  ).toBe(false);
+    f.events().filter((e) => e.type === "merge_check_recovery_finished"),
+  ).toHaveLength(2);
   const notices = f.options.store.uow
     .read((tx) => tx.timeline.list(f.project))
-    .filter((e) => e.body.includes("不能阻止扫描后的新占用"));
-  expect(notices).toHaveLength(1);
+    .map((e) => e.body);
+  expect(notices).toEqual([
+    "检查 attempt 的残留目录、别名及 Git 登记已自动清理。",
+  ]);
 });
 
 test("100 dispatches plus a restart never repeat fast recovery; explicit recheck reactivates it", async () => {
@@ -551,10 +559,11 @@ test("25 unchanged registrations over 60 simulated minutes and a database reopen
       : [{ pid: 12, state: "D", wchan: "exit_mm" }],
   }));
   await service.sweep(f.project);
-  expect(counts()).toEqual({ events: 100, timeline: 50, notifications: 0 });
+  // C-1114: live processes are retried quietly (no person needed yet).
+  expect(counts()).toEqual({ events: 100, timeline: 25, notifications: 0 });
   f.advance(300_000);
   await service.sweep(f.project);
-  expect(counts()).toEqual({ events: 100, timeline: 50, notifications: 0 });
+  expect(counts()).toEqual({ events: 100, timeline: 25, notifications: 0 });
   console.info(
     "C-329 synthetic counts",
     JSON.stringify({
@@ -566,7 +575,7 @@ test("25 unchanged registrations over 60 simulated minutes and a database reopen
       reopens: 1,
       first,
       unchangedAdded: { events: 0, timeline: 0, notifications: 0 },
-      changedAdded: { events: 50, timeline: 25, notifications: 0 },
+      changedAdded: { events: 50, timeline: 0, notifications: 0 },
     }),
   );
 }, 15_000);
@@ -649,10 +658,11 @@ test("cleaned evidence is revisited and authenticated reappearance causes exactl
   });
   await f.service.sweep(f.project);
   f.advance();
+  // A reappeared directory is another instance than the trusted binding.
   f.recover.mockImplementation(async (_execution, input) => ({
     status: "manual_attention",
-    reason: input.observeOnly ? "unverified" : "exclusion_unproven",
-    stage: input.observeOnly ? "presence" : "exclusion",
+    reason: "unverified",
+    stage: input.observeOnly ? "presence" : "target_identity",
     evidence: "b".repeat(64),
     processes: [],
   }));
@@ -917,8 +927,8 @@ test("C-1101: a held slot lock on later patrols never re-requests recovery of a 
   // A busy round is not a skip: an authenticated reappearance is still found.
   f.recover.mockImplementation(async (_execution, input) => ({
     status: "manual_attention",
-    reason: input.observeOnly ? "unverified" : "exclusion_unproven",
-    stage: input.observeOnly ? "presence" : "exclusion",
+    reason: "unverified",
+    stage: input.observeOnly ? "presence" : "target_identity",
     evidence: "d".repeat(64),
     processes: [],
   }));
@@ -952,9 +962,9 @@ test("C-1101: a busy first inspection finishes on the next retry and then stays 
   });
   f.advance();
   await f.service.sweep(f.project);
+  // C-1114: a busy registration is retried with a full cleaning inspection.
   expect(f.recover.mock.calls.map(([, i]) => !!i.observeOnly)).toEqual([
     false,
-    true,
     false,
   ]);
   expect(recoveryAudit(f)).toEqual({
@@ -984,8 +994,8 @@ test("C-1101: a held slot lock keeps a manual conclusion without repeating its n
   f.check("failed");
   f.recover.mockResolvedValueOnce({
     status: "manual_attention",
-    reason: "exclusion_unproven",
-    stage: "exclusion",
+    reason: "unverified",
+    stage: "registration",
     evidence: "e".repeat(64),
     processes: [],
   });
@@ -1005,4 +1015,306 @@ test("C-1101: a held slot lock keeps a manual conclusion without repeating its n
       .read((tx) => tx.timeline.list(f.project))
       .filter((e) => e.body.includes("待人工处理")),
   ).toHaveLength(1);
+});
+
+const OCCUPIED = {
+  status: "manual_attention",
+  reason: "occupied",
+  stage: "processes",
+  processes: [{ pid: 4242, state: "S", wchan: "do_wait" }],
+} as const;
+const occupy = (f: ReturnType<typeof setup>, attempt = "attempt") =>
+  f.options.store.database
+    .prepare(`INSERT INTO merge_check_capacity
+    (project_id, attempt_id, machine_id, owner_pid, owner_start, owner_machine) VALUES (?, ?, ?, ?, ?, ?)`)
+    .run(f.project, attempt, "fixture", 1, "fixture-owner", null);
+const timeline = (f: ReturnType<typeof setup>) =>
+  f.options.store.uow
+    .read((tx) => tx.timeline.list(f.project))
+    .map((e) => e.body);
+
+test("C-1114: a terminal attempt whose run still holds check capacity is not inspected until it is released", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  // A superseded precheck is terminal at once; its executor run stops later.
+  f.check("interrupted");
+  occupy(f);
+  await f.service.sweep(f.project);
+  expect(f.recover).not.toHaveBeenCalled();
+  f.options.store.database.exec("DELETE FROM merge_check_capacity");
+  await f.service.sweep(f.project);
+  expect(f.recover).toHaveBeenCalledOnce();
+  expect(f.recover.mock.calls[0]?.[1]).toMatchObject({
+    clean: true,
+    binding,
+  });
+});
+
+test("C-1114: live processes are waited for with backoff, go to host ops once after the limit and are then cleaned", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("timed_out");
+  f.recover.mockResolvedValue(OCCUPIED);
+  const service = new CheckRecovery({
+    ...f.options,
+    inspectionIntervalMs: 60_000,
+    retryCapMs: 4 * 60_000,
+    occupiedLimitMs: 10 * 60_000,
+  });
+  const calls: number[] = [];
+  for (let minute = 0; minute <= 20; minute++) {
+    const before = f.recover.mock.calls.length;
+    await service.sweep(f.project);
+    if (f.recover.mock.calls.length > before) calls.push(minute);
+    f.advance();
+  }
+  // 1, 2, 4, then the 4 minute cap.
+  expect(calls).toEqual([0, 1, 3, 7, 11, 15, 19]);
+  expect(f.recover.mock.calls.every(([, i]) => i.clean === true)).toBe(true);
+  const escalated = f
+    .events()
+    .filter((e) => e.type === "merge_check_recovery_escalated");
+  expect(escalated).toHaveLength(1);
+  expect(escalated[0]?.payload).toMatchObject({
+    attempt_id: "attempt",
+    executor: "fixture",
+    occupied_since: now,
+    processes: OCCUPIED.processes,
+  });
+  // The residue stays; nothing asks a person or the external operator.
+  expect(timeline(f)).toEqual([
+    "检查 attempt 的残留目录被进程占用已超过 10 分钟，已交主机运维处理，残留保留。 PID 4242，状态 S，等待位置 do_wait。",
+  ]);
+  expect(
+    f.events().filter((e) => e.type === "merge_check_recovery_finished"),
+  ).toHaveLength(1);
+  f.recover.mockImplementation(async (_execution, input) => {
+    input.confirmAbsence();
+    return {
+      status: "cleaned",
+      reason: "complete",
+      stage: "absence",
+      removed: true,
+      processes: [],
+    };
+  });
+  f.advance(4 * 60_000);
+  await service.sweep(f.project);
+  expect(timeline(f).at(-1)).toBe(
+    "检查 attempt 的残留目录、别名及 Git 登记已自动清理。",
+  );
+  const journal = new (await import("@cardigan/store")).CheckRecoveryJournal(
+    f.options.store,
+  );
+  expect(journal.get(f.project, registrationId(f))).toMatchObject({
+    state: "cleaned",
+    retries: 0,
+    occupied_since: null,
+    escalated_at: null,
+  });
+});
+
+test("C-1114: processes that exit before the limit are cleaned without any host ops handoff", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("executor_unreachable");
+  f.recover
+    .mockResolvedValueOnce({
+      status: "manual_attention",
+      reason: "transport",
+      stage: "transport",
+      processes: [],
+    })
+    .mockResolvedValueOnce(OCCUPIED);
+  await f.service.sweep(f.project);
+  for (let n = 0; n < 2; n++) {
+    f.advance(10 * 60_000);
+    await f.service.sweep(f.project);
+  }
+  expect(f.recover).toHaveBeenCalledTimes(3);
+  expect(
+    f.events().some((e) => e.type === "merge_check_recovery_escalated"),
+  ).toBe(false);
+  expect(f.events().at(-1)?.payload).toMatchObject({ status: "cleaned" });
+  expect(timeline(f)).toEqual([
+    "检查 attempt 的目录及 Git 登记已不存在，记录已核销。",
+  ]);
+});
+
+test("C-1114: a held slot during a retry keeps the occupied conclusion and only extends the backoff", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("failed");
+  f.recover.mockResolvedValueOnce(OCCUPIED).mockResolvedValue(BUSY);
+  await f.service.sweep(f.project);
+  f.advance(2 * 60_000);
+  await f.service.sweep(f.project);
+  const journal = new (await import("@cardigan/store")).CheckRecoveryJournal(
+    f.options.store,
+  );
+  expect(journal.get(f.project, registrationId(f))).toMatchObject({
+    state: "manual_attention",
+    retries: 2,
+    result: { reason: "occupied" },
+  });
+  expect(
+    f.events().filter((e) => e.type === "merge_check_recovery_finished"),
+  ).toHaveLength(1);
+});
+
+test("C-1114: residue findings of ended attempts are taken over; unknown, active and foreign ones stay for PM", async () => {
+  const f = setup();
+  const sha = "a".repeat(40);
+  const root = `fixture:/agent/checks/${f.project}`;
+  const finding = (attempt: string, kind = "orphan_worktree") => ({
+    kind,
+    path: `${root}/${attempt}/worktree`,
+    detail: attempt,
+  });
+  f.append("precheck_finished", {
+    attempt_id: "superseded",
+    candidate_sha: sha,
+    status: "interrupted",
+    superseded_by: "newer",
+  });
+  f.append("merge_check_finished", {
+    attempt_id: "stale",
+    candidate_sha: sha,
+    status: "failed",
+  });
+  f.append("merge_check_started", {
+    attempt_id: "running",
+    candidate_sha: sha,
+    status: "running",
+  });
+  f.append("merge_check_finished", {
+    attempt_id: "holding",
+    candidate_sha: sha,
+    status: "interrupted",
+  });
+  occupy(f, "holding");
+  f.append("merge_check_finished", {
+    attempt_id: "nosha",
+    status: "failed",
+  });
+  const findings = [
+    finding("superseded"),
+    finding("stale", "stale_registration"),
+    finding("running"),
+    finding("holding"),
+    finding("nosha"),
+    finding("unknown"),
+    {
+      kind: "orphan_worktree",
+      path: "other:/agent/checks/x/superseded/worktree",
+      detail: "",
+    },
+    { kind: "orphan_worktree", path: "/host/worktrees/A-1", detail: "" },
+    { kind: "missing_delivery_ref", detail: "" },
+  ];
+  const kept = f.service.residue(f.project, findings);
+  // "holding" is a superseded run still finishing: withheld, not adopted.
+  expect(kept.map((k) => k.path ?? k.kind)).toEqual([
+    `${root}/running/worktree`,
+    `${root}/nosha/worktree`,
+    `${root}/unknown/worktree`,
+    "other:/agent/checks/x/superseded/worktree",
+    "/host/worktrees/A-1",
+    "missing_delivery_ref",
+  ]);
+  const adopted = f
+    .events()
+    .filter((e) => e.type === "merge_check_residue_adopted");
+  expect(adopted.map((e) => e.payload)).toEqual([
+    {
+      attempt_id: "superseded",
+      candidate_sha: sha,
+      executor_key: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    },
+    {
+      attempt_id: "stale",
+      candidate_sha: sha,
+      executor_key: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    },
+  ]);
+  // The next reconciliation drops them again without adopting twice.
+  expect(f.service.residue(f.project, findings)).toHaveLength(6);
+  expect(
+    f.events().filter((e) => e.type === "merge_check_residue_adopted"),
+  ).toHaveLength(2);
+  // Once its run released the capacity, the finished attempt is adopted.
+  f.options.store.database.exec("DELETE FROM merge_check_capacity");
+  expect(f.service.residue(f.project, [finding("holding")])).toEqual([]);
+  expect(
+    f
+      .events()
+      .filter((e) => e.type === "merge_check_residue_adopted")
+      .map((e) => (e.payload as { attempt_id: string }).attempt_id),
+  ).toEqual(["superseded", "stale", "holding"]);
+  // The sweep cleans an adopted attempt by its observed identity.
+  f.recover.mockImplementation(async (_execution, input) => {
+    expect(input).toMatchObject({ adopted: true, clean: true });
+    expect(input).not.toHaveProperty("binding");
+    input.confirmAbsence();
+    return {
+      status: "cleaned",
+      reason: "complete",
+      stage: "absence",
+      removed: true,
+      processes: [],
+    };
+  });
+  await f.service.sweep(f.project);
+  expect(f.recover.mock.calls.map(([, i]) => i.attempt).sort()).toEqual([
+    "holding",
+    "stale",
+    "superseded",
+  ]);
+  // A registration needing a person is reported again.
+  f.recover.mockResolvedValue({
+    status: "manual_attention",
+    reason: "unverified",
+    stage: "target_identity",
+    processes: [],
+  });
+  f.service.recheck(
+    human,
+    f.project,
+    required(f.events().find((e) => e.type === "merge_check_residue_adopted"))
+      .id,
+  );
+  await f.service.sweep(f.project);
+  expect(
+    f.service.residue(f.project, [finding("superseded"), finding("stale")]),
+  ).toEqual([finding("superseded")]);
+});
+
+test("C-1114: an upgraded diagnosed-only registration gets one quiet full inspection under the cleaning rules", async () => {
+  const f = setup();
+  f.check("running");
+  f.register();
+  f.check("failed");
+  const legacy = {
+    status: "manual_attention",
+    reason: "unverified",
+    stage: "registration",
+    processes: [],
+  } as const;
+  // What the upgrade leaves: pending again, with the earlier result kept.
+  f.options.store.database
+    .prepare(
+      "UPDATE check_recovery_registrations SET state='pending', result=?, evidence_key='e'",
+    )
+    .run(JSON.stringify(legacy));
+  f.recover.mockResolvedValueOnce(legacy);
+  await f.service.sweep(f.project);
+  expect(f.recover.mock.calls[0]?.[1]).toMatchObject({ clean: true });
+  expect(
+    f.events().filter((e) => e.type.startsWith("merge_check_recovery_")),
+  ).toEqual([]);
+  expect(timeline(f)).toEqual([]);
 });

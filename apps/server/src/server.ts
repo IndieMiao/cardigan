@@ -1334,6 +1334,12 @@ async function assembleServer(
                 recoveryInspectionIntervalMs:
                   config.recoveryInspectionIntervalMs,
               }),
+          ...(config.recoveryRetryCapMs === undefined
+            ? {}
+            : { recoveryRetryCapMs: config.recoveryRetryCapMs }),
+          ...(config.recoveryOccupiedLimitMs === undefined
+            ? {}
+            : { recoveryOccupiedLimitMs: config.recoveryOccupiedLimitMs }),
         },
         runLimit: runCapacity.forMachine,
         runLimitMaximum: runCapacity.maxForMachine,

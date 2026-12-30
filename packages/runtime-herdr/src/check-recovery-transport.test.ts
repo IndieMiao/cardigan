@@ -179,3 +179,92 @@ test.each(["../other", "attempt/other", "-option", "attempt;touch file"])(
     expect(start).not.toHaveBeenCalled();
   },
 );
+
+const capture = (behavior: string, requests: unknown[]) => () => {
+  const child = spawn(process.execPath, ["-e", fakeRemote(behavior)], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const write = child.stdin.write.bind(child.stdin);
+  child.stdin.write = ((chunk: string, ...rest: never[]) => {
+    if (!requests.length) requests.push(JSON.parse(String(chunk)));
+    return write(chunk, ...rest);
+  }) as typeof child.stdin.write;
+  return child;
+};
+
+test("C-1114: a cleaning request carries the alias age and may report a removal", async () => {
+  const f = await fixture();
+  const requests: Record<string, unknown>[] = [];
+  const result = await recoverCheckDirectory(
+    f.execution,
+    { ...f.input, clean: true },
+    capture(
+      "send({phase:'absent'}); lines.once('line',value=>{if(value==='confirm')send({...result,stage:'absence',removed:true});lines.close();});",
+      requests,
+    ),
+  );
+  expect(requests[0]).toMatchObject({
+    clean: true,
+    alias_age: 1800,
+    binding,
+  });
+  expect(f.input.confirmAbsence).toHaveBeenCalledOnce();
+  expect(result).toEqual({
+    status: "cleaned",
+    reason: "complete",
+    stage: "absence",
+    removed: true,
+    processes: [],
+  });
+});
+
+test.each([
+  ["without a cleaning request", {}, "{...result,removed:true}"],
+  [
+    "on a manual outcome",
+    { clean: true },
+    "{status:'manual_attention',reason:'unverified',removed:true,processes:[]}",
+  ],
+  ["with a forged value", { clean: true }, "{...result,removed:'yes'}"],
+])("C-1114: a removal claim %s is rejected", async (_case, extra, value) => {
+  const f = await fixture();
+  const result = await recoverCheckDirectory(
+    f.execution,
+    { ...f.input, ...extra },
+    capture(
+      `send({phase:'absent'}); lines.once('line',()=>{send(${value});lines.close();});`,
+      [],
+    ),
+  );
+  expect(result).toMatchObject({
+    status: "manual_attention",
+    reason: "transport",
+  });
+});
+
+test("C-1114: an adopted attempt sends no binding; incomplete adoption requests never start SSH", async () => {
+  const f = await fixture();
+  const { binding: _binding, ...unbound } = f.input;
+  const requests: Record<string, unknown>[] = [];
+  await recoverCheckDirectory(
+    f.execution,
+    { ...unbound, adopted: true, clean: true },
+    capture(
+      "send({status:'manual_attention',reason:'occupied',stage:'processes',processes:[{pid:9,state:'S',wchan:'do_wait'}]});lines.close();",
+      requests,
+    ),
+  );
+  expect(requests[0]).toMatchObject({ adopted: true, binding: null });
+  for (const input of [
+    { ...unbound, adopted: true as const },
+    { ...f.input, adopted: true as const, clean: true as const },
+    { ...unbound, clean: true as const },
+    { ...f.input, clean: true as const, observeOnly: true },
+  ]) {
+    const start = vi.fn();
+    await expect(
+      recoverCheckDirectory(f.execution, input, start),
+    ).rejects.toThrow("Invalid check recovery identity");
+    expect(start).not.toHaveBeenCalled();
+  }
+});

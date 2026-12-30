@@ -156,6 +156,46 @@ test("preparation recovery wakes its owner and a stalled preparation only alerts
   ).toEqual([]);
 });
 
+test("C-1114: a long-occupied check residue goes to internal host ops with its PIDs, else PM Ops", () => {
+  const input = event(
+    "merge_check_recovery_escalated",
+    {
+      attempt_id: "attempt-1",
+      executor: "ci",
+      processes: [
+        { pid: 41, state: "S", wchan: "do_wait" },
+        { pid: 42, state: "D", wchan: "exit_mm" },
+      ],
+    },
+    { actor: { kind: "system", project_id } },
+  );
+  const host = (id: string, extra = {}) =>
+    assignment(id, {
+      scope: "standing",
+      role_id: "host_ops",
+      work_item_id: undefined,
+      ...extra,
+    });
+  const result = routeEvent({
+    event: input,
+    snapshot: snapshot({
+      assignments: [
+        assignment("A-1"),
+        host("A-4"),
+        host("A-5", { status: "released" }),
+        host("A-6", { external: true }),
+      ],
+    }),
+  });
+  expect(recipients(result)).toEqual(["assignment:A-4"]);
+  expect(rules(result)).toEqual(["C-1114/check residue occupied"]);
+  expect(result.notifications[0]?.summary).toContain("ci");
+  expect(result.notifications[0]?.summary).toContain("PID 41、42");
+  expect(
+    recipients(routeEvent({ event: input, snapshot: snapshot() })),
+  ).toEqual(["pm_ops"]);
+});
+
 test("§6.4 work-item comment notifies that work item's Assignment", () => {
   const result = routeEvent({
     event: event("comment_posted", { body: "look" }, { seq: 4 }),

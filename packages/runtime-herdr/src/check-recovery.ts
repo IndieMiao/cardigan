@@ -24,6 +24,11 @@ export interface CheckRecoveryBinding {
   registration_name: string;
 }
 export type CheckRecoveryResult = CheckRecoveryOutcome;
+/**
+ * C-1114: an empty `s/<alias>` this old cannot belong to a live attempt (a
+ * worker creates its `u` within the entry deadline of its preparation).
+ */
+export const STALE_CHECK_ALIAS_AGE_SECONDS = 30 * 60;
 export function validCheckRecoveryBinding(
   value: unknown,
 ): value is CheckRecoveryBinding {
@@ -58,10 +63,15 @@ export async function recoverCheckDirectory(
     project: string;
     attempt: string;
     sha: string;
-    binding: CheckRecoveryBinding;
+    /** Omitted only for an adopted attempt, whose identity is observed remotely. */
+    binding?: CheckRecoveryBinding;
+    /** C-1114: a known ended attempt that never registered its directories. */
+    adopted?: true;
     slots: number;
     /** Read-only, bounded presence patrol; never scans processes or authorizes deletion. */
     observeOnly?: boolean;
+    /** C-1114: remove the verified, unoccupied residue before confirming absence. */
+    clean?: true;
     /** Audit a verified absence; this callback never authorizes deletion. */
     confirmAbsence: () => void;
   },
@@ -77,13 +87,21 @@ export async function recoverCheckDirectory(
     !/^[A-Za-z0-9_][A-Za-z0-9._-]*$/u.test(input.project) ||
     !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(input.attempt) ||
     !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(input.sha) ||
-    !validCheckRecoveryBinding(input.binding) ||
+    (input.adopted === true
+      ? input.binding !== undefined || (!input.clean && !input.observeOnly)
+      : !validCheckRecoveryBinding(input.binding)) ||
+    (input.clean === true && input.observeOnly === true) ||
     !Number.isSafeInteger(input.slots) ||
     input.slots < 1 ||
     input.slots > 16
   )
     throw new Error("Invalid check recovery identity");
-  const { confirmAbsence, ...request } = input;
+  const { confirmAbsence, ...rest } = input;
+  const request = {
+    ...rest,
+    ...(rest.adopted ? { binding: null } : {}),
+    ...(rest.clean ? { alias_age: STALE_CHECK_ALIAS_AGE_SECONDS } : {}),
+  };
   const authKey = randomBytes(32).toString("hex");
   const command = await agentProcessCommand(execution, [
     "/usr/bin/python3",
@@ -172,6 +190,10 @@ export async function recoverCheckDirectory(
             (!confirmedAbsent ||
               value.reason !== "complete" ||
               value.processes?.length !== 0)) ||
+          (value.removed !== undefined &&
+            (value.removed !== true ||
+              !input.clean ||
+              value.status !== "cleaned")) ||
           !Array.isArray(value.processes) ||
           !value.processes.every(
             (p: CheckRecoveryResult["processes"][number]) =>
@@ -185,6 +207,7 @@ export async function recoverCheckDirectory(
         result = {
           ...(value.stage !== undefined ? { stage: value.stage } : {}),
           ...(value.evidence !== undefined ? { evidence: value.evidence } : {}),
+          ...(value.removed === true ? { removed: true as const } : {}),
           status: value.status,
           reason: value.reason,
           processes: value.processes.map(

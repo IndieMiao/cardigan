@@ -490,6 +490,42 @@ test.each(["local", "agent-ssh"] as const)(
   },
 );
 
+test("C-1114: residue the host removes itself is withheld from PM and resolves an earlier finding", async () => {
+  await centralWithBaseClone();
+  const orphan = join(f.dataDir, "agent", "worktrees", f.project_id, "A-9");
+  mkdirSync(orphan, { recursive: true });
+  mkdirSync(join(f.dataDir, "agent", "repos", ".clone-abc"), {
+    recursive: true,
+  });
+  await reconcile().tick(f.project_id);
+  const seen: string[][] = [];
+  const taking = new ReconcileExecutor({
+    store: f.store,
+    git: new ServerGit({ store: f.store, dataDir: f.dataDir }),
+    clock: f.clock,
+    report: (message) => errors.push(message),
+    residue: (project_id, findings) => {
+      expect(project_id).toBe(f.project_id);
+      seen.push(findings.map((finding) => finding.kind).sort());
+      return findings.filter((finding) => finding.kind !== "orphan_worktree");
+    },
+  });
+  await taking.tick(f.project_id);
+  expect(seen).toEqual([["failed_clone", "orphan_worktree"]]);
+  expect(
+    f.store
+      .listReconcileFindings(f.project_id, { openOnly: true })
+      .map((finding) => finding.kind),
+  ).toEqual(["failed_clone"]);
+  expect(
+    f.store.uow.read((tx) =>
+      tx.events
+        .listAfter(f.project_id, undefined, 0)
+        .filter((event) => event.type === "reconcile_finding"),
+    ),
+  ).toHaveLength(2);
+});
+
 test("a Git delivery without a fixed ref is repaired from its candidate", async () => {
   const repository = await centralWithBaseClone();
   const agent = join(root, "agent-clone");

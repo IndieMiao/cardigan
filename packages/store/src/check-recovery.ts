@@ -21,6 +21,18 @@ export interface RecoveryRegistration {
   evidence_key: string | null;
   next_inspection_at: string;
   revision: number;
+  /** C-1114: consecutive retryable outcomes, for the backoff. */
+  retries: number;
+  /** C-1114: when processes were first found holding the residue. */
+  occupied_since: string | null;
+  /** C-1114: when the long occupation went to host operations. */
+  escalated_at: string | null;
+}
+/** C-1114: retry bookkeeping persisted with a settled outcome. */
+export interface RecoveryRetry {
+  retries: number;
+  occupied_since: string | null;
+  escalated_at: string | null;
 }
 function decode(row: Record<string, unknown>): RecoveryRegistration {
   return {
@@ -100,24 +112,72 @@ export class CheckRecoveryJournal {
     revision: number,
     result: CheckRecoveryOutcome,
     evidence: string,
+    retry: RecoveryRetry = {
+      retries: row.retries,
+      occupied_since: row.occupied_since,
+      escalated_at: row.escalated_at,
+    },
   ): boolean {
     return !!this.store.database
-      .prepare(`UPDATE check_recovery_registrations SET state=?,result=?,evidence_key=?
+      .prepare(`UPDATE check_recovery_registrations SET state=?,result=?,evidence_key=?,
+      retries=?,occupied_since=?,escalated_at=?
       WHERE project_id=? AND registration_id=? AND revision=?`)
       .run(
         result.status,
         JSON.stringify(result),
         evidence,
+        retry.retries,
+        retry.occupied_since,
+        retry.escalated_at,
         project,
         row.registration_id,
         revision,
       ).changes;
   }
+  /** C-1114: a held slot settles nothing but still counts toward the backoff. */
+  retried(
+    project: ProjectId,
+    row: RecoveryRegistration,
+    revision: number,
+  ): boolean {
+    return !!this.store.database
+      .prepare(`UPDATE check_recovery_registrations SET retries=retries+1
+      WHERE project_id=? AND registration_id=? AND revision=?`)
+      .run(project, row.registration_id, revision).changes;
+  }
+  /** C-1114: the latest terminal view of an attempt, by its unique id. */
+  attempt(
+    project: ProjectId,
+    attempt: string,
+  ): { card_id: CardId; check: MergeCheckView } | undefined {
+    const row = this.store.database
+      .prepare(
+        "SELECT card_id, doc FROM check_recovery_attempts WHERE project_id=? AND attempt_id=?",
+      )
+      .get(project, attempt);
+    return row
+      ? {
+          card_id: row.card_id as CardId,
+          check: JSON.parse(row.doc as string),
+        }
+      : undefined;
+  }
+  registration(
+    project: ProjectId,
+    attempt: string,
+  ): RecoveryRegistration | undefined {
+    const row = this.store.database
+      .prepare(
+        "SELECT * FROM check_recovery_registrations WHERE project_id=? AND attempt_id=?",
+      )
+      .get(project, attempt);
+    return row ? decode(row) : undefined;
+  }
   recheck(actor: Actor, project: ProjectId, registration: string): boolean {
     if (!canRecheckRecovery(actor, project))
       throw new Error("Unauthorized recovery recheck");
     return !!this.store.database
-      .prepare(`UPDATE check_recovery_registrations SET state='pending',next_inspection_at='',revision=revision+1
+      .prepare(`UPDATE check_recovery_registrations SET state='pending',next_inspection_at='',revision=revision+1,retries=0
       WHERE project_id=? AND registration_id=?`)
       .run(project, registration).changes;
   }

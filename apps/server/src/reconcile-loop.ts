@@ -42,6 +42,14 @@ export interface ReconcileOptions {
   readonly onError?: (error: unknown) => void;
   /** Non-fatal problems (a failed backup, an unreachable candidate). */
   readonly report?: (message: string) => void;
+  /**
+   * C-1114: drop residue findings of ended checks the host removes itself
+   * (adopting unregistered ones), so they never reach PM while it retries.
+   */
+  readonly residue?: (
+    project: ProjectId,
+    findings: readonly ReconcileFinding[],
+  ) => readonly ReconcileFinding[];
 }
 
 export class ReconcileExecutor {
@@ -199,8 +207,9 @@ export class ReconcileExecutor {
     }
   }
 
-  private record(project_id: ProjectId, findings: readonly ReconcileFinding[]) {
+  private record(project_id: ProjectId, scanned: readonly ReconcileFinding[]) {
     const at = this.clock.now();
+    const findings = this.options.residue?.(project_id, scanned) ?? scanned;
     return this.options.store.uow.run((tx) => {
       // P2a-12 C: an unreachable executor's directories were not scanned;
       // keep its open findings instead of resolving them.
@@ -352,10 +361,12 @@ export function startReconcileLoop(options: {
   readonly onError?: (error: unknown) => void;
   readonly report?: (message: string) => void;
   readonly signal?: AbortSignal;
+  readonly residue?: ReconcileOptions["residue"];
 }): PhaseLoop<ReconcileExecutor> {
   const executor = new ReconcileExecutor({
     store: options.store,
     git: options.git,
+    ...(options.residue === undefined ? {} : { residue: options.residue }),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
     ...(options.onError === undefined ? {} : { onError: options.onError }),
     ...(options.report === undefined ? {} : { report: options.report }),

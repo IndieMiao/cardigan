@@ -44,6 +44,8 @@ test("S10 defaults to loopback, port 3004 and the same user data directory as th
     mergeIntervalMs: DEFAULT_INTERVALS.merge,
     mergeWatchdogMs: 300_000,
     recoveryInspectionIntervalMs: 300_000,
+    recoveryRetryCapMs: 1_800_000,
+    recoveryOccupiedLimitMs: 7_200_000,
     cleanupIntervalMs: DEFAULT_INTERVALS.cleanup,
     buildRetryBaseMs: BUILD_RETRY_BASE_MS,
     buildRetryMaxMs: BUILD_RETRY_MAX_MS,
@@ -135,6 +137,8 @@ test("reads data dir and port from the environment", () => {
     mergeIntervalMs: DEFAULT_INTERVALS.merge,
     mergeWatchdogMs: 300_000,
     recoveryInspectionIntervalMs: 300_000,
+    recoveryRetryCapMs: 1_800_000,
+    recoveryOccupiedLimitMs: 7_200_000,
     cleanupIntervalMs: DEFAULT_INTERVALS.cleanup,
     buildRetryBaseMs: BUILD_RETRY_BASE_MS,
     buildRetryMaxMs: BUILD_RETRY_MAX_MS,
@@ -362,6 +366,27 @@ test("Q-618 recovery inspection defaults to five minutes and accepts only bounde
         CARDIGAN_CHECK_RECOVERY_INSPECTION_INTERVAL_MS: value,
       }),
     ).toThrow("CARDIGAN_CHECK_RECOVERY_INSPECTION_INTERVAL_MS");
+});
+
+test("C-1114 residue cleanup retry cap and occupation limit default to 30 minutes and 2 hours", () => {
+  const config = resolveServerConfig({});
+  expect(config.recoveryRetryCapMs).toBe(1_800_000);
+  expect(config.recoveryOccupiedLimitMs).toBe(7_200_000);
+  expect(
+    resolveServerConfig({
+      CARDIGAN_CHECK_RECOVERY_RETRY_CAP_MS: "600000",
+      CARDIGAN_CHECK_RECOVERY_OCCUPIED_LIMIT_MS: "3600000",
+    }),
+  ).toMatchObject({
+    recoveryRetryCapMs: 600_000,
+    recoveryOccupiedLimitMs: 3_600_000,
+  });
+  for (const key of [
+    "CARDIGAN_CHECK_RECOVERY_RETRY_CAP_MS",
+    "CARDIGAN_CHECK_RECOVERY_OCCUPIED_LIMIT_MS",
+  ])
+    for (const value of ["0", "-1", "1.5", "NaN", "2147483648"])
+      expect(() => resolveServerConfig({ [key]: value })).toThrow(key);
 });
 
 test("C-389: attachment inline threshold is bounded trusted host configuration", () => {
