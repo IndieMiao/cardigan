@@ -808,6 +808,7 @@ function reviseDecision(
     decisionAttachments(d, p.attachment_ids, cards),
     p.context,
     old.card_id,
+    isPublishApprovalRequest({ category: old.category, options: p.options }),
   );
   const {
     attachment_ids: _ids,
@@ -1030,12 +1031,13 @@ export function requestDecision(
       "只有交给人的拍板可以带就绪条件",
     );
     // C-809: attachments of the decision's own card its context names are
-    // shown too.
+    // shown too, except on a publish approval (C-1116).
     const attachmentSelection = referencedDecisionAttachments(
       d,
       decisionAttachments(d, p.attachment_ids, cards),
       p.context,
       p.card_id,
+      isPublishApprovalRequest(p),
     );
     // C-167: only a human raiser can say a D12 question is not about what the
     // card merges (an Agent's own label is no authorization, review V-540 and

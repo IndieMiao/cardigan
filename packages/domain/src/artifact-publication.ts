@@ -209,20 +209,37 @@ const PUBLISH_DESCRIPTION = /^发布到 (https:\/\/[^\s/]+\/\S+)$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 /** How PM raises a publish approval; repeated in errors and the tool description. */
 export const PUBLISH_APPROVAL_FORMAT =
-  "外发拍板的正确格式：category=publish，kind=approve，card_id=附件所在卡片，attachment_ids=[要发布的唯一 APK 附件]，target={subject:{kind:artifact_sha256,value:该附件完整 SHA-256}}（只带一个附件时可省略，系统自动补齐），publish 选项说明=“发布到 <最终 HTTPS APK 地址>”";
+  "外发拍板的正确格式：category=publish，kind=approve，card_id=附件所在卡片，attachment_ids=[要发布的唯一 APK 附件]（正文里提到的其它附件只作文字，不会挂上），target={subject:{kind:artifact_sha256,value:该附件完整 SHA-256}}（只带一个附件时可省略，系统自动补齐），选项 key=publish 且说明=“发布到 <最终 HTTPS APK 地址>”";
 
 /** The final APK URL a publish option names, or undefined when it is not in the required form. */
 export function publishOptionUrl(description: string): string | undefined {
   return PUBLISH_DESCRIPTION.exec(description)?.[1];
 }
 
-/** A decision raised for publish_artifact: category publish with a publish option. */
+/**
+ * A decision raised for publish_artifact: category publish with a publish
+ * option, or (C-1116) one that is plainly meant as one but mis-keyed — an
+ * option whose key is `publish` in another case, or whose description starts
+ * with “发布到” — so its format is checked when raised, not after the owner
+ * approved it. A release-chain approval and other publish decisions (no such
+ * option) keep their own rules.
+ */
 export function isPublishApprovalRequest(p: {
   readonly category?: string | undefined;
-  readonly options: readonly { readonly key: string }[];
+  readonly options: readonly {
+    readonly key: string;
+    readonly description?: string | undefined;
+  }[];
 }) {
+  if (p.category !== "publish") return false;
+  if (p.options.some((o) => o.key === PUBLISH_OPTION)) return true;
   return (
-    p.category === "publish" && p.options.some((o) => o.key === PUBLISH_OPTION)
+    !p.options.some((o) => o.key === RELEASE_CHAIN_OPTION) &&
+    p.options.some(
+      (o) =>
+        o.key.trim().toLowerCase() === PUBLISH_OPTION ||
+        (o.description ?? "").trim().startsWith("发布到"),
+    )
   );
 }
 
@@ -290,7 +307,12 @@ export function publishApprovalShape(
     problems.push(`target 的 SHA-256 与附件 ${a.id} 的完整 SHA-256 不符`);
   const option = p.options.find((o) => o.key === PUBLISH_OPTION);
   const url = option ? publishOptionUrl(option.description) : undefined;
-  if (!url) problems.push("publish 选项说明须为“发布到 <最终 HTTPS APK 地址>”");
+  if (!option)
+    problems.push(
+      `须有 key 为 publish 的选项（当前选项 key：${p.options.map((o) => o.key).join("、") || "无"}）`,
+    );
+  else if (!url)
+    problems.push("publish 选项说明须为“发布到 <最终 HTTPS APK 地址>”");
   return problems.length || !a || !target || !url
     ? { ok: false, problems }
     : { ok: true, attachment: a, target, url };

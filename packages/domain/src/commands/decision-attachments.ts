@@ -104,7 +104,15 @@ export function referencedDecisionAttachments(
   explicit: readonly AttachmentId[],
   context: string,
   card_id: CardId | undefined,
+  /**
+   * C-1116: a publish approval carries exactly the one APK it publishes; the
+   * files its context names stay text, or publish_artifact would refuse the
+   * owner's approval.
+   */
+  publishApproval = false,
 ): DecisionAttachmentSelection {
+  if (publishApproval)
+    return explicit.length ? { attachment_ids: [...explicit] } : {};
   const live = new Set(
     card_id ? liveCardAttachments(d, [card_id]).map((a) => a.id) : [],
   );
