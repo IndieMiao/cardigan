@@ -1354,7 +1354,7 @@ export function managementTools(
     ),
     defineTool({
       name: "request_decision",
-      description: `Request a scoped decision. Publish approvals (category=publish with a publish option) are checked when raised. ${PUBLISH_APPROVAL_FORMAT}. A malformed one is refused naming what is missing; then this host's read-only publish precheck (configuration, credentials file, tools, OSS read access, and the attachment's signature, package name and version against the URL) must pass, otherwise the decision is not raised, the host operator is notified and the reasons are returned.`,
+      description: `Request a scoped decision. Publish approvals (category=publish with a publish option, or an option described “发布到 …”) are checked when raised and carry only the attachment they publish; attachment numbers in their context stay text. ${PUBLISH_APPROVAL_FORMAT}. A malformed one is refused naming what is missing; then this host's read-only publish precheck (configuration, credentials file, tools, OSS read access, and the attachment's signature, package name and version against the URL) must pass, otherwise the decision is not raised, the host operator is notified and the reasons are returned.`,
       input: z.object({ ...schemas.request_decision, idempotency_key }),
       handler: ({ idempotency_key, ...params }, context) =>
         executePreparedCommand(

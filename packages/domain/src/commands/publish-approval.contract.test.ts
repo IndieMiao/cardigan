@@ -1,11 +1,15 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
+  isPublishApprovalRequest,
   PUBLISH_APPROVAL_FORMAT,
   publicationApprovalProblem,
 } from "../artifact-publication.js";
 import type { Attachment, Decision } from "../entities.js";
+import type { AttachmentId } from "../ids.js";
 import { type RequestDecisionParams, requestDecision } from "../index.js";
-import { actor, fixture, id, ports, value } from "./test-fixtures.js";
+import { CommandDraft } from "./core.js";
+import { referencedDecisionAttachments } from "./decision-attachments.js";
+import { actor, apply, fixture, id, ports, value } from "./test-fixtures.js";
 
 const sha = (n: number) => String(n).padStart(64, "a");
 const apk = (n: number, card = 1) =>
@@ -202,4 +206,165 @@ test("C-754: publication refusals name the approval sub-reason", () => {
       resolution: { ...resolution, option: "release_chain" },
     }),
   ).toBe("发布链拍板未批准、已失效或没有有效授权");
+});
+
+describe("C-1116: a publish approval carries only the APK it publishes", () => {
+  const shot = (n: number, mime: string) =>
+    ({ ...apk(n), sha256: sha(n), mime }) as Attachment;
+  const withMedia = () => ({
+    ...state(),
+    attachments: [
+      ...state().attachments,
+      shot(4, "video/mp4"),
+      shot(5, "image/png"),
+    ],
+  });
+  const context =
+    "冒烟录屏见 attachment-4，首页截图见 attachment-5，安装包 attachment-1";
+  const resolution = {
+    option: "publish",
+    rationale: "ok",
+    via: "needs_you",
+    resolved_by: "human",
+    via_chain: [],
+    raw_quote: "ok",
+    at: "2026-01-01T00:00:00.000Z",
+  } as const;
+  const approved = (q: Decision): Decision => ({
+    ...q,
+    status: "resolved",
+    resolution,
+  });
+
+  test("files the context names stay text; one approval publishes", () => {
+    const q = value(
+      requestDecision(withMedia(), office, { ...valid, context }, ports()),
+    ).data as Decision;
+    expect(q.attachment_ids).toEqual(["attachment-1"]);
+    expect(q).not.toHaveProperty("attachments_omitted");
+    expect(q.context).toBe(context);
+    expect(
+      publicationApprovalProblem("p", apk(1), approved(q), undefined, []),
+    ).toBeUndefined();
+  });
+
+  test("a revision never adds the files its new context names", () => {
+    const raised = requestDecision(withMedia(), office, valid, ports());
+    const q = value(raised).data as Decision;
+    const s = apply(withMedia(), value(raised));
+    const revised = requestDecision(
+      s,
+      office,
+      { ...valid, revises: q.id, context },
+      ports(),
+    );
+    // C-917: publish approvals are not revised in place; raise a new one.
+    expect(revised.ok).toBe(false);
+    if (!revised.ok) expect(revised.error.code).toBe("illegal_transition");
+    const kept = s.decisions.find((x) => x.id === q.id) as Decision;
+    expect(kept.attachment_ids).toEqual(["attachment-1"]);
+    expect(
+      publicationApprovalProblem("p", apk(1), approved(kept), undefined, []),
+    ).toBeUndefined();
+  });
+
+  test("the revise path filters context files for a publish approval too", () => {
+    // Defence in depth behind C-917: the same selection both paths use.
+    const raised = requestDecision(withMedia(), office, valid, ports());
+    const q = value(raised).data as Decision;
+    const s = apply(withMedia(), value(raised));
+    const d = new CommandDraft(s, office, "request_decision", ports());
+    expect(
+      referencedDecisionAttachments(
+        d,
+        ["attachment-1" as AttachmentId],
+        context,
+        q.card_id,
+        isPublishApprovalRequest(q),
+      ),
+    ).toEqual({ attachment_ids: ["attachment-1"] });
+    expect(
+      referencedDecisionAttachments(
+        d,
+        ["attachment-1" as AttachmentId],
+        context,
+        q.card_id,
+      ).attachment_ids,
+    ).toEqual(["attachment-1", "attachment-4", "attachment-5"]);
+  });
+
+  test("a mis-keyed publish option is refused when raised, naming the format", () => {
+    const message = refusal({
+      context,
+      options: [
+        { key: "approve", description: `发布到 ${url}`, impact: "公开" },
+        { key: "reject", description: "不发", impact: "无" },
+      ],
+      recommended: "approve",
+    });
+    expect(message).toContain(
+      "须有 key 为 publish 的选项（当前选项 key：approve、reject）",
+    );
+    expect(message).toContain("选项 key=publish");
+    expect(
+      refusal({
+        options: [{ key: "Publish", description: "发布", impact: "公开" }],
+        recommended: "Publish",
+      }),
+    ).toContain("须有 key 为 publish 的选项（当前选项 key：Publish）");
+  });
+
+  test("a publish option whose description is not 发布到 <URL> is refused when raised", () => {
+    expect(
+      refusal({
+        options: [
+          { key: "publish", description: `发布 ${url}`, impact: "公开" },
+        ],
+      }),
+    ).toContain("publish 选项说明须为“发布到 <最终 HTTPS APK 地址>”");
+  });
+
+  test("other decisions still attach the files their context names", () => {
+    const { target: _target, attachment_ids: _ids, ...rest } = valid;
+    const q = value(
+      requestDecision(
+        withMedia(),
+        office,
+        {
+          ...rest,
+          category: "feature_detail",
+          kind: "choose",
+          context,
+          options: [
+            { key: "a", description: "左", impact: "窄" },
+            { key: "b", description: "右", impact: "宽" },
+          ],
+          recommended: "a",
+        },
+        ports(),
+      ),
+    ).data;
+    expect(q.attachment_ids).toEqual([
+      "attachment-4",
+      "attachment-5",
+      "attachment-1",
+    ]);
+    // A publish decision that is no publish_artifact approval keeps C-809 too.
+    expect(
+      value(
+        requestDecision(
+          withMedia(),
+          office,
+          {
+            ...rest,
+            kind: "choose",
+            context,
+            options: [{ key: "approve", description: "同意", impact: "公开" }],
+            recommended: "approve",
+          },
+          ports(),
+        ),
+      ).data.attachment_ids,
+    ).toEqual(["attachment-4", "attachment-5", "attachment-1"]);
+  });
 });
